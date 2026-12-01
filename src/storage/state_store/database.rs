@@ -49,10 +49,14 @@ fn open(path: &Path, create: bool) -> io::Result<Connection> {
             fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         }
     }
+    // Reading opens read-write without create: a save interrupted by a crash or a
+    // failed write leaves a hot rollback journal, which only a writable connection may
+    // roll back. A read-only connection refuses the whole file instead. SQLite still
+    // falls back to read-only when the file itself cannot be written.
     let flags = if create {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
     } else {
-        OpenFlags::SQLITE_OPEN_READ_ONLY
+        OpenFlags::SQLITE_OPEN_READ_WRITE
     };
     let connection = Connection::open_with_flags(path, flags).map_err(error)?;
     connection

@@ -137,8 +137,6 @@ fn a_save_that_cannot_grow_the_file_reports_an_error_and_keeps_the_committed_row
 }
 
 #[test]
-#[ignore = "demonstrates bug: a save that fails mid-write (disk full) leaves a hot rollback \
-            journal; the next load opens read-only, cannot roll it back and fails"]
 fn after_a_failed_save_the_next_load_returns_the_previous_state() {
     let (store, original) = saved_fixture();
     run_full_disk_child(&store);
@@ -150,9 +148,6 @@ fn after_a_failed_save_the_next_load_returns_the_previous_state() {
 }
 
 #[test]
-#[ignore = "demonstrates bug: a crash in the middle of a save leaves a hot rollback journal \
-            that the read-only load connection cannot roll back, so the next start reports \
-            the history as unreadable and suspends saving"]
 fn a_process_killed_in_the_middle_of_a_save_leaves_the_previous_state_loadable() {
     let (store, original) = saved_fixture();
     let output = run_child("kill", &store.path);
