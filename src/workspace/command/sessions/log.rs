@@ -90,3 +90,59 @@ impl State {
         self.view.finished_at = Some(timestamp());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Persistent terminals keep raw read chunks; a multibyte character can straddle two
+    //! of them. These check what a reader of the log sees at those seams.
+    use super::State;
+
+    fn state() -> State {
+        State::new("t".into(), "cmd".into(), ".".into())
+    }
+
+    #[test]
+    fn a_character_split_across_two_reads_is_whole_in_a_full_snapshot() {
+        let text = "你好世界".as_bytes();
+        let mut log = state();
+        log.append(&text[..4], false);
+        log.append(&text[4..], false);
+        assert_eq!(log.snapshot(0).stdout, "你好世界");
+    }
+
+    #[test]
+    #[ignore = "demonstrates bug: read_process_output with a cursor between two chunks that \
+                split a character returns U+FFFD on both sides, and the character is lost"]
+    fn reading_with_a_cursor_never_splits_a_character() {
+        let text = "你好世界".as_bytes();
+        let mut log = state();
+        log.append(&text[..4], false);
+        let first = log.snapshot(0);
+        log.append(&text[4..], false);
+        let next = log.snapshot(first.cursor);
+        let joined = first.stdout + &next.stdout;
+        assert!(!joined.contains('\u{fffd}'), "{joined:?}");
+        assert_eq!(joined, "你好世界");
+    }
+
+    #[test]
+    #[ignore = "demonstrates bug: when old output is dropped to keep the log bounded, the oldest \
+                kept chunk can begin inside a character and the snapshot starts with U+FFFD"]
+    fn dropping_old_output_never_leaves_half_a_character() {
+        let mut log = state();
+        // 3-byte characters in 1000-byte chunks: chunk edges fall inside characters.
+        let text = "终端输出".repeat(10_000);
+        for chunk in text.as_bytes().chunks(1000) {
+            log.append(chunk, false);
+        }
+        let snapshot = log.snapshot(0);
+        assert!(snapshot.truncated);
+        assert!(snapshot.stdout.len() <= 65_536);
+        assert!(
+            !snapshot.stdout.contains('\u{fffd}'),
+            "{:?}",
+            snapshot.stdout.chars().take(4).collect::<String>()
+        );
+        assert!(text.ends_with(&snapshot.stdout));
+    }
+}

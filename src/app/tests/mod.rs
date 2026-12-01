@@ -122,6 +122,7 @@ mod chat;
 mod runtime;
 
 mod interactions;
+mod large_history;
 mod layout;
 mod persistence;
 mod routing;

@@ -5,6 +5,7 @@ mod context;
 mod workspace_permissions;
 
 mod effort;
+mod interruptions;
 
 mod model_contexts;
 mod providers;

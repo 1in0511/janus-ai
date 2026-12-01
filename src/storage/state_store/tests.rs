@@ -1,7 +1,10 @@
 use super::*;
 mod attachments;
+#[cfg(unix)]
+mod bench;
 mod commands;
 mod context;
+mod faults;
 use crate::domain::{
     Chat,
     execution::{Step, StepKind, StepStatus},

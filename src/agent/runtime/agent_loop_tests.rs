@@ -841,3 +841,6 @@ fn the_round_limit_is_reported_when_the_wrap_up_still_calls_tools() {
     assert_eq!(sent.len(), MAX_ROUNDS);
     assert!(result.unwrap_err().contains("上限"));
 }
+
+#[path = "agent_loop_reliability_tests.rs"]
+mod reliability;

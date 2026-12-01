@@ -6,6 +6,8 @@ use std::{fs, path::PathBuf};
 #[cfg(unix)]
 mod command;
 mod file_operations;
+#[cfg(unix)]
+mod reliability;
 mod search;
 #[cfg(unix)]
 mod terminal;

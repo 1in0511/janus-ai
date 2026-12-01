@@ -1,0 +1,466 @@
+//! Byte-exactness of the tool record at every boundary the loop cuts it: clipping into
+//! the frame, folded notes, recall pages and cross-request recall after a save and a
+//! reload. The text mixes ASCII, CJK, emoji (including ZWJ sequences and flags) and
+//! combining marks, so every cut position lands inside or between multibyte characters.
+//!
+//! Also: what happens when the context cannot fit the model's window.
+use super::*;
+
+/// `drive_model` with control over the settings; returns the result and the bodies
+/// the scripted server received.
+fn drive_with(
+    configure: impl FnOnce(&mut Settings),
+    script: Vec<String>,
+    transcript: Vec<Message>,
+) -> (Result<String, String>, Vec<Value>) {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = crate::workspace::Workspace::open(root.path()).unwrap();
+    let tools = SessionTools::new(workspace.clone());
+    let (mut settings, server) = scripted_service(
+        script
+            .iter()
+            .map(|b| ("200 OK", "application/json", b.as_str()))
+            .collect(),
+    );
+    set_protocol(&mut settings, inference::Api::Chat);
+    settings.model = "fixture".into();
+    configure(&mut settings);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let result = runtime.block_on(async {
+        tools.prepare().await?;
+        let prepared = crate::agent::context::prepare_messages(
+            &settings,
+            &transcript,
+            Some(&workspace),
+            Some(&tools),
+        )?;
+        let mut reporter = Reporter::new(|_| {});
+        let mut out = String::new();
+        run(
+            &settings,
+            &prepared,
+            &transcript,
+            &tools,
+            None,
+            &mut reporter,
+            &mut |text| out = text,
+        )
+        .await
+        .map(|()| out)
+    });
+    // A request refused before any model call leaves the scripted server waiting:
+    // release it with empty requests, which are not counted as sent.
+    let address = settings
+        .connection
+        .base_url
+        .trim_start_matches("http://")
+        .trim_end_matches("/v1")
+        .to_owned();
+    while !server.is_finished() {
+        use std::io::{Read, Write};
+        if let Ok(mut stream) = std::net::TcpStream::connect(&address) {
+            let _ = stream.write_all(b"POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
+            let _ = stream.read_to_end(&mut Vec::new());
+        }
+    }
+    let requests: Vec<String> = server
+        .join()
+        .unwrap()
+        .into_iter()
+        .filter(|r| !r.ends_with("\r\n\r\n"))
+        .collect();
+    (result, bodies(&requests))
+}
+
+fn window(tokens: u32) -> impl FnOnce(&mut Settings) {
+    move |settings| settings.connection.context_window_tokens = tokens
+}
+
+#[test]
+fn a_current_request_larger_than_the_window_fails_explicitly_before_any_model_call() {
+    let request = "请逐字处理这段材料：".to_owned() + &"材料".repeat(20_000);
+    let (result, sent) = drive_with(
+        window(32_768),
+        vec![answer("never sent")],
+        vec![Message::text(Role::User, request)],
+    );
+    let error = result.unwrap_err();
+    assert!(error.contains("上下文上限"), "{error}");
+    // Nothing was sent: the request is refused whole, never shortened to fit.
+    assert!(sent.is_empty(), "{} requests were sent", sent.len());
+}
+
+#[test]
+fn a_request_that_fits_is_sent_whole_however_close_to_the_limit() {
+    // About 60% of a 32K window's input limit, in CJK, which the estimate counts
+    // heavily: it must arrive byte for byte.
+    let request = "长请求".repeat(2_500) + "【结尾标记】";
+    let (result, sent) = drive_with(
+        window(32_768),
+        vec![answer("ok")],
+        vec![Message::text(Role::User, request.clone())],
+    );
+    assert_eq!(result.unwrap(), "ok");
+    assert!(
+        messages_of(&sent[0])
+            .iter()
+            .any(|m| m["content"].as_str() == Some(request.as_str())),
+        "the current request was altered"
+    );
+}
+
+#[test]
+fn a_round_result_too_large_for_the_window_is_clipped_with_a_recall_reference_not_dropped() {
+    // The current request fits, but a tool result of the latest round would not: it is
+    // clipped into the frame (with a reference to the rest), and the request goes on.
+    let big = "日志行 😀 ".repeat(30_000);
+    let root_files = [("big.log", big.as_str())];
+    let (result, sent) = drive_model(
+        "fixture",
+        vec![call("read_file", json!({"path":"big.log"})), answer("done")],
+        vec![Message::text(Role::User, "看看日志")],
+        &root_files,
+    );
+    assert_eq!(result.unwrap(), "done");
+    let shown = tool_results(&sent[1]).pop().unwrap();
+    assert!(
+        shown.contains("bytes omitted") || shown.contains("error"),
+        "{shown}"
+    );
+}
+
+#[test]
+#[ignore = "demonstrates bug: on a small window the two earlier replies the frame always \
+            carries (each up to 32 KiB) are never shortened to fit, so a tiny new request \
+            fails with the context-limit error the user cannot act on"]
+fn long_earlier_replies_do_not_make_a_small_new_request_fail() {
+    let reply = "这是上一轮很长的中文回答。".repeat(500);
+    let transcript = vec![
+        Message::text(Role::User, "写一份详细报告"),
+        Message::text(Role::Assistant, reply.clone()),
+        Message::text(Role::User, "再写一份"),
+        Message::text(Role::Assistant, reply),
+        Message::text(Role::User, "好的，谢谢"),
+    ];
+    let (result, sent) = drive_with(window(32_768), vec![answer("不客气")], transcript);
+    assert_eq!(
+        result.as_deref(),
+        Ok("不客气"),
+        "{} requests sent",
+        sent.len()
+    );
+}
+
+/// Mixed text whose characters are 1 to 4 bytes long, with combining marks and
+/// multi-codepoint emoji, and line breaks for search.
+fn mixed(repeat: usize) -> String {
+    let unit = "a你😀e\u{301}👩\u{200d}👩\u{200d}👧Ω\r\n日本語🇯🇵x̧\u{327}ñ\u{303}한글 ";
+    (0..repeat).map(|i| format!("{i}:{unit}\n")).collect()
+}
+
+/// The omitted byte count a clip marker reports.
+fn omitted(clipped: &str) -> usize {
+    let marker = clipped.split("[... ").nth(1).unwrap();
+    marker.split(' ').next().unwrap().parse().unwrap()
+}
+
+#[test]
+fn head_tail_and_clip_never_split_a_character_or_lose_a_byte() {
+    let text = mixed(3);
+    for bytes in 0..=text.len() + 1 {
+        let h = head(&text, bytes);
+        assert!(h.len() <= bytes && text.starts_with(h), "head {bytes}");
+        // At most one character short of the budget.
+        assert!(bytes.min(text.len()) - h.len() < 4, "head {bytes}");
+        let t = tail(&text, bytes);
+        assert!(t.len() <= bytes && text.ends_with(t), "tail {bytes}");
+        assert!(bytes.min(text.len()) - t.len() < 4, "tail {bytes}");
+        let clipped = clip(&text, bytes, "tool:0");
+        if text.len() <= bytes {
+            assert_eq!(clipped, text);
+            continue;
+        }
+        let (kept_head, rest) = clipped.split_once("\n[... ").unwrap();
+        let kept_tail = rest.split_once("...]\n").unwrap().1;
+        assert!(text.starts_with(kept_head), "clip {bytes}");
+        assert!(text.ends_with(kept_tail), "clip {bytes}");
+        // Head, omitted middle and tail account for every byte of the record.
+        assert_eq!(
+            kept_head.len() + omitted(&clipped) + kept_tail.len(),
+            text.len(),
+            "clip {bytes}"
+        );
+    }
+}
+
+#[test]
+fn a_clipped_json_result_stays_valid_json_and_keeps_each_field_whole_at_its_ends() {
+    let stdout = mixed(400);
+    let stderr = "错误：".repeat(3000);
+    let output = json!({"stdout": stdout, "stderr": stderr, "exit_code": 1}).to_string();
+    for cap in [4096, 4099, 5000, 8191, 32 * 1024] {
+        let shown = inline(&output, "tool:7", cap);
+        let value: Value = serde_json::from_str(&shown).unwrap();
+        assert_eq!(value["exit_code"], 1, "cap {cap}");
+        for (key, original) in [("stdout", &stdout), ("stderr", &stderr)] {
+            let field = value[key].as_str().unwrap();
+            if field.len() == original.len() {
+                assert_eq!(field, original);
+                continue;
+            }
+            let (kept_head, rest) = field.split_once("\n[... ").unwrap();
+            let kept_tail = rest.split_once("...]\n").unwrap().1;
+            assert!(original.starts_with(kept_head), "{key} cap {cap}");
+            assert!(original.ends_with(kept_tail), "{key} cap {cap}");
+            assert_eq!(
+                kept_head.len() + omitted(field) + kept_tail.len(),
+                original.len()
+            );
+            assert!(field.contains(r#"recall {"ref":"tool:7"}"#));
+        }
+    }
+}
+
+#[test]
+fn a_long_note_is_cut_on_a_character_and_counts_the_rest_exactly() {
+    let text = "注".repeat(1000) + "😀";
+    let kept = note(3, &text).unwrap();
+    let body = kept
+        .strip_prefix("[note:3] ")
+        .unwrap()
+        .split_once("… [")
+        .unwrap();
+    assert!(text.starts_with(body.0));
+    let rest: usize = body.1.split(' ').next().unwrap().parse().unwrap();
+    assert_eq!(body.0.len() + rest, text.len());
+}
+
+fn frame_with(prior: Vec<Prior>) -> Frame {
+    Frame {
+        base: Vec::new(),
+        current: Message::text(Role::User, "current"),
+        prior,
+        index_bytes: INDEX_BYTES,
+    }
+}
+
+/// Read a reference page by page, as the model would, and join the pages.
+fn read_all(reference: &str, frame: &Frame, rounds: &[Round], page: usize, start: usize) -> String {
+    let mut joined = String::new();
+    let mut offset = start;
+    for _ in 0..100_000 {
+        let result: Value = serde_json::from_str(&recall(
+            &json!({"ref": reference, "offset": offset}).to_string(),
+            frame,
+            rounds,
+            &[],
+            page,
+        ))
+        .unwrap();
+        assert!(result.get("error").is_none(), "{result}");
+        let content = result["content"].as_str().unwrap();
+        assert!(content.len() <= page);
+        joined.push_str(content);
+        match result["next_offset"].as_u64() {
+            Some(next) => {
+                assert!(next as usize > offset, "paging must advance: {result}");
+                offset = next as usize;
+            }
+            None => return joined,
+        }
+    }
+    panic!("paging did not finish");
+}
+
+#[test]
+fn recall_pages_join_back_into_the_exact_record_at_any_page_size() {
+    let record = mixed(60);
+    let frame = frame_with(vec![Prior {
+        request: "读取".into(),
+        reply: "好的".into(),
+        tools: vec![("run_command".into(), record.clone())],
+    }]);
+    // Pages smaller than the widest character (4 bytes) cannot advance; the loop
+    // never pages below MIN_SHARE_BYTES, so only sizes from 4 up are meaningful.
+    for page in [4, 5, 6, 7, 11, 64, 1000, MIN_SHARE_BYTES, INLINE_BYTES] {
+        assert_eq!(read_all("request:0/tool:0", &frame, &[], page, 0), record);
+    }
+    // An offset inside a character is moved back to its start, never forward past it.
+    let inside = record
+        .char_indices()
+        .find(|(_, c)| c.len_utf8() == 4)
+        .unwrap()
+        .0
+        + 2;
+    let result: Value = serde_json::from_str(&recall(
+        &json!({"ref":"request:0/tool:0","offset":inside}).to_string(),
+        &frame,
+        &[],
+        &[],
+        64,
+    ))
+    .unwrap();
+    let start = result["offset"].as_u64().unwrap() as usize;
+    assert!(start < inside && record.is_char_boundary(start));
+    assert!(record[start..].starts_with(result["content"].as_str().unwrap()));
+}
+
+#[test]
+fn recall_of_this_requests_results_and_notes_is_byte_exact() {
+    let record = mixed(80);
+    let note_text = "备注 🧭 ".repeat(800);
+    let call = ToolCall {
+        index: 0,
+        id: "c0".into(),
+        name: "run_command".into(),
+        arguments: r#"{"command":"cat 日本語.txt"}"#.into(),
+    };
+    let rounds = vec![Round::new(
+        0,
+        None,
+        note_text.clone(),
+        None,
+        Vec::new(),
+        vec![Exchange::new(0, call, record.clone(), 4096)],
+    )];
+    let frame = frame_with(Vec::new());
+    assert_eq!(read_all("tool:0", &frame, &rounds, 1024, 0), record);
+    assert_eq!(read_all("note:0", &frame, &rounds, 1024, 0), note_text);
+    // What the frame shows is a clip of the record, and says so.
+    let shown = &rounds[0].exchanges[0].shown;
+    assert!(shown.len() < record.len() && shown.contains(r#"recall {"ref":"tool:0"}"#));
+    // Search finds a line by its CJK and emoji text and returns it whole.
+    let found: Value = serde_json::from_str(&recall(
+        &json!({"query":"79:a你😀"}).to_string(),
+        &frame,
+        &rounds,
+        &[],
+        4096,
+    ))
+    .unwrap();
+    assert_eq!(found["total_matches"], 1, "{found}");
+    let line = found["matches"][0]["line"].as_str().unwrap();
+    assert!(record.lines().any(|l| l == line), "{line}");
+}
+
+/// A chat whose first request ran one tool and recorded `output` as its result.
+fn chat_with_tool_result(output: &str, confirmed: bool) -> crate::domain::Chat {
+    use crate::domain::{
+        execution::{Step, StepKind, StepStatus},
+        transcript::{RecordedCall, RecordedTurn},
+    };
+    let mut chat = crate::domain::Chat::new(1);
+    chat.set_workspace(Some(std::env::temp_dir()));
+    chat.begin("运行命令".into());
+    chat.start_trace(1);
+    let mut model = Step::new("model:1".into(), StepKind::Model, "Model".into());
+    model.turn = Some(RecordedTurn {
+        origin: None,
+        text: String::new(),
+        calls: vec![RecordedCall {
+            index: 0,
+            id: "call-0".into(),
+            name: "run_command".into(),
+            arguments: r#"{"command":"./build.sh"}"#.into(),
+        }],
+        output: Vec::new(),
+        reasoning: None,
+    });
+    model.finish(StepStatus::Completed, "模型已完成");
+    chat.update_step(1, model);
+    let mut tool = Step::new("tool:1:0".into(), StepKind::Tool, "运行命令".into());
+    tool.arguments = r#"{"command":"./build.sh"}"#.into();
+    tool.output = output.into();
+    if confirmed {
+        tool.result_confirmed = true;
+        tool.finish(StepStatus::Completed, "完成");
+    }
+    chat.update_step(1, tool);
+    chat
+}
+
+#[test]
+fn an_earlier_tool_record_survives_save_and_reload_and_is_recalled_byte_for_byte() {
+    let record = json!({"stdout": mixed(500), "stderr": "", "exit_code": 0}).to_string();
+    let mut chat = chat_with_tool_result(&record, true);
+    chat.append_answer("构建完成");
+    chat.finish(None);
+    chat.begin("上一次构建输出了什么？".into());
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::storage::Store::new(directory.path().join("state.sqlite3"));
+    store
+        .save(&crate::domain::SavedState {
+            chats: vec![chat],
+            ..Default::default()
+        })
+        .unwrap();
+    let loaded = crate::storage::Store::new(store.path.clone())
+        .load()
+        .unwrap();
+    let transcript = loaded.chats[0].context();
+    let frame = split(&transcript, &transcript).unwrap();
+    assert_eq!(frame.prior.len(), 1);
+    assert_eq!(frame.prior[0].tools.len(), 1);
+    assert_eq!(read_all("request:0/tool:0", &frame, &[], 1024, 0), record);
+}
+
+/// A chat whose first request ran `write_file` (confirmed) and then a command that
+/// was still running, its last progress snapshot recorded, when the request ended
+/// without a reply: stopped by the user, or failed (say, retries exhausted).
+fn interrupted_request(error: Option<&str>) -> (crate::domain::Chat, String) {
+    use crate::domain::execution::{Step, StepKind};
+    let written = json!({"path":"notes/计划.md","bytes":12}).to_string();
+    let mut chat = chat_with_tool_result(&written, true);
+    let mut running = Step::new("tool:1:1".into(), StepKind::Tool, "运行命令".into());
+    running.arguments = r#"{"command":"./deploy.sh"}"#.into();
+    running.output =
+        json!({"stdout":"uploading 3/40","stderr":"","running":true,"truncated":false}).to_string();
+    chat.update_step(1, running);
+    // In workspace mode the reply text arrives only with the final answer, so an
+    // interrupted request leaves its assistant message empty.
+    assert!(chat.messages.last().unwrap().content.is_empty());
+    chat.finish(error.map(str::to_owned));
+    chat.begin("继续".into());
+    (chat, written)
+}
+
+fn assert_interrupted_request_is_reachable(chat: &crate::domain::Chat, written: &str) {
+    let transcript = chat.context();
+    let frame = split(&transcript, &transcript).unwrap();
+    assert_eq!(frame.prior.len(), 1);
+    let tools = &frame.prior[0].tools;
+    // The write already happened: a later request must be able to learn that instead
+    // of repeating it.
+    assert!(
+        tools.iter().any(|(_, output)| output == written),
+        "the confirmed result of the interrupted request is unreachable: {tools:?}"
+    );
+    // The command never returned: its progress snapshot is not its result.
+    for (_, output) in tools {
+        assert!(
+            !output.contains("\"running\":true") || output.contains("execution_status"),
+            "a progress snapshot is offered as a result: {output}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "demonstrates bug: in workspace mode the confirmed tool results of a request the \
+            user stopped are dropped from later requests (its reply is empty, so the whole \
+            exchange is skipped), so `recall` cannot reach them and side effects may be repeated"]
+fn the_tool_results_of_a_stopped_request_stay_reachable_in_the_next_request() {
+    let (chat, written) = interrupted_request(None);
+    assert_interrupted_request_is_reachable(&chat, &written);
+}
+
+#[test]
+#[ignore = "demonstrates bug: in workspace mode the confirmed tool results of a request that \
+            failed (e.g. retries exhausted) are dropped from later requests, so `recall` \
+            cannot reach them and side effects may be repeated"]
+fn the_tool_results_of_a_failed_request_stay_reachable_in_the_next_request() {
+    let (chat, written) = interrupted_request(Some("模型连接提前结束"));
+    assert_interrupted_request_is_reachable(&chat, &written);
+}
