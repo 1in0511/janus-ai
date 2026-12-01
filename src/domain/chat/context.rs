@@ -7,6 +7,9 @@ use crate::domain::{
 
 /// Stands in for an interrupted reply in the tool loop's conversation.
 const STOPPED_REPLY: &str = "[The user stopped this reply before it finished.]";
+/// Stands in for a request that ended without a reply (it failed), so the tool results
+/// it did produce stay listed with it.
+const UNFINISHED_REPLY: &str = "[This request ended with an error before a reply.]";
 
 impl Chat {
     /// The tool calls and their full results behind the reply at `position`.
@@ -60,7 +63,25 @@ impl Chat {
                 output: Vec::new(),
                 reasoning: None,
             },
-            results: steps.iter().map(|step| step.output.clone()).collect(),
+            // A step closed without a confirmed result (stopped, or interrupted by
+            // quitting) holds at most its last progress snapshot, not the tool's result.
+            results: steps
+                .iter()
+                .map(|step| {
+                    let interrupted = !step.result_confirmed
+                        && matches!(step.status, StepStatus::Stopped | StepStatus::Failed);
+                    if !interrupted {
+                        step.output.clone()
+                    } else {
+                        serde_json::json!({
+                            "error": "No confirmed result was recorded. The action may have been interrupted after producing side effects. Inspect the current state before deciding whether to repeat it.",
+                            "execution_status": "unknown",
+                            "last_progress": step.output,
+                        })
+                        .to_string()
+                    }
+                })
+                .collect(),
         })
     }
 
@@ -86,8 +107,16 @@ impl Chat {
             // turns: those belong to the request that made them.
             let last = self.messages.iter().rposition(|m| m.role == Role::User);
             for (index, message) in self.messages.iter().enumerate() {
+                // The tool loop delivers its reply text only at the end, so a request that
+                // was stopped or failed leaves an empty reply. Its tool results still
+                // happened and must stay reachable, or a later request repeats them.
+                let replay = if message.role == Role::Assistant {
+                    self.tool_results(index)
+                } else {
+                    None
+                };
                 if message.role == Role::System
-                    || (message.content.is_empty() && Some(index) != last)
+                    || (message.content.is_empty() && Some(index) != last && replay.is_none())
                 {
                     continue;
                 }
@@ -109,12 +138,12 @@ impl Chat {
                 // learns that it was stopped, not what it had half written.
                 if message.role == Role::Assistant && self.stopped(index) {
                     message.content = STOPPED_REPLY.into();
+                } else if message.role == Role::Assistant && message.content.is_empty() {
+                    message.content = UNFINISHED_REPLY.into();
                 }
                 // The tool results behind an earlier reply ride along so the tool loop can
                 // offer them to `recall`; they are never sent to the model as a replayed turn.
-                if message.role == Role::Assistant {
-                    message.replay = self.tool_results(index);
-                }
+                message.replay = replay;
                 messages.push(message);
                 if Some(index) == last {
                     break;

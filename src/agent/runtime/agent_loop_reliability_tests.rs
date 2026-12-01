@@ -448,18 +448,12 @@ fn assert_interrupted_request_is_reachable(chat: &crate::domain::Chat, written: 
 }
 
 #[test]
-#[ignore = "demonstrates bug: in workspace mode the confirmed tool results of a request the \
-            user stopped are dropped from later requests (its reply is empty, so the whole \
-            exchange is skipped), so `recall` cannot reach them and side effects may be repeated"]
 fn the_tool_results_of_a_stopped_request_stay_reachable_in_the_next_request() {
     let (chat, written) = interrupted_request(None);
     assert_interrupted_request_is_reachable(&chat, &written);
 }
 
 #[test]
-#[ignore = "demonstrates bug: in workspace mode the confirmed tool results of a request that \
-            failed (e.g. retries exhausted) are dropped from later requests, so `recall` \
-            cannot reach them and side effects may be repeated"]
 fn the_tool_results_of_a_failed_request_stay_reachable_in_the_next_request() {
     let (chat, written) = interrupted_request(Some("模型连接提前结束"));
     assert_interrupted_request_is_reachable(&chat, &written);
