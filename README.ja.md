@@ -1,0 +1,63 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/icons/sign-dark.svg">
+    <img src="assets/icons/sign.svg" alt="Janus" width="160">
+  </picture>
+</p>
+
+<h1 align="center">Janus</h1>
+
+<p align="center">再構築フレーム型コンテキストアーキテクチャを採用したデスクトップ Agent：コンテキストは有界、履歴は無損失、圧縮は不要。</p>
+
+<p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <b>日本語</b></p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License: Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/rust-1.85%2B%20%C2%B7%20edition%202024-orange?style=flat-square&logo=rust" alt="Rust 1.85+, edition 2024">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square" alt="Platform: macOS | Windows | Linux">
+  <img src="https://img.shields.io/badge/GUI-egui%20%2F%20eframe%200.31-5c6bc0?style=flat-square" alt="GUI: egui / eframe 0.31">
+  <img src="https://img.shields.io/badge/version-1.0.0-green?style=flat-square" alt="Version 1.0.0">
+</p>
+
+## 特長
+
+- **追記ではなく毎回再構築**：モデルが見るのは伸び続ける会話記録ではなく、呼び出しのたびに組み立て直される有界のフレームです。現在のリクエスト、直近 2 回のやり取り、過去のリクエストの索引、そしてこのリクエストのツールラウンドで構成されます。
+- **圧縮せず、捨てない**：過去のリクエスト、応答、ツール結果はすべて原文のままローカルに保存されます。フレームに収まらないときは、最も古いラウンドを 1 行のラベルに畳むだけで、要約が原文に取って代わることはありません。
+- **`recall` ひとつですべてを取得**：参照（`tool:N`、`request:N`、`request:N/tool:M`）で原文を取り出すか、履歴全体を行単位で検索できます。
+- **一度伝えたルールは有効なまま**：過去のリクエストはほぼ原文のまま索引に残るため、ルールや好みが切り詰められたり忘れられたりしません。
+- **キャッシュに優しい**：1 つのリクエストの中では折り畳み位置が前にしか進まず、プレフィックスが安定します。会話ごとのキャッシュキーと合わせて、連続するラウンドでプロンプトキャッシュが効きます。
+
+## インストールとビルド
+
+macOS・Windows・Linux 向けのインストーラーは [Releases](https://github.com/1in0511/janus-ai/releases/latest) にあります。
+
+ソースから実行（Rust 1.85 以上）：
+
+```sh
+cargo run --locked --bin janus
+```
+
+インストーラーの作成（macOS `.dmg`、Windows `.msi`、Linux `.deb`）：
+
+```sh
+cargo build --locked --release --bins -p janus
+python3 script/package_desktop.py
+```
+
+開発中は `JANUS_DATA_DIR` で別のデータディレクトリを指定し、普段使いのデータに触れないようにしてください：
+
+```sh
+JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
+```
+
+## データの保存場所
+
+会話、設定、API キーはローカルの `state.sqlite3` に保存されます（キーは平文）。添付ファイルは同じディレクトリの `attachments/` にあります：
+
+- macOS：`~/Library/Application Support/Janus`
+- Windows：`%LOCALAPPDATA%\Janus`
+- Linux：`$XDG_DATA_HOME/janus`
+
+## ライセンス
+
+[Apache License 2.0](LICENSE)。サードパーティのライセンス表記は [`NOTICE`](NOTICE) を参照してください。
