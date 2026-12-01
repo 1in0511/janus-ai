@@ -1,0 +1,148 @@
+#[cfg(test)]
+#[cfg(test)]
+use super::protocol::Api;
+mod canonical;
+mod framing;
+mod text;
+
+pub(super) use text::response_text;
+
+use super::{
+    Result,
+    reasoning::Reasoning,
+    types::{ToolCall, Turn},
+    usage::TokenUsage,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+pub(super) struct Decoder {
+    codec: super::codec::Codec,
+    framer: framing::Framer,
+    pub(super) done: bool,
+    pub(super) finish_reason: Option<String>,
+    pub(super) error: Option<String>,
+    pub(super) tool_calls: BTreeMap<u64, ToolCall>,
+    reasoning: Reasoning,
+    usage: TokenUsage,
+    pub(super) generated_bytes: usize,
+    pub(super) reasoning_bytes: usize,
+    pub(super) reasoning_finished: bool,
+}
+
+impl Decoder {
+    #[cfg(test)]
+    pub(super) fn new(api: Api) -> Self {
+        let settings = super::tests::support::codec_settings(api);
+        let mut codec = super::codec::Codec::new(&settings).unwrap();
+        codec
+            .request(&settings, &json!({"messages":[],"stream":true}))
+            .unwrap();
+        Self::with_codec(codec)
+    }
+    pub(super) fn with_codec(codec: super::codec::Codec) -> Self {
+        Self {
+            codec,
+            framer: Default::default(),
+            done: false,
+            finish_reason: None,
+            error: None,
+            tool_calls: Default::default(),
+            reasoning: Default::default(),
+            usage: Default::default(),
+            generated_bytes: 0,
+            reasoning_bytes: 0,
+            reasoning_finished: false,
+        }
+    }
+
+    pub(super) fn convert_complete(&mut self, value: Value) -> Result<Value> {
+        self.codec.complete(value)
+    }
+
+    pub(super) fn thinking(&self) -> String {
+        self.reasoning.text()
+    }
+
+    pub(super) fn take_thinking_update(&mut self) -> Option<crate::domain::execution::TextUpdate> {
+        self.reasoning.take_update()
+    }
+
+    pub(super) fn into_turn(self, text: String) -> Turn {
+        let thinking = self.thinking();
+        let mut output = Vec::new();
+        if let Some(opaque) = self.codec.opaque {
+            output.push(serde_json::json!({"janus_provider_output":opaque}));
+        }
+        Turn {
+            service_id: None,
+            origin: None,
+            text,
+            calls: self
+                .tool_calls
+                .into_iter()
+                .map(|(index, mut call)| {
+                    call.index = index;
+                    call
+                })
+                .collect(),
+            output,
+            reasoning_content: self.reasoning.content,
+            thinking,
+            usage: self.usage,
+            finish_reason: self.finish_reason,
+        }
+    }
+
+    pub(super) fn capture_complete(&mut self, value: &Value) {
+        self.capture_canonical_complete(value);
+        self.done = self
+            .codec
+            .complete_done
+            .unwrap_or(self.finish_reason.is_some());
+    }
+
+    pub(super) fn feed(&mut self, bytes: &[u8]) -> Result<Vec<String>> {
+        self.framer.push(bytes)?;
+        let mut output = Vec::new();
+        while let Some(frame) = self
+            .framer
+            .next(self.codec.framing == crate::inference::wire_types::Framing::Ndjson)?
+        {
+            let value = match frame {
+                framing::Frame::Value(v) => v,
+                framing::Frame::Done => json!({"janus_stream_done":true}),
+            };
+            let event = self.codec.event(value)?;
+            for value in event.events {
+                output.extend(self.canonical_event(&value)?);
+            }
+            self.done = event.done;
+            self.reasoning_finished |= event.reasoning_finished;
+            if self.done || self.error.is_some() {
+                break;
+            }
+        }
+        Ok(output)
+    }
+    pub(super) fn finish_stream(&mut self) -> Result<Vec<String>> {
+        if self.done {
+            return Ok(vec![]);
+        }
+        let event = self.codec.event(json!({"janus_stream_eof":true}))?;
+        let mut output = Vec::new();
+        for value in event.events {
+            output.extend(self.canonical_event(&value)?);
+        }
+        self.done = event.done;
+        self.reasoning_finished |= event.reasoning_finished;
+        Ok(output)
+    }
+}
+
+#[cfg(test)]
+impl Default for Decoder {
+    fn default() -> Self {
+        Self::new(Api::Chat)
+    }
+}

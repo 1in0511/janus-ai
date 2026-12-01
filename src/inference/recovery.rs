@@ -1,0 +1,116 @@
+use crate::domain::Settings;
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+#[derive(Debug)]
+pub(super) struct Failure {
+    pub message: String,
+    pub retryable: bool,
+    pub delay: Option<Duration>,
+}
+impl Failure {
+    pub(super) fn transient(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retryable: true,
+            delay: None,
+        }
+    }
+    pub(super) fn http(status: u16, message: String, retry_after: Option<Duration>) -> Self {
+        Self {
+            message,
+            retryable: matches!(status, 408 | 429 | 500 | 502 | 503 | 504),
+            delay: retry_after,
+        }
+    }
+    pub(super) fn connection(error: reqwest::Error) -> Self {
+        let retryable = error.is_timeout() || error.is_connect() || error.is_body();
+        Self {
+            message: super::transport::connection_error(error),
+            retryable,
+            delay: None,
+        }
+    }
+}
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            retryable: false,
+            delay: None,
+        }
+    }
+}
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+impl From<Failure> for String {
+    fn from(error: Failure) -> Self {
+        error.message
+    }
+}
+pub(super) type Result<T> = std::result::Result<T, Failure>;
+
+#[derive(Default)]
+struct Health {
+    failures: usize,
+    until: Option<Instant>,
+}
+fn health() -> &'static Mutex<HashMap<String, Health>> {
+    static HEALTH: OnceLock<Mutex<HashMap<String, Health>>> = OnceLock::new();
+    HEALTH.get_or_init(Default::default)
+}
+fn key(settings: &Settings) -> String {
+    format!(
+        "{}:{}:{:?}",
+        settings.id,
+        settings.base_url,
+        (settings.provider, settings.protocol)
+    )
+}
+pub(crate) fn available(settings: &Settings) -> bool {
+    health()
+        .lock()
+        .ok()
+        .and_then(|h| h.get(&key(settings)).and_then(|h| h.until))
+        .is_none_or(|until| Instant::now() >= until)
+}
+pub(super) fn success(settings: &Settings) {
+    if let Ok(mut health) = health().lock() {
+        health.remove(&key(settings));
+    }
+}
+pub(super) fn failed(settings: &Settings) {
+    if let Ok(mut health) = health().lock() {
+        if health.len() >= 256 {
+            health.retain(|_, h| h.until.is_some_and(|t| t > Instant::now()));
+        }
+        let entry = health.entry(key(settings)).or_default();
+        entry.failures += 1;
+        if entry.failures >= 2 {
+            entry.until = Some(Instant::now() + Duration::from_secs(30));
+        }
+    }
+}
+pub(super) fn delay(attempt: usize, requested: Option<Duration>) -> Duration {
+    requested.unwrap_or_else(|| Duration::from_millis(250 * (1 << attempt.min(4))))
+}
+
+pub(super) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let value = headers.get("retry-after")?.to_str().ok()?;
+    value
+        .parse::<u64>()
+        .ok()
+        .map(Duration::from_secs)
+        .or_else(|| {
+            httpdate::parse_http_date(value).ok().map(|at| {
+                at.duration_since(std::time::SystemTime::now())
+                    .unwrap_or_default()
+            })
+        })
+}

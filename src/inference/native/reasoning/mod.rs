@@ -1,0 +1,121 @@
+pub(crate) use crate::domain::settings::{
+    ReasoningBudget, ReasoningEffort, ReasoningKind, ReasoningProfile,
+};
+use crate::inference::native::model::ModelService;
+impl ReasoningEffort {
+    pub(crate) fn budget(self) -> u32 {
+        match self {
+            Self::Off => 0,
+            Self::Minimal => 512,
+            Self::Low => 1024,
+            Self::Medium => 4096,
+            _ => 8192,
+        }
+    }
+}
+
+pub(crate) mod apply;
+mod catalog;
+pub(crate) mod discovery;
+mod profiles;
+pub(crate) fn profile(service: &ModelService) -> Option<ReasoningProfile> {
+    profiles::for_model(service, &service.model)
+}
+pub(crate) use catalog::{catalog, present};
+
+impl ReasoningProfile {
+    pub(crate) fn native_label(&self, effort: ReasoningEffort, service: &ModelService) -> String {
+        match effort {
+            ReasoningEffort::Off => "关闭".into(),
+            ReasoningEffort::On => "开启".into(),
+            _ => self.native_value(effort, service),
+        }
+    }
+
+    pub(crate) fn budget_tokens(&self, effort: ReasoningEffort, service: &ModelService) -> u32 {
+        if effort == ReasoningEffort::Off {
+            return 0;
+        }
+        let min = self
+            .budget
+            .as_ref()
+            .and_then(|budget| budget.min)
+            .unwrap_or(1024);
+        let max = self
+            .budget
+            .as_ref()
+            .and_then(|budget| budget.max)
+            .unwrap_or(u32::MAX);
+        let tokens = effort.budget().max(min).min(max.max(min));
+        if self.kind == ReasoningKind::AnthropicBudget {
+            tokens
+                .min(
+                    service
+                        .max_output_tokens
+                        .unwrap_or(8192)
+                        .saturating_sub(1024),
+                )
+                .max(1024)
+        } else {
+            tokens
+        }
+    }
+
+    pub(crate) fn native_field(&self, effort: ReasoningEffort) -> &'static str {
+        use ReasoningKind::*;
+        if effort == ReasoningEffort::Off {
+            match self.kind {
+                AnthropicAdaptive | AnthropicBudget | ThinkingEffort => return "thinking.type",
+                QwenEffort | QwenBudget => return "enable_thinking",
+                OpenRouterBudget => return "reasoning.enabled",
+                _ => {}
+            }
+        }
+        if effort == ReasoningEffort::On && self.kind == AnthropicAdaptive {
+            return "thinking.type";
+        }
+        match self.kind {
+            Extension => "reasoning",
+            OpenAi | ThinkingEffort | EffortOnly | QwenEffort => "reasoning_effort",
+            OpenRouter => "reasoning.effort",
+            OpenRouterBudget => "reasoning.max_tokens",
+            AnthropicAdaptive => "output_config.effort",
+            AnthropicBudget => "thinking.budget_tokens",
+            GeminiLevel => "thinkingLevel",
+            GeminiBudget => "thinkingBudget",
+            QwenBudget => "thinking_budget",
+            ThinkingToggle => "thinking.type",
+            QwenToggle => "enable_thinking",
+            OllamaLevel | OllamaToggle => "think",
+        }
+    }
+
+    pub(crate) fn native_value(&self, effort: ReasoningEffort, service: &ModelService) -> String {
+        use ReasoningKind::*;
+        if effort == ReasoningEffort::Off {
+            match self.kind {
+                AnthropicAdaptive | AnthropicBudget | ThinkingEffort => return "disabled".into(),
+                QwenEffort | QwenBudget | OpenRouterBudget => return "false".into(),
+                GeminiBudget => return "0".into(),
+                _ => {}
+            }
+        }
+        match self.kind {
+            GeminiLevel => effort.value().to_ascii_uppercase(),
+            AnthropicAdaptive if effort == ReasoningEffort::On => "adaptive".into(),
+            AnthropicBudget | GeminiBudget | QwenBudget | OpenRouterBudget
+                if effort != ReasoningEffort::Off =>
+            {
+                self.budget_tokens(effort, service).to_string()
+            }
+            OllamaToggle | QwenToggle => (effort != ReasoningEffort::Off).to_string(),
+            ThinkingToggle => if effort == ReasoningEffort::Off {
+                "disabled"
+            } else {
+                "enabled"
+            }
+            .into(),
+            _ => effort.value().into(),
+        }
+    }
+}

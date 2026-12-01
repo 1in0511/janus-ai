@@ -1,0 +1,163 @@
+use super::*;
+use std::fs;
+
+#[test]
+fn skills_load_yaml_metadata_progressively_and_confine_resources() {
+    let root = crate::workspace::fixture();
+    let skill = root.join(".agents/skills/sample-skill");
+    fs::create_dir_all(skill.join("references")).unwrap();
+    fs::write(skill.join("SKILL.md"),"---\nname: sample-skill\ndescription: >\n  A useful skill\n  with folded metadata.\nmetadata:\n  author: test\n---\nPRIVATE BODY MARKER\n").unwrap();
+    fs::write(skill.join("references/guide.md"), "Reference text").unwrap();
+    fs::write(root.join("secret.txt"), "outside").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let knowledge = Knowledge::discover(&workspace);
+    assert!(
+        knowledge
+            .definitions()
+            .iter()
+            .any(|d| d["name"] == "load_skill")
+    );
+    assert!(
+        !json!(knowledge.definitions())
+            .to_string()
+            .contains("PRIVATE BODY MARKER")
+    );
+    let load = |path: &str| {
+        knowledge
+            .execute(
+                &workspace,
+                "load_skill",
+                &json!({"name":"sample-skill","path":path}),
+            )
+            .unwrap()
+    };
+    assert!(
+        load("SKILL.md").unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("PRIVATE BODY MARKER")
+    );
+    assert_eq!(
+        load("references/guide.md").unwrap()["content"],
+        "Reference text"
+    );
+    assert!(load("../../../secret.txt").is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("secret.txt"), skill.join("escape.md")).unwrap();
+        assert!(load("escape.md").is_err());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn agents_instructions_follow_scope_and_local_override_precedence() {
+    let root = crate::workspace::fixture();
+    fs::create_dir_all(root.join("src/nested")).unwrap();
+    fs::write(root.join("AGENTS.md"), "OUTER RULE").unwrap();
+    fs::write(root.join("src/AGENTS.md"), "SHADOWED RULE").unwrap();
+    fs::write(root.join("src/AGENTS.override.md"), "INNER RULE").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let rules = workspace.project_instructions("src/nested").unwrap();
+    assert!(rules.find("OUTER RULE").unwrap() < rules.find("INNER RULE").unwrap());
+    assert!(!rules.contains("SHADOWED RULE"));
+    assert!(
+        !workspace
+            .project_instructions(".")
+            .unwrap()
+            .contains("INNER RULE")
+    );
+    assert!(workspace.project_instructions("../escape").is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn nested_instructions_pause_an_action_and_invalid_rules_do_not_get_ignored() {
+    let root = crate::workspace::fixture();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/AGENTS.md"), "NESTED RULE").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let mut knowledge = Knowledge::discover(&workspace);
+    let args = json!({"path":"src/new.rs"});
+    let loaded = knowledge.scope(&workspace, &args).unwrap().unwrap();
+    assert_eq!(loaded["action_performed"], false);
+    assert!(
+        loaded["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("NESTED RULE")
+    );
+    assert!(knowledge.scope(&workspace, &args).unwrap().is_none());
+    fs::write(root.join("src/AGENTS.md"), "x".repeat(65_537)).unwrap();
+    assert!(knowledge.scope(&workspace, &args).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn a_scoped_host_operation_returns_instructions_before_writing() {
+    let root = crate::workspace::fixture();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/AGENTS.md"), "Read before writing").unwrap();
+    let session = crate::agent::SessionTools::new(Workspace::open(&root).unwrap());
+    session.prepare().await.unwrap();
+    let args = r#"{"path":"src/new.txt","content":"written"}"#;
+    let result = session.execute("write_file", args, None, |_| {}).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.output).unwrap()["action_performed"],
+        false
+    );
+    assert!(!root.join("src/new.txt").exists());
+    let result = session.execute("write_file", args, None, |_| {}).await;
+    assert!(
+        serde_json::from_str::<Value>(&result.output)
+            .unwrap()
+            .get("error")
+            .is_none(),
+        "{}",
+        result.output
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("src/new.txt")).unwrap(),
+        "written"
+    );
+    session.shutdown();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn project_skill_links_cannot_read_external_metadata_or_bodies() {
+    let root = crate::workspace::fixture();
+    let outside = crate::workspace::fixture();
+    fs::create_dir(outside.join("external-skill")).unwrap();
+    let external = outside.join("external-skill/SKILL.md");
+    fs::write(
+        &external,
+        "---\nname: external-skill\ndescription: external-secret-marker\n---\nexternal body",
+    )
+    .unwrap();
+    let skills = root.join(".agents/skills");
+    fs::create_dir_all(&skills).unwrap();
+    std::os::unix::fs::symlink(
+        outside.join("external-skill"),
+        skills.join("external-skill"),
+    )
+    .unwrap();
+    fs::create_dir(skills.join("file-link")).unwrap();
+    std::os::unix::fs::symlink(external, skills.join("file-link/SKILL.md")).unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let knowledge = Knowledge::discover(&workspace);
+    assert!(
+        !json!(knowledge.definitions())
+            .to_string()
+            .contains("external-secret-marker")
+    );
+    assert!(
+        knowledge
+            .execute(&workspace, "load_skill", &json!({"name":"external-skill"}))
+            .unwrap()
+            .is_err()
+    );
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outside).unwrap();
+}

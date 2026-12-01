@@ -1,0 +1,162 @@
+use super::{MAX_FILE_BYTES, MAX_OUTPUT_BYTES, flag, string};
+use crate::workspace::{Workspace, paths::is_link};
+use glob::{MatchOptions, Pattern};
+use regex::RegexBuilder;
+use serde_json::{Value, json};
+use std::{fs, path::PathBuf};
+
+pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result<Value, String> {
+    let root = workspace.resolve(
+        args.get("path").and_then(Value::as_str).unwrap_or("."),
+        false,
+    )?;
+    let pattern = args
+        .get("pattern")
+        .and_then(Value::as_str)
+        .unwrap_or("**/*");
+    if pattern.len() > 4096 {
+        return Err("搜索表达式过长".into());
+    }
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(100)
+        .clamp(1, 500) as usize;
+    let glob_source = if name == "glob_files" {
+        pattern
+    } else {
+        args.get("glob").and_then(Value::as_str).unwrap_or("**/*")
+    };
+    let glob = Pattern::new(glob_source).map_err(|e| format!("无效的 glob：{e}"))?;
+    let matcher = if name == "search_files" {
+        let pattern = string(args, "pattern")?;
+        let pattern = if flag(args, "regex") {
+            pattern.to_owned()
+        } else {
+            regex::escape(pattern)
+        };
+        Some(
+            RegexBuilder::new(&pattern)
+                .case_insensitive(flag(args, "case_insensitive"))
+                .size_limit(2 * MAX_FILE_BYTES)
+                .build()
+                .map_err(|e| format!("搜索表达式无效：{e}"))?,
+        )
+    } else {
+        None
+    };
+    let search_root = if root.is_dir() {
+        root.clone()
+    } else {
+        root.parent().unwrap_or(&workspace.root).to_path_buf()
+    };
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root, 0)];
+    let mut matches = Vec::new();
+    let mut visited = 0;
+    let mut bytes = 0;
+    let mut skipped = 0;
+    let mut truncated = false;
+    'walk: while let Some((path, depth)) = stack.pop() {
+        visited += 1;
+        if visited > 20_000 || depth > 64 {
+            truncated = true;
+            break;
+        }
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
+        };
+        if is_link(&metadata) {
+            skipped += 1;
+            continue;
+        }
+        if metadata.is_dir() {
+            let mut entries = Vec::new();
+            for entry in fs::read_dir(&path).map_err(|_| "无法搜索目录")? {
+                if entries.len() + visited > 20_000 {
+                    truncated = true;
+                    break;
+                }
+                let entry = entry.map_err(|_| "无法读取目录项")?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if !flag(args, "include_hidden")
+                    && (name.starts_with('.')
+                        || ["node_modules", "target"].contains(&name.as_ref()))
+                {
+                    continue;
+                }
+                entries.push(entry.path());
+            }
+            entries.sort();
+            stack.extend(entries.into_iter().rev().map(|p| (p, depth + 1)));
+            continue;
+        }
+        if !metadata.is_file() {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(&workspace.root)
+            .map_err(|_| "搜索路径超出工作区")?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let options = MatchOptions {
+            case_sensitive: true,
+            require_literal_separator: true,
+            require_literal_leading_dot: false,
+        };
+        let search_relative = path
+            .strip_prefix(&search_root)
+            .map_err(|_| "搜索路径超出范围")?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !glob.matches_with(&search_relative, options)
+            && !glob.matches_with(
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .as_ref(),
+                options,
+            )
+        {
+            continue;
+        }
+        if let Some(matcher) = &matcher {
+            if metadata.len() > MAX_FILE_BYTES as u64 {
+                skipped += 1;
+                continue;
+            }
+            let safe = workspace.resolve(&relative, false)?;
+            let text = match super::files::read_text(&safe) {
+                Ok(t) => t,
+                Err(_) => {
+                    skipped += 1;
+                    continue;
+                }
+            };
+            for (index, line) in text.lines().enumerate() {
+                if !matcher.is_match(line) {
+                    continue;
+                }
+                if matches.len() >= limit || bytes + line.len() + relative.len() > MAX_OUTPUT_BYTES
+                {
+                    truncated = true;
+                    break 'walk;
+                }
+                bytes += line.len() + relative.len();
+                matches.push(json!({"path":relative,"line":index+1,"text":line}));
+            }
+        } else {
+            if matches.len() >= limit || bytes + relative.len() > MAX_OUTPUT_BYTES {
+                truncated = true;
+                break;
+            }
+            bytes += relative.len();
+            matches.push(json!(relative));
+        }
+    }
+    Ok(json!({"matches":matches,"truncated":truncated,"skipped_files":skipped}))
+}

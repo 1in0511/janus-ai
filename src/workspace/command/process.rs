@@ -1,0 +1,120 @@
+use super::sandbox;
+use crate::workspace::{Workspace, tools::string};
+use serde_json::Value;
+use std::process::Stdio;
+use tokio::process::Command;
+
+pub(super) struct Prepared {
+    pub command: Command,
+    pub _sandbox: sandbox::Runtime,
+    pub source: String,
+    pub directory: String,
+    #[cfg(unix)]
+    pub _guard: super::guard::Lifetime,
+}
+
+pub(super) fn prepare(
+    workspace: &Workspace,
+    args: &Value,
+    interactive: bool,
+) -> Result<Prepared, String> {
+    let source = string(args, "command")?;
+    if source.trim().is_empty() || source.len() > 65_536 || source.contains('\0') {
+        return Err("命令为空、过长或包含 NUL".into());
+    }
+    let directory = args
+        .get("working_directory")
+        .map(|v| v.as_str().ok_or("working_directory 必须为字符串"))
+        .transpose()?
+        .unwrap_or(".");
+    let cwd = workspace.resolve(directory, false)?;
+    if !cwd.is_dir() {
+        return Err("命令工作目录必须是文件夹".into());
+    }
+    let sandbox = sandbox::Runtime::new(workspace)?;
+    let environment: sandbox::Environment =
+        workspace.network.tool_environment()?.into_iter().collect();
+    let mut command = sandbox.command(source, &cwd, &environment)?;
+    command
+        .stdin(if interactive {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.as_std_mut().process_group(0);
+    }
+    #[cfg(unix)]
+    let guard = {
+        let guard = super::guard::Lifetime::new(sandbox.directory())?;
+        guard.attach(&mut command);
+        guard
+    };
+    Ok(Prepared {
+        command,
+        _sandbox: sandbox,
+        source: source.into(),
+        directory: directory.into(),
+        #[cfg(unix)]
+        _guard: guard,
+    })
+}
+
+impl Prepared {
+    pub(super) fn spawn(&mut self) -> Result<(tokio::process::Child, ProcessGroup), String> {
+        #[cfg(target_os = "windows")]
+        let job = sandbox::Job::new()?;
+        #[allow(unused_mut)]
+        let mut child = self
+            .command
+            .spawn()
+            .map_err(|error| format!("无法启动工作区进程：{error}"))?;
+        #[cfg(target_os = "windows")]
+        if let Err(error) = job.attach(&child) {
+            let _ = child.start_kill();
+            return Err(error);
+        }
+        let group = ProcessGroup {
+            #[cfg(unix)]
+            pid: child.id().ok_or("无法读取子进程 ID")?,
+            #[cfg(target_os = "windows")]
+            job,
+        };
+        Ok((child, group))
+    }
+}
+
+pub(super) struct ProcessGroup {
+    #[cfg(unix)]
+    pub pid: u32,
+    #[cfg(target_os = "windows")]
+    job: sandbox::Job,
+}
+impl ProcessGroup {
+    pub(super) fn terminate(&self) {
+        #[cfg(unix)]
+        terminate(self.pid);
+        #[cfg(target_os = "windows")]
+        self.job.terminate();
+    }
+}
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn terminate(pid: u32) {
+    if pid > 0 {
+        // SAFETY: Children are spawned in their own process group. Negative pid targets that group.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+    }
+}

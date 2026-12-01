@@ -1,0 +1,82 @@
+use std::time::Duration;
+use tokio::time::Instant;
+
+#[derive(Clone, Copy)]
+pub(super) struct Limits {
+    pub generation_idle: Duration,
+    pub total: Duration,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            generation_idle: Duration::from_secs(180),
+            total: Duration::from_secs(900),
+        }
+    }
+}
+
+pub(super) struct StreamWatch {
+    limits: Limits,
+    started: Instant,
+    last_generation: Instant,
+    generated: usize,
+}
+impl StreamWatch {
+    pub(super) fn new(limits: Limits) -> Self {
+        let now = Instant::now();
+        Self {
+            limits,
+            started: now,
+            last_generation: now,
+            generated: 0,
+        }
+    }
+    pub(super) fn observe(&mut self, generated: usize) {
+        self.observe_at(Instant::now(), generated);
+    }
+    fn observe_at(&mut self, now: Instant, generated: usize) {
+        if generated > self.generated {
+            self.last_generation = now;
+            self.generated = generated;
+        }
+    }
+    pub(super) fn deadline(&self) -> Instant {
+        (self.last_generation + self.limits.generation_idle).min(self.started + self.limits.total)
+    }
+    pub(super) fn error(&self) -> String {
+        if Instant::now() >= self.started + self.limits.total {
+            format!(
+                "本轮模型请求已达到 {} 秒上限，可停止后重试。",
+                self.limits.total.as_secs()
+            )
+        } else if self.generated == 0 {
+            format!(
+                "模型服务已连接，但连续 {} 秒未返回正文、推理或工具参数，可能只在发送心跳；请检查模型服务状态。",
+                self.limits.generation_idle.as_secs()
+            )
+        } else {
+            format!(
+                "模型生成中断：连续 {} 秒没有新的正文、推理或工具参数，请检查模型服务状态后重试。",
+                self.limits.generation_idle.as_secs()
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn progressing_generation_can_exceed_old_deadline_while_heartbeats_cannot_extend_it() {
+        let mut watch = StreamWatch::new(Limits::default());
+        let start = watch.started;
+        watch.observe_at(start + Duration::from_secs(170), 100);
+        watch.observe_at(start + Duration::from_secs(220), 200);
+        assert!(watch.deadline() > start + Duration::from_secs(180));
+        let deadline = watch.deadline();
+        watch.observe_at(start + Duration::from_secs(300), 200);
+        assert_eq!(watch.deadline(), deadline);
+        watch.observe_at(start + Duration::from_secs(850), 300);
+        assert_eq!(watch.deadline(), start + Duration::from_secs(900));
+    }
+}

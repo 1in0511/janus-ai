@@ -1,0 +1,310 @@
+mod log;
+mod worker;
+
+use super::process::prepare;
+#[cfg(unix)]
+use super::process::terminate;
+use crate::{
+    domain::terminal::{TerminalSnapshot, TerminalStatus},
+    workspace::{Workspace, tools::string},
+};
+use log::State;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+use tokio::sync::{mpsc, oneshot};
+
+type Notify = Arc<dyn Fn() + Send + Sync>;
+
+pub(super) enum Control {
+    Stop,
+    Input {
+        text: String,
+        close: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+}
+
+struct Session {
+    state: Arc<Mutex<State>>,
+    #[cfg(unix)]
+    pid: Arc<AtomicU32>,
+    control: mpsc::UnboundedSender<Control>,
+    worker: Mutex<Option<thread::JoinHandle<()>>>,
+}
+impl Session {
+    fn stop(&self) {
+        let mut state = self.state.lock().unwrap();
+        if !state.view.status.active() {
+            return;
+        }
+        state.stop_requested = true;
+        drop(state);
+        let _ = self.control.send(Control::Stop);
+        #[cfg(unix)]
+        terminate(self.pid.load(Ordering::Acquire));
+    }
+}
+
+struct Inner {
+    workspace: Workspace,
+    sessions: Mutex<BTreeMap<String, Arc<Session>>>,
+    closed: AtomicBool,
+    network: Mutex<crate::domain::settings::NetworkSettings>,
+}
+impl Drop for Inner {
+    fn drop(&mut self) {
+        close_sessions(self.sessions.get_mut().unwrap_or_else(|e| e.into_inner()));
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct TerminalManager(Arc<Inner>);
+
+impl TerminalManager {
+    pub(crate) fn new(workspace: Workspace) -> Self {
+        Self(Arc::new(Inner {
+            network: Mutex::new(workspace.network.clone()),
+            workspace,
+            sessions: Mutex::new(BTreeMap::new()),
+            closed: AtomicBool::new(false),
+        }))
+    }
+
+    pub(crate) fn snapshots(&self) -> Vec<TerminalSnapshot> {
+        self.0
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .map(|s| s.state.lock().unwrap().snapshot(0))
+            .collect()
+    }
+
+    pub(crate) fn set_network(&self, network: &crate::domain::settings::NetworkSettings) {
+        *self.0.network.lock().unwrap() = network.clone();
+    }
+
+    pub(crate) fn stop(&self, id: &str) -> Result<(), String> {
+        self.session(id)?.stop();
+        Ok(())
+    }
+
+    pub(crate) fn stop_all(&self) {
+        for session in self.0.sessions.lock().unwrap().values() {
+            session.stop();
+        }
+    }
+
+    pub(crate) fn shutdown(&self) {
+        self.0.closed.store(true, Ordering::Release);
+        let mut sessions = std::mem::take(&mut *self.0.sessions.lock().unwrap());
+        close_sessions(&mut sessions);
+    }
+
+    fn session(&self, id: &str) -> Result<Arc<Session>, String> {
+        self.0
+            .sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "此对话中没有这个终端会话".into())
+    }
+
+    pub(crate) async fn execute(
+        &self,
+        name: &str,
+        args: &Value,
+        notify: Notify,
+    ) -> Result<Value, String> {
+        if self.0.closed.load(Ordering::Acquire) {
+            return Err("终端会话已关闭，请重新开始任务".into());
+        }
+        if name == "start_process" {
+            return self.start(args, notify).await;
+        }
+        if name == "list_processes" {
+            let sessions:Vec<Value>=self.snapshots().into_iter().map(|s|json!({"session_id":s.session_id,"command":s.command,"working_directory":s.working_directory,"status":s.status,"cursor":s.cursor,"exit_code":s.exit_code,"error":s.error})).collect();
+            return Ok(json!({"sessions":sessions}));
+        }
+        let session = self.session(string(args, "session_id")?)?;
+        match name {
+            "read_process_output" => {
+                let cursor = args
+                    .get("cursor")
+                    .map(|v| v.as_u64().ok_or("cursor 必须为非负整数"))
+                    .transpose()?
+                    .unwrap_or(0);
+                let wait = args
+                    .get("wait_ms")
+                    .map(|v| {
+                        v.as_u64()
+                            .filter(|v| *v <= 10000)
+                            .ok_or("wait_ms 必须在 0 到 10000 之间")
+                    })
+                    .transpose()?
+                    .unwrap_or(0);
+                let deadline = tokio::time::Instant::now() + Duration::from_millis(wait);
+                loop {
+                    let view = session.state.lock().unwrap().snapshot(cursor);
+                    if cursor > view.cursor {
+                        return Err("cursor 超出当前输出范围".into());
+                    }
+                    if view.cursor > cursor
+                        || !view.status.active()
+                        || tokio::time::Instant::now() >= deadline
+                    {
+                        return Ok(json!(view));
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            }
+            "send_process_input" => {
+                if !session.state.lock().unwrap().view.status.active() {
+                    return Err("终端进程已经结束".into());
+                }
+                let text = args
+                    .get("input")
+                    .map(|v| v.as_str().ok_or("input 必须为字符串"))
+                    .transpose()?
+                    .unwrap_or("");
+                let close = args
+                    .get("close_stdin")
+                    .map(|v| v.as_bool().ok_or("close_stdin 必须为布尔值"))
+                    .transpose()?
+                    .unwrap_or(false);
+                if text.len() > 16384 || (text.is_empty() && !close) {
+                    return Err("请输入不超过 16 KiB 的文本，或关闭标准输入".into());
+                }
+                let (reply, receiver) = oneshot::channel();
+                session
+                    .control
+                    .send(Control::Input {
+                        text: text.into(),
+                        close,
+                        reply,
+                    })
+                    .map_err(|_| "进程输入已经关闭")?;
+                receiver.await.map_err(|_| "进程已经结束")??;
+                Ok(
+                    json!({"session_id":string(args,"session_id")?,"sent_bytes":text.len(),"stdin_closed":close}),
+                )
+            }
+            "stop_process" => {
+                session.stop();
+                for _ in 0..80 {
+                    let view = session.state.lock().unwrap().snapshot(0);
+                    if !view.status.active() {
+                        return Ok(json!(view));
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                Err("已发送停止信号，正在等待进程退出".into())
+            }
+            _ => Err("未知的终端工具".into()),
+        }
+    }
+
+    async fn start(&self, args: &Value, notify: Notify) -> Result<Value, String> {
+        let mut workspace = self.0.workspace.clone();
+        workspace.network = self.0.network.lock().unwrap().clone();
+        let prepared = prepare(&workspace, args, true)?;
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = format!("term-{}", NEXT.fetch_add(1, Ordering::Relaxed) + 1);
+        let state = Arc::new(Mutex::new(State::new(
+            id.clone(),
+            prepared.source.clone(),
+            prepared.directory.clone(),
+        )));
+        let pid = Arc::new(AtomicU32::new(0));
+        let (sender, control) = mpsc::unbounded_channel();
+        let session = Arc::new(Session {
+            state: state.clone(),
+            #[cfg(unix)]
+            pid: pid.clone(),
+            control: sender,
+            worker: Mutex::new(None),
+        });
+        let (ready, receiver) = oneshot::channel();
+        {
+            let mut sessions = self.0.sessions.lock().unwrap();
+            if self.0.closed.load(Ordering::Acquire) {
+                return Err("终端会话已关闭".into());
+            }
+            if sessions
+                .values()
+                .filter(|s| s.state.lock().unwrap().view.status.active())
+                .count()
+                >= 8
+            {
+                return Err("此对话最多保留 8 个运行中的终端，请先停止不需要的进程".into());
+            }
+            if sessions.len() >= 32 {
+                let oldest = sessions
+                    .iter()
+                    .find(|(_, s)| !s.state.lock().unwrap().view.status.active())
+                    .map(|(id, _)| id.clone());
+                if let Some(oldest) = oldest {
+                    sessions.remove(&oldest);
+                }
+            }
+            sessions.insert(id.clone(), session.clone());
+            // Publish the worker under the same lock used by shutdown. A retired
+            // session must not spawn a worker after shutdown has finished joining.
+            let worker = thread::Builder::new()
+                .name(format!("terminal-{id}"))
+                .spawn(move || {
+                    match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(runtime) => runtime
+                            .block_on(worker::run(prepared, state, pid, control, notify, ready)),
+                        Err(error) => {
+                            let error = format!("无法启动终端线程：{error}");
+                            state.lock().unwrap().finish(
+                                TerminalStatus::Failed,
+                                None,
+                                Some(error.clone()),
+                            );
+                            let _ = ready.send(Err(error));
+                            notify();
+                        }
+                    }
+                })
+                .map_err(|e| format!("无法启动终端线程：{e}"));
+            match worker {
+                Ok(worker) => *session.worker.lock().unwrap() = Some(worker),
+                Err(error) => {
+                    sessions.remove(&id);
+                    return Err(error);
+                }
+            }
+        }
+        receiver.await.map_err(|_| "终端启动被中断")??;
+        let view = session.state.lock().unwrap().snapshot(0);
+        Ok(json!(view))
+    }
+}
+
+// Join workers as well as killing their groups, so their private homes, pipes,
+// sandbox guards and output buffers are gone when the session is retired.
+fn close_sessions(sessions: &mut BTreeMap<String, Arc<Session>>) {
+    for session in sessions.values() {
+        session.stop();
+    }
+    for session in sessions.values() {
+        if let Some(worker) = session.worker.lock().unwrap().take() {
+            let _ = worker.join();
+        }
+    }
+    sessions.clear();
+}

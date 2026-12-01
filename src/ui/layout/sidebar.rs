@@ -1,0 +1,141 @@
+use crate::{
+    domain::{Chat, now},
+    ui::{
+        atoms::{self, Icon, MenuItem, TooltipExt},
+        layout::scroll,
+        pages::Page,
+        theme,
+    },
+};
+use eframe::egui::{self, Align, Frame, Layout, RichText, ScrollArea};
+
+const BUTTON_GAP: f32 = 4.;
+
+pub(crate) struct SidebarState<'a> {
+    pub chats: &'a [Chat],
+    pub selected: Option<u64>,
+    pub page: Page,
+    pub open: bool,
+    pub running: &'a [u64],
+}
+
+pub(crate) enum Action {
+    NewChat,
+    Settings,
+    Select(u64),
+    Rename(u64, String),
+    Delete(u64),
+}
+
+pub(crate) fn show(
+    context: &egui::Context,
+    openness: f32,
+    state: SidebarState<'_>,
+) -> Option<Action> {
+    let mut action = None;
+
+    if openness <= 0. {
+        return None;
+    }
+    let sidebar = egui::SidePanel::left("chats")
+        .exact_width(theme::SIDEBAR_WIDTH * openness)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(Frame::NONE.fill(theme::palette(context).sidebar))
+        .show(context, |ui| {
+            let content_rect = egui::Rect::from_min_size(
+                ui.max_rect().min + egui::vec2(12. * openness, 8.),
+                egui::vec2(168., (ui.available_height() - 16.).max(0.)),
+            );
+            let mut content = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("sidebar-content")
+                    .max_rect(content_rect)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            content.multiply_opacity(openness);
+            if !state.open {
+                content.disable();
+            }
+            let ui = &mut content;
+            ui.spacing_mut().item_spacing.y = BUTTON_GAP;
+            if atoms::nav_button(ui, Icon::New, "新对话", false).clicked() {
+                action = Some(Action::NewChat);
+            }
+            if atoms::nav_button(ui, Icon::Settings, "设置", state.page == Page::Settings).clicked()
+            {
+                action = Some(Action::Settings);
+            }
+            ui.add_space(20.);
+            let mut chats: Vec<_> = state
+                .chats
+                .iter()
+                .filter(|c| !c.messages.is_empty() || c.workspace.is_some() || !c.draft.is_empty())
+                .collect();
+            chats.sort_by_key(|chat| std::cmp::Reverse(chat.updated_at));
+
+            scroll::show(ui, "chat-history", ScrollArea::vertical(), |ui| {
+                let mut previous_group = "";
+                for chat in &chats {
+                    let id = chat.id;
+                    let title = &chat.title;
+                    let group = if now().saturating_sub(chat.updated_at) < 86_400 {
+                        "今天"
+                    } else if now().saturating_sub(chat.updated_at) < 604_800 {
+                        "最近一周"
+                    } else {
+                        "更早"
+                    };
+                    if group != previous_group {
+                        ui.add_space(10.);
+                        ui.label(RichText::new(group).small().weak());
+                        previous_group = group;
+                    }
+                    let selected = state.page == Page::Chat && state.selected == Some(id);
+                    let response = ui.add(
+                        egui::Button::new(title.as_str())
+                            .min_size(egui::vec2(ui.available_width(), 36.))
+                            .selected(selected)
+                            .truncate()
+                            .corner_radius(theme::palette(ui.ctx()).radius)
+                            .stroke(egui::Stroke::NONE),
+                    );
+                    if response.clicked() {
+                        action = Some(Action::Select(id));
+                    }
+                    if state.running.contains(&id) {
+                        ui.painter().circle_filled(
+                            response.rect.right_center() - egui::vec2(7., 0.),
+                            2.5,
+                            ui.visuals().text_color(),
+                        );
+                    }
+                    match atoms::context_menu(
+                        ui,
+                        &response,
+                        &[
+                            MenuItem::new("重命名", Icon::Edit),
+                            MenuItem::new("删除对话", Icon::Trash).destructive(),
+                        ],
+                    ) {
+                        Some(0) => action = Some(Action::Rename(id, title.clone())),
+                        Some(1) => action = Some(Action::Delete(id)),
+                        _ => {}
+                    }
+                    response.tooltip(title);
+                }
+            });
+        });
+    let rect = sidebar.response.rect;
+    let separator_width = context.pixels_per_point().recip();
+    let separator = egui::Rect::from_min_max(
+        egui::pos2(rect.right() - separator_width, context.screen_rect().top()),
+        rect.right_bottom(),
+    );
+    let separator_color = theme::palette(context).neutral(224);
+    context
+        .layer_painter(egui::LayerId::background())
+        .rect_filled(separator, 0., separator_color.gamma_multiply(openness));
+
+    action
+}

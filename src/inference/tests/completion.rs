@@ -1,0 +1,166 @@
+use super::*;
+use crate::domain::execution::{StepKind, StepStatus};
+
+#[test]
+fn interrupted_chat_turns_keep_text_and_never_execute_even_complete_tool_arguments() {
+    for streaming in [false, true] {
+        for reason in ["length", "content_filter", "insufficient_system_resource"] {
+            let root = crate::workspace::fixture();
+            let call = json!({
+                "index":0,"id":"write-1","type":"function",
+                "function":{"name":"write_file","arguments":json!({"path":"must-not-exist.txt","content":"unexpected"}).to_string()}
+            });
+            let message = json!({"content":"准备执行：","tool_calls":[call]});
+            let value = if streaming {
+                json!({"choices":[{"delta":message,"finish_reason":reason}]})
+            } else {
+                json!({"choices":[{"message":message,"finish_reason":reason}]})
+            };
+            let body = if streaming {
+                format!("data: {value}\n\ndata: [DONE]\n\n")
+            } else {
+                value.to_string()
+            };
+            let (mut settings, server) = scripted_service(vec![(
+                "200 OK",
+                if streaming {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                },
+                &body,
+            )]);
+            settings.model = "chat-interrupted-fixture".into();
+            let mut answer = String::new();
+            let mut steps = Vec::new();
+            let error = run_request(stream_chat(
+                &settings,
+                &[],
+                |text| answer.push_str(&text),
+                |step| step.record(&mut steps),
+            ))
+            .unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            assert_eq!(answer, "准备执行：");
+            assert!(!root.join("must-not-exist.txt").exists());
+            assert!(steps.iter().any(|step| step.kind == StepKind::Model
+                && step.status == StepStatus::Failed
+                && step.detail == error));
+            assert!(!steps.iter().any(|step| step.kind == StepKind::Tool && step.status == StepStatus::Completed));
+            assert_eq!(server.join().unwrap().len(), 1);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+}
+
+#[test]
+fn tool_finish_marker_without_tool_payload_is_not_a_successful_answer() {
+    for streaming in [false, true] {
+        let choice = if streaming {
+            json!({"delta":{"content":"我来执行："},"finish_reason":"tool_calls"})
+        } else {
+            json!({"message":{"content":"我来执行："},"finish_reason":"tool_calls"})
+        };
+        let value = json!({"choices":[choice]});
+        let body = if streaming {
+            format!("data: {value}\n\ndata: [DONE]\n\n")
+        } else {
+            value.to_string()
+        };
+        let (mut settings, server) = scripted_service(vec![(
+            "200 OK",
+            if streaming {
+                "text/event-stream"
+            } else {
+                "application/json"
+            },
+            &body,
+        )]);
+        settings.model = "chat-missing-tool-fixture".into();
+        let mut answer = String::new();
+        let error = run_request(stream_chat(
+            &settings,
+            &[],
+            |text| answer.push_str(&text),
+            |_| {},
+        ))
+        .unwrap_err();
+        assert!(error.contains("未返回工具调用"), "{error}");
+        assert_eq!(answer, "我来执行：");
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn reasoning_that_uses_up_the_output_budget_reports_length_instead_of_empty_reply() {
+    let body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"正在分析\"},\"finish_reason\":\"length\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let (mut settings, server) = scripted_service(vec![("200 OK", "text/event-stream", body)]);
+    settings.model = "deepseek-reasoning-budget-fixture".into();
+    let error = run_request(stream_chat(&settings, &[], |_| {}, |_| {})).unwrap_err();
+    assert!(error.contains("finish_reason=length"), "{error}");
+    server.join().unwrap();
+}
+
+#[test]
+fn text_only_stop_is_logged_and_still_finishes_without_extra_requests() {
+    for streaming in [false, true] {
+        let body = if streaming {
+            "data: {\"choices\":[{\"delta\":{\"content\":\"完成\"},\"finish_reason\":\"stop\"}]}\n\n"
+        } else {
+            r#"{"choices":[{"message":{"content":"完成"},"finish_reason":"stop"}]}"#
+        };
+        let (mut settings, server) = scripted_service(vec![(
+            "200 OK",
+            if streaming {
+                "text/event-stream"
+            } else {
+                "application/json"
+            },
+            body,
+        )]);
+        settings.model = "chat-stop-fixture".into();
+        let root = crate::workspace::fixture();
+        let mut steps = Vec::new();
+        run_request(stream_chat(
+            &settings,
+            &[],
+            |_| {},
+            |step| step.record(&mut steps),
+        ))
+        .unwrap();
+        let last = steps.last().unwrap();
+        assert_eq!(last.status, StepStatus::Completed);
+        assert!(last.detail.contains("结束原因：stop"));
+        assert_eq!(server.join().unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn stream_closed_before_a_terminal_marker_does_not_execute_prepared_tools() {
+    let root = crate::workspace::fixture();
+    let value = json!({"choices":[{"delta":{"content":"我来写入：","tool_calls":[{
+        "index":0,"id":"write-1","type":"function","function":{
+            "name":"write_file","arguments":json!({"path":"unexpected.txt","content":"no"}).to_string()
+        }
+    }]}}]});
+    let body = format!("data: {value}\n\n");
+    let (mut settings, server) = scripted_service(vec![("200 OK", "text/event-stream", &body)]);
+    settings.model = "chat-eof-fixture".into();
+    let mut answer = String::new();
+    let error = run_request(stream_chat(
+        &settings,
+        &[],
+        |text| answer.push_str(&text),
+        |_| {},
+    ))
+    .unwrap_err();
+    assert!(error.contains("连接提前结束"), "{error}");
+    assert_eq!(answer, "我来写入：");
+    assert!(!root.join("unexpected.txt").exists());
+    server.join().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

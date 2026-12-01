@@ -1,0 +1,117 @@
+use super::{BackgroundRequest, JanusApp};
+use crate::domain::{model::ModelContexts, settings::ReasoningProfile};
+use std::{collections::BTreeMap, time::Instant};
+
+impl JanusApp {
+    pub(super) fn refresh_models(&mut self) {
+        self.models_generation += 1;
+        self.models_pending.clear();
+        self.models_error = None;
+        self.models_last_attempt = Some(Instant::now());
+        self.background_requests
+            .retain(|request| !matches!(request, BackgroundRequest::Models { .. }));
+        for service in self
+            .state
+            .settings
+            .services()
+            .filter(|service| self.state.settings.service_available(service))
+        {
+            self.models_pending.insert(service.id);
+            self.background_requests.push(BackgroundRequest::Models {
+                settings: self.state.settings.routed_to(service, &service.model),
+                generation: self.models_generation,
+            });
+        }
+        self.models_loading = !self.models_pending.is_empty();
+    }
+
+    pub(super) fn models_received(&mut self, service: u64, result: Result<Vec<String>, String>) {
+        if !self.models_pending.remove(&service) {
+            return;
+        }
+        self.models_loading = !self.models_pending.is_empty();
+        match result {
+            Ok(models) => {
+                if let Some(target) = std::iter::once(&mut self.state.settings.connection)
+                    .chain(&mut self.state.settings.other_services)
+                    .find(|target| target.id == service)
+                {
+                    if !models.contains(&target.model) {
+                        target.model = models.first().cloned().unwrap_or_default();
+                    }
+                    target.known_models = models;
+                }
+                if self.state.settings.selected_model().is_empty() {
+                    self.state.settings.chat_model = self
+                        .state
+                        .settings
+                        .model_names()
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default();
+                }
+                self.sync_model_metadata(service);
+            }
+            Err(error) => self.models_error = Some(error),
+        }
+        self.dirty = true;
+    }
+
+    pub(super) fn reasoning_received(
+        &mut self,
+        service: u64,
+        profiles: BTreeMap<String, ReasoningProfile>,
+    ) {
+        if let Some(target) = std::iter::once(&mut self.state.settings.connection)
+            .chain(&mut self.state.settings.other_services)
+            .find(|target| target.id == service)
+        {
+            target.reasoning_profiles = profiles;
+            self.sync_model_metadata(service);
+            self.dirty = true;
+        }
+    }
+
+    pub(super) fn contexts_received(
+        &mut self,
+        service: u64,
+        contexts: ModelContexts,
+        updated_at: u64,
+    ) {
+        if let Some(target) = std::iter::once(&mut self.state.settings.connection)
+            .chain(&mut self.state.settings.other_services)
+            .find(|target| target.id == service)
+        {
+            target.model_contexts = contexts;
+            target.model_contexts_updated_at = updated_at;
+            self.sync_model_metadata(service);
+            self.dirty = true;
+        }
+    }
+
+    fn sync_model_metadata(&mut self, service: u64) {
+        let Some(source) = self
+            .state
+            .settings
+            .services()
+            .find(|target| target.id == service)
+        else {
+            return;
+        };
+        if let Some(target) = std::iter::once(&mut self.settings_draft.connection)
+            .chain(&mut self.settings_draft.other_services)
+            .find(|target| target.id == service)
+        {
+            target.model.clone_from(&source.model);
+            target.known_models.clone_from(&source.known_models);
+            target.model_contexts.clone_from(&source.model_contexts);
+            target.model_contexts_updated_at = source.model_contexts_updated_at;
+            target
+                .reasoning_profiles
+                .clone_from(&source.reasoning_profiles);
+        }
+        self.settings_draft
+            .chat_model
+            .clone_from(&self.state.settings.chat_model);
+    }
+}

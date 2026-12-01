@@ -1,0 +1,241 @@
+use super::*;
+
+#[test]
+fn cancelling_an_inline_edit_preserves_history_and_sidebar_titles_are_left_aligned() {
+    let mut app = app();
+    app.state.chats[0].begin("original question".into());
+    app.state.chats[0].messages.last_mut().unwrap().content = "original answer".into();
+    app.state.chats[0].finish(None);
+    app.state.chats[0].title = "Short".into();
+    let original = serde_json::to_string(&app.state.chats[0]).unwrap();
+    let context = egui::Context::default();
+    egui_extras::install_image_loaders(&context);
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::apply_system_fonts(&context).unwrap();
+    theme::apply(&context);
+    app.edit_message(0);
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(
+        &mut app,
+        &context,
+        vec![egui::Event::Text(" changed".into())],
+    );
+    assert!(app.editing.as_ref().unwrap().content.contains("changed"));
+    assert_eq!(
+        serde_json::to_string(&app.state.chats[0]).unwrap(),
+        original
+    );
+    let text_position = |label| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == label => {
+                Some(text.pos + text.galley.size() / 2.)
+            }
+            _ => None,
+        })
+    };
+    let title = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "Short" => Some(text.pos),
+            _ => None,
+        })
+        .unwrap();
+    assert!((title.x - 22.).abs() < 1.);
+    let cancel = text_position("取消").unwrap();
+    chat_frame(
+        &mut app,
+        &context,
+        vec![
+            egui::Event::PointerMoved(cancel),
+            egui::Event::PointerButton {
+                pos: cancel,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: cancel,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(app.editing.is_none());
+    assert_eq!(
+        serde_json::to_string(&app.state.chats[0]).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn edited_messages_use_the_preserved_context_and_ignore_the_cancelled_reply() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 1024];
+        let header_end = loop {
+            let count = stream.read(&mut buffer).unwrap();
+            assert!(count > 0 && bytes.len() < 65536);
+            bytes.extend_from_slice(&buffer[..count]);
+            if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                break end + 4;
+            }
+        };
+        let headers = std::str::from_utf8(&bytes[..header_end]).unwrap();
+        assert!(headers.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
+        let length: usize = headers
+            .lines()
+            .find_map(|line| {
+                line.split_once(':')
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .map(|(_, value)| value.trim().parse().unwrap())
+            })
+            .unwrap();
+        while bytes.len() < header_end + length {
+            let count = stream.read(&mut buffer).unwrap();
+            assert!(count > 0 && bytes.len() < 65536);
+            bytes.extend_from_slice(&buffer[..count]);
+        }
+        let request: serde_json::Value =
+            serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap();
+        let body = r#"{"choices":[{"message":{"content":"new reply"}}]}"#;
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        request
+    });
+    let mut app = app();
+    let directory = attach_store(&mut app);
+    app.state.settings.base_url = format!("http://{address}/v1");
+    let chat = &mut app.state.chats[0];
+    chat.begin("first question".into());
+    chat.messages.last_mut().unwrap().content = "first answer".into();
+    chat.finish(None);
+    chat.begin("second question".into());
+    chat.messages.last_mut().unwrap().content = "old second answer".into();
+    chat.finish(None);
+    chat.begin("later question".into());
+    let (cancel, mut cancelled) = oneshot::channel();
+    app.next_request = 9;
+    app.active.insert(1, Active::reply(9, cancel));
+    app.edit_message(2);
+    app.restart_message(2, "edited second question");
+    assert!(cancelled.try_recv().is_ok());
+    assert!(app.editing.is_none());
+    assert_eq!(app.active[&1].request, 10);
+    (app.emit)(Event::Delta {
+        chat: 1,
+        request: 9,
+        text: "stale reply".into(),
+    });
+    (app.emit)(Event::Finished {
+        chat: 1,
+        request: 9,
+        error: Some("stale failure".into()),
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.active.contains_key(&1) && Instant::now() < deadline {
+        app.events();
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.active.is_empty());
+    let request = server.join().unwrap();
+    assert_eq!(request["model"], "original-model");
+    let messages: Vec<Message> = serde_json::from_value(request["messages"].clone()).unwrap();
+    assert_eq!(
+        messages
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>(),
+        [
+            state::SYSTEM,
+            "first question",
+            "first answer",
+            "edited second question"
+        ]
+    );
+    let chat = &app.state.chats[0];
+    assert_eq!(chat.messages.len(), 4);
+
+    assert_eq!(chat.messages[3].content, "new reply");
+    assert!(chat.error.is_none());
+    assert_eq!(chat.draft, "保留的对话草稿");
+    app.save_state().unwrap();
+    assert_eq!(
+        app.store.as_ref().unwrap().load().unwrap().chats[0].messages[3].content,
+        "new reply"
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn incomplete_configuration_preserves_the_original_messages_and_edit() {
+    let mut app = app();
+    app.state.chats[0].begin("original question".into());
+    app.state.chats[0].messages.last_mut().unwrap().content = "original answer".into();
+    app.state.chats[0].finish(None);
+    app.edit_message(0);
+    app.editing.as_mut().unwrap().content = "edited question".into();
+    let original = serde_json::to_string(&app.state.chats[0]).unwrap();
+    app.state.settings.base_url.clear();
+    assert!(app.prepare_restart(0, "edited question").is_none());
+    assert!(app.page == Page::Settings);
+    assert_eq!(app.editing.as_ref().unwrap().content, "edited question");
+    assert_eq!(
+        serde_json::to_string(&app.state.chats[0]).unwrap(),
+        original
+    );
+    app.close_preferences();
+    app.state.settings.base_url = "https://api.example.com/v1".into();
+    app.state.settings.model.clear();
+    assert!(app.prepare_restart(0, "edited question").is_none());
+    assert!(app.model_menu_requested);
+    assert!(app.editing.is_some());
+    assert_eq!(
+        serde_json::to_string(&app.state.chats[0]).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn context_meter_ignores_cancelled_requests_and_tracks_the_active_chat() {
+    use crate::domain::context::{ContextUsage, UsageSource};
+    let mut app = app();
+    let (cancel, _cancelled) = oneshot::channel();
+    app.active.insert(1, Active::reply(4, cancel));
+    for (request, tokens) in [(3, 999), (4, 123), (3, 999)] {
+        (app.emit)(Event::ContextUsage {
+            chat: 1,
+            request,
+            usage: ContextUsage::new(&app.state.settings, tokens, UsageSource::Reported),
+        });
+    }
+    app.events();
+    assert_eq!(
+        app.state.chats[0].context_usage.as_ref().unwrap().tokens,
+        123
+    );
+    app.active.remove(&1);
+    (app.emit)(Event::ContextUsage {
+        chat: 1,
+        request: 4,
+        usage: ContextUsage::new(&app.state.settings, 999, UsageSource::Reported),
+    });
+    app.events();
+    assert_eq!(
+        app.state.chats[0].context_usage.as_ref().unwrap().tokens,
+        123
+    );
+    app.state.chats[0].set_workspace(Some(std::env::temp_dir()));
+    assert!(app.state.chats[0].context_usage.is_none());
+}

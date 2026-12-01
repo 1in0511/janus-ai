@@ -1,0 +1,78 @@
+//! Request dispatch: a tool loop when a workspace is granted, a plain reply otherwise.
+mod agent_loop;
+
+use super::{SessionTools, reporter::Reporter, tools::Interaction};
+use crate::{
+    domain::{Settings, execution::StepUpdate},
+    workspace::Workspace,
+};
+use janus::core::{Cancellation, ModelEvent};
+
+pub(super) struct Session<'a> {
+    pub messages: &'a [crate::domain::Message],
+    pub settings: &'a Settings,
+    pub workspace: Option<&'a Workspace>,
+    pub tools: Option<&'a SessionTools>,
+    pub interaction: Option<&'a Interaction>,
+}
+
+impl Session<'_> {
+    pub(super) async fn run(
+        self,
+        mut delta: impl FnMut(String),
+        steps: impl FnMut(StepUpdate),
+        cancel: &Cancellation,
+    ) -> Result<(), String> {
+        // Tools are granted only when a workspace has been selected.
+        let tools = self.workspace.and(self.tools);
+        if let Some(tools) = tools {
+            tools.set_disabled(&self.settings.disabled_tool_groups);
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Ok(()),
+                result = tools.prepare() => result?,
+            }
+        }
+        let messages =
+            super::context::prepare_messages(self.settings, self.messages, self.workspace, tools)?;
+        let mut reporter = Reporter::new(steps);
+        crate::trace::event(
+            || serde_json::json!({"event":"runtime_start","workspace_granted":tools.is_some()}),
+        );
+        let work = async {
+            if let Some(tools) = tools {
+                return agent_loop::run(
+                    self.settings,
+                    &messages,
+                    self.messages,
+                    tools,
+                    self.interaction,
+                    &mut reporter,
+                    &mut delta,
+                )
+                .await;
+            }
+            let mut context = super::context::Context::new(messages, self.interaction);
+            let mut report = |event: super::context::ModelEvent<'_>| match event {
+                ModelEvent::Text(text) => delta(text),
+                event => reporter.model_event(1, event),
+            };
+            let turn = context.turn(self.settings, &mut report).await?;
+            if !turn.calls.is_empty() {
+                return Err("未选择工作区，不能调用本地工具".into());
+            }
+            Ok(())
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                if let Some(tools) = tools { tools.terminals().stop_all(); }
+                Ok(())
+            }
+            result = work => {
+                crate::trace::event(||serde_json::json!({"event":"runtime_finish","success":result.is_ok()}));
+                result
+            },
+        }
+    }
+}

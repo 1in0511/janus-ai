@@ -1,0 +1,184 @@
+//! Repository instructions and Agent Skills. Loading text never grants tools.
+mod instructions;
+mod skills;
+use crate::workspace::Workspace;
+use serde_json::{Value, json};
+pub(crate) use skills::Skill;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+pub(crate) struct Knowledge {
+    skills: BTreeMap<String, Skill>,
+    pub warnings: Vec<String>,
+    scopes: BTreeSet<[u8; 32]>,
+    instruction_tool: bool,
+}
+impl Knowledge {
+    pub(crate) fn discover(workspace: &Workspace) -> Self {
+        Self::catalog(Some(workspace))
+    }
+
+    pub(crate) fn catalog(workspace: Option<&Workspace>) -> Self {
+        let mut knowledge = Self::default();
+        if let Some(workspace) = workspace {
+            if let Ok(text) = workspace.project_instructions(".") {
+                knowledge.instruction_tool = !text.is_empty();
+                knowledge.scopes.insert(scope_key(&text));
+            }
+        }
+        let home = janus::paths::home_directory();
+        if let Some(home) = home {
+            for directory in [
+                ".codex/skills",
+                ".claude/skills",
+                ".agents/skills",
+                ".janus/skills",
+            ] {
+                knowledge.scan(&home.join(directory), None);
+            }
+        }
+        if let Some(workspace) = workspace {
+            for directory in [
+                ".codex/skills",
+                ".claude/skills",
+                ".agents/skills",
+                ".janus/skills",
+            ] {
+                knowledge.scan(&workspace.root.join(directory), Some(&workspace.root));
+            }
+        }
+        knowledge
+    }
+
+    pub(crate) fn refresh_authored_skills(&mut self, workspace: &Workspace) {
+        {
+            self.scan(&workspace.root.join(".janus/skills"), Some(&workspace.root));
+        }
+    }
+
+    fn scan(&mut self, directory: &std::path::Path, boundary: Option<&std::path::Path>) {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return;
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries.into_iter().take(256) {
+            let path = entry.path().join("SKILL.md");
+            if !path.is_file() {
+                continue;
+            }
+            if boundary
+                .is_some_and(|root| !path.canonicalize().is_ok_and(|path| path.starts_with(root)))
+            {
+                self.warn(format!("{}: 技能路径越过允许范围", path.display()));
+                continue;
+            }
+            match Skill::read(&path) {
+                Ok(skill) => {
+                    if !self.skills.contains_key(&skill.id)
+                        && (self.skills.len() >= 256
+                            || self
+                                .skills
+                                .values()
+                                .map(|s| s.id.len() + s.description.len())
+                                .sum::<usize>()
+                                + skill.id.len()
+                                + skill.description.len()
+                                > 65_536)
+                    {
+                        self.warn("技能元数据超过 256 项或 64 KiB 预算，部分技能未加载".into());
+                        break;
+                    }
+                    self.skills.insert(skill.id.clone(), skill);
+                }
+                Err(error) => self.warn(format!("{}: {error}", path.display())),
+            }
+        }
+    }
+    fn warn(&mut self, warning: String) {
+        if self.warnings.len() < 32 && !self.warnings.contains(&warning) {
+            self.warnings.push(warning);
+        }
+    }
+    pub(crate) fn definitions(&self) -> Vec<Value> {
+        let mut definitions = Vec::new();
+        let skills = !self.skills.is_empty();
+        if skills || self.instruction_tool {
+            definitions.push(json!({"name":"load_project_instructions","description":"Read the applicable AGENTS.md hierarchy for a path in this workspace, from outer to inner scope.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}}));
+        }
+        if skills {
+            definitions.push(json!({"name":"load_skill","description":"Activate an installed Agent Skill, or read a resource relative to its directory. Does not execute scripts or grant tools.","parameters":{"type":"object","properties":{"name":{"type":"string","enum":self.skills.keys().collect::<Vec<_>>()},"path":{"type":"string"}},"required":["name"],"additionalProperties":false}}));
+        }
+        definitions
+    }
+    pub(crate) fn execute(
+        &self,
+        workspace: &Workspace,
+        name: &str,
+        args: &Value,
+    ) -> Option<Result<Value, String>> {
+        if ["load_skill", "load_project_instructions"].contains(&name)
+            && !self.definitions().iter().any(|d| d["name"] == name)
+        {
+            return Some(Err("工具未安装或已停用".into()));
+        }
+        match name {
+            "load_skill" => Some((|| {
+                let name = args["name"].as_str().ok_or("缺少技能名称")?;
+                let skill = self.skills.get(name).ok_or("技能未安装或已停用")?;
+                skill.load(args.get("path").and_then(Value::as_str))
+            })()),
+            "load_project_instructions" => Some(
+                workspace
+                    .project_instructions(args["path"].as_str().unwrap_or("."))
+                    .map(|text| json!({"instructions":text})),
+            ),
+            _ => None,
+        }
+    }
+    pub(crate) fn scope(
+        &mut self,
+        workspace: &Workspace,
+        args: &Value,
+    ) -> Result<Option<Value>, String> {
+        for key in [
+            "path",
+            "directory",
+            "working_directory",
+            "cwd",
+            "source",
+            "destination",
+        ] {
+            let Some(path) = args[key].as_str() else {
+                continue;
+            };
+            if path.contains(['*', '?', '[', '{']) {
+                continue;
+            }
+            let path = std::path::Path::new(path);
+            let relative = if path.is_absolute() {
+                let Ok(relative) = path.strip_prefix(&workspace.root) else {
+                    continue;
+                };
+                relative.to_string_lossy().into_owned()
+            } else {
+                path.to_string_lossy().into_owned()
+            };
+            let text = workspace.project_instructions(&relative)?;
+            if !text.is_empty() && self.scopes.insert(scope_key(&text)) {
+                self.instruction_tool = true;
+                return Ok(Some(
+                    json!({"status":"instructions_loaded","action_performed":false,"instructions":text,"next_action":"Review these scoped instructions, then invoke the intended tool again. No action has been performed yet."}),
+                ));
+            }
+        }
+        Ok(None)
+    }
+}
+fn scope_key(text: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).into()
+}
+
+#[cfg(test)]
+mod tests;

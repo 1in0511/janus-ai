@@ -1,0 +1,223 @@
+pub(super) mod diff;
+
+use super::{
+    language::{language_for_path, normalize_language},
+    preview::{PreviewRegion, PreviewRequest, preview_request},
+};
+use crate::{
+    domain::changes::{Diff, FileChange, LineKind},
+    ui::{
+        atoms::{self, TooltipExt},
+        theme::{self, code_font_size},
+    },
+};
+use diff::{DiffComputer, diff_layout};
+use eframe::egui::{self, Frame, Margin, RichText};
+use std::sync::Arc;
+
+pub(crate) fn code(
+    ui: &mut egui::Ui,
+    source: &str,
+    language: &str,
+    path: Option<&str>,
+    preview: &mut Option<PreviewRequest>,
+) {
+    let language = normalize_language(language);
+    let diff = (language == "diff").then(|| Diff::from_patch(source.into()));
+    code_block(ui, source, &language, path, diff.as_ref(), preview);
+}
+
+pub(crate) fn file_change(
+    ui: &mut egui::Ui,
+    change: &FileChange,
+    preview: &mut Option<PreviewRequest>,
+) {
+    let diff = text_diff(ui, change.before.as_deref().unwrap_or(""), &change.after);
+    code_block(
+        ui,
+        &change.after,
+        &language_for_path(&change.path),
+        Some(&change.path),
+        Some(&diff),
+        preview,
+    );
+}
+
+pub(crate) fn text_diff(ui: &egui::Ui, before: &str, after: &str) -> Arc<Diff> {
+    ui.ctx().memory_mut(|memory| {
+        memory
+            .caches
+            .cache::<egui::cache::FrameCache<Arc<Diff>, DiffComputer>>()
+            .get((before, after))
+    })
+}
+
+fn code_block(
+    ui: &mut egui::Ui,
+    source: &str,
+    language: &str,
+    path: Option<&str>,
+    diff: Option<&Diff>,
+    preview: &mut Option<PreviewRequest>,
+) {
+    let label = path.unwrap_or(language);
+    let request = preview_request(language, source, label);
+    let preview_id = ui.next_auto_id().with("inline-preview");
+    let selected_id = egui::Id::new("selected-inline-preview");
+    let mut showing_preview = request.is_some()
+        && ui.data(|data| data.get_temp::<egui::Id>(selected_id) == Some(preview_id));
+    let width = (ui.available_width() * 0.85).min(600.);
+    let padding = Margin::symmetric(12, 10);
+    let colors = theme::palette(ui.ctx());
+    Frame::NONE
+        .fill(colors.code_background())
+        .corner_radius(6)
+        .inner_margin(padding)
+        .show(ui, |ui| {
+            ui.set_width((width - padding.sum().x).max(0.));
+            ui.spacing_mut().item_spacing = egui::vec2(6., 6.);
+            let font_size = code_font_size(ui.ctx());
+            ui.style_mut().override_font_id = None;
+            ui.style_mut().text_styles.insert(
+                egui::TextStyle::Monospace,
+                egui::FontId::monospace(font_size),
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 24.),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.push_id("copy-code", |ui| atoms::copy_button(ui, source, "复制代码"));
+                    if request.is_some()
+                        && ui
+                            .small_button(
+                                RichText::new(if showing_preview { "代码" } else { "预览" })
+                                    .size(code_font_size(ui.ctx())),
+                            )
+                            .clicked()
+                    {
+                        showing_preview = !showing_preview;
+                        ui.data_mut(|data| {
+                            if showing_preview {
+                                data.insert_temp(selected_id, preview_id);
+                            } else {
+                                data.remove::<egui::Id>(selected_id);
+                            }
+                        });
+                        ui.ctx().request_repaint();
+                    }
+                    if let Some(diff) = diff {
+                        ui.label(
+                            RichText::new(format!("−{}", diff.removed))
+                                .size(code_font_size(ui.ctx()))
+                                .color(colors.diff_removed_text()),
+                        );
+                        ui.label(
+                            RichText::new(format!("+{}", diff.added))
+                                .size(code_font_size(ui.ctx()))
+                                .color(colors.diff_added_text()),
+                        );
+                    }
+                    ui.add_sized(
+                        [ui.available_width(), 20.],
+                        egui::Label::new(
+                            RichText::new(label)
+                                .size(code_font_size(ui.ctx()))
+                                .color(colors.muted),
+                        )
+                        .truncate()
+                        .halign(egui::Align::Min),
+                    )
+                    .tooltip(label);
+                },
+            );
+            if showing_preview {
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
+                if crate::platform::desktop::fallback_needed(ui.ctx()) {
+                    let svg = language == "svg"
+                        || super::language::markup_language(source) == Some("svg");
+                    crate::platform::desktop::fallback(
+                        ui,
+                        source,
+                        &request.as_ref().unwrap().html,
+                        svg,
+                    );
+                    return;
+                }
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 320.),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(rect, 0., colors.main);
+                let mut request = request.unwrap();
+                request.region = Some(PreviewRegion {
+                    rect,
+                    clip: ui.clip_rect(),
+                });
+                *preview = Some(request);
+                return;
+            }
+            let theme = egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style());
+            let highlight_language = if language == "svg" { "xml" } else { language };
+            let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                let mut job = if let Some(diff) = diff {
+                    diff_layout(ui, diff)
+                } else if language == "text" {
+                    egui::text::LayoutJob::simple(
+                        text.into(),
+                        egui::FontId::monospace(font_size),
+                        ui.visuals().text_color(),
+                        wrap_width,
+                    )
+                } else {
+                    egui_extras::syntax_highlighting::highlight(
+                        ui.ctx(),
+                        ui.style(),
+                        &theme,
+                        text,
+                        highlight_language,
+                    )
+                };
+                job.wrap.max_width = wrap_width;
+                ui.fonts(|fonts| fonts.layout_job(job))
+            };
+            let mut text = diff.map(|diff| diff.source.as_str()).unwrap_or(source);
+            let background = ui.painter().add(egui::Shape::Noop);
+            let output = egui::TextEdit::multiline(&mut text)
+                .code_editor()
+                .lock_focus(false)
+                .frame(false)
+                .margin(0.)
+                .desired_width(ui.available_width())
+                .desired_rows(1)
+                .layouter(&mut layouter)
+                .show(ui);
+            if let Some(diff) = diff {
+                let shapes = output
+                    .galley
+                    .rows
+                    .iter()
+                    .filter_map(|row| {
+                        let section = row.glyphs.first()?.section_index as usize;
+                        let color = match diff.lines.get(section)?.kind {
+                            LineKind::Added => colors.diff_added_background(),
+                            LineKind::Removed => colors.diff_removed_background(),
+                            LineKind::Context => return None,
+                        };
+                        let rect = egui::Rect::from_min_max(
+                            egui::pos2(
+                                output.response.rect.left(),
+                                output.galley_pos.y + row.rect.top(),
+                            ),
+                            egui::pos2(
+                                output.response.rect.right(),
+                                output.galley_pos.y + row.rect.bottom(),
+                            ),
+                        );
+                        Some(egui::Shape::rect_filled(rect, 0., color))
+                    })
+                    .collect();
+                ui.painter().set(background, egui::Shape::Vec(shapes));
+            }
+        });
+    ui.add_space(4.);
+}

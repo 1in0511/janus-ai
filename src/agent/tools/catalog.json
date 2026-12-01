@@ -1,0 +1,909 @@
+[
+  {
+    "name": "ask_user",
+    "description": "Ask 1-4 structured questions and wait for the user's explicit reply before continuing dependent work. Each question has a unique id and question text, optional options (up to 6), and multiple=true for multiple selections. Free text is always available. Never fabricate or auto-submit answers. skipped=true means the user declined to answer.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "questions"
+      ],
+      "type": "object",
+      "properties": {
+        "questions": {
+          "maxItems": 4,
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "question"
+            ],
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "multiple": {
+                "type": "boolean"
+              },
+              "options": {
+                "maxItems": 6,
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "question": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "behavior": {
+      "label": "结构化提问",
+      "waiting_for_user": true,
+      "instructions": "Use the available question tool when input is required; it waits for the user's explicit answer.",
+      "icon": "sparkle",
+      "results": [
+        {
+          "field": "/skipped",
+          "text": "用户已跳过",
+          "equals": true
+        },
+        {
+          "field": "/answers",
+          "text": "已收到回答"
+        }
+      ]
+    },
+    "group": "ask-user"
+  },
+  {
+    "name": "delete_file",
+    "description": "Delete one file or symbolic link in the workspace. Does not delete directories or follow a final symbolic link. Only delete files requested by the user or required by their task.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "behavior": {
+      "label": "删除文件",
+      "subject": "path",
+      "waiting_for_user": false,
+      "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
+      "icon": "edit",
+      "results": [
+        {
+          "field": "/deleted",
+          "text": "已删除",
+          "equals": true
+        }
+      ]
+    },
+    "group": "file-delete"
+  },
+  {
+    "name": "delete_directory",
+    "description": "Delete a workspace directory. Empty directories only unless recursive is explicitly true. Cannot delete the workspace root. Recursive deletion removes its contents; use only when requested or necessary.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "recursive": {
+          "type": "boolean"
+        }
+      }
+    },
+    "behavior": {
+      "label": "删除目录",
+      "subject": "path",
+      "waiting_for_user": false,
+      "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
+      "icon": "edit",
+      "results": [
+        {
+          "field": "/deleted",
+          "text": "已删除",
+          "equals": true
+        }
+      ]
+    },
+    "group": "file-delete"
+  },
+  {
+    "name": "write_file",
+    "description": "Create or replace a UTF-8 file (at most 1 MiB). Read existing files first. Create missing parent directories with create_directory.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "content"
+      ],
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "behavior": {
+      "label": "写入文件",
+      "subject": "path",
+      "waiting_for_user": false,
+      "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
+      "icon": "edit",
+      "label_template": "写入 {{/content|lines}} 行",
+      "results": [
+        {
+          "field": "/written_bytes",
+          "text": "已写入 {{/written_bytes}} 字节"
+        }
+      ]
+    },
+    "group": "file-editor"
+  },
+  {
+    "name": "edit_file",
+    "description": "Replace exact text in an existing UTF-8 file. old_text must match exactly once unless replace_all is true. Read the file first.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "old_text",
+        "new_text"
+      ],
+      "type": "object",
+      "properties": {
+        "new_text": {
+          "type": "string"
+        },
+        "old_text": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "replace_all": {
+          "type": "boolean"
+        }
+      }
+    },
+    "behavior": {
+      "label": "编辑文件",
+      "subject": "path",
+      "waiting_for_user": false,
+      "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
+      "icon": "edit",
+      "results": [
+        {
+          "field": "/written_bytes",
+          "text": "已写入 {{/written_bytes}} 字节"
+        }
+      ]
+    },
+    "group": "file-editor"
+  },
+  {
+    "name": "apply_patch",
+    "description": "Apply a batch of exact text replacements across existing files. Pass edits, NOT a patch string. Every edit is validated before any writes. Later edits to the same file see earlier replacements. At most 64 edits.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "edits"
+      ],
+      "type": "object",
+      "properties": {
+        "edits": {
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "old_text",
+              "new_text"
+            ],
+            "type": "object",
+            "properties": {
+              "new_text": {
+                "type": "string"
+              },
+              "old_text": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "replace_all": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "behavior": {
+      "label": "应用补丁",
+      "subject": "path",
+      "waiting_for_user": false,
+      "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
+      "icon": "edit",
+      "results": [
+        {
+          "field": "/patched_files",
+          "text": "已修改 {{/patched_files}} 个文件"
+        }
+      ]
+    },
+    "group": "file-editor"
+  },
+  {
+    "name": "create_directory",
+    "description": "Create a directory and missing parent directories inside the workspace.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "behavior": {
+      "label": "创建目录",
+      "subject": "path",
+      "waiting_for_user": false,
+      "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
+      "icon": "edit"
+    },
+    "group": "file-editor"
+  },
+  {
+    "name": "move_path",
+    "description": "Move or rename a file, link, or directory within the workspace. The destination must not exist. Moving a symbolic link moves the link itself.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "destination"
+      ],
+      "type": "object",
+      "properties": {
+        "destination": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      }
+    },
+    "behavior": {
+      "label": "移动路径",
+      "subject": "source",
+      "waiting_for_user": false,
+      "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
+      "icon": "edit",
+      "results": [
+        {
+          "field": "/moved",
+          "text": "已移动",
+          "equals": true
+        }
+      ]
+    },
+    "group": "file-organizer"
+  },
+  {
+    "name": "copy_file",
+    "description": "Copy a regular file (up to 64 MiB) within the workspace, preserving permissions. Destination must not exist. Use run_command for copying directories.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "destination"
+      ],
+      "type": "object",
+      "properties": {
+        "destination": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      }
+    },
+    "behavior": {
+      "label": "复制文件",
+      "subject": "source",
+      "waiting_for_user": false,
+      "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
+      "icon": "edit"
+    },
+    "group": "file-organizer"
+  },
+  {
+    "name": "run_command",
+    "description": "Run a non-interactive /bin/sh command in the workspace OS filesystem sandbox. Supports pipelines, builds, tests, git, and network clients. working_directory is relative to the workspace (default '.'). A private HOME/TMPDIR is provided; personal files outside the workspace are denied. Streams stdout/stderr, captures at most 64 KiB per stream, and kills the process group on timeout or stop. No background sessions survive a call. Use start_process for development servers; never detach them with nohup, setsid, '&', or start_new_session. Never claim tests passed unless exit_code is zero.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "command"
+      ],
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "timeout_ms": {
+          "maximum": 600000,
+          "minimum": 100,
+          "type": "integer"
+        },
+        "working_directory": {
+          "type": "string"
+        }
+      }
+    },
+    "behavior": {
+      "label": "执行命令",
+      "subject": "command",
+      "waiting_for_user": false,
+      "instructions": "Outbound networking and system DNS are permitted for available command tools. Use network clients such as curl -sS for live data and APIs. Offline model inference does not mean local tools are offline. Check connectivity using tools; preserve stderr and exit status on failure, and distinguish an unreachable endpoint from general network unavailability. Keep dependency installation and build output visible: avoid quiet/silent flags or redirecting logs away, and prefer npm install --loglevel=info so progress is observable.",
+      "icon": "terminal",
+      "progress": "命令运行中 · 正在接收输出",
+      "results": [
+        {
+          "field": "/status",
+          "text": "终端运行中",
+          "equals": "running"
+        },
+        {
+          "field": "/status",
+          "text": "终端启动中",
+          "equals": "starting"
+        },
+        {
+          "field": "/status",
+          "text": "终端已停止",
+          "equals": "stopped"
+        },
+        {
+          "field": "/status",
+          "text": "终端已结束",
+          "equals": "exited"
+        },
+        {
+          "field": "/status",
+          "text": "终端执行失败",
+          "equals": "failed"
+        },
+        {
+          "field": "/exit_code",
+          "text": "退出码 {{/exit_code}}"
+        }
+      ]
+    },
+    "group": "terminal"
+  },
+  {
+    "name": "start_process",
+    "description": "Start a persistent foreground shell process in this conversation's workspace sandbox, with piped stdin/stdout/stderr (not a PTY). It survives model replies and tool calls, but stops when Janus exits or restarts. Use for dev servers or interactive line-based programs. Bind servers to 127.0.0.1; only loopback listeners are allowed. Do not daemonize, use nohup/setsid/start_new_session, or append '&'. Up to 8 active sessions per conversation.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "command"
+      ],
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "working_directory": {
+          "type": "string"
+        }
+      }
+    },
+    "behavior": {
+      "label": "启动终端",
+      "subject": "command",
+      "waiting_for_user": false,
+      "instructions": "Outbound networking and system DNS are permitted for available command tools. Use network clients such as curl -sS for live data and APIs. Offline model inference does not mean local tools are offline. Check connectivity using tools; preserve stderr and exit status on failure, and distinguish an unreachable endpoint from general network unavailability. Keep dependency installation and build output visible: avoid quiet/silent flags or redirecting logs away, and prefer npm install --loglevel=info so progress is observable.\nPersistent terminals have piped input (not a PTY), survive replies, and remain scoped to this conversation and workspace. They stop when Janus exits or restarts. Use the available terminal tools for long-running foreground programs; bind development servers to 127.0.0.1. Do not daemonize or detach programs with nohup, setsid, '&', or start_new_session; keep them managed and stoppable. Read output with a cursor, send input including newlines, and stop unneeded sessions.",
+      "icon": "terminal",
+      "progress": "命令运行中 · 正在接收输出",
+      "context": [
+        "terminals"
+      ],
+      "results": [
+        {
+          "field": "/status",
+          "text": "终端运行中",
+          "equals": "running"
+        },
+        {
+          "field": "/status",
+          "text": "终端启动中",
+          "equals": "starting"
+        },
+        {
+          "field": "/status",
+          "text": "终端已停止",
+          "equals": "stopped"
+        },
+        {
+          "field": "/status",
+          "text": "终端已结束",
+          "equals": "exited"
+        },
+        {
+          "field": "/status",
+          "text": "终端执行失败",
+          "equals": "failed"
+        },
+        {
+          "field": "/exit_code",
+          "text": "退出码 {{/exit_code}}"
+        }
+      ]
+    },
+    "group": "terminal"
+  },
+  {
+    "name": "read_process_output",
+    "description": "Read a persistent process's output and status. Pass the previous cursor for only newer output; omit it for the retained output tail. wait_ms can wait up to 10000 ms for new output. The retained output is bounded to 64 KiB and truncated signals lost earlier output.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "session_id"
+      ],
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "wait_ms": {
+          "maximum": 10000,
+          "minimum": 0,
+          "type": "integer"
+        }
+      }
+    },
+    "behavior": {
+      "label": "读取终端",
+      "waiting_for_user": false,
+      "instructions": "",
+      "icon": "terminal",
+      "progress": "命令运行中 · 正在接收输出",
+      "results": [
+        {
+          "field": "/status",
+          "text": "终端运行中",
+          "equals": "running"
+        },
+        {
+          "field": "/status",
+          "text": "终端启动中",
+          "equals": "starting"
+        },
+        {
+          "field": "/status",
+          "text": "终端已停止",
+          "equals": "stopped"
+        },
+        {
+          "field": "/status",
+          "text": "终端已结束",
+          "equals": "exited"
+        },
+        {
+          "field": "/status",
+          "text": "终端执行失败",
+          "equals": "failed"
+        },
+        {
+          "field": "/exit_code",
+          "text": "退出码 {{/exit_code}}"
+        }
+      ]
+    },
+    "group": "terminal"
+  },
+  {
+    "name": "send_process_input",
+    "description": "Send text to a running process's stdin. Include a newline for line-based input. Set close_stdin to send EOF. This is a pipe, not a terminal; use stop_process to terminate the process group.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "session_id"
+      ],
+      "type": "object",
+      "properties": {
+        "close_stdin": {
+          "type": "boolean"
+        },
+        "input": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      }
+    },
+    "behavior": {
+      "label": "输入终端",
+      "waiting_for_user": false,
+      "instructions": "",
+      "icon": "terminal",
+      "progress": "命令运行中 · 正在接收输出",
+      "results": [
+        {
+          "field": "/status",
+          "text": "终端运行中",
+          "equals": "running"
+        },
+        {
+          "field": "/status",
+          "text": "终端启动中",
+          "equals": "starting"
+        },
+        {
+          "field": "/status",
+          "text": "终端已停止",
+          "equals": "stopped"
+        },
+        {
+          "field": "/status",
+          "text": "终端已结束",
+          "equals": "exited"
+        },
+        {
+          "field": "/status",
+          "text": "终端执行失败",
+          "equals": "failed"
+        },
+        {
+          "field": "/exit_code",
+          "text": "退出码 {{/exit_code}}"
+        }
+      ]
+    },
+    "group": "terminal"
+  },
+  {
+    "name": "stop_process",
+    "description": "Stop one persistent process and its process group. Does not stop other sessions in this conversation.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "session_id"
+      ],
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      }
+    },
+    "behavior": {
+      "label": "停止终端",
+      "waiting_for_user": false,
+      "instructions": "",
+      "icon": "terminal",
+      "progress": "命令运行中 · 正在接收输出",
+      "results": [
+        {
+          "field": "/status",
+          "text": "终端运行中",
+          "equals": "running"
+        },
+        {
+          "field": "/status",
+          "text": "终端启动中",
+          "equals": "starting"
+        },
+        {
+          "field": "/status",
+          "text": "终端已停止",
+          "equals": "stopped"
+        },
+        {
+          "field": "/status",
+          "text": "终端已结束",
+          "equals": "exited"
+        },
+        {
+          "field": "/status",
+          "text": "终端执行失败",
+          "equals": "failed"
+        },
+        {
+          "field": "/exit_code",
+          "text": "退出码 {{/exit_code}}"
+        }
+      ]
+    },
+    "group": "terminal"
+  },
+  {
+    "name": "list_processes",
+    "description": "List this conversation's persistent processes, including session IDs, commands, statuses, and current output cursors. Use read_process_output to retrieve logs. Sessions are not shared across conversations or workspaces.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [],
+      "type": "object",
+      "properties": {}
+    },
+    "behavior": {
+      "label": "列出终端",
+      "waiting_for_user": false,
+      "instructions": "",
+      "icon": "terminal",
+      "progress": "命令运行中 · 正在接收输出",
+      "results": [
+        {
+          "field": "/status",
+          "text": "终端运行中",
+          "equals": "running"
+        },
+        {
+          "field": "/status",
+          "text": "终端启动中",
+          "equals": "starting"
+        },
+        {
+          "field": "/status",
+          "text": "终端已停止",
+          "equals": "stopped"
+        },
+        {
+          "field": "/status",
+          "text": "终端已结束",
+          "equals": "exited"
+        },
+        {
+          "field": "/status",
+          "text": "终端执行失败",
+          "equals": "failed"
+        },
+        {
+          "field": "/exit_code",
+          "text": "退出码 {{/exit_code}}"
+        }
+      ]
+    },
+    "group": "terminal"
+  },
+  {
+    "name": "list_directory",
+    "description": "List a workspace directory, sorted by name. 200 entries per page; path '.' is the workspace root.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "type": "object",
+      "properties": {
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "behavior": {
+      "label": "查看目录",
+      "subject": "path",
+      "waiting_for_user": false,
+      "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
+      "icon": "folder",
+      "results": [
+        {
+          "field": "/total_entries",
+          "text": "目录为空",
+          "equals": 0
+        },
+        {
+          "field": "/entries",
+          "text": "已列出 {{/entries|count}} 个项目"
+        }
+      ]
+    },
+    "group": "workspace-browser"
+  },
+  {
+    "name": "read_file",
+    "description": "Read UTF-8 text with line numbers. Defaults to 200 lines, at most 400 lines/64 KiB per call and 1 MiB per file.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "type": "object",
+      "properties": {
+        "line_count": {
+          "maximum": 400,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "start_line": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      }
+    },
+    "behavior": {
+      "label": "读取文件",
+      "subject": "path",
+      "waiting_for_user": false,
+      "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
+      "icon": "document",
+      "results": [
+        {
+          "field": "/total_lines",
+          "text": "读取完成 · 文件共 {{/total_lines}} 行"
+        }
+      ]
+    },
+    "group": "workspace-browser"
+  },
+  {
+    "name": "glob_files",
+    "description": "Find workspace files with a glob, e.g. '**/*.cpp'. Patterns are relative to path (default '.'); returned paths are relative to the workspace. Skips symlinks, hidden directories, node_modules, and target by default. truncated=true means there are more results; narrow the pattern.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "pattern"
+      ],
+      "type": "object",
+      "properties": {
+        "include_hidden": {
+          "type": "boolean"
+        },
+        "limit": {
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "pattern": {
+          "type": "string"
+        }
+      }
+    },
+    "behavior": {
+      "label": "查找文件",
+      "subject": "path",
+      "waiting_for_user": false,
+      "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
+      "icon": "document",
+      "results": [
+        {
+          "field": "/truncated",
+          "text": "找到 {{/matches|count}} 项 · 已截断",
+          "equals": true
+        },
+        {
+          "field": "/matches",
+          "text": "找到 {{/matches|count}} 项"
+        }
+      ]
+    },
+    "group": "workspace-browser"
+  },
+  {
+    "name": "search_files",
+    "description": "Search UTF-8 file contents. Literal matching by default; set regex for a regular expression. Returns paths, line numbers, and matching lines. Skips symlinks and large/binary files.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "pattern"
+      ],
+      "type": "object",
+      "properties": {
+        "case_insensitive": {
+          "type": "boolean"
+        },
+        "glob": {
+          "type": "string"
+        },
+        "include_hidden": {
+          "type": "boolean"
+        },
+        "limit": {
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "regex": {
+          "type": "boolean"
+        }
+      }
+    },
+    "behavior": {
+      "label": "搜索内容",
+      "subject": "path",
+      "waiting_for_user": false,
+      "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
+      "icon": "document",
+      "results": [
+        {
+          "field": "/truncated",
+          "text": "找到 {{/matches|count}} 项 · 已截断",
+          "equals": true
+        },
+        {
+          "field": "/matches",
+          "text": "找到 {{/matches|count}} 项"
+        }
+      ]
+    },
+    "group": "workspace-browser"
+  },
+  {
+    "name": "create_skill",
+    "description": "Create a new local skill within this workspace.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "instructions": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "instructions"
+      ],
+      "additionalProperties": false
+    },
+    "behavior": {
+      "label": "create_skill"
+    },
+    "group": "authoring"
+  }
+]

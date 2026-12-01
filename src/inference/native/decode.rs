@@ -1,0 +1,742 @@
+use crate::inference::native::model::Api;
+use serde_json::{Value, json};
+fn error(value: &Value) -> Option<Value> {
+    value.get("error").filter(|e|!e.is_null()).cloned().or_else(||matches!(value["type"].as_str(),Some("response.failed"|"response.incomplete")).then(||json!({"message":value["response"]["error"]["message"].as_str().or_else(||value["response"]["incomplete_details"]["reason"].as_str()).unwrap_or("模型响应未完成")})))
+}
+fn usage(api: Api, value: &Value) -> Value {
+    match api {
+        Api::Ollama => {
+            json!({"prompt_tokens":value["prompt_eval_count"],"completion_tokens":value["eval_count"]})
+        }
+        Api::Gemini => {
+            let u = &value["usageMetadata"];
+            let thought = u["thoughtsTokenCount"].as_u64();
+            json!({"prompt_tokens":u["promptTokenCount"],"prompt_tokens_details":{"cached_tokens":u["cachedContentTokenCount"]},"completion_tokens":u["candidatesTokenCount"],"reasoning_separate":true,"completion_tokens_details":{"reasoning_tokens":thought},"total_tokens":u["totalTokenCount"]})
+        }
+        Api::Anthropic => {
+            let u = if value["type"] == "message_start" {
+                &value["message"]["usage"]
+            } else {
+                &value["usage"]
+            };
+            json!({"prompt_tokens":u["input_tokens"].as_u64().map(|n|n.saturating_add(u["cache_creation_input_tokens"].as_u64().unwrap_or(0)).saturating_add(u["cache_read_input_tokens"].as_u64().unwrap_or(0))),"completion_tokens":u["output_tokens"],"prompt_tokens_details":{"cached_tokens":u["cache_read_input_tokens"]}})
+        }
+        Api::Responses => {
+            let u = &value["usage"];
+            json!({"prompt_tokens":u["input_tokens"],"completion_tokens":u["output_tokens"],"total_tokens":u["total_tokens"],"prompt_tokens_details":u["input_tokens_details"],"completion_tokens_details":u["output_tokens_details"]})
+        }
+        Api::Chat => value
+            .get("usage")
+            .or_else(|| value.pointer("/x_groq/usage"))
+            .cloned()
+            .unwrap_or(Value::Null),
+    }
+}
+fn reason(api: Api, reason: &str) -> &str {
+    match (api, reason) {
+        (Api::Anthropic, "max_tokens") | (Api::Gemini, "MAX_TOKENS") => "length",
+        (Api::Anthropic, "model_context_window_exceeded") => "context_window_exceeded",
+        (Api::Anthropic, "tool_use") => "tool_calls",
+        (Api::Anthropic, "refusal") => "content_filter",
+        (Api::Gemini, "STOP") => "stop",
+        (_, r) => r,
+    }
+}
+fn tool(index: u64, id: Value, name: Value, args: Value, replace: bool) -> Value {
+    json!({"index":index,"id":id,"type":"function","replace":replace,"function":{"name":name,"arguments":args}})
+}
+fn patch(patches: &mut Vec<Value>, path: String, value: Value, append: bool) {
+    patches.push(json!({"path":path,"value":value,"append":append}));
+}
+fn text(value: &Value) -> String {
+    if let Some(t) = value.as_str() {
+        return t.into();
+    }
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            p.get("text")
+                .or_else(|| p.get("refusal"))
+                .and_then(Value::as_str)
+        })
+        .collect()
+}
+fn chat_reasoning(message: &mut Value) {
+    if message["reasoning_content"].is_string() {
+        return;
+    }
+    let direct = ["reasoning", "thinking"]
+        .iter()
+        .find_map(|k| message[*k].as_str().map(str::to_owned));
+    let nested = || {
+        message["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["type"] == "thinking")
+            .filter_map(|p| p["thinking"].as_array())
+            .flatten()
+            .filter_map(|p| p["text"].as_str())
+            .collect::<String>()
+    };
+    let details = || {
+        message["reasoning_details"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| match d["type"].as_str() {
+                Some("reasoning.text") => d["text"].as_str(),
+                Some("reasoning.summary") => d["summary"].as_str(),
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    let reasoning = direct.unwrap_or_else(|| {
+        let n = nested();
+        if n.is_empty() { details() } else { n }
+    });
+    if !reasoning.is_empty() {
+        message["reasoning_text"] = json!(reasoning);
+    }
+}
+fn reasoning_parts(index: u64, item: &Value) -> Vec<Value> {
+    if item["type"] != "reasoning" {
+        return vec![];
+    }
+    let mut segments = Vec::new();
+    for (field, kind) in [("summary", "summary"), ("content", "content")] {
+        if let Some(parts) = item[field].as_array() {
+            for (part, p) in parts.iter().enumerate() {
+                if let Some(text) = p["text"].as_str() {
+                    segments.push(
+                        json!({"item":index,"part":part,"kind":kind,"text":text,"replace":true}),
+                    );
+                }
+            }
+        }
+    }
+    segments
+}
+pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
+    if let Some(e) = error(&value) {
+        return Ok(json!({"response":{"error":e},"opaque":null}));
+    }
+    if api == Api::Chat {
+        let mut value = value;
+        let done = value
+            .pointer("/choices/0/message")
+            .is_some_and(Value::is_object);
+        if done {
+            chat_reasoning(&mut value["choices"][0]["message"]);
+        }
+        let opaque = value
+            .pointer("/choices/0/message")
+            .cloned()
+            .map(|m| json!([m]));
+        return Ok(json!({"response":value,"opaque":opaque,"done":done}));
+    }
+    let mut message = json!({"role":"assistant","content":""});
+    let mut calls = Vec::new();
+    let mut thinking = String::new();
+    let mut content = String::new();
+    let mut segments = Vec::new();
+    let (opaque, finish) = match api {
+        Api::Responses => {
+            let items = value["output"].as_array().cloned().unwrap_or_default();
+            for (i, item) in items.iter().enumerate() {
+                match item["type"].as_str() {
+                    Some("message") | None => {
+                        let t = text(&item["content"]);
+                        if !content.is_empty() && !t.is_empty() {
+                            content.push_str("\n\n");
+                        }
+                        content.push_str(&t);
+                    }
+                    Some("function_call") => calls.push(tool(
+                        i as u64,
+                        item["call_id"].clone(),
+                        item["name"].clone(),
+                        item["arguments"].clone(),
+                        false,
+                    )),
+                    Some("reasoning") => segments.extend(reasoning_parts(i as u64, item)),
+                    _ => {}
+                }
+            }
+            let finish = match value["status"].as_str() {
+                Some("completed") => "completed",
+                Some(s) => s,
+                None => "",
+            };
+            (json!(items), finish.to_owned())
+        }
+        Api::Anthropic => {
+            let blocks = value["content"].as_array().cloned().unwrap_or_default();
+            for (i, b) in blocks.iter().enumerate() {
+                match b["type"].as_str() {
+                    Some("text") => content.push_str(b["text"].as_str().unwrap_or_default()),
+                    Some("thinking") => {
+                        thinking.push_str(b["thinking"].as_str().unwrap_or_default())
+                    }
+                    Some("tool_use") => calls.push(tool(
+                        i as u64,
+                        b["id"].clone(),
+                        b["name"].clone(),
+                        json!(b["input"].to_string()),
+                        false,
+                    )),
+                    _ => {}
+                }
+            }
+            (
+                json!(blocks),
+                reason(api, value["stop_reason"].as_str().unwrap_or_default()).into(),
+            )
+        }
+        Api::Gemini => {
+            let candidate = &value["candidates"][0];
+            if let Some(r) = value
+                .pointer("/promptFeedback/blockReason")
+                .and_then(Value::as_str)
+            {
+                return Err(format!("Gemini 拒绝了请求：{r}"));
+            }
+            let blocks = candidate["content"]["parts"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            for (i, p) in blocks.iter().enumerate() {
+                if p["thought"] == true {
+                    thinking.push_str(p["text"].as_str().unwrap_or_default());
+                } else {
+                    content.push_str(p["text"].as_str().unwrap_or_default());
+                }
+                if let Some(f) = p.get("functionCall") {
+                    calls.push(tool(
+                        i as u64,
+                        f["id"]
+                            .as_str()
+                            .map(|s| json!(s))
+                            .unwrap_or_else(|| json!(format!("gemini_{i}"))),
+                        f["name"].clone(),
+                        json!(
+                            f.get("args")
+                                .cloned()
+                                .unwrap_or_else(|| json!({}))
+                                .to_string()
+                        ),
+                        false,
+                    ));
+                }
+            }
+            (
+                json!(blocks),
+                reason(api, candidate["finishReason"].as_str().unwrap_or_default()).into(),
+            )
+        }
+        Api::Ollama => {
+            let m = &value["message"];
+            content = text(&m["content"]);
+            thinking = text(&m["thinking"]);
+            if let Some(cs) = m["tool_calls"].as_array() {
+                for (i, c) in cs.iter().enumerate() {
+                    calls.push(tool(
+                        i as u64,
+                        c["id"]
+                            .as_str()
+                            .map(|s| json!(s))
+                            .unwrap_or_else(|| json!(format!("ollama_{i}"))),
+                        c["function"]["name"].clone(),
+                        json!(
+                            c["function"]
+                                .get("arguments")
+                                .cloned()
+                                .unwrap_or_else(|| json!({}))
+                                .to_string()
+                        ),
+                        false,
+                    ));
+                }
+            }
+            (
+                value["message"].clone(),
+                if value["done"] == true {
+                    value["done_reason"].as_str().unwrap_or("stop").into()
+                } else {
+                    String::new()
+                },
+            )
+        }
+        Api::Chat => unreachable!(),
+    };
+    if !segments.is_empty() {
+        message["reasoning_segments"] = json!(segments);
+    }
+    message["content"] = json!(content);
+    if !thinking.is_empty() {
+        message["reasoning_content"] = json!(thinking);
+    }
+    if !calls.is_empty() {
+        message["tool_calls"] = json!(calls);
+    }
+    let mut response = json!({"choices":[{"message":message,"finish_reason":if finish.is_empty(){Value::Null}else{json!(finish)}}],"usage":usage(api,&value)});
+    match (
+        api,
+        value
+            .pointer("/candidates/0/finishReason")
+            .and_then(Value::as_str),
+    ) {
+        (Api::Gemini, Some(reason)) if !matches!(reason, "STOP" | "MAX_TOKENS") => {
+            response["error"] =
+                json!({"message":format!("Gemini 中断了输出（{reason}），未执行本轮工具")});
+        }
+        _ => {}
+    }
+    Ok(
+        json!({"response":response,"done":!finish.is_empty() || api==Api::Responses && value["status"].is_null() && value["output"].is_array(),"opaque":opaque}),
+    )
+}
+
+pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, String> {
+    if let Some(e) = error(&value) {
+        return Ok(json!({"events":[{"error":e}]}));
+    }
+    let mut delta = json!({});
+    let mut patches = Vec::new();
+    let mut segments = Vec::new();
+    let mut done = false;
+    let mut finished = false;
+    let mut finish = Value::Null;
+    let mut metrics = usage(api, &value);
+    let mut failure = None;
+    if api == Api::Chat {
+        if value["janus_stream_done"] == true || value["janus_stream_eof"] == true {
+            done = value["janus_stream_done"] == true || state["finish"].is_string();
+            return Ok(json!({"events":[],"done":done,"reasoning_finished":done}));
+        }
+        if let Some(r) = value
+            .pointer("/choices/0/finish_reason")
+            .filter(|v| v.is_string())
+        {
+            state["finish"] = r.clone();
+        }
+        if value.pointer("/choices/0/delta/tool_calls").is_some() {
+            state["tools"] = json!(true);
+        }
+        let mut value = value;
+        value["usage"] = metrics;
+        if value
+            .pointer("/choices/0/delta")
+            .is_some_and(Value::is_object)
+        {
+            chat_reasoning(&mut value["choices"][0]["delta"]);
+        }
+        if let Some(delta) = value.pointer("/choices/0/delta").filter(|v| v.is_object()) {
+            patch(&mut patches, "/0/role".into(), json!("assistant"), false);
+            if let Some(s) = delta["encrypted_content"].as_str() {
+                patch(&mut patches, "/0/encrypted_content".into(), json!(s), true);
+            }
+            if let Some(blocks) = delta["content"].as_array() {
+                let mut n = state["blocks"].as_u64().unwrap_or(0);
+                for block in blocks {
+                    patch(
+                        &mut patches,
+                        format!("/0/content/{n}"),
+                        block.clone(),
+                        false,
+                    );
+                    n += 1;
+                }
+                state["blocks"] = json!(n);
+            }
+            if let Some(details) = delta["reasoning_details"].as_array() {
+                for detail in details {
+                    let key = if let Some(index) = detail["index"].as_u64() {
+                        format!("index:{index}")
+                    } else {
+                        format!("id:{}:{}", detail["id"], detail["type"])
+                    };
+                    if state.get("details").is_none() {
+                        state["details"] = json!({});
+                    }
+                    let index = state["details"]
+                        .get(&key)
+                        .and_then(Value::as_u64)
+                        .unwrap_or_else(|| state["details"].as_object().unwrap().len() as u64);
+                    state["details"][&key] = json!(index);
+                    if let Some(fields) = detail.as_object() {
+                        for (key, value) in fields {
+                            if value.is_null() {
+                                continue;
+                            }
+                            patch(
+                                &mut patches,
+                                format!(
+                                    "/0/reasoning_details/{index}/{}",
+                                    key.replace('~', "~0").replace('/', "~1")
+                                ),
+                                value.clone(),
+                                matches!(key.as_str(), "text" | "summary" | "data" | "signature")
+                                    && value.is_string(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        return Ok(json!({"events":[value],"opaque_patches":patches}));
+    }
+    let index = value["index"].as_u64().unwrap_or(0);
+    match api {
+        Api::Anthropic => match value["type"].as_str().unwrap_or_default() {
+            "content_block_start" => {
+                let b = &value["content_block"];
+                patch(&mut patches, format!("/{index}"), b.clone(), false);
+                match b["type"].as_str() {
+                    Some("thinking") => {
+                        delta["reasoning_content"] = b["thinking"].clone();
+                    }
+                    Some("text") => delta["content"] = b["text"].clone(),
+                    Some("tool_use") => {
+                        let has_args = b["input"].as_object().is_some_and(|a| !a.is_empty());
+                        if state.get("tools").is_none() {
+                            state["tools"] = json!({});
+                        }
+                        state["tools"][index.to_string()] = json!({"has_args":has_args});
+                        delta["tool_calls"] = json!([tool(
+                            index,
+                            b["id"].clone(),
+                            b["name"].clone(),
+                            json!(if has_args {
+                                b["input"].to_string()
+                            } else {
+                                String::new()
+                            }),
+                            false
+                        )]);
+                    }
+                    _ => {}
+                }
+            }
+            "content_block_delta" => {
+                let d = &value["delta"];
+                match d["type"].as_str() {
+                    Some("text_delta") => {
+                        delta["content"] = d["text"].clone();
+                        patch(
+                            &mut patches,
+                            format!("/{index}/text"),
+                            d["text"].clone(),
+                            true,
+                        );
+                    }
+                    Some("thinking_delta") => {
+                        delta["reasoning_content"] = d["thinking"].clone();
+                        patch(
+                            &mut patches,
+                            format!("/{index}/thinking"),
+                            d["thinking"].clone(),
+                            true,
+                        );
+                    }
+                    Some("signature_delta") => patch(
+                        &mut patches,
+                        format!("/{index}/signature"),
+                        d["signature"].clone(),
+                        true,
+                    ),
+                    Some("input_json_delta") => {
+                        if state.pointer(&format!("/tools/{index}")).is_none() {
+                            return Err("工具参数缺少 content_block_start".into());
+                        }
+                        state["tools"][index.to_string()]["has_args"] = json!(true);
+                        delta["tool_calls"] = json!([tool(
+                            index,
+                            Value::Null,
+                            Value::Null,
+                            d["partial_json"].clone(),
+                            false
+                        )]);
+                    }
+                    _ => {}
+                }
+            }
+            "content_block_stop" => {
+                finished = true;
+                if state.pointer(&format!("/tools/{index}/has_args")) == Some(&json!(false)) {
+                    delta["tool_calls"] =
+                        json!([tool(index, Value::Null, Value::Null, json!("{}"), false)]);
+                }
+            }
+            "message_delta" => {
+                if let Some(r) = value["delta"]["stop_reason"].as_str() {
+                    finish = json!(reason(api, r));
+                    state["finish"] = finish.clone();
+                }
+            }
+            "message_stop" => {
+                done = true;
+                finish = state["finish"].clone();
+            }
+            _ => {}
+        },
+        Api::Gemini => {
+            if let Some(r) = value
+                .pointer("/promptFeedback/blockReason")
+                .and_then(Value::as_str)
+            {
+                return Err(format!("Gemini 拒绝了请求：{r}"));
+            }
+            let candidate = &value["candidates"][0];
+            let mut texts = String::new();
+            let mut thoughts = String::new();
+            let mut calls = Vec::new();
+            let mut next = state["next"].as_u64().unwrap_or(0);
+            if let Some(parts) = candidate["content"]["parts"].as_array() {
+                for p in parts {
+                    patch(&mut patches, format!("/{next}"), p.clone(), false);
+                    if p["thought"] == true {
+                        thoughts.push_str(p["text"].as_str().unwrap_or_default());
+                    } else {
+                        texts.push_str(p["text"].as_str().unwrap_or_default());
+                    }
+                    if let Some(f) = p.get("functionCall") {
+                        calls.push(tool(
+                            next,
+                            f["id"]
+                                .as_str()
+                                .map(|s| json!(s))
+                                .unwrap_or_else(|| json!(format!("gemini_{next}"))),
+                            f["name"].clone(),
+                            json!(
+                                f.get("args")
+                                    .cloned()
+                                    .unwrap_or_else(|| json!({}))
+                                    .to_string()
+                            ),
+                            false,
+                        ));
+                    }
+                    next += 1;
+                }
+            }
+            state["next"] = json!(next);
+            if !texts.is_empty() {
+                delta["content"] = json!(texts);
+                finished = true;
+            }
+            if !thoughts.is_empty() {
+                delta["reasoning_content"] = json!(thoughts);
+            }
+            if !calls.is_empty() {
+                delta["tool_calls"] = json!(calls);
+                finished = true;
+            }
+            if let Some(r) = candidate["finishReason"].as_str() {
+                if !matches!(r, "STOP" | "MAX_TOKENS") {
+                    failure = Some(format!("Gemini 中断了输出（{r}），未执行本轮工具"));
+                }
+                done = true;
+                finish = json!(reason(api, r));
+            }
+        }
+        Api::Responses => {
+            let index = value["output_index"].as_u64().unwrap_or(0);
+            match value["type"].as_str().unwrap_or_default() {
+                "response.output_text.delta" | "response.refusal.delta" => {
+                    let mut text = value["delta"].as_str().unwrap_or_default().to_owned();
+                    if state["text_index"].is_number() && state["text_index"] != json!(index) {
+                        text = format!("\n\n{text}");
+                    }
+                    state["text_index"] = json!(index);
+                    state["text"] = json!(true);
+                    delta["content"] = json!(text);
+                    finished = true;
+                }
+                kind if kind.starts_with("response.reasoning_") => {
+                    let summary = kind.starts_with("response.reasoning_summary_");
+                    if let Some(text) = value
+                        .get(if kind.ends_with(".delta") {
+                            "delta"
+                        } else {
+                            "text"
+                        })
+                        .or_else(|| value.pointer("/part/text"))
+                        .and_then(Value::as_str)
+                    {
+                        segments.push(json!({"item":index,"part":value[if summary{"summary_index"}else{"content_index"}].as_u64().unwrap_or(0),"kind":if summary{"summary"}else{"content"},"text":text,"replace":!kind.ends_with(".delta")}));
+                    }
+                    if kind.ends_with(".done") {
+                        finished = true;
+                    }
+                }
+                "response.output_item.added" | "response.output_item.done" => {
+                    let item = &value["item"];
+                    segments.extend(reasoning_parts(index, item));
+                    patch(&mut patches, format!("/{index}"), item.clone(), false);
+                    if item["type"] == "function_call" {
+                        if state.get("tools").is_none() {
+                            state["tools"] = json!({});
+                        }
+                        let key = index.to_string();
+                        let replace = state["tools"].get(&key).is_some();
+                        state["tools"][&key] = json!(true);
+                        delta["tool_calls"] = json!([tool(
+                            index,
+                            item["call_id"].clone(),
+                            item["name"].clone(),
+                            item["arguments"].clone(),
+                            replace
+                        )]);
+                    }
+                    if value["type"] == "response.output_item.done" && item["type"] == "reasoning" {
+                        finished = true;
+                    }
+                }
+                "response.function_call_arguments.delta" => {
+                    delta["tool_calls"] = json!([tool(
+                        index,
+                        Value::Null,
+                        Value::Null,
+                        value["delta"].clone(),
+                        false
+                    )])
+                }
+                "response.function_call_arguments.done" => {
+                    delta["tool_calls"] = json!([tool(
+                        index,
+                        Value::Null,
+                        Value::Null,
+                        value["arguments"].clone(),
+                        true
+                    )])
+                }
+                "response.completed" => {
+                    let response = &value["response"];
+                    metrics = usage(api, response);
+                    let full = complete(api, response.clone())?;
+                    let m = &full["response"]["choices"][0]["message"];
+                    if let Some(s) = m["reasoning_segments"].as_array() {
+                        segments.extend(s.iter().cloned());
+                    }
+                    if state["text"] != true {
+                        delta["content"] = m["content"].clone();
+                    }
+                    if let Some(calls) = m["tool_calls"].as_array() {
+                        delta["tool_calls"] = json!(
+                            calls
+                                .iter()
+                                .map(|c| {
+                                    let mut c = c.clone();
+                                    c["replace"] = json!(true);
+                                    c
+                                })
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                    if let Some(items) = response["output"].as_array() {
+                        for (i, item) in items.iter().enumerate() {
+                            patch(&mut patches, format!("/{i}"), item.clone(), false);
+                        }
+                    }
+                    finish = full["response"]["choices"][0]["finish_reason"].clone();
+                    done = true;
+                }
+                _ => {}
+            }
+        }
+        Api::Ollama => {
+            let m = &value["message"];
+            delta["content"] = m["content"].clone();
+            delta["reasoning_content"] = m["thinking"].clone();
+            let mut next = state["next"].as_u64().unwrap_or(0);
+            if let Some(calls) = m["tool_calls"].as_array() {
+                delta["tool_calls"] = json!(
+                    calls
+                        .iter()
+                        .map(|c| {
+                            let i = next;
+                            next += 1;
+                            tool(
+                                i,
+                                c["id"]
+                                    .as_str()
+                                    .map(|s| json!(s))
+                                    .unwrap_or_else(|| json!(format!("ollama_{i}"))),
+                                c["function"]["name"].clone(),
+                                json!(
+                                    c["function"]
+                                        .get("arguments")
+                                        .cloned()
+                                        .unwrap_or_else(|| json!({}))
+                                        .to_string()
+                                ),
+                                false,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                );
+            }
+            state["next"] = json!(next);
+            done = value["done"] == true;
+            finished = done
+                || m["content"].as_str().is_some_and(|s| !s.is_empty())
+                || m["tool_calls"].is_array();
+            if done {
+                finish = json!(value["done_reason"].as_str().unwrap_or("stop"));
+            }
+        }
+        Api::Chat => unreachable!(),
+    }
+    if !segments.is_empty() {
+        delta["reasoning_segments"] = json!(segments);
+    }
+    let mut events =
+        vec![json!({"choices":[{"delta":delta,"finish_reason":finish}],"usage":metrics})];
+    if let Some(failure) = failure {
+        events.push(json!({"error":{"message":failure}}));
+    }
+    Ok(json!({"events":events,"done":done,"reasoning_finished":finished,"opaque_patches":patches}))
+}
+
+pub(crate) fn http_error(args: &Value) -> Value {
+    let body = &args["body"];
+    let detail = [
+        "/error/message",
+        "/response/error/message",
+        "/response/incomplete_details/reason",
+        "/incomplete_details/reason",
+        "/error",
+        "/message",
+        "/detail",
+        "/error_description",
+    ]
+    .iter()
+    .find_map(|p| body.pointer(p).and_then(Value::as_str))
+    .or_else(|| body.as_str())
+    .unwrap_or_default();
+    let code = body
+        .pointer("/error/code")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let text = format!("{code} {detail}").to_ascii_lowercase();
+    let limit = [
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "maximum context length",
+        "context window exceeded",
+        "exceeds the context window",
+        "prompt is too long",
+        "input is too long",
+        "input token count exceeds",
+        "too many input tokens",
+        "exceeds the maximum number of tokens",
+        "上下文长度超",
+        "上下文窗口超",
+    ]
+    .iter()
+    .any(|s| text.contains(s));
+    json!({"message":detail,"context_limit":limit})
+}

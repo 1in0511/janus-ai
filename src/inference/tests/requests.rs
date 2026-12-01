@@ -1,0 +1,222 @@
+use super::*;
+
+#[test]
+fn discovery_and_connectivity_test_use_authenticated_read_only_requests() {
+    let (settings, server) = service(
+        "200 OK",
+        r#"{"data":[{"id":"b"},{"id":"a"},{"id":"b"},{"id":" "}]}"#,
+        2,
+    );
+    let (sender, receiver) = mpsc::channel();
+    let emit: Emit = Arc::new(move |event| {
+        sender.send(event).unwrap();
+    });
+    // The public catalog is larger than the model API's 1 MiB response limit.
+    let catalog_body = json!({"openai":{"models":{"a":{"limit":{"context":128000}},"b":{"limit":{"context":200000}}}},"ignored":{"padding":" ".repeat(1_100_000)}}).to_string();
+    let (catalog_settings, catalog_server) = service("200 OK", &catalog_body, 1);
+    crate::agent::spawn_models_from(
+        settings.clone(),
+        7,
+        emit.clone(),
+        &catalog_settings.base_url,
+    );
+    spawn_connection_test(settings, 8, emit);
+    let mut seen = 0;
+    while seen != 7 {
+        match receiver.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Event::Models {
+                generation: 7,
+                result,
+                ..
+            } => {
+                assert_eq!(result.unwrap(), ["a", "b"]);
+                seen |= 1;
+            }
+            Event::ConnectionTest {
+                generation: 8,
+                result,
+            } => {
+                assert!(result.is_ok());
+                seen |= 2;
+            }
+            Event::ModelReasoning { generation: 7, .. } => {}
+            Event::ModelContexts {
+                generation: 7,
+                contexts,
+                ..
+            } => {
+                assert_ne!(
+                    seen & 1,
+                    0,
+                    "metadata arrived before the selectable model list"
+                );
+                assert_eq!(contexts["a"].window, 128000);
+                assert_eq!(contexts["b"].window, 200000);
+                seen |= 4;
+            }
+            event => panic!("unexpected event: {event:?}"),
+        }
+    }
+    assert_eq!(seen, 7);
+    let catalog_request = &catalog_server.join().unwrap()[0];
+    assert!(!catalog_request.to_lowercase().contains("authorization:"));
+    assert!(!catalog_request.contains("test-credential"));
+    for request in server.join().unwrap() {
+        assert!(request.starts_with("GET /v1/models HTTP/1.1\r\n"));
+        assert!(
+            request
+                .to_lowercase()
+                .contains("authorization: bearer test-credential\r\n")
+        );
+    }
+}
+
+#[test]
+fn connectivity_test_reports_authentication_failure() {
+    let (settings, server) = service("401 Unauthorized", "{}", 1);
+    let (sender, receiver) = mpsc::channel();
+    spawn_connection_test(
+        settings,
+        4,
+        Arc::new(move |event| {
+            sender.send(event).unwrap();
+        }),
+    );
+    match receiver.recv_timeout(Duration::from_secs(5)).unwrap() {
+        Event::ConnectionTest {
+            generation: 4,
+            result: Err(error),
+        } => assert!(error.contains("401")),
+        event => panic!("unexpected event: {event:?}"),
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn rejects_unsafe_endpoint_shapes() {
+    for base in [
+        "file:///etc/passwd",
+        "https://key@example.com/v1",
+        "https://a.test/v1?key=x",
+    ] {
+        assert!(endpoint(base, "models").is_err());
+    }
+    assert_eq!(
+        endpoint("http://127.0.0.1:11434/v1/", "chat/completions")
+            .unwrap()
+            .as_str(),
+        "http://127.0.0.1:11434/v1/chat/completions"
+    );
+}
+
+#[test]
+fn unsupported_chat_endpoint_falls_back_once_and_remembers_responses_for_followups() {
+    let stream = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\",\"output_index\":0}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+    let (mut settings, server) = scripted_service(vec![
+        (
+            "500 Internal Server Error",
+            "application/json",
+            r#"{"error":{"message":"codex channel: /v1/chat/completions endpoint not supported"}}"#,
+        ),
+        ("200 OK", "text/event-stream", stream),
+        (
+            "200 OK",
+            "application/json",
+            r#"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"second reply"}]}]}"#,
+        ),
+    ]);
+    settings.model = "chat-fallback-fixture".into();
+    let mut messages = vec![
+        Message {
+            replay: None,
+            attachments: Vec::new(),
+            reasoning_content: None,
+            role: Role::System,
+            content: "system instruction".into(),
+        },
+        Message {
+            replay: None,
+            attachments: Vec::new(),
+            reasoning_content: None,
+            role: Role::User,
+            content: "first question".into(),
+        },
+    ];
+    let mut answer = String::new();
+    run_request(stream_chat(
+        &settings,
+        &messages,
+        |text| answer.push_str(&text),
+        |_| {},
+    ))
+    .unwrap();
+    assert_eq!(answer, "OK");
+    messages.extend([
+        Message {
+            replay: None,
+            attachments: Vec::new(),
+            reasoning_content: None,
+            role: Role::Assistant,
+            content: answer,
+        },
+        Message {
+            replay: None,
+            attachments: Vec::new(),
+            reasoning_content: None,
+            role: Role::User,
+            content: "follow-up question".into(),
+        },
+    ]);
+    let mut answer = String::new();
+    run_request(stream_chat(
+        &settings,
+        &messages,
+        |text| answer.push_str(&text),
+        |_| {},
+    ))
+    .unwrap();
+    assert_eq!(answer, "second reply");
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("POST /v1/chat/completions HTTP/1.1"));
+    for request in &requests[1..] {
+        assert!(request.starts_with("POST /v1/responses HTTP/1.1"));
+    }
+    let payload: Value =
+        serde_json::from_str(requests[2].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(payload["instructions"], "system instruction");
+    assert_eq!(payload["store"], false);
+    assert_eq!(payload["input"].as_array().unwrap().len(), 3);
+    assert_eq!(payload["input"][0]["role"], "user");
+    assert_eq!(payload["input"][0]["content"][0]["type"], "input_text");
+    assert_eq!(payload["input"][0]["content"][0]["text"], "first question");
+    assert_eq!(payload["input"][1]["role"], "assistant");
+    assert_eq!(payload["input"][1]["content"][0]["type"], "output_text");
+    assert_eq!(payload["input"][1]["content"][0]["text"], "OK");
+    assert_eq!(payload["input"][2]["role"], "user");
+    assert_eq!(payload["input"][2]["content"][0]["type"], "input_text");
+    assert_eq!(
+        payload["input"][2]["content"][0]["text"],
+        "follow-up question"
+    );
+}
+
+#[test]
+fn server_errors_keep_the_remote_reason_redact_credentials_and_do_not_retry_blindly() {
+    let (mut settings, server) = service(
+        "500 Internal Server Error",
+        r#"{"error":{"message":"upstream unavailable for credential test-credential"}}"#,
+        1,
+    );
+    settings.model = "chat-error-fixture".into();
+    let error = run_request(stream_chat(
+        &settings,
+        &[],
+        |_| panic!("unexpected reply"),
+        |_| {},
+    ))
+    .unwrap_err();
+    assert!(error.contains("HTTP 500") && error.contains("upstream unavailable"));
+    assert!(!error.contains("test-credential"));
+    assert!(error.contains("[密钥已隐藏]"));
+    assert_eq!(server.join().unwrap().len(), 1);
+}

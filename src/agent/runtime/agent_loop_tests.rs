@@ -1,0 +1,743 @@
+use super::*;
+use crate::inference::tests::support::{scripted_service, set_protocol};
+
+fn call(name: &str, args: Value) -> String {
+    json!({"choices":[{"message":{"tool_calls":[{"id":format!("c-{}", args),"type":"function",
+        "function":{"name":name,"arguments":args.to_string()}}]},"finish_reason":"tool_calls"}]})
+    .to_string()
+}
+
+/// One model turn that says `text` and calls every tool in `calls` at once.
+fn calls(text: &str, calls: &[(&str, Value)]) -> String {
+    let calls: Vec<Value> = calls
+        .iter()
+        .map(|(name, args)| {
+            json!({"id":format!("c-{name}-{args}"),"type":"function",
+            "function":{"name":name,"arguments":args.to_string()}})
+        })
+        .collect();
+    json!({"choices":[{"message":{"content":text,"tool_calls":calls},"finish_reason":"tool_calls"}]})
+        .to_string()
+}
+
+fn answer(text: &str) -> String {
+    json!({"choices":[{"message":{"content":text},"finish_reason":"stop"}]}).to_string()
+}
+
+/// Request bodies the scripted server received, decoded.
+fn bodies(requests: &[String]) -> Vec<Value> {
+    requests
+        .iter()
+        .map(|r| serde_json::from_str(r.split_once("\r\n\r\n").unwrap().1).unwrap())
+        .collect()
+}
+
+fn drive(
+    script: Vec<String>,
+    transcript: Vec<Message>,
+    files: &[(&str, &str)],
+) -> (Result<String, String>, Vec<Value>) {
+    drive_model("fixture", script, transcript, files)
+}
+
+fn drive_model(
+    model: &str,
+    script: Vec<String>,
+    transcript: Vec<Message>,
+    files: &[(&str, &str)],
+) -> (Result<String, String>, Vec<Value>) {
+    let root = tempfile::tempdir().unwrap();
+    for (name, content) in files {
+        std::fs::write(root.path().join(name), content).unwrap();
+    }
+    let workspace = crate::workspace::Workspace::open(root.path()).unwrap();
+    let tools = SessionTools::new(workspace.clone());
+    let (mut settings, server) = scripted_service(
+        script
+            .iter()
+            .map(|b| ("200 OK", "application/json", b.as_str()))
+            .collect(),
+    );
+    set_protocol(&mut settings, inference::Api::Chat);
+    settings.model = model.into();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let result = runtime.block_on(async {
+        tools.prepare().await?;
+        let prepared = crate::agent::context::prepare_messages(
+            &settings,
+            &transcript,
+            Some(&workspace),
+            Some(&tools),
+        )?;
+        let mut reporter = Reporter::new(|_| {});
+        let mut out = String::new();
+        run(
+            &settings,
+            &prepared,
+            &transcript,
+            &tools,
+            None,
+            &mut reporter,
+            &mut |text| out = text,
+        )
+        .await
+        .map(|()| out)
+    });
+    (result, bodies(&server.join().unwrap()))
+}
+
+fn messages_of(body: &Value) -> Vec<Value> {
+    body["messages"].as_array().cloned().unwrap_or_default()
+}
+
+fn tool_results(body: &Value) -> Vec<String> {
+    messages_of(body)
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .filter_map(|m| m["content"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The folded-label block of a request body, if any.
+fn labels(body: &Value) -> Option<String> {
+    messages_of(body)
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .find(|c| c.starts_with("Earlier tool calls in this request"))
+        .map(str::to_owned)
+}
+
+#[test]
+fn a_short_task_keeps_every_result_inline_including_parallel_calls() {
+    // Five reads in one round, then two more rounds: far below the frame budget, so
+    // nothing may fold, and no result of the parallel round may be skipped.
+    let files: Vec<(String, String)> = (0..5)
+        .map(|i| (format!("f{i}.txt"), format!("CONTENT_{i}\n")))
+        .collect();
+    let file_refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(n, c)| (n.as_str(), c.as_str()))
+        .collect();
+    let parallel: Vec<(&str, Value)> = (0..5)
+        .map(|i| ("read_file", json!({"path":format!("f{i}.txt")})))
+        .collect();
+    let script = vec![
+        calls("", &parallel),
+        call("list_directory", json!({"path":"."})),
+        call("read_file", json!({"path":"f0.txt"})),
+        answer("done"),
+    ];
+    let (result, sent) = drive(
+        script,
+        vec![Message::text(Role::User, "read them")],
+        &file_refs,
+    );
+    assert_eq!(result.unwrap(), "done");
+    let round_two = sent[1].to_string();
+    for i in 0..5 {
+        assert!(round_two.contains(&format!("CONTENT_{i}")), "{round_two}");
+    }
+    let last = &sent[3];
+    assert!(labels(last).is_none(), "a short task folded: {last}");
+    assert_eq!(tool_results(last).len(), 7);
+}
+
+#[test]
+fn parallel_calls_share_one_round_so_it_fits_a_small_window() {
+    // Six parallel 400-line reads, about 75 KiB together: more than the default 32K
+    // window holds. The latest round is never folded, so its results must shrink to
+    // fit instead of failing the request.
+    let line = "z".repeat(25);
+    let files: Vec<(String, String)> = (0..6)
+        .map(|f| {
+            let text: String = (1..=400).map(|i| format!("{line} {f}-{i}\n")).collect();
+            (format!("m{f}.py"), text)
+        })
+        .collect();
+    let file_refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(n, c)| (n.as_str(), c.as_str()))
+        .collect();
+    let parallel: Vec<(&str, Value)> = (0..6)
+        .map(|f| {
+            (
+                "read_file",
+                json!({"path":format!("m{f}.py"),"line_count":400}),
+            )
+        })
+        .collect();
+    let (result, sent) = drive(
+        vec![calls("", &parallel), answer("done")],
+        vec![Message::text(Role::User, "read all six")],
+        &file_refs,
+    );
+    assert_eq!(result.unwrap(), "done");
+    let results = tool_results(&sent[1]);
+    assert_eq!(results.len(), 6);
+    for (f, shown) in results.iter().enumerate() {
+        // Each result kept its shape, its head and its tail.
+        let page: Value = serde_json::from_str(shown).unwrap();
+        assert_eq!(page["total_lines"], 400);
+        let content = page["content"].as_str().unwrap();
+        assert!(
+            content.starts_with(&format!("1: {line} {f}-1")),
+            "{content}"
+        );
+        assert!(content.ends_with(&format!("{f}-400")), "{content}");
+        assert!(content.contains("bytes omitted"), "{content}");
+    }
+}
+
+#[test]
+fn parallel_recalls_page_within_the_round_share() {
+    // A 60 KiB result recalled six times at once: unbounded pages would put about
+    // 360 KiB in one round, which no 32K window holds and which folds away before the
+    // model can use it. Each page must fit its share and point at the rest.
+    let line = "r".repeat(150);
+    let big: String = (1..=400).map(|i| format!("{line}{i}\n")).collect();
+    let recalls: Vec<(&str, Value)> = (0..6)
+        .map(|i| ("recall", json!({"ref":"tool:0","offset":i * 1000})))
+        .collect();
+    let (result, sent) = drive(
+        vec![
+            call("read_file", json!({"path":"big.txt","line_count":400})),
+            calls("", &recalls),
+            answer("done"),
+        ],
+        vec![Message::text(Role::User, "read big.txt")],
+        &[("big.txt", &big)],
+    );
+    assert_eq!(result.unwrap(), "done");
+    let pages: Vec<Value> = tool_results(&sent[2])
+        .iter()
+        .filter_map(|r| serde_json::from_str::<Value>(r).ok())
+        .filter(|p| p["ref"] == "tool:0")
+        .collect();
+    assert_eq!(pages.len(), 6);
+    let together: usize = pages
+        .iter()
+        .map(|p| p["content"].as_str().unwrap().len())
+        .sum();
+    assert!(together <= INLINE_BYTES * 2, "{together}");
+    for page in &pages {
+        assert!(page["next_offset"].as_u64().is_some(), "{page}");
+    }
+}
+
+#[test]
+fn a_long_task_folds_old_rounds_in_batches_and_stays_bounded() {
+    // Thirty reads of a ~16 KiB file on the default 32K window: far more than the
+    // frame budget holds. `start_line` varies so each call is a distinct read.
+    let line = "x".repeat(150);
+    let big: String = (0..100).map(|i| format!("{line}{i}\n")).collect();
+    let mut script: Vec<String> = (1..=30)
+        .map(|i| {
+            calls(
+                &format!("NOTE_{i} found nothing yet"),
+                &[("read_file", json!({"path":"big.txt","start_line":i}))],
+            )
+        })
+        .collect();
+    script.push(answer("done"));
+    let (result, sent) = drive(
+        script,
+        vec![Message::text(Role::User, "read big.txt thirty times")],
+        &[("big.txt", &big)],
+    );
+    assert_eq!(result.unwrap(), "done");
+    assert_eq!(sent.len(), 31);
+
+    // Each read succeeded, and a 16 KiB result is inlined whole.
+    let first = &tool_results(&sent[1])[0];
+    assert!(!first.contains("\"error\""), "read_file failed: {first}");
+    assert!(!first.contains("bytes omitted"), "{first}");
+
+    let sizes: Vec<usize> = sent.iter().map(|b| b.to_string().len()).collect();
+    // Without folding, thirty results would ride along by round 31.
+    let settled = &sizes[10..];
+    let (low, high) = (
+        *settled.iter().min().unwrap(),
+        *settled.iter().max().unwrap(),
+    );
+    assert!(high < 8 * 16_000, "frame keeps growing: {sizes:?}");
+    assert!(high - low < 64_000, "frame does not settle: {sizes:?}");
+
+    // Folding happens in batches: most rounds reuse the previous label block, so the
+    // prefix stays unchanged across them.
+    let blocks: Vec<Option<String>> = sent.iter().map(labels).collect();
+    let changes = blocks.windows(2).filter(|w| w[0] != w[1]).count();
+    assert!(changes > 0, "nothing ever folded");
+    assert!(changes < 15, "folded every round: {changes}");
+
+    // Old results are labelled, never dropped silently, and what the model wrote
+    // beside them survives the fold as its note.
+    let last = labels(&sent[30]).unwrap();
+    assert!(last.contains("[tool:0] read_file big.txt"), "{last}");
+    assert!(
+        last.contains("[your note] NOTE_1 found nothing yet"),
+        "{last}"
+    );
+    assert!(sent[30].to_string().contains("recall"));
+}
+
+#[test]
+fn recall_returns_what_a_label_or_an_omission_left_behind() {
+    // 401 lines of ~155 bytes: a 400-line read is far over the inline cap.
+    let line = "y".repeat(150);
+    let big: String = (1..=401)
+        .map(|i| {
+            if i == 150 {
+                "MARKER_MIDDLE\n".to_owned()
+            } else {
+                format!("{line}{i}\n")
+            }
+        })
+        .collect();
+    let script = vec![
+        call("read_file", json!({"path":"big.txt","line_count":400})),
+        call("recall", json!({"ref":"tool:0"})),
+        answer("found it"),
+    ];
+    let (result, sent) = drive(
+        script,
+        vec![Message::text(Role::User, "find the marker in big.txt")],
+        &[("big.txt", &big)],
+    );
+    assert_eq!(result.unwrap(), "found it");
+    let shown = &tool_results(&sent[1])[0];
+    // The clipped result is still the tool's JSON, with its small fields intact.
+    let page: Value = serde_json::from_str(shown).unwrap();
+    assert_eq!(page["total_lines"], 401);
+    assert_eq!(page["next_page_arguments"]["start_line"], 401);
+    let content = page["content"].as_str().unwrap();
+    // Head and tail survive; the middle is behind a recall note.
+    assert!(content.starts_with("1: yyy"), "{content}");
+    assert!(content.contains(&format!("400: {line}400")), "{content}");
+    assert!(content.contains("bytes omitted"), "{content}");
+    assert!(!shown.contains("MARKER_MIDDLE"));
+    // Recalling the result brings the middle back.
+    assert!(sent[2].to_string().contains("MARKER_MIDDLE"));
+    let first = tool_results(&sent[2]).pop().unwrap();
+    assert!(!first.contains("\"hint\""), "a first read needs no hint");
+}
+
+#[test]
+fn rereading_the_same_result_points_to_search() {
+    let script = vec![
+        call("read_file", json!({"path":"a.txt"})),
+        call("recall", json!({"ref":"tool:0"})),
+        call("recall", json!({"ref":"tool:0","offset":0})),
+        answer("done"),
+    ];
+    let (result, sent) = drive(
+        script,
+        vec![Message::text(Role::User, "read a.txt")],
+        &[("a.txt", "alpha\n")],
+    );
+    assert_eq!(result.unwrap(), "done");
+    let first: Value = serde_json::from_str(&tool_results(&sent[2]).pop().unwrap()).unwrap();
+    assert!(first.get("hint").is_none(), "{first}");
+    let second: Value = serde_json::from_str(&tool_results(&sent[3]).pop().unwrap()).unwrap();
+    assert!(
+        second["hint"].as_str().unwrap().contains("query"),
+        "{second}"
+    );
+}
+
+#[test]
+fn a_long_command_result_keeps_its_exit_code_and_the_end_of_each_stream() {
+    let stderr: String = (0..3000)
+        .map(|i| format!("   Compiling crate{i}\n"))
+        .collect();
+    let stderr = format!("{stderr}error[E0425]: cannot find value `x`\n");
+    let stdout: String = (0..2000)
+        .map(|i| format!("test case_{i} ... ok\n"))
+        .collect();
+    let stdout = format!("{stdout}test result: FAILED. 1999 passed; 1 failed\n");
+    let output =
+        json!({"exit_code":101,"stderr":stderr,"stdout":stdout,"timed_out":false}).to_string();
+    let shown = inline(&output, "tool:7", INLINE_BYTES);
+    assert!(
+        shown.len() < INLINE_BYTES + INLINE_BYTES / 4,
+        "{}",
+        shown.len()
+    );
+    let shown: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(shown["exit_code"], 101);
+    assert_eq!(shown["timed_out"], false);
+    let stderr = shown["stderr"].as_str().unwrap();
+    let stdout = shown["stdout"].as_str().unwrap();
+    assert!(stderr.ends_with("cannot find value `x`\n"), "{stderr}");
+    assert!(stdout.ends_with("1 failed\n"), "{stdout}");
+    assert!(stdout.contains("recall {\"ref\":\"tool:7\"}"), "{stdout}");
+}
+
+#[test]
+fn recall_searches_every_earlier_result_by_line_oldest_first() {
+    // Facts spread over three files read in turn, one of them corrected later: a
+    // single query must bring back every line about the project, with where it came
+    // from, in reading order, so the last match is the latest value.
+    let files = [
+        (
+            "a.txt",
+            "Memo 1: project ALPHA has site Porto.\nMemo 2: project BETA has site Kochi.\n",
+        ),
+        ("b.txt", "Memo 3: nothing about it here.\n"),
+        (
+            "c.txt",
+            "Memo 4: Correction: the site of project Alpha is now Quito.\n",
+        ),
+    ];
+    let script = vec![
+        call("read_file", json!({"path":"a.txt"})),
+        call("read_file", json!({"path":"b.txt"})),
+        call("read_file", json!({"path":"c.txt"})),
+        call("recall", json!({"query":"project alpha"})),
+        call("recall", json!({"query":"project alpha","offset":1})),
+        answer("Quito"),
+    ];
+    let (result, sent) = drive(
+        script,
+        vec![Message::text(Role::User, "where is ALPHA?")],
+        &files,
+    );
+    assert_eq!(result.unwrap(), "Quito");
+    let found: Value = serde_json::from_str(tool_results(&sent[4]).last().unwrap()).unwrap();
+    assert_eq!(found["total_matches"], 2, "{found}");
+    let matches = found["matches"].as_array().unwrap();
+    assert_eq!(matches[0]["ref"], "tool:0");
+    assert!(
+        matches[0]["line"].as_str().unwrap().contains("site Porto"),
+        "{found}"
+    );
+    assert_eq!(matches[1]["ref"], "tool:2");
+    assert!(
+        matches[1]["line"].as_str().unwrap().contains("now Quito"),
+        "{found}"
+    );
+    // A JSON result is searched by its own lines, not as one escaped string.
+    assert!(
+        !matches[0]["line"].as_str().unwrap().contains("BETA"),
+        "{found}"
+    );
+    // Paging resumes after the first match, and earlier recall pages are not searched
+    // again, or every query would find its own previous answers.
+    let paged: Value = serde_json::from_str(tool_results(&sent[5]).last().unwrap()).unwrap();
+    assert_eq!(paged["total_matches"], 2, "{paged}");
+    assert_eq!(paged["matches"].as_array().unwrap().len(), 1, "{paged}");
+    assert_eq!(paged["matches"][0]["ref"], "tool:2");
+}
+
+#[test]
+fn the_latest_requests_arrive_in_full_and_older_ones_as_an_index() {
+    let transcript = vec![
+        Message::text(Role::User, "OLDEST_REQUEST rename foo to bar"),
+        Message::text(Role::Assistant, "OLDEST_REPLY renamed it"),
+        Message::text(Role::User, "MIDDLE_REQUEST list the tests"),
+        Message::text(Role::Assistant, "MIDDLE_REPLY there are three"),
+        Message::text(Role::User, "LATEST_REQUEST suggest two fixes"),
+        Message::text(Role::Assistant, "LATEST_REPLY first, second"),
+        Message::text(Role::User, "CURRENT_REQUEST expand the second one"),
+    ];
+    let script = vec![call("recall", json!({"ref":"request:0"})), answer("ok")];
+    let (result, sent) = drive(script, transcript, &[]);
+    assert_eq!(result.unwrap(), "ok");
+    let first = sent[0].to_string();
+    assert!(first.contains("CURRENT_REQUEST expand the second one"));
+    // The last two requests arrive with their replies, so a follow-up such as
+    // "expand the second one" needs no recall.
+    for text in [
+        "MIDDLE_REQUEST",
+        "MIDDLE_REPLY",
+        "LATEST_REQUEST",
+        "LATEST_REPLY",
+    ] {
+        assert!(first.contains(text), "{text}: {first}");
+    }
+    // The oldest is an index line, and its reply body is not sent.
+    assert!(first.contains("[request:0] OLDEST_REQUEST"), "{first}");
+    assert!(!first.contains("OLDEST_REPLY"), "{first}");
+    // It is still reachable: recalling it returns the request and its reply.
+    assert!(sent[1].to_string().contains("OLDEST_REPLY"));
+}
+
+#[test]
+fn no_earlier_request_is_dropped_however_long_the_conversation() {
+    // Forty long earlier requests overflow the index budget: the oldest are summarized
+    // in one line, but the first, holding a rule given once, is still found by search
+    // and by reference.
+    let filler = "x".repeat(1100);
+    let mut transcript = Vec::new();
+    for i in 0..40 {
+        let text = if i == 0 {
+            format!("RULE_SENTINEL: every new error code goes in ORD-7xxx. {filler}")
+        } else {
+            format!("routine request {i} {filler}")
+        };
+        transcript.push(Message::text(Role::User, text));
+        transcript.push(Message::text(Role::Assistant, format!("done {i}")));
+    }
+    transcript.push(Message::text(
+        Role::User,
+        "CURRENT_REQUEST what rules did we agree on?",
+    ));
+    let script = vec![
+        call("recall", json!({"query":"rule_sentinel"})),
+        call("recall", json!({"ref":"request:0"})),
+        answer("ORD-7xxx"),
+    ];
+    let (result, sent) = drive(script, transcript, &[]);
+    assert_eq!(result.unwrap(), "ORD-7xxx");
+    let first = sent[0].to_string();
+    // The index is bounded: old requests are summarized in one line, not listed.
+    assert!(first.contains("older requests, not listed"), "{first}");
+    assert!(!first.contains("RULE_SENTINEL"), "{first}");
+    assert!(first.contains("routine request 37"), "{first}");
+    assert!(first.len() < 80_000, "{}", first.len());
+    let found: Value = serde_json::from_str(&tool_results(&sent[1]).pop().unwrap()).unwrap();
+    assert_eq!(found["total_matches"], 1, "{found}");
+    assert_eq!(found["matches"][0]["ref"], "request:0", "{found}");
+    assert!(
+        tool_results(&sent[2])
+            .pop()
+            .unwrap()
+            .contains("RULE_SENTINEL")
+    );
+}
+
+#[test]
+fn a_rule_given_long_ago_is_listed_in_full() {
+    // The rule's key part sits past the first 120 characters, as in a measured session
+    // that forgot "Since 3.5:" because its index line was cut there.
+    let rule = "New team rule starting today, please remember it: every new public function you \
+                add must have a docstring that starts with \"Since 3.5:\". Just acknowledge.";
+    let mut transcript = vec![
+        Message::text(Role::User, rule),
+        Message::text(Role::Assistant, "Acknowledged."),
+    ];
+    for i in 0..40 {
+        transcript.push(Message::text(Role::User, format!("routine request {i}")));
+        transcript.push(Message::text(Role::Assistant, "ok"));
+    }
+    transcript.push(Message::text(Role::User, "add a function"));
+    let (result, sent) = drive(vec![answer("ok")], transcript, &[]);
+    assert_eq!(result.unwrap(), "ok");
+    let first = sent[0].to_string();
+    assert!(
+        first.contains(r#"starts with \"Since 3.5:\". Just acknowledge."#),
+        "{first}"
+    );
+    assert!(
+        first.contains("still hold unless a later request replaced them"),
+        "{first}"
+    );
+}
+
+#[test]
+fn a_repeated_request_is_listed_once() {
+    let mut transcript = Vec::new();
+    for i in 0..6 {
+        transcript.push(Message::text(Role::User, "Next support ticket: triage it."));
+        transcript.push(Message::text(
+            Role::Assistant,
+            format!("Severity: S{}", i % 4 + 1),
+        ));
+    }
+    transcript.push(Message::text(Role::User, "now"));
+    let (result, sent) = drive(vec![answer("ok")], transcript, &[]);
+    assert_eq!(result.unwrap(), "ok");
+    let first = sent[0].to_string();
+    assert!(
+        first.contains("[request:0] Next support ticket: triage it."),
+        "{first}"
+    );
+    assert!(
+        first.contains("[request:3] same request as request:0"),
+        "{first}"
+    );
+    assert_eq!(
+        first.matches("Next support ticket: triage it.").count(),
+        3,
+        "{first}"
+    );
+}
+
+#[test]
+fn tool_results_of_earlier_requests_stay_reachable() {
+    use crate::domain::transcript::{RecordedCall, RecordedTurn, Replay};
+    // A ticket read through a tool forty requests ago: the reply never named the
+    // customer, only the tool result did. Search and a nested reference reach it.
+    let with_tool = |reply: &str, output: &str| Message {
+        replay: Some(Replay {
+            turn: RecordedTurn {
+                origin: None,
+                text: String::new(),
+                calls: vec![RecordedCall {
+                    index: 0,
+                    id: "tool:1:0".into(),
+                    name: "run".into(),
+                    arguments: r#"{"command":"python3 tools/ticket.py next"}"#.into(),
+                }],
+                output: Vec::new(),
+                reasoning: None,
+            },
+            results: vec![output.into()],
+        }),
+        ..Message::text(Role::Assistant, reply)
+    };
+    let mut transcript = vec![
+        Message::text(Role::User, "next ticket"),
+        with_tool(
+            "Severity: S2",
+            r#"{"stdout":"Ticket T-1055 | opened by Kofi Halvorsen\nAmount 226.52"}"#,
+        ),
+    ];
+    for i in 1..40 {
+        transcript.push(Message::text(Role::User, format!("routine request {i}")));
+        transcript.push(Message::text(Role::Assistant, format!("done {i}")));
+    }
+    transcript.push(Message::text(Role::User, "Who opened T-1055?"));
+    let script = vec![
+        call("recall", json!({"query":"t-1055"})),
+        call("recall", json!({"ref":"request:0/tool:0"})),
+        call("recall", json!({"ref":"request:0"})),
+        answer("Kofi Halvorsen"),
+    ];
+    let (result, sent) = drive(script, transcript, &[]);
+    assert_eq!(result.unwrap(), "Kofi Halvorsen");
+    // Nothing of the old tool result is inline; the frame stays bounded.
+    assert!(!sent[0].to_string().contains("Kofi"), "{}", sent[0]);
+    let found: Value = serde_json::from_str(&tool_results(&sent[1]).pop().unwrap()).unwrap();
+    assert_eq!(found["matches"][0]["ref"], "request:0/tool:0", "{found}");
+    assert!(
+        found["matches"][0]["line"]
+            .as_str()
+            .unwrap()
+            .contains("Kofi Halvorsen"),
+        "{found}"
+    );
+    let full = tool_results(&sent[2]).pop().unwrap();
+    assert!(full.contains("Amount 226.52"), "{full}");
+    let listing = tool_results(&sent[3]).pop().unwrap();
+    assert!(listing.contains("request:0/tool:0"), "{listing}");
+}
+
+#[test]
+fn the_index_counts_the_tool_results_behind_an_earlier_reply() {
+    use crate::domain::transcript::{RecordedCall, RecordedTurn, Replay};
+    let reply = Message {
+        replay: Some(Replay {
+            turn: RecordedTurn {
+                origin: None,
+                text: String::new(),
+                calls: vec![RecordedCall {
+                    index: 0,
+                    id: "t".into(),
+                    name: "run".into(),
+                    arguments: "{}".into(),
+                }],
+                output: Vec::new(),
+                reasoning: None,
+            },
+            results: vec!["out".into()],
+        }),
+        ..Message::text(Role::Assistant, "done")
+    };
+    let mut transcript = vec![Message::text(Role::User, "OLD_ONE"), reply];
+    for i in 0..3 {
+        transcript.push(Message::text(Role::User, format!("later {i}")));
+        transcript.push(Message::text(Role::Assistant, "ok"));
+    }
+    transcript.push(Message::text(Role::User, "now"));
+    let (result, sent) = drive(vec![answer("ok")], transcript, &[]);
+    assert_eq!(result.unwrap(), "ok");
+    assert!(
+        sent[0]
+            .to_string()
+            .contains("[request:0] OLD_ONE (replied 4 chars, 1 tool results)"),
+        "{}",
+        sent[0]
+    );
+}
+
+#[test]
+fn a_round_replays_what_the_model_said_and_its_reasoning_with_its_calls() {
+    let turn = json!({"choices":[{"message":{"content":"PLAN_TEXT read a.txt first",
+        "reasoning_content":"REASONING_TEXT",
+        "tool_calls":[{"id":"c-1","type":"function",
+            "function":{"name":"read_file","arguments":"{\"path\":\"a.txt\"}"}}]},
+        "finish_reason":"tool_calls"}]})
+    .to_string();
+    let (result, sent) = drive_model(
+        "deepseek-fixture",
+        vec![turn, answer("done")],
+        vec![Message::text(Role::User, "read a.txt")],
+        &[("a.txt", "alpha")],
+    );
+    assert_eq!(result.unwrap(), "done");
+    let replayed = messages_of(&sent[1])
+        .into_iter()
+        .find(|m| m["role"] == "assistant" && m.get("tool_calls").is_some())
+        .unwrap();
+    assert_eq!(
+        replayed["content"], "PLAN_TEXT read a.txt first",
+        "{replayed}"
+    );
+    assert_eq!(
+        replayed["reasoning_content"], "REASONING_TEXT",
+        "{replayed}"
+    );
+}
+
+#[test]
+fn the_same_tool_call_can_run_again_in_one_request() {
+    // Edit, run the same check, edit again, run the same check again: the ordinary
+    // fix-and-retest cycle. A repeated identical call must not be refused.
+    let script = vec![
+        call("write_file", json!({"path":"a.txt","content":"one"})),
+        call("read_file", json!({"path":"a.txt"})),
+        call("write_file", json!({"path":"a.txt","content":"two"})),
+        call("read_file", json!({"path":"a.txt"})),
+        answer("two"),
+    ];
+    let (result, sent) = drive(
+        script,
+        vec![Message::text(Role::User, "write a.txt twice")],
+        &[],
+    );
+    assert_eq!(result.unwrap(), "two");
+    let last = sent[4].to_string();
+    assert!(!last.contains("repeated effect"), "{last}");
+    assert!(last.contains("two"), "{last}");
+}
+
+#[test]
+fn the_last_round_asks_for_a_wrap_up_and_its_reply_is_delivered() {
+    let mut script: Vec<String> = (0..MAX_ROUNDS - 1)
+        .map(|i| call("list_directory", json!({"path":".","n":i})))
+        .collect();
+    script.push(answer("SUMMARY done three of four steps"));
+    let (result, sent) = drive(script, vec![Message::text(Role::User, "long task")], &[]);
+    assert_eq!(sent.len(), MAX_ROUNDS);
+    assert_eq!(result.unwrap(), "SUMMARY done three of four steps");
+    let last = messages_of(&sent[MAX_ROUNDS - 1]);
+    assert_eq!(last.last().unwrap()["content"], WRAP_UP);
+    // The round before it may still call tools, and is told to save its results now.
+    let before = messages_of(&sent[MAX_ROUNDS - 2]);
+    assert_eq!(before.last().unwrap()["content"], SAVE_NOW);
+    assert!(!sent[MAX_ROUNDS - 2].to_string().contains(WRAP_UP));
+    assert!(!sent[MAX_ROUNDS - 3].to_string().contains(SAVE_NOW));
+}
+
+#[test]
+fn the_round_limit_is_reported_when_the_wrap_up_still_calls_tools() {
+    let script: Vec<String> = (0..MAX_ROUNDS)
+        .map(|i| call("list_directory", json!({"path":".","n":i})))
+        .collect();
+    let (result, sent) = drive(script, vec![Message::text(Role::User, "loop forever")], &[]);
+    assert_eq!(sent.len(), MAX_ROUNDS);
+    assert!(result.unwrap_err().contains("上限"));
+}

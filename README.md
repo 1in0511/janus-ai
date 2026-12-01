@@ -1,0 +1,59 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/icons/sign-dark.svg">
+    <img src="assets/icons/sign.svg" alt="Janus" width="160">
+  </picture>
+</p>
+
+<h1 align="center">Janus</h1>
+
+<p align="center">采用重建帧上下文架构的桌面 Agent：上下文有界，历史无损，无需压缩。</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License: Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/rust-1.85%2B%20%C2%B7%20edition%202024-orange?style=flat-square&logo=rust" alt="Rust 1.85+, edition 2024">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square" alt="Platform: macOS | Windows | Linux">
+  <img src="https://img.shields.io/badge/GUI-egui%20%2F%20eframe%200.31-5c6bc0?style=flat-square" alt="GUI: egui / eframe 0.31">
+  <img src="https://img.shields.io/badge/version-1.0.0-green?style=flat-square" alt="Version 1.0.0">
+</p>
+
+## 特点
+
+- **每次重建，而非不断追加**：模型看到的不是越来越长的对话记录，而是每次调用前重新组装的有界帧：当前请求、最近两轮往来、早期请求索引和本次的工具轮次。
+- **不压缩，不丢弃**：早期的请求、回复和工具结果都原文保存在本地。帧装不下时，只把最早的轮次折叠成一行标签，不用摘要替代原文。
+- **一个 `recall` 取回一切**：按引用（`tool:N`、`request:N`、`request:N/tool:M`）取回原文，或对全部历史逐行搜索。
+- **只说一次的规则一直有效**：早期请求以接近原文的形式留在索引里，规则和偏好不会被截断或遗忘。
+- **缓存友好**：一次请求内折叠点只进不退，前缀保持稳定，配合按对话区分的缓存键连续命中。
+
+## 安装与构建
+
+从源码运行（需要 Rust 1.85+）：
+
+```sh
+cargo run --locked --bin janus
+```
+
+打包安装包（macOS `.dmg`、Windows `.msi`、Linux `.deb`）：
+
+```sh
+cargo build --locked --release --bins -p janus
+python3 script/package_desktop.py
+```
+
+开发时请用 `JANUS_DATA_DIR` 指定单独的数据目录，避免改动正在使用的数据：
+
+```sh
+JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
+```
+
+## 数据位置
+
+对话、设置和 API 密钥保存在本机的 `state.sqlite3`（密钥为明文），附件在同目录的 `attachments/` 下：
+
+- macOS：`~/Library/Application Support/Janus`
+- Windows：`%LOCALAPPDATA%\Janus`
+- Linux：`$XDG_DATA_HOME/janus`
+
+## 许可
+
+[Apache License 2.0](LICENSE)。第三方组件的许可说明见 [`NOTICE`](NOTICE)。

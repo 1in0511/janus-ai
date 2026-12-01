@@ -1,0 +1,480 @@
+use crate::inference::native::{
+    model::{Api, ModelService, Provider},
+    reasoning,
+};
+use crate::inference::wire_types::{Auth, Framing, WireRequest};
+use serde_json::{Value, json};
+
+pub(crate) fn auth(service: &ModelService, api: Api) -> Auth {
+    let minimax = service.provider == Provider::MiniMax
+        || reqwest::Url::parse(&service.base_url)
+            .ok()
+            .is_some_and(|u| {
+                matches!(
+                    u.host_str(),
+                    Some("api.minimax.io" | "api.minimax.chat" | "api.minimaxi.com")
+                )
+            });
+    match api {
+        Api::Anthropic => Auth {
+            header: if minimax {
+                "authorization"
+            } else {
+                "x-api-key"
+            }
+            .into(),
+            prefix: if minimax { "Bearer " } else { "" }.into(),
+            headers: [("anthropic-version".into(), "2023-06-01".into())].into(),
+        },
+        Api::Gemini => Auth {
+            header: "x-goog-api-key".into(),
+            prefix: String::new(),
+            headers: Default::default(),
+        },
+        _ => Auth::default(),
+    }
+}
+pub(crate) fn path(service: &ModelService, api: Api, suffix: &str) -> String {
+    let root = reqwest::Url::parse(&service.base_url)
+        .ok()
+        .is_some_and(|u| u.path() == "/");
+    let prefix = if root {
+        match api {
+            Api::Anthropic => "v1/",
+            Api::Gemini => "v1beta/",
+            Api::Ollama => "api/",
+            _ => "",
+        }
+    } else {
+        ""
+    };
+    format!("{prefix}{suffix}")
+}
+fn parts(content: &Value, role: &Value, api: Api) -> Result<Vec<Value>, String> {
+    let parts = if let Some(text) = content.as_str() {
+        vec![json!({"type":"text","text":text})]
+    } else {
+        content.as_array().cloned().unwrap_or_default()
+    };
+    parts.into_iter().map(|part|Ok(match part["type"].as_str(){
+        Some("text")=>match api {Api::Responses=>json!({"type":if role=="assistant"{"output_text"}else{"input_text"},"text":part["text"]}),Api::Gemini=>json!({"text":part["text"]}),_=>part},
+        Some("image_url"|"file")=>{
+            let image=part["type"]=="image_url";
+            let data=if image {part.pointer("/image_url/url")}else{part.pointer("/file/file_data")}.and_then(Value::as_str).ok_or("Missing attachment data")?;
+            let (mime,encoded)=data.strip_prefix("data:").and_then(|s|s.split_once(";base64,")).ok_or("Attachments require inline base64 data")?;
+            match api {
+                Api::Responses if image=>json!({"type":"input_image","image_url":data}),
+                Api::Responses=>json!({"type":"input_file","filename":part["file"]["filename"],"file_data":data}),
+                Api::Anthropic=>json!({"type":if image{"image"}else{"document"},"source":{"type":"base64","media_type":mime,"data":encoded}}),
+                Api::Gemini=>json!({"inlineData":{"mimeType":mime,"data":encoded}}),
+                Api::Chat=>part,
+                Api::Ollama=>return Err("Ollama attachments are encoded separately".into()),
+            }
+        },
+        _=>return Err("Unsupported canonical attachment".into()),
+    })).collect()
+}
+fn native(history: &Value, index: usize) -> Vec<Value> {
+    let Some(output) = history.get(index).and_then(|h| h["output"].as_array()) else {
+        return vec![];
+    };
+    let value = output.iter().find_map(|o| o.get("janus_provider_output"));
+    match value {
+        Some(Value::Array(items)) => items.clone(),
+        Some(Value::Object(items)) => {
+            let mut items = items
+                .iter()
+                .filter_map(|(i, v)| i.parse::<u64>().ok().map(|i| (i, v.clone())))
+                .collect::<Vec<_>>();
+            items.sort_by_key(|(i, _)| *i);
+            items.into_iter().map(|(_, v)| v).collect()
+        }
+        _ => vec![],
+    }
+}
+pub(crate) fn request(
+    service: &ModelService,
+    api: Api,
+    source: Value,
+    history: Value,
+    context_window: u32,
+) -> Result<WireRequest, String> {
+    let messages = source["messages"]
+        .as_array()
+        .ok_or("Missing canonical messages")?;
+    let mut output = Vec::new();
+    let mut system = Vec::new();
+    let mut turn = 0;
+    let mut names = std::collections::BTreeMap::new();
+    for message in messages {
+        let role = &message["role"];
+        let content = &message["content"];
+        if role == "system" && api != Api::Chat && api != Api::Ollama {
+            if let Some(s) = content.as_str() {
+                system.push(s.to_owned());
+            }
+            continue;
+        }
+        let calls = message["tool_calls"].as_array();
+        let mut opaque = if calls.is_some() {
+            let o = native(&history, turn);
+            turn += 1;
+            o
+        } else {
+            vec![]
+        };
+        match api {
+            Api::Chat => {
+                if content
+                    .as_array()
+                    .is_some_and(|p| p.iter().any(|p| p["type"] == "file"))
+                    && !matches!(service.provider, Provider::OpenAi | Provider::OpenRouter)
+                {
+                    return Err("当前模型服务不支持直接读取 PDF".into());
+                }
+                let mut m = opaque
+                    .first()
+                    .filter(|m| m.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| message.clone());
+                if let Some(fields) = message.as_object() {
+                    for (key, value) in fields {
+                        if key != "content" || m.get("content").is_none() {
+                            m[key] = value.clone();
+                        }
+                    }
+                }
+                for key in ["content", "reasoning_details"] {
+                    if let Some(items) = m[key].as_object() {
+                        let mut items = items
+                            .iter()
+                            .filter_map(|(k, v)| k.parse::<u64>().ok().map(|k| (k, v.clone())))
+                            .collect::<Vec<_>>();
+                        items.sort_by_key(|(k, _)| *k);
+                        m[key] = json!(items.into_iter().map(|(_, v)| v).collect::<Vec<_>>());
+                    }
+                }
+                let preserve = service.provider != Provider::OpenAi
+                    || !opaque.is_empty()
+                    || ["deepseek", "kimi", "glm", "qwen"]
+                        .iter()
+                        .any(|s| service.model.to_ascii_lowercase().contains(s));
+                if !preserve {
+                    m.as_object_mut().unwrap().remove("reasoning_content");
+                }
+                output.push(m);
+            }
+            Api::Responses => {
+                if role == "tool" {
+                    output.push(json!({"type":"function_call_output","call_id":message["tool_call_id"],"output":content}));
+                    continue;
+                }
+                if !opaque.is_empty() {
+                    if let Some(calls) = calls {
+                        for call in calls {
+                            if let Some(item) = opaque.iter_mut().find(|i| {
+                                i["type"] == "function_call" && i["call_id"] == call["id"]
+                            }) {
+                                item["arguments"] = call["function"]["arguments"].clone();
+                                item["name"] = call["function"]["name"].clone();
+                            }
+                        }
+                    }
+                    output.append(&mut opaque);
+                    continue;
+                }
+                if !content.is_null() && content != "" {
+                    output.push(
+                        json!({"type":"message","role":role,"content":parts(content,role,api)?}),
+                    );
+                }
+                if let Some(calls) = calls {
+                    for call in calls {
+                        output.push(json!({"type":"function_call","call_id":call["id"],"name":call["function"]["name"],"arguments":call["function"]["arguments"]}));
+                    }
+                }
+            }
+            Api::Anthropic => {
+                let (role, blocks) = if role == "tool" {
+                    (
+                        "user",
+                        vec![
+                            json!({"type":"tool_result","tool_use_id":message["tool_call_id"],"content":content}),
+                        ],
+                    )
+                } else {
+                    let mut blocks = if opaque.is_empty() {
+                        parts(content, role, api)?
+                    } else {
+                        opaque
+                    };
+                    if let Some(calls) = calls {
+                        for call in calls {
+                            let input: Value = serde_json::from_str(
+                                call["function"]["arguments"].as_str().unwrap_or("{}"),
+                            )
+                            .map_err(|_| "Invalid tool arguments")?;
+                            if let Some(block) = blocks
+                                .iter_mut()
+                                .find(|b| b["type"] == "tool_use" && b["id"] == call["id"])
+                            {
+                                block["input"] = input;
+                                block.as_object_mut().unwrap().remove("_input_json");
+                            } else {
+                                blocks.push(json!({"type":"tool_use","id":call["id"],"name":call["function"]["name"],"input":input}));
+                            }
+                        }
+                    }
+                    (
+                        if role == "assistant" {
+                            "assistant"
+                        } else {
+                            "user"
+                        },
+                        blocks,
+                    )
+                };
+                if blocks.is_empty() {
+                    continue;
+                }
+                if let Some(previous) = output.last_mut().filter(|m: &&mut Value| m["role"] == role)
+                {
+                    previous["content"].as_array_mut().unwrap().extend(blocks);
+                } else {
+                    output.push(json!({"role":role,"content":blocks}));
+                }
+            }
+            Api::Gemini => {
+                if role == "tool" {
+                    let call = names.get(message["tool_call_id"].as_str().unwrap_or_default());
+                    let mut response = json!({"name":call.and_then(|v:&Value|v["name"].as_str()).unwrap_or_default(),"response":{"result":content}});
+                    if let Some(id) = call.and_then(|c| c.get("id")) {
+                        response["id"] = id.clone();
+                    }
+                    if let Some(previous) = output.last_mut().filter(|m: &&mut Value| {
+                        m["role"] == "user"
+                            && m["parts"].as_array().is_some_and(|p| {
+                                p.iter().any(|p| p.get("functionResponse").is_some())
+                            })
+                    }) {
+                        previous["parts"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!({"functionResponse":response}));
+                    } else {
+                        output.push(json!({"role":"user","parts":[{"functionResponse":response}]}));
+                    }
+                    continue;
+                }
+                let mut blocks = if opaque.is_empty() {
+                    parts(content, role, api)?
+                } else {
+                    opaque
+                };
+                if let Some(calls) = calls {
+                    for call in calls {
+                        let original = blocks.iter().find_map(|b| {
+                            b.get("functionCall")
+                                .filter(|f| f["name"] == call["function"]["name"])
+                        });
+                        let native=original.cloned().unwrap_or_else(||json!({"name":call["function"]["name"],"args":serde_json::from_str::<Value>(call["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or_default()}));
+                        names.insert(
+                            call["id"].as_str().unwrap_or_default().to_owned(),
+                            native.clone(),
+                        );
+                        if original.is_none() {
+                            blocks.push(json!({"functionCall":native}));
+                        }
+                    }
+                }
+                if !blocks.is_empty() {
+                    output.push(
+                        json!({"role":if role=="assistant"{"model"}else{"user"},"parts":blocks}),
+                    );
+                }
+            }
+            Api::Ollama => {
+                let mut m = message.clone();
+                let mut texts = Vec::new();
+                let mut images = Vec::new();
+                if let Some(text) = content.as_str() {
+                    texts.push(text.to_owned());
+                } else if let Some(parts) = content.as_array() {
+                    for p in parts {
+                        match p["type"].as_str() {
+                            Some("text") => {
+                                texts.push(p["text"].as_str().unwrap_or_default().into())
+                            }
+                            Some("image_url") => images.push(
+                                p["image_url"]["url"]
+                                    .as_str()
+                                    .and_then(|s| s.split_once(";base64,"))
+                                    .ok_or("Invalid image")?
+                                    .1
+                                    .to_owned(),
+                            ),
+                            _ => return Err("Ollama 不支持直接读取 PDF".into()),
+                        }
+                    }
+                }
+                m["content"] = json!(texts.join("\n\n"));
+                if !images.is_empty() {
+                    m["images"] = json!(images);
+                }
+                if let Some(r) = m.as_object_mut().unwrap().remove("reasoning_content") {
+                    m["thinking"] = r;
+                }
+                if let Some(calls) = calls {
+                    let mut mapped = Vec::new();
+                    for call in calls {
+                        names.insert(
+                            call["id"].as_str().unwrap_or_default().to_owned(),
+                            call["function"]["name"].clone(),
+                        );
+                        mapped.push(json!({"function":{"name":call["function"]["name"],"arguments":serde_json::from_str::<Value>(call["function"]["arguments"].as_str().unwrap_or("{}")).map_err(|_|"Invalid tool arguments")?}}));
+                    }
+                    m["tool_calls"] = json!(mapped);
+                }
+                if role == "tool" {
+                    m.as_object_mut().unwrap().remove("tool_call_id");
+                    m["tool_name"] = names
+                        .get(message["tool_call_id"].as_str().unwrap_or_default())
+                        .cloned()
+                        .unwrap_or_default();
+                }
+                output.push(m);
+            }
+        }
+    }
+    let stream = source["stream"] != false;
+    let mut body = match api {
+        Api::Chat => {
+            let mut b = json!({"model":source["model"],"messages":output,"stream":stream});
+            if stream
+                && !matches!(
+                    service.provider,
+                    Provider::Mistral | Provider::Groq | Provider::Together
+                )
+            {
+                b["stream_options"] = json!({"include_usage":true});
+            }
+            if let Some(tokens) = service.max_output_tokens {
+                // Only OpenAI's own API wants the newer field; gateways that speak the
+                // protocol at another address take the long-standing one.
+                b[if service.official_openai() {
+                    "max_completion_tokens"
+                } else {
+                    "max_tokens"
+                }] = json!(tokens);
+            }
+            b
+        }
+        Api::Responses => {
+            let mut b = json!({"model":source["model"],"instructions":system.join("\n\n"),"input":output,"stream":stream,"store":false});
+            if let Some(tokens) = service.max_output_tokens {
+                b["max_output_tokens"] = json!(tokens);
+            }
+            b
+        }
+        Api::Anthropic => {
+            let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"max_tokens":service.max_output_tokens.unwrap_or(8192)});
+            if !system.is_empty() {
+                b["system"] = json!(system.join("\n\n"));
+            }
+            b
+        }
+        Api::Gemini => {
+            let mut b = json!({"contents":output});
+            if !system.is_empty() {
+                b["systemInstruction"] =
+                    json!({"parts":system.iter().map(|s|json!({"text":s})).collect::<Vec<_>>()});
+            }
+            if let Some(tokens) = service.max_output_tokens {
+                b["generationConfig"] = json!({"maxOutputTokens":tokens});
+            }
+            if service.model.starts_with("gemini-2.5") || service.model.starts_with("gemini-3") {
+                if b.get("generationConfig").is_none() {
+                    b["generationConfig"] = json!({});
+                }
+                b["generationConfig"]["thinkingConfig"] = json!({"includeThoughts":true});
+            }
+            b
+        }
+        Api::Ollama => {
+            let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"options":{"num_ctx":context_window}});
+            if let Some(tokens) = service.max_output_tokens {
+                b["options"]["num_predict"] = json!(tokens);
+            }
+            b
+        }
+    };
+    // Only where the field is known to be accepted: an OpenAI-compatible Chat endpoint
+    // elsewhere may reject unknown fields.
+    if let Some(key) = source.get("_janus_cache_key").and_then(Value::as_str)
+        && (api == Api::Responses || api == Api::Chat && service.official_openai())
+    {
+        body["prompt_cache_key"] = json!(key);
+    }
+    if let Some(tools) = source["tools"].as_array().filter(|t| !t.is_empty()) {
+        let defs = tools.iter().map(|t| t.get("function").unwrap_or(t));
+        body["tools"]=match api {
+            Api::Chat|Api::Ollama=>json!(tools),
+            Api::Responses=>json!(defs.map(|d|{let mut d=d.clone();d["type"]=json!("function");d["strict"]=json!(false);d}).collect::<Vec<_>>()),
+            Api::Anthropic=>json!(defs.map(|d|json!({"name":d["name"],"description":d["description"],"input_schema":d["parameters"]})).collect::<Vec<_>>()),
+            Api::Gemini=>json!([{"functionDeclarations":defs.map(|d|json!({"name":d["name"],"description":d["description"],"parametersJsonSchema":d["parameters"]})).collect::<Vec<_>>()}]),
+        };
+        if api == Api::Responses && service.provider == Provider::OpenAi {
+            body["include"] = json!(["reasoning.encrypted_content"]);
+        }
+    }
+    let policy = service.policy();
+    reasoning::apply::validate(&policy)?;
+    reasoning::apply::apply(&policy, api, &mut body);
+    let suffix = match api {
+        Api::Chat => "chat/completions".into(),
+        Api::Responses => "responses".into(),
+        Api::Anthropic => "messages".into(),
+        Api::Ollama => "chat".into(),
+        Api::Gemini => {
+            let mut u = reqwest::Url::parse("https://codec.invalid/").unwrap();
+            u.path_segments_mut().unwrap().push("models").push(&format!(
+                "{}:{}",
+                service.model.trim_start_matches("models/"),
+                if stream {
+                    "streamGenerateContent"
+                } else {
+                    "generateContent"
+                }
+            ));
+            if stream {
+                u.set_query(Some("alt=sse"));
+            }
+            format!(
+                "{}{}",
+                u.path().trim_start_matches('/'),
+                u.query().map(|q| format!("?{q}")).unwrap_or_default()
+            )
+        }
+    };
+    Ok(WireRequest {
+        path: path(service, api, &suffix),
+        body,
+        framing: if api == Api::Ollama {
+            Framing::Ndjson
+        } else {
+            Framing::Sse
+        },
+    })
+}
+
+pub(crate) fn validate(service: &ModelService, api: Api, has_pdf: bool) -> Result<(), String> {
+    reasoning::apply::validate(&service.policy())?;
+    if has_pdf
+        && (api == Api::Ollama
+            || api == Api::Chat
+                && !matches!(service.provider, Provider::OpenAi | Provider::OpenRouter))
+    {
+        return Err("当前模型服务不支持直接读取 PDF".into());
+    }
+    Ok(())
+}

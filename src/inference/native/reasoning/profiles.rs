@@ -1,0 +1,243 @@
+use super::{ReasoningEffort, ReasoningKind, ReasoningProfile};
+use crate::inference::native::model::{ApiProtocol, ModelService, Provider};
+
+pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningProfile> {
+    use ReasoningEffort::*;
+    use ReasoningKind::*;
+    let model = name.to_ascii_lowercase();
+    let profile = |kind, levels: &[ReasoningEffort]| {
+        Some(ReasoningProfile {
+            kind,
+            levels: levels.to_vec(),
+            budget: None,
+            controls: Default::default(),
+        })
+    };
+    if let Some(profile) = service
+        .reasoning_profiles
+        .get(name)
+        .filter(|profile| profile.kind != Extension)
+    {
+        let mut profile = profile.clone();
+        let mut unique = Vec::new();
+        profile.levels.retain(|level| {
+            if unique.contains(level) {
+                false
+            } else {
+                unique.push(*level);
+                true
+            }
+        });
+        return (!profile.levels.is_empty()).then_some(profile);
+    }
+    let protocol = service.protocol();
+    let anthropic = protocol == ApiProtocol::Anthropic
+        || protocol == ApiProtocol::Auto
+            && (service.base_url.contains("api.anthropic.com")
+                || service
+                    .base_url
+                    .trim_end_matches('/')
+                    .ends_with("/anthropic/v1"));
+    let gemini = protocol == ApiProtocol::Gemini
+        || protocol == ApiProtocol::Auto
+            && service
+                .base_url
+                .contains("generativelanguage.googleapis.com");
+    if service.provider == Provider::OpenRouter {
+        return None;
+    }
+    if service.provider == Provider::Ollama || protocol == ApiProtocol::Ollama {
+        return if model.contains("gpt-oss") {
+            profile(OllamaLevel, &[Low, Medium, High])
+        } else if ["qwen3", "deepseek-r1", "deepseek-v4"]
+            .iter()
+            .any(|name| model.contains(name))
+        {
+            profile(OllamaToggle, &[Off, On])
+        } else {
+            None
+        };
+    }
+    // Hosted copies can expose different controls from the original vendor.
+    // DashScope documents enable_thinking/thinking_budget for these models.
+    let dashscope = service.provider == Provider::Qwen || service.base_url.contains("dashscope.");
+    if dashscope {
+        if model.contains("kimi-k3") {
+            return if model.starts_with("kimi/") {
+                None
+            } else {
+                profile(QwenToggle, &[Off, On])
+            };
+        }
+        if model.contains("deepseek-v4")
+            || model.starts_with("qwen-plus")
+            || model.starts_with("qwen-flash")
+        {
+            return profile(QwenBudget, &[Off, Low, Medium, High]);
+        }
+        if model.contains("glm-5.3") || model.contains("deepseek-r1") {
+            return profile(QwenBudget, &[Low, Medium, High]);
+        }
+        if model.contains("kimi-k2.5") || model.contains("kimi-k2.6") || model.contains("glm-5") {
+            return profile(QwenToggle, &[Off, On]);
+        }
+    }
+    if model.contains("gemini-") {
+        if !gemini {
+            return None;
+        }
+        return if model.contains("gemini-2.5") {
+            if model.contains("-pro") {
+                profile(GeminiBudget, &[Low, Medium, High])
+            } else {
+                profile(GeminiBudget, &[Off, Low, Medium, High])
+            }
+        } else if model.contains("gemini-3-pro") {
+            profile(GeminiLevel, &[Low, High])
+        } else if model.contains("gemini-4-hydrogen") {
+            profile(GeminiLevel, &[Low, Medium, High, Xhigh])
+        } else if model.contains("3.1-flash-lite-image") {
+            profile(GeminiLevel, &[Minimal, High])
+        } else if model.contains("gemini-3-flash")
+            || model.contains("gemini-3.1-flash")
+            || model.contains("gemini-3.5-flash")
+            || model.contains("gemini-3.6-flash")
+        {
+            profile(GeminiLevel, &[Minimal, Low, Medium, High])
+        } else if model.contains("gemini-3.1-pro")
+            || model.contains("gemini-3.8-flash")
+            || model.contains("gemini-4-carbon")
+            || model.contains("gemini-4-argon")
+        {
+            profile(GeminiLevel, &[Low, Medium, High])
+        } else {
+            None
+        };
+    }
+    if model.contains("claude-") {
+        if !anthropic {
+            return None;
+        }
+        return if model.contains("opus-4-6") || model.contains("sonnet-4-6") {
+            profile(AnthropicAdaptive, &[Off, Low, Medium, High, Max])
+        } else if [
+            "opus-4-7",
+            "opus-4-8",
+            "opus-5",
+            "sonnet-5",
+            "haiku-5-5",
+            "fable-5",
+            "mythos-5",
+        ]
+        .iter()
+        .any(|name| model.contains(name))
+        {
+            profile(AnthropicAdaptive, &[Low, Medium, High, Xhigh, Max])
+        } else if ["3-7", "3.7", "-4", "4-"]
+            .iter()
+            .any(|name| model.contains(name))
+        {
+            profile(AnthropicBudget, &[Off, Low, Medium, High])
+        } else {
+            None
+        };
+    }
+    if model.contains("minimax-m3.1") {
+        return profile(
+            if anthropic {
+                AnthropicAdaptive
+            } else {
+                EffortOnly
+            },
+            &[Low, Medium, High, Xhigh, Max],
+        );
+    }
+    if model.contains("minimax-m3") && anthropic {
+        return profile(AnthropicAdaptive, &[Off, On]);
+    }
+    if model.contains("deepseek-v4") || model == "deepseek-flash" || model == "deepseek-pro" {
+        return profile(ThinkingEffort, &[Off, Low, High, Max]);
+    }
+    if model.contains("deepseek-v3.2") || model == "deepseek-chat" {
+        return profile(ThinkingToggle, &[Off, On]);
+    }
+    if model.contains("kimi-k3") {
+        return profile(EffortOnly, &[Low, High, Max]);
+    }
+    if model.contains("kimi-k2.5") {
+        return profile(ThinkingToggle, &[Off, On]);
+    }
+    if model.contains("glm-5.3") {
+        return profile(EffortOnly, &[Low, High, Max]);
+    }
+    if model.contains("glm-5.2") {
+        return profile(ThinkingEffort, &[Off, High, Max]);
+    }
+    if ["glm-5", "glm-4.7", "glm-4.6", "doubao-seed"]
+        .iter()
+        .any(|name| model.contains(name))
+    {
+        return profile(ThinkingToggle, &[Off, On]);
+    }
+    if model.contains("qwen3") || model.contains("qwen4") {
+        if model.contains("-instruct") || model.contains("qwen3.8-omni") {
+            return None;
+        }
+        return if model.contains("-thinking")
+            || model.contains("-a95b")
+            || model.contains("qwen3.7-max-preview")
+            || model.contains("qwen3.7-max-2026-05-17")
+        {
+            profile(QwenBudget, &[Low, Medium, High])
+        } else if model.contains("omni") || model.contains("vl") {
+            profile(QwenToggle, &[Off, On])
+        } else {
+            profile(QwenBudget, &[Off, Low, Medium, High])
+        };
+    }
+    if model.contains("grok-4.7") || model.contains("grok-4.6") {
+        return profile(OpenAi, &[Low, Medium, High, Xhigh]);
+    }
+    if model.contains("grok-4.5") {
+        return profile(OpenAi, &[Low, Medium, High]);
+    }
+    if model.contains("mistral-small-2603") || model.contains("mistral-medium-3-5") {
+        return profile(EffortOnly, &[Off, High]);
+    }
+    if model.contains("mistral-large-4") {
+        return profile(EffortOnly, &[Low, Medium, High]);
+    }
+    if model.contains("gpt-5-chat") || model.contains("o1-mini") || model.contains("o1-preview") {
+        return None;
+    }
+    if model.contains("gpt-5-pro") {
+        return profile(OpenAi, &[High]);
+    }
+    if model.contains("gpt-5.2-pro") {
+        return profile(OpenAi, &[Medium, High, Xhigh]);
+    }
+    if model.contains("gpt-5")
+        || model.contains("gpt-6")
+        || model.contains("gpt-oss")
+        || model.contains("o3")
+        || model.contains("o4")
+        || model.contains("o1")
+    {
+        return if model.contains("gpt-6") || model.contains("gpt-5.6") {
+            profile(OpenAi, &[Low, Medium, High, Xhigh, Max])
+        } else if model.contains("gpt-5.2")
+            || model.contains("gpt-5.3")
+            || model.contains("gpt-5.4")
+            || model.contains("gpt-5.5")
+        {
+            profile(OpenAi, &[Off, Low, Medium, High, Xhigh])
+        } else if model.contains("gpt-5.1") {
+            profile(OpenAi, &[Off, Low, Medium, High])
+        } else if model.contains("gpt-5") {
+            profile(OpenAi, &[Minimal, Low, Medium, High])
+        } else {
+            profile(OpenAi, &[Low, Medium, High])
+        };
+    }
+    None
+}

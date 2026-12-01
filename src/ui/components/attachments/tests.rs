@@ -1,0 +1,312 @@
+use super::*;
+use crate::{storage::attachments::Repository, ui::theme};
+use std::time::{Duration, Instant};
+
+fn frame(
+    context: &egui::Context,
+    files: &[Attachment],
+    events: Vec<egui::Event>,
+    width: f32,
+) -> (egui::FullOutput, Option<usize>) {
+    let mut removed = None;
+    let output = context.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 650.),
+            )),
+            events,
+            ..Default::default()
+        },
+        |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                removed = show(ui, files, true);
+                let _ = ui.button("after-attachments");
+            });
+        },
+    );
+    (output, removed)
+}
+
+fn cards(output: &egui::FullOutput) -> Vec<egui::Rect> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect)
+                if rect.fill == egui::Color32::WHITE
+                    && rect.stroke.color == egui::Color32::from_gray(233) =>
+            {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn mixed_file_cards_stay_aligned_while_images_load_and_long_names_keep_remove_controls_visible() {
+    let root = crate::workspace::fixture().join("Application Support 中文");
+    let repository = Repository::new(&root.join("state.sqlite3"));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(40, 20)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    let files = vec![
+        repository.add_bytes("image.png", bytes.get_ref()).unwrap(),
+        repository
+            .add_bytes("paper.pdf", b"%PDF-1.7 fixture")
+            .unwrap(),
+        repository
+            .add_bytes(
+                &format!("{}.rs", "very-long-file-name-".repeat(20)),
+                b"fn main() {}",
+            )
+            .unwrap(),
+        repository.add_bytes("LICENSE", b"License text").unwrap(),
+    ];
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    theme::apply(&context);
+    egui_extras::install_image_loaders(&context);
+    let (initial, _) = frame(&context, &files, vec![], 900.);
+    let original = cards(&initial);
+    assert_eq!(original.len(), 4);
+    assert!(
+        original
+            .iter()
+            .all(|rect| rect.top() == original[0].top() && rect.height() == original[0].height())
+    );
+    let mut controls: Vec<_> = initial
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            (node.label() == Some("移除附件"))
+                .then(|| node.bounds())
+                .flatten()
+        })
+        .collect();
+    assert_eq!(controls.len(), 4);
+    controls.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    for (card, control) in original.iter().zip(&controls) {
+        assert!(
+            card.contains(egui::pos2(control.x0 as f32, control.y0 as f32)),
+            "remove control {control:?} escaped card {card:?}"
+        );
+        assert!(
+            card.contains(egui::pos2(control.x1 as f32, control.y1 as f32)),
+            "remove control {control:?} escaped card {card:?}"
+        );
+        assert!(((control.y0 + control.y1) as f32 / 2. - card.center().y).abs() < 1.);
+    }
+    let image = egui::Image::new(format!(
+        "file://{}",
+        files[0].path.as_ref().unwrap().display()
+    ));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (output, _) = frame(&context, &files, vec![], 900.);
+        assert_eq!(
+            cards(&output),
+            original,
+            "decoding a thumbnail moved the other cards"
+        );
+        if matches!(
+            image.load_for_size(&context, egui::Vec2::splat(36.)),
+            Ok(egui::load::TexturePoll::Ready { .. })
+        ) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "image stored under a spaced/Unicode path did not load"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let target = controls[2];
+    let pos = egui::pos2(
+        ((target.x0 + target.x1) / 2.) as f32,
+        ((target.y0 + target.y1) / 2.) as f32,
+    );
+    let (_, removed) = frame(
+        &context,
+        &files,
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        900.,
+    );
+    assert_eq!(removed, Some(2));
+    let (narrow, _) = frame(&context, &files, vec![], 390.);
+    assert!(
+        cards(&narrow)
+            .iter()
+            .all(|rect| rect.top() == original[0].top())
+    );
+    for shape in &narrow.shapes {
+        if let egui::Shape::Rect(rect) = &shape.shape
+            && rect.fill == egui::Color32::WHITE
+            && rect.stroke.color == egui::Color32::from_gray(233)
+        {
+            let visible = rect.rect.intersect(shape.clip_rect);
+            if visible.is_positive() {
+                assert!(visible.left() >= 8. && visible.right() <= 382.5);
+            }
+        }
+    }
+    std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
+}
+
+fn bounds(output: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()?
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.label() == Some(label))
+                .then(|| node.bounds())
+                .flatten()
+        })
+        .map(|rect| {
+            egui::Rect::from_min_max(
+                egui::pos2(rect.x0 as f32, rect.y0 as f32),
+                egui::pos2(rect.x1 as f32, rect.y1 as f32),
+            )
+        })
+}
+
+fn click(pos: egui::Pos2) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]
+}
+
+#[test]
+fn overflowing_attachments_scroll_in_one_row_and_shrink_without_stranding_cards() {
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    theme::apply(&context);
+    egui_extras::install_image_loaders(&context);
+    let files: Vec<_> = (0..8)
+        .map(|index| Attachment {
+            id: index.to_string(),
+            name: format!("file-{index}.rs"),
+            media_type: "text/plain".into(),
+            ..Default::default()
+        })
+        .collect();
+    let (single, _) = frame(&context, &files[..1], vec![], 390.);
+    let baseline = bounds(&single, "after-attachments").unwrap();
+    assert!(bounds(&single, "下一个附件").is_none());
+    let (all, _) = frame(&context, &files, vec![], 390.);
+    assert_eq!(
+        bounds(&all, "after-attachments").unwrap().top(),
+        baseline.top()
+    );
+    let last = cards(&all).last().copied().unwrap();
+    assert!(
+        last.right() <= 354.5,
+        "new uploads must be scrolled into view"
+    );
+    let previous = bounds(&all, "上一个附件").unwrap().center();
+    let (back, _) = frame(&context, &files, click(previous), 390.);
+    assert!(cards(&back).last().unwrap().left() > last.left());
+    let (forward, _) = frame(
+        &context,
+        &files,
+        click(bounds(&back, "下一个附件").unwrap().center()),
+        390.,
+    );
+    assert_eq!(cards(&forward).last(), Some(&last));
+    let last_remove = last.right_center() - egui::vec2(16., 0.);
+    let (_, removed) = frame(&context, &files, click(last_remove), 390.);
+    assert_eq!(removed, Some(7));
+    let (shrunk, _) = frame(&context, &files[..1], vec![], 390.);
+    assert!(bounds(&shrunk, "下一个附件").is_none());
+    assert_eq!(cards(&shrunk)[0].left(), 8.);
+    assert_eq!(
+        bounds(&shrunk, "after-attachments").unwrap().top(),
+        baseline.top()
+    );
+}
+
+#[test]
+fn file_categories_keep_native_content_types_and_show_distinct_type_icons() {
+    use crate::{domain::attachment::AttachmentKind, ui::atoms::Icon};
+    let cases = [
+        (
+            "image.png",
+            "image/png",
+            AttachmentKind::Image,
+            Icon::ImageFile,
+        ),
+        (
+            "paper.pdf",
+            "application/pdf",
+            AttachmentKind::Pdf,
+            Icon::PdfFile,
+        ),
+        (
+            "app.svg",
+            "text/plain",
+            AttachmentKind::Code,
+            Icon::CodeFile,
+        ),
+        (
+            "app.tsx",
+            "text/plain",
+            AttachmentKind::Code,
+            Icon::CodeFile,
+        ),
+        (
+            "LICENSE",
+            "text/plain",
+            AttachmentKind::Text,
+            Icon::TextFile,
+        ),
+    ];
+    let mut icons = std::collections::BTreeSet::new();
+    for (name, media_type, kind, icon) in cases {
+        let attachment = Attachment {
+            name: name.into(),
+            media_type: media_type.into(),
+            ..Default::default()
+        };
+        assert_eq!(attachment.kind(), kind);
+        if kind == AttachmentKind::Code {
+            assert!(attachment.is_text());
+        }
+        icons.insert(icon.svg().0);
+    }
+    assert_eq!(icons.len(), 4);
+}

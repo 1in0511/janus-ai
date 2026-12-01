@@ -1,0 +1,119 @@
+use crate::{
+    domain::{
+        Message,
+        execution::{StepKind, StepStatus, Trace},
+    },
+    ui::{
+        components::{execution_log, message},
+        content::PreviewRequest,
+    },
+};
+use eframe::egui;
+use std::ops::Range;
+
+enum Part<'a> {
+    Text(Range<usize>),
+    Actions {
+        trace: &'a Trace,
+        steps: Range<usize>,
+    },
+}
+
+fn parts<'a>(text: &str, traces: &[&'a Trace]) -> Vec<Part<'a>> {
+    let mut parts = Vec::new();
+    let mut cursor = 0;
+    for trace in traces {
+        for (index, step) in trace.steps.iter().enumerate() {
+            // A step awaiting its first text position belongs at the start.
+            let mut offset = step.text_offset.unwrap_or(0).clamp(cursor, text.len());
+            while !text.is_char_boundary(offset) {
+                offset -= 1;
+            }
+            if !text[cursor..offset].trim().is_empty() {
+                parts.push(Part::Text(cursor..offset));
+            }
+            cursor = offset;
+            match parts.last_mut() {
+                Some(Part::Actions {
+                    trace: previous,
+                    steps,
+                }) if previous.request == trace.request && steps.end == index => {
+                    steps.end += 1;
+                }
+                _ => parts.push(Part::Actions {
+                    trace,
+                    steps: index..index + 1,
+                }),
+            }
+        }
+    }
+    if !text[cursor..].trim().is_empty() {
+        parts.push(Part::Text(cursor..text.len()));
+    }
+    parts
+}
+
+pub(super) struct Reply<'a> {
+    pub message: &'a Message,
+    pub traces: &'a [&'a Trace],
+    pub streaming: bool,
+    pub busy: bool,
+}
+
+pub(super) fn show(
+    ui: &mut egui::Ui,
+    reply: Reply<'_>,
+    preview: &mut Option<PreviewRequest>,
+) -> message::Action {
+    let Reply {
+        message,
+        traces,
+        streaming,
+        busy,
+    } = reply;
+    let receiving = traces
+        .last()
+        .and_then(|trace| trace.steps.last())
+        .is_some_and(|step| {
+            step.kind == StepKind::Model
+                && step.status == StepStatus::Running
+                && !step.thinking_active()
+        });
+    let mut opacity: f32 = 1.;
+    let parts = parts(&message.content, traces);
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            ui.add_space(8.);
+        }
+        match part {
+            Part::Text(range) => {
+                let response = ui.push_id(("text", range.start), |ui| {
+                    message::assistant_text(
+                        ui,
+                        message::Assistant {
+                            text: &message.content[range.clone()],
+                            streaming,
+                            receiving: receiving && index + 1 == parts.len(),
+                        },
+                        preview,
+                    )
+                });
+                opacity = opacity.min(response.inner);
+            }
+            Part::Actions { trace, steps } => {
+                execution_log::show(ui, trace.request, &trace.steps[steps.clone()], preview)
+            }
+        }
+    }
+    if !streaming && !message.content.trim().is_empty() {
+        ui.push_id("reply-actions", |ui| {
+            message::assistant_actions(ui, &message.content, busy, opacity)
+        })
+        .inner
+    } else {
+        message::Action::None
+    }
+}
+
+#[cfg(test)]
+mod tests;

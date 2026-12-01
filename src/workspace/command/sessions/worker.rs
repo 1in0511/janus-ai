@@ -1,0 +1,138 @@
+use super::{Control, Notify, State};
+use crate::{domain::terminal::TerminalStatus, workspace::command::process::Prepared};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::{mpsc, oneshot},
+};
+
+pub(super) async fn run(
+    prepared: Prepared,
+    state: Arc<Mutex<State>>,
+    pid: Arc<AtomicU32>,
+    control: mpsc::UnboundedReceiver<Control>,
+    notify: Notify,
+    ready: oneshot::Sender<Result<(), String>>,
+) {
+    let result = execute(prepared, &state, &pid, control, &notify, ready).await;
+    pid.store(0, Ordering::Release);
+    if let Err(error) = result {
+        state
+            .lock()
+            .unwrap()
+            .finish(TerminalStatus::Failed, None, Some(error));
+    }
+    notify();
+}
+
+async fn execute(
+    prepared: Prepared,
+    state: &Arc<Mutex<State>>,
+    pid: &AtomicU32,
+    mut control: mpsc::UnboundedReceiver<Control>,
+    notify: &Notify,
+    ready: oneshot::Sender<Result<(), String>>,
+) -> Result<(), String> {
+    let mut prepared = prepared;
+    if state.lock().unwrap().stop_requested {
+        state
+            .lock()
+            .unwrap()
+            .finish(TerminalStatus::Stopped, None, None);
+        let _ = ready.send(Err("终端启动已取消".into()));
+        return Ok(());
+    }
+    let (mut child, group) = match prepared.spawn() {
+        Ok(process) => process,
+        Err(error) => {
+            let _ = ready.send(Err(error.clone()));
+            return Err(error);
+        }
+    };
+    #[cfg(unix)]
+    pid.store(group.pid, Ordering::Release);
+    if state.lock().unwrap().stop_requested {
+        group.terminate();
+    }
+    let mut stdin = child.stdin.take();
+    let mut stdout = child.stdout.take().ok_or("无法捕获终端输出")?;
+    let mut stderr = child.stderr.take().ok_or("无法捕获终端错误")?;
+    state.lock().unwrap().view.status = TerminalStatus::Running;
+    let _ = ready.send(Ok(()));
+    notify();
+    let (mut out_open, mut err_open) = (true, true);
+    let (mut ob, mut eb) = ([0u8; 4096], [0u8; 4096]);
+    let mut status = None;
+    let mut stopped = false;
+    let mut dirty = false;
+    let mut updates = tokio::time::interval(Duration::from_millis(80));
+    updates.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut control_open = true;
+    let mut drain_deadline = tokio::time::Instant::now() + Duration::from_secs(86400);
+    while out_open || err_open || status.is_none() {
+        tokio::select! {
+            result=child.wait(), if status.is_none()=>{
+                status=Some(result.map_err(|e|format!("等待终端退出失败：{e}"))?);
+                group.terminate();
+                drain_deadline=tokio::time::Instant::now()+Duration::from_millis(250);
+            }
+            result=stdout.read(&mut ob),if out_open=>{
+                let n=result.map_err(|_|"读取终端输出失败")?;out_open=n>0;
+                state.lock().unwrap().append(&ob[..n],false);
+                dirty |= n>0;
+            }
+            result=stderr.read(&mut eb),if err_open=>{
+                let n=result.map_err(|_|"读取终端错误失败")?;err_open=n>0;
+                state.lock().unwrap().append(&eb[..n],true);
+                dirty |= n>0;
+            }
+            _=tokio::time::sleep_until(drain_deadline),if status.is_some()=>break,
+            _=updates.tick(),if dirty=>{notify();dirty=false;}
+            command=control.recv(),if control_open=>{
+                match command {
+                    Some(Control::Input{text,close,reply})=>{
+                        let result=if let Some(input)=&mut stdin {
+                            match tokio::time::timeout(Duration::from_millis(500),input.write_all(text.as_bytes())).await {
+                                Ok(Ok(()))=>Ok(()),
+                                Ok(Err(_))=>Err("无法写入进程标准输入".into()),
+                                Err(_)=>Err("进程未读取标准输入，写入超时".into()),
+                            }
+                        } else {Err("标准输入已经关闭".into())};
+                        if close {stdin=None;}
+                        let _=reply.send(result);
+                    }
+                    Some(Control::Stop)|None=>{
+                        control_open=false;
+                        stopped=true;
+                        group.terminate();
+                        stdin=None;
+                        if status.is_none(){status=Some(child.wait().await.map_err(|_|"无法回收终端进程")?);}
+                        drain_deadline=tokio::time::Instant::now()+Duration::from_millis(250);
+                    }
+                }
+            }
+        }
+    }
+    pid.store(0, Ordering::Release);
+    let status = status.unwrap();
+    stopped |= state.lock().unwrap().stop_requested;
+    let terminal_status = if stopped {
+        TerminalStatus::Stopped
+    } else if status.success() {
+        TerminalStatus::Exited
+    } else {
+        TerminalStatus::Failed
+    };
+    let error = (!stopped && !status.success()).then(|| format!("终端退出：{}", status));
+    state
+        .lock()
+        .unwrap()
+        .finish(terminal_status, status.code(), error);
+    Ok(())
+}

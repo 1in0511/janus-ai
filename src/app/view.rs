@@ -1,0 +1,312 @@
+use super::JanusApp;
+use super::Page;
+use crate::ui::{
+    components::{
+        composer, model_picker, question, rename_dialog,
+        toast::{self, Toast},
+        workspace_picker,
+    },
+    layout::{header, sidebar},
+    pages::{conversation, settings},
+};
+use eframe::egui;
+use std::time::Duration;
+
+impl JanusApp {
+    pub(super) fn question_open(&self) -> bool {
+        self.page == Page::Chat
+            && self.rename.is_none()
+            && self
+                .state
+                .selected
+                .is_some_and(|id| self.questions.contains_key(&id))
+    }
+
+    pub(super) fn prepare_question(&mut self, context: &egui::Context) {
+        if self.question_open() {
+            self.questions
+                .get_mut(&self.state.selected.unwrap())
+                .unwrap()
+                .form
+                .prepare(context);
+        }
+    }
+
+    pub(super) fn question_window(&mut self, context: &egui::Context) {
+        if !self.question_open() {
+            return;
+        }
+        let id = self.state.selected.unwrap();
+        // Keep native controls from the conversation behind the modal surface.
+        #[cfg(target_os = "macos")]
+        let _ = crate::ui::layout::scroll::take_regions(context);
+        let pending = self.questions.get_mut(&id).unwrap();
+        let action = question::show(
+            context,
+            egui::Id::new(("question-sheet", id, pending.request)),
+            &mut pending.form,
+        );
+        match action {
+            question::Action::Submit => self.answer_question(id, false),
+            question::Action::Skip => self.answer_question(id, true),
+            question::Action::None => {}
+        }
+    }
+
+    pub(super) fn header(&mut self, context: &egui::Context, openness: f32) {
+        let action = header::show(context, openness, self.state.sidebar_open);
+        if self.question_open() {
+            return;
+        }
+        match action {
+            Some(header::Action::ToggleSidebar) => {
+                self.state.sidebar_open = !self.state.sidebar_open;
+                self.dirty = true;
+                context.request_repaint();
+            }
+            Some(header::Action::NewChat) => self.new_chat(),
+            None => {}
+        }
+    }
+
+    pub(super) fn sidebar(&mut self, context: &egui::Context, openness: f32) {
+        let running: Vec<_> = self.active.keys().copied().collect();
+        let action = sidebar::show(
+            context,
+            openness,
+            sidebar::SidebarState {
+                chats: &self.state.chats,
+                selected: self.state.selected,
+                page: self.page,
+                open: self.state.sidebar_open,
+                running: &running,
+            },
+        );
+        if self.question_open() {
+            return;
+        }
+        match action {
+            Some(sidebar::Action::NewChat) => self.new_chat(),
+            Some(sidebar::Action::Settings) => self.open_settings(),
+            Some(sidebar::Action::Select(id)) => self.select_chat(id),
+            Some(sidebar::Action::Rename(id, title)) => self.rename = Some((id, title)),
+            Some(sidebar::Action::Delete(id)) => self.delete_chat(id),
+            None => {}
+        }
+    }
+
+    pub(super) fn composer(&mut self, ui: &mut egui::Ui) {
+        let Some(index) = self.current_index() else {
+            return;
+        };
+        let settings = self.composer_settings(self.state.chats[index].id);
+        let models = self.state.settings.model_names();
+        let chat = &mut self.state.chats[index];
+        let id = chat.id;
+        let busy = self.active.contains_key(&id);
+        let question_open = self.questions.contains_key(&id);
+        let action = ui
+            .add_enabled_ui(!question_open, |ui| {
+                composer::show(
+                    ui,
+                    composer::Composer {
+                        chat: id,
+                        text: &mut chat.draft,
+                        attachments: &chat.draft_attachments,
+                        attaching: self.attachments_loading.contains(&id),
+                        workspace: chat.workspace.as_deref(),
+                        busy,
+                        focus: &mut self.focus_input,
+                        can_focus: self.page == Page::Chat
+                            && self.rename.is_none()
+                            && !question_open,
+                        models: model_picker::ModelList {
+                            selected: &settings.model,
+                            models: &models,
+                            loading: self.models_loading,
+                            error: self.models_error.as_deref(),
+                        },
+                        force_model_menu: std::mem::take(&mut self.model_menu_requested),
+                        settings: &settings,
+                    },
+                )
+            })
+            .inner;
+        if action.draft_changed {
+            chat.touch();
+        }
+        self.dirty |= action.draft_changed;
+        if let Some(position) = action.remove_attachment {
+            if position < self.state.chats[index].draft_attachments.len() {
+                self.state.chats[index].draft_attachments.remove(position);
+                self.state.chats[index].touch();
+                self.dirty = true;
+            }
+        }
+        if action.attach {
+            self.choose_attachments();
+        }
+        if action.paste_image {
+            self.paste_image();
+        }
+        if action.model.opened
+            && !self.models_loading
+            && (self.models_error.is_some()
+                || self
+                    .models_last_attempt
+                    .is_none_or(|attempt| attempt.elapsed() >= Duration::from_secs(60)))
+        {
+            self.refresh_models();
+        }
+        if let Some(model) = action.model.selected {
+            self.state.settings.chat_model = model;
+            self.settings_draft
+                .chat_model
+                .clone_from(&self.state.settings.chat_model);
+            self.dirty = true;
+            self.focus_current_input();
+        }
+        if let Some(effort) = action.model.reasoning {
+            let model = self.state.settings.selected_model().to_owned();
+            for service in std::iter::once(&mut self.state.settings.connection)
+                .chain(&mut self.state.settings.other_services)
+                .chain(std::iter::once(&mut self.settings_draft.connection))
+                .chain(&mut self.settings_draft.other_services)
+            {
+                service.reasoning.insert(model.clone(), effort);
+            }
+            self.dirty = true;
+        }
+        match action.workspace {
+            Some(workspace_picker::Action::Clear) => {
+                self.change_workspace(None);
+                ui.ctx().request_repaint();
+            }
+            Some(workspace_picker::Action::Choose) => {
+                self.choose_workspace();
+                ui.ctx().request_repaint();
+            }
+            None => {}
+        }
+        if action.stop {
+            self.stop(id);
+        }
+        if action.send {
+            self.start(self.state.chats[index].draft.clone());
+        }
+    }
+
+    pub(super) fn conversation(&mut self, ui: &mut egui::Ui) {
+        let Some(index) = self.current_index() else {
+            return;
+        };
+        let chat = &self.state.chats[index];
+        let id = chat.id;
+        let terminals = self
+            .tool_sessions
+            .get(&id)
+            .map(|s| s.terminals().snapshots())
+            .unwrap_or_default();
+        let action = ui
+            .add_enabled_ui(!self.questions.contains_key(&id), |ui| {
+                conversation::show(
+                    ui,
+                    conversation::Conversation {
+                        chat,
+                        reply_request: self.active.get(&id).map(|job| job.request),
+                        editing: &mut self.editing,
+                        preview: &mut self.pending_preview,
+                        terminals: &terminals,
+                    },
+                )
+            })
+            .inner;
+        match action {
+            conversation::Action::None => return,
+            conversation::Action::StopProcess(session) => {
+                if let Some(tools) = self.tool_sessions.get(&id) {
+                    if let Err(error) = tools.terminals().stop(&session) {
+                        self.show_toast(error, true);
+                    }
+                }
+            }
+            conversation::Action::Edit(position) => self.edit_message(position),
+            conversation::Action::CancelEdit => {
+                self.editing = None;
+                self.focus_input = true;
+            }
+            conversation::Action::SubmitEdit => {
+                if let Some((position, content)) = self
+                    .editing
+                    .as_ref()
+                    .filter(|edit| edit.chat == id)
+                    .map(|edit| (edit.position, edit.content.clone()))
+                {
+                    self.restart_message(position, &content);
+                }
+            }
+            conversation::Action::Restart(position, content) => {
+                self.restart_message(position, &content)
+            }
+        }
+        ui.ctx().request_repaint();
+    }
+
+    pub(super) fn settings_page(&mut self, context: &egui::Context) {
+        self.updates.poll();
+        let info = self.data_info(context);
+        let action = settings::show(
+            context,
+            &mut self.settings_draft,
+            &self.connection_status,
+            self.settings_workspace.as_mut(),
+            &info,
+            &self.updates.status,
+        );
+        if action.check_updates {
+            self.updates
+                .check(context, self.settings_draft.network.clone());
+        }
+        if action.edited {
+            self.settings_edited();
+        }
+        if action.test_connection {
+            self.test_connection();
+        }
+        if let Some(action) = action.data {
+            self.data_action(context, action);
+        }
+        crate::ui::theme::apply_preferences(context, self.settings_draft.preferences);
+    }
+
+    pub(super) fn rename_window(&mut self, context: &egui::Context) {
+        let Some((id, mut title)) = self.rename.take() else {
+            return;
+        };
+        match rename_dialog::show(context, &mut title) {
+            rename_dialog::Action::Save => {
+                if let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) {
+                    chat.title = title.trim().into();
+                    chat.touch();
+                    self.dirty = true;
+                }
+            }
+            rename_dialog::Action::KeepOpen => self.rename = Some((id, title)),
+            rename_dialog::Action::Close => {}
+        }
+    }
+
+    pub(super) fn show_toast(&mut self, message: impl Into<String>, error: bool) {
+        self.toast = Some(Toast::new(message, error));
+    }
+
+    pub(super) fn toast(&mut self, context: &egui::Context, openness: f32) {
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast::show(context, openness, toast))
+        {
+            self.toast = None;
+        }
+    }
+}

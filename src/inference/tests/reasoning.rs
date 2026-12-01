@@ -1,0 +1,156 @@
+use super::*;
+use crate::{
+    domain::Chat,
+    inference::{Api, TurnProgress},
+};
+
+#[test]
+fn deepseek_reasoning_is_preserved_for_tool_continuations_and_later_user_turns() {
+    let root = crate::workspace::fixture();
+    let workspace = crate::workspace::Workspace::open(&root).unwrap();
+    let first = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Inspect \"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"the workspace.\",\"tool_calls\":[{\"index\":0,\"id\":\"list-1\",\"type\":\"function\",\"function\":{\"name\":\"list_directory\",\"arguments\":\"{\\\"path\\\":\\\".\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let (mut settings, server) = scripted_service(vec![
+        ("200 OK", "text/event-stream", first),
+        (
+            "200 OK",
+            "application/json",
+            r#"{"choices":[{"message":{"reasoning_content":"The workspace is empty.","content":"No files yet."}}]}"#,
+        ),
+    ]);
+    settings.model = "deepseek-reasoner".into();
+    let mut chat = Chat::new(1);
+    let messages = chat.begin("Inspect the workspace".into());
+    chat.start_trace(1);
+    let mut text = String::new();
+    let mut steps = Vec::new();
+    run_request(crate::inference::tests::support::archived_exchange(
+        &settings,
+        &messages,
+        &workspace,
+        |delta| text.push_str(&delta),
+        |step| step.record(&mut steps),
+    ))
+    .unwrap();
+    assert_eq!(text, "No files yet.");
+    assert!(steps.iter().any(|s| s.detail.contains("模型正在推理")));
+    for step in steps {
+        chat.update_step(1, step);
+    }
+    chat.messages.last_mut().unwrap().content = text;
+    assert_eq!(
+        chat.messages.last().unwrap().reasoning_content.as_deref(),
+        Some("The workspace is empty.")
+    );
+    let requests = server.join().unwrap();
+    let followup: Value =
+        serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+    let assistant = followup["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m.get("tool_calls").is_some())
+        .unwrap();
+    assert_eq!(assistant["reasoning_content"], "Inspect the workspace.");
+    let saved = serde_json::to_string(&chat).unwrap();
+    let mut restored: Chat = serde_json::from_str(&saved).unwrap();
+    let context = restored.begin("Continue".into());
+    let payload = request_body(&settings, &context, Api::Chat);
+    assert!(
+        payload["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["reasoning_content"] == "The workspace is empty.")
+    );
+    settings.model = "gpt-compatible".into();
+    let payload = request_body(&settings, &context, Api::Chat);
+    assert!(
+        payload["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m.get("reasoning_content").is_none())
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn fragmented_reasoning_counts_as_progress_without_becoming_the_displayed_reply() {
+    let mut decoder = Decoder::default();
+    let mut visible = String::new();
+    let source = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"正在推理\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"回答\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    for byte in source.as_bytes() {
+        visible.extend(decoder.feed(&[*byte]).unwrap());
+    }
+    assert_eq!(visible, "回答");
+    assert_eq!(decoder.reasoning_bytes, "正在推理".len());
+    assert!(decoder.generated_bytes > decoder.reasoning_bytes);
+    assert_eq!(
+        decoder.into_turn(visible).reasoning_content.as_deref(),
+        Some("正在推理")
+    );
+}
+
+#[test]
+fn heartbeat_only_stream_times_out_but_active_reasoning_can_keep_generating() {
+    for reasoning in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
+            for _ in 0..25 {
+                let event = if reasoning {
+                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"step \"}}]}\n\n"
+                } else {
+                    ": ping\n\n"
+                };
+                if stream.write_all(event.as_bytes()).is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(70));
+            }
+            let _=stream.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+        });
+        let settings = Settings {
+            connection: crate::domain::settings::ModelService {
+                base_url: format!("http://{address}/v1"),
+                model: "deepseek-watch-fixture".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut progress = Vec::new();
+        let result = run_request(super::super::turn::request_turn_with_limits(
+            &settings,
+            || request_body(&settings, &[], Api::Native),
+            |_| {},
+            |p| progress.push(p),
+            super::super::watch::Limits {
+                generation_idle: Duration::from_secs(1),
+                total: Duration::from_secs(8),
+            },
+        ));
+        if reasoning {
+            assert_eq!(result.unwrap().text, "done");
+            assert!(
+                progress
+                    .iter()
+                    .any(|p| matches!(p, TurnProgress::Reasoning(_)))
+            );
+        } else {
+            assert!(result.err().unwrap().contains("正文、推理或工具参数"));
+            assert!(
+                progress
+                    .iter()
+                    .any(|p| matches!(p, TurnProgress::Heartbeat))
+            );
+        }
+        server.join().unwrap();
+    }
+}

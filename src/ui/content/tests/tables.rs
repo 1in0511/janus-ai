@@ -1,0 +1,125 @@
+use super::*;
+use crate::ui::theme::{FONT_SIZE, TABLE_HEADER_FILL, TABLE_LINE};
+
+fn text<'a>(output: &'a egui::FullOutput, prefix: &str) -> &'a egui::epaint::TextShape {
+    output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text.starts_with(prefix) => Some(text),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing table cell: {prefix}"))
+}
+
+#[test]
+fn tables_share_prose_typography_wrap_cells_and_keep_rows_separate() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::apply_system_fonts(&context).unwrap();
+    let source = format!(
+        "| Original | Meaning |\n|---|---|\n| Verify your account {} | **创建账号**，设置 `login` 信息。 |\n| Email | 邮箱 |\n\nFollowing paragraph.",
+        "with your payment provider ".repeat(12)
+    );
+    let (output, _) = frame(&context, &source, vec![]);
+    let header = text(&output, "Original");
+    let body = text(&output, "Verify your account");
+    let next = text(&output, "Email");
+    assert!(body.galley.rows.len() > 1, "long cells must wrap");
+    assert!(next.pos.y > body.pos.y + body.galley.size().y);
+    for prefix in [
+        "Original",
+        "Meaning",
+        "Verify",
+        "创建账号",
+        "Email",
+        "Following",
+    ] {
+        let cell = text(&output, prefix);
+        assert!(cell.galley.job.sections.iter().all(|section| {
+            section.format.font_id.size == FONT_SIZE
+                && section.format.background == egui::Color32::TRANSPARENT
+        }));
+    }
+    let header_rect = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.fill == TABLE_HEADER_FILL => Some(rect.rect),
+            _ => None,
+        })
+        .unwrap();
+    assert!(header.pos.x - header_rect.left() >= 11.);
+    assert!(header.pos.y - header_rect.top() >= 8.);
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::LineSegment { stroke, .. } if stroke.color == TABLE_LINE
+    )));
+}
+
+#[test]
+fn centered_and_right_aligned_table_links_remain_clickable_after_wrapping() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let source = "| Left | Center | Right |\n|:---|:---:|---:|\n| Plain | [Center link that wraps over several lines in the cell](https://example.com/center) | [Right link](https://example.com/right) |";
+    for (prefix, url, align) in [
+        (
+            "Center link",
+            "https://example.com/center",
+            egui::Align::Center,
+        ),
+        ("Right link", "https://example.com/right", egui::Align::Max),
+    ] {
+        let (output, _) = frame(&context, source, vec![]);
+        let cell = text(&output, prefix);
+        assert_eq!(cell.galley.job.halign, align);
+        if align == egui::Align::Center {
+            assert!(cell.galley.rows.len() > 1);
+        }
+        let glyph = cell.galley.rows.last().unwrap().glyphs.last().unwrap();
+        let position = cell.pos + glyph.logical_rect().center().to_vec2();
+        let (clicked, _) = frame(&context, source, click(position));
+        assert!(
+            clicked
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| matches!(command,
+                    egui::OutputCommand::OpenUrl(open) if open.url == url
+                )),
+            "{prefix} must open its destination"
+        );
+    }
+}
+
+#[test]
+fn appending_streamed_table_rows_does_not_restart_existing_cells() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let source = "| Original | Meaning |\n|---|---|\n| First row | Existing text |";
+    let render = |source: &str, time: f64| {
+        context.run(
+            egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            },
+            |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    streaming_message(ui, source, true, &mut None);
+                });
+            },
+        )
+    };
+    render(source, 1.);
+    let before = render(source, 2.);
+    let after = render(&format!("{source}\n| New row | New text |"), 2.1);
+    assert_eq!(text(&before, "Original").pos, text(&after, "Original").pos);
+    for prefix in ["Original", "Meaning", "First row", "Existing text"] {
+        assert_eq!(
+            text(&before, prefix).galley.rows[0].visuals.mesh,
+            text(&after, prefix).galley.rows[0].visuals.mesh,
+            "appending a row must preserve {prefix}"
+        );
+    }
+    assert_eq!(text(&after, "New row").opacity_factor, 0.);
+}

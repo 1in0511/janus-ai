@@ -1,0 +1,241 @@
+use super::*;
+
+#[test]
+fn workspace_alone_controls_tools_without_a_mode_selector() {
+    let mut app = app();
+    let directory = attach_store(&mut app);
+    let root = crate::workspace::fixture();
+    assert!(
+        crate::workspace::Workspace::restore(app.state.chats[0].workspace.as_deref())
+            .unwrap()
+            .is_none()
+    );
+    app.state.chats[0].workspace = Some(root.join("missing"));
+    app.state.chats[0].draft = "keep this draft".into();
+    app.start("keep this draft".into());
+    assert!(app.active.is_empty());
+    assert!(app.state.chats[0].messages.is_empty());
+    assert_eq!(app.state.chats[0].draft, "keep this draft");
+    assert!(app.toast.as_ref().unwrap().error);
+
+    let project = root.join("Project");
+    std::fs::create_dir(&project).unwrap();
+    app.change_workspace(Some(&project));
+    assert_eq!(
+        crate::workspace::Workspace::restore(app.state.chats[0].workspace.as_deref())
+            .unwrap()
+            .unwrap()
+            .root,
+        project
+    );
+    assert_eq!(
+        app.store.as_ref().unwrap().load().unwrap().chats[0].workspace,
+        Some(project.clone())
+    );
+    let context = egui::Context::default();
+    egui_extras::install_image_loaders(&context);
+    theme::apply(&context);
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, vec![]);
+    let bounds = |output: &egui::FullOutput, label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing control {label}"))
+    };
+    let folder = bounds(&output, "Project");
+    let model = bounds(&output, "original-model");
+    assert!(folder.right() < model.left());
+    assert!(model.right() < 900.);
+    assert!(bounds(&output, "设置").right() <= theme::SIDEBAR_WIDTH);
+    assert!(output.shapes.iter().all(|shape| !matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.job.text == "Agent")));
+    assert!(output.shapes.iter().all(|shape| !matches!(&shape.shape,
+        egui::Shape::Text(text) if text.pos.x >= theme::SIDEBAR_WIDTH
+            && matches!(text.galley.job.text.as_str(), "Chat" | "Agent"))));
+    app.new_chat();
+    let new_index = app.current_index().unwrap();
+    assert!(app.state.chats[new_index].workspace.is_none());
+    assert!(
+        crate::workspace::Workspace::restore(app.state.chats[new_index].workspace.as_deref())
+            .unwrap()
+            .is_none()
+    );
+    app.state.selected = Some(1);
+    let (cancel, _cancelled) = oneshot::channel();
+    app.active.insert(1, Active::reply(1, cancel));
+    app.change_workspace(None);
+    assert_eq!(app.state.chats[0].workspace, Some(project));
+    app.stop(1);
+    app.change_workspace(None);
+    assert!(app.state.chats[0].workspace.is_none());
+    assert!(
+        crate::workspace::Workspace::restore(app.state.chats[0].workspace.as_deref())
+            .unwrap()
+            .is_none()
+    );
+    let saved = app.store.as_ref().unwrap().load().unwrap();
+    assert!(saved.chats[0].workspace.is_none());
+    assert!(
+        crate::workspace::Workspace::restore(saved.chats[0].workspace.as_deref())
+            .unwrap()
+            .is_none()
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn execution_steps_remain_visible_after_stop_and_reload_and_reset_on_edit() {
+    use crate::{
+        agent::Reporter,
+        domain::execution::StepStatus,
+        inference::{ToolCall, Turn, TurnProgress},
+    };
+    let mut app = app();
+    let directory = attach_store(&mut app);
+    app.state.chats[0].begin("Create an SVG".into());
+    app.state.chats[0].start_trace(7);
+    let (cancel, _cancelled) = oneshot::channel();
+    app.active.insert(1, Active::reply(7, cancel));
+    let emit = app.emit.clone();
+    let mut reporter = Reporter::new(move |step| {
+        emit(Event::Step {
+            chat: 1,
+            request: 7,
+            step,
+        })
+    });
+    let call = ToolCall {
+        id: "svg-1".into(),
+        name: "write_file".into(),
+        arguments: r#"{"path":"icon.svg","content":"<svg></svg>"}"#.into(),
+        ..Default::default()
+    };
+    reporter.model_started(1);
+    reporter.progress(TurnProgress::ToolPreparing(call.clone()));
+    reporter.model_finished(Ok(&Turn {
+        calls: vec![call.clone()],
+        ..Default::default()
+    }));
+    reporter.tool_started(&call);
+    reporter.tool_finished(
+        &call,
+        r#"{"path":"icon.svg","written_bytes":11}"#,
+        Some(crate::domain::changes::FileChange {
+            path: "icon.svg".into(),
+            before: Some("<svg/>".into()),
+            after: "<svg></svg>".into(),
+        }),
+    );
+    reporter.model_started(2);
+    app.events();
+    assert_eq!(app.state.chats[0].traces[0].steps.len(), 3);
+    app.stop(1);
+    let steps = &app.state.chats[0].traces[0].steps;
+    assert_eq!(steps[1].status, StepStatus::Completed);
+    assert_eq!(steps[2].status, StepStatus::Stopped);
+    assert_eq!(app.state.chats[0].messages.len(), 2);
+    let mut stale = steps[2].clone();
+    stale.status = StepStatus::Running;
+    (app.emit)(Event::Step {
+        chat: 1,
+        request: 7,
+        step: stale.into(),
+    });
+    app.events();
+    assert_eq!(
+        app.state.chats[0].traces[0].steps[2].status,
+        StepStatus::Stopped
+    );
+    app.save_state().unwrap();
+    app.state = app.store.as_ref().unwrap().load().unwrap();
+    let change = app.state.chats[0].traces[0].steps[1]
+        .change
+        .as_ref()
+        .unwrap();
+    assert_eq!(change.before.as_deref(), Some("<svg/>"));
+    assert_eq!(change.after, "<svg></svg>");
+    let context = egui::Context::default();
+    egui_extras::install_image_loaders(&context);
+    theme::apply(&context);
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, vec![]);
+    let labels: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"写入 1 行"));
+    assert!(labels.contains(&"icon.svg"));
+    assert!(labels.contains(&"1 次工具调用，2 次模型响应"));
+    assert!(labels.contains(&"执行已停止"));
+    let position = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "写入 1 行" => {
+                Some(text.pos + text.galley.size() / 2.)
+            }
+            _ => None,
+        })
+        .unwrap();
+    chat_frame(
+        &mut app,
+        &context,
+        vec![
+            egui::Event::PointerMoved(position),
+            egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let mut expanded = chat_frame(&mut app, &context, vec![]);
+    for _ in 0..24 {
+        expanded = chat_frame(&mut app, &context, vec![]);
+    }
+    assert!(expanded.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("已写入 11 字节"))));
+    let completed = app.state.chats[0].traces[0].steps[1].clone();
+    app.state.chats[0]
+        .restart_from(0, "Change the SVG")
+        .unwrap();
+    let context = app.state.chats[0].context();
+    assert!(app.state.chats[0].traces.is_empty());
+    assert!(
+        !serde_json::to_string(&context)
+            .unwrap()
+            .contains("written_bytes")
+    );
+    (app.emit)(Event::Step {
+        chat: 1,
+        request: 7,
+        step: completed.into(),
+    });
+    app.events();
+    assert!(app.state.chats[0].traces.is_empty());
+    assert!(
+        app.state.chats[0]
+            .messages
+            .iter()
+            .all(|message| message.role != Role::Assistant || message.content.is_empty())
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+}

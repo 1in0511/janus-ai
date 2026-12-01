@@ -1,0 +1,70 @@
+use super::JanusApp;
+use crate::domain::{Settings, settings::ReasoningProfile};
+
+impl JanusApp {
+    /// Previewing a route never advances the round-robin cursor.
+    pub(super) fn next_route(&self) -> Option<Settings> {
+        let settings = &self.state.settings;
+        let model = settings.selected_model();
+        let services = settings.model_services(model);
+        let index = self
+            .route_cursor
+            .get(model)
+            .and_then(|last| services.iter().position(|service| service.id == *last))
+            .map_or(0, |index| (index + 1) % services.len().max(1));
+        let selected = (0..services.len())
+            .map(|offset| services[(index + offset) % services.len()])
+            .find(|service| crate::inference::service_healthy(&settings.routed_to(service, model)))
+            .or_else(|| services.get(index).copied())?;
+        let mut routed = settings.routed_to(selected, model);
+        if let Some(profile) = settings.model_reasoning(model) {
+            let effort = profile.selected(&routed);
+            routed.reasoning.insert(model.into(), effort);
+        }
+        Some(routed)
+    }
+
+    pub(super) fn take_route(&mut self) -> Option<Settings> {
+        let settings = self.next_route()?;
+        self.route_cursor
+            .insert(settings.model.clone(), settings.id);
+        Some(settings)
+    }
+
+    pub(super) fn display_settings(&self, chat: u64) -> Settings {
+        let settings = &self.state.settings;
+        if let Some(usage) = self
+            .state
+            .chats
+            .iter()
+            .find(|item| item.id == chat)
+            .and_then(|chat| chat.context_usage.as_ref())
+        {
+            for service in settings.model_services(settings.selected_model()) {
+                let routed = settings.routed_to(service, settings.selected_model());
+                if usage.matches(&routed) {
+                    return routed;
+                }
+            }
+        }
+        self.next_route().unwrap_or_else(|| {
+            let mut settings = settings.clone();
+            settings.model = settings.selected_model().into();
+            settings
+        })
+    }
+
+    pub(super) fn composer_settings(&self, chat: u64) -> Settings {
+        let mut settings = self.display_settings(chat);
+        let profile = self
+            .state
+            .settings
+            .model_reasoning(&settings.model)
+            .unwrap_or_else(|| {
+                ReasoningProfile::empty(crate::domain::settings::ReasoningKind::OpenAi)
+            });
+        let model = settings.model.clone();
+        settings.reasoning_profiles.insert(model, profile);
+        settings
+    }
+}

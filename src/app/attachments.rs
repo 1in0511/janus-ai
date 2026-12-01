@@ -1,0 +1,141 @@
+use super::JanusApp;
+use super::Page;
+use crate::{
+    agent::Event,
+    domain::attachment::Attachment,
+    storage::attachments::{self, Repository},
+};
+use eframe::egui;
+use std::path::PathBuf;
+
+enum Input {
+    File(PathBuf),
+    Bytes(String, Vec<u8>),
+    Clipboard(arboard::ImageData<'static>),
+}
+
+impl JanusApp {
+    pub(super) fn choose_attachments(&mut self) {
+        let paths = crate::platform::dialogs::choose_attachments();
+        match paths {
+            Ok(paths) => self.add_attachments(paths.into_iter().map(Input::File).collect()),
+            Err(error) => self.show_toast(error, true),
+        }
+    }
+
+    pub(super) fn paste_image(&mut self) {
+        // Capture the pasteboard now; the worker may run after it changes.
+        let Ok(mut clipboard) = arboard::Clipboard::new() else {
+            return;
+        };
+        if let Ok(image) = clipboard.get_image() {
+            self.add_attachments(vec![Input::Clipboard(image)]);
+        }
+    }
+
+    pub(super) fn dropped_attachments(&mut self, context: &egui::Context) {
+        if self.page != Page::Chat || self.rename.is_some() || self.question_open() {
+            return;
+        }
+        let dropped = context.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
+        let inputs = dropped
+            .into_iter()
+            .filter_map(|file| {
+                file.path.map(Input::File).or_else(|| {
+                    file.bytes
+                        .map(|bytes| Input::Bytes(file.name, bytes.to_vec()))
+                })
+            })
+            .collect();
+        self.add_attachments(inputs);
+    }
+
+    fn add_attachments(&mut self, inputs: Vec<Input>) {
+        if inputs.is_empty() {
+            return;
+        }
+        let Some(index) = self.current_index() else {
+            return;
+        };
+        let chat = self.state.chats[index].id;
+        if !self.attachments_loading.insert(chat) {
+            return;
+        }
+        let existing = self.state.chats[index].draft_attachments.clone();
+        let database = self
+            .store
+            .as_ref()
+            .map(|store| store.path.clone())
+            .unwrap_or_else(crate::storage::Store::default_path);
+        let emit = self.emit.clone();
+        std::thread::spawn(move || {
+            let repository = Repository::new(&database);
+            let mut added = Vec::new();
+            let result = (|| {
+                if existing.len() + inputs.len() > crate::domain::attachment::MAX_ATTACHMENTS {
+                    return Err("每条消息最多添加 8 个附件".into());
+                }
+                for input in inputs {
+                    let attachment = match input {
+                        Input::File(path) => repository.add_file(&path)?,
+                        Input::Bytes(name, bytes) => repository.add_bytes(&name, &bytes)?,
+                        Input::Clipboard(image) => {
+                            if image.width.saturating_mul(image.height) > 40_000_000 {
+                                return Err("粘贴图片过大，最多 4000 万像素".into());
+                            }
+                            let image = image::RgbaImage::from_raw(
+                                image.width as u32,
+                                image.height as u32,
+                                image.bytes.into_owned(),
+                            )
+                            .ok_or("无法读取剪贴板图片")?;
+                            let mut bytes = std::io::Cursor::new(Vec::new());
+                            image
+                                .write_to(&mut bytes, image::ImageFormat::Png)
+                                .map_err(|_| "无法编码剪贴板图片")?;
+                            repository.add_bytes("粘贴的图片.png", bytes.get_ref())?
+                        }
+                    };
+                    added.push(attachment);
+                    attachments::check_count(&existing, &added)?;
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                for attachment in &added {
+                    if let Some(path) = &attachment.path {
+                        let _ = std::fs::remove_file(path.as_ref());
+                    }
+                }
+            }
+            emit(Event::AttachmentsAdded {
+                chat,
+                result: result.map(|_| added),
+            });
+        });
+    }
+
+    pub(super) fn attachments_added(&mut self, id: u64, result: Result<Vec<Attachment>, String>) {
+        self.attachments_loading.remove(&id);
+        match result {
+            Ok(added) => {
+                if added.is_empty() {
+                    return;
+                }
+                if let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) {
+                    if let Err(error) = attachments::check_count(&chat.draft_attachments, &added) {
+                        self.show_toast(error, true);
+                        return;
+                    }
+                    chat.draft_attachments.extend(added);
+                    chat.touch();
+                    self.dirty = true;
+                    if self.state.selected == Some(id) {
+                        self.focus_current_input();
+                    }
+                }
+            }
+            Err(error) => self.show_toast(error, true),
+        }
+    }
+}

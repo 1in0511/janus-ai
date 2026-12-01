@@ -1,0 +1,80 @@
+[package]
+name = "janus"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Desktop agent that rebuilds a bounded context for every model call instead of compacting its history"
+license = "Apache-2.0"
+repository = "https://github.com/1in0511/janus-ai"
+default-run = "janus"
+
+[dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "accesskit"] }
+egui_extras = { version = "0.31.1", default-features = false, features = ["svg", "syntect", "image", "file", "http"] }
+# Enable the image formats decoded by egui_extras loaders.
+image = { version = "0.25.9", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
+base64 = "0.22"
+arboard = { version = "3.7", features = ["wayland-data-control"] }
+percent-encoding = "2"
+pulldown-cmark = { version = "0.12.2", default-features = false }
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls", "system-proxy"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "2.7"
+tokio = { version = "1", features = ["rt", "net", "time", "macros", "sync", "process", "io-util"] }
+glob = "0.3"
+regex = "1.11"
+rusqlite = { version = "0.37", features = ["bundled"] }
+url = "2"
+semver = "1"
+jsonschema = { version = "0.33", default-features = false }
+sha2 = "0.10"
+latex-rust = "2.1.1"
+yaml-rust = "0.4.5"
+httpdate = "1"
+dirs = "6"
+tempfile = "3"
+raw-window-handle = "0.6.2"
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["glow", "x11", "wayland"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+rfd = "0.15.4"
+fontdb = "0.23"
+wry = { version = "0.53", default-features = false, features = ["os-webview"] }
+scraper = { version = "0.24", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+wry = { version = "0.53", default-features = false, features = ["x11"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["wgpu"] }
+# Not called from our code: this edge exists only to add the dx12 feature to the wgpu
+# that eframe already pulls in. Drop it and the resolved feature set falls to
+# [metal, webgpu, wgsl], leaving no usable backend on Windows -- so
+# `-W unused-crate-dependencies` reporting it as unused is expected, not actionable.
+wgpu = { version = "24", default-features = false, features = ["dx12"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.9.4"
+ttf-parser = "0.25.1"
+objc2 = "0.5.3"
+block2 = "0.5.1"
+objc2-app-kit = { version = "0.2.2", default-features = false, features = ["std", "NSAppearance", "NSCell", "NSClipView", "NSColor", "NSControl", "NSResponder", "NSScroller", "NSScrollView", "NSView", "NSWindow", "NSToolbar", "NSOpenPanel", "NSSavePanel", "NSPanel"] }
+objc2-foundation = { version = "0.2.2", default-features = false, features = ["std", "NSThread", "NSString", "NSURL", "NSNotification", "NSOperation", "block2"] }
+
+[[bin]]
+name = "janus-icons"
+path = "tools/icons.rs"
+
+[lints.clippy]
+redundant_clone = "warn"
+
+[build-dependencies]
+embed-resource = "3"

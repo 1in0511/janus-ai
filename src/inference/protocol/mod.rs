@@ -1,0 +1,78 @@
+//! Canonical loop messages. The native provider codecs encode these messages for transport.
+mod attachments;
+
+use crate::domain::{Message, Settings};
+pub(crate) use attachments::prepare as prepare_attachments;
+use serde_json::{Value, json};
+/// Names a wire protocol in tests, which pin one (or leave the configured one, with
+/// `Native`). Production requests always use the protocol the connection is set to.
+#[cfg(test)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Api {
+    #[default]
+    Chat,
+    Responses,
+    Anthropic,
+    Gemini,
+    Ollama,
+    Native,
+}
+pub(crate) fn origin(settings: &Settings) -> String {
+    use sha2::{Digest, Sha256};
+    let identity = json!([
+        settings.id,
+        settings.model,
+        settings.base_url,
+        settings.provider,
+        settings.protocol,
+        settings.api_key
+    ]);
+    format!("{:x}", Sha256::digest(identity.to_string().as_bytes()))
+}
+/// A stable prompt-cache key for one conversation on one connection. Providers that
+/// honor it route requests with the same key to the same cache, so a frame whose prefix
+/// stays put across rounds and requests is billed as cached input.
+pub(crate) fn cache_key(settings: &Settings, chat: u64) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(format!("{}:{chat}", origin(settings)))
+    );
+    format!("janus-{}", &digest[..32])
+}
+/// A failover may use the same canonical messages, but signatures and encrypted
+/// reasoning are valid only at the connection which produced them.
+pub(crate) fn for_route(mut body: Value, settings: &Settings) -> Value {
+    if let Some(history) = body.get_mut("_janus_history").and_then(Value::as_array_mut) {
+        let origin = origin(settings);
+        for turn in history {
+            if turn["origin"].as_str() != Some(&origin) {
+                turn["output"] = json!([]);
+            }
+        }
+    }
+    body
+}
+pub(crate) fn request_body(settings: &Settings, messages: &[Message]) -> Value {
+    let mut history = Vec::new();
+    let messages: Vec<Value> = messages.iter().flat_map(|m|{
+        if let Some(replay) = &m.replay {
+            history.push(json!({"origin":replay.turn.origin,"output":replay.turn.output}));
+            let mut values = vec![json!({"role":"assistant","content":replay.turn.text,
+                "tool_calls": replay.turn.calls.iter().map(|c| json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments}})).collect::<Vec<_>>()})];
+            if let Some(reasoning) = &replay.turn.reasoning { values[0]["reasoning_content"] = json!(reasoning); }
+            values.extend(replay.turn.calls.iter().zip(&replay.results).map(|(c,r)| json!({"role":"tool","tool_call_id":c.id,"content":r})));
+            return values;
+        }
+        let mut value=json!({"role":m.role,"content":m.content});
+        if !m.attachments.is_empty(){value["content"]=json!(attachments::parts(m));}
+        if let Some(reasoning)=&m.reasoning_content{value["reasoning_content"]=json!(reasoning);}
+        vec![value]
+    }).collect();
+    let mut body = json!({"model":settings.model,"stream":true,"messages":messages});
+    if !history.is_empty() {
+        body["_janus_history"] = json!(history);
+    }
+    for_route(body, settings)
+}

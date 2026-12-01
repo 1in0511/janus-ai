@@ -1,0 +1,20 @@
+# Build output
+/target/
+/dist/
+__pycache__/
+
+# Private drafts
+/paper/
+
+# Local data and secrets
+.env
+.env.*
+!.env.example
+/state.sqlite3*
+
+# Local tool settings
+/.cache/
+/.cargo/config.toml
+
+# OS files
+.DS_Store

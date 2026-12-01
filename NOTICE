@@ -1,0 +1,16 @@
+Janus
+Copyright 2026 huey1in
+
+Project: https://github.com/1in0511/janus-ai
+
+This product includes software developed by huey1in.
+
+Janus is licensed under the Apache License, Version 2.0. See LICENSE.
+Third-party components remain subject to their respective licenses and
+applicable copyright and attribution notices.
+
+Mathematical formula rendering uses LaTeX-Rust by Jeffrey S Carr
+(MIT OR Apache-2.0), including STIX Two Math under SIL OFL 1.1 and
+modified dvips color definitions under LPPL-1.3c-or-later.
+See assets/licenses/ (or Resources/licenses/ in the macOS application)
+for the applicable third-party notices and font license.

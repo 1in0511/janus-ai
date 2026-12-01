@@ -1,0 +1,93 @@
+mod authoring;
+mod directories;
+mod files;
+mod patch;
+mod search;
+mod transfer;
+
+use super::Workspace;
+use crate::domain::changes::FileChange;
+use serde_json::{Value, json};
+
+pub(super) const MAX_FILE_BYTES: usize = 1_048_576;
+pub(super) const MAX_OUTPUT_BYTES: usize = 65_536;
+
+pub(crate) struct ToolResult {
+    pub output: String,
+    pub change: Option<FileChange>,
+    pub additional_changes: Vec<FileChange>,
+}
+
+impl ToolResult {
+    pub(crate) fn new(result: Result<Value, String>, mut changes: Vec<FileChange>) -> Self {
+        let output = result
+            .unwrap_or_else(|error| json!({"error":error}))
+            .to_string();
+        let change = (!changes.is_empty()).then(|| changes.remove(0));
+        Self {
+            output,
+            change,
+            additional_changes: changes,
+        }
+    }
+}
+
+pub(crate) fn arguments(source: &str) -> Result<Value, String> {
+    if source.len() > MAX_FILE_BYTES + 65_536 {
+        return Err("工具参数过大".into());
+    }
+    let value: Value = serde_json::from_str(source).map_err(|_| "工具参数不是有效 JSON")?;
+    if !value.is_object() {
+        return Err("工具参数必须是 JSON 对象".into());
+    }
+    Ok(value)
+}
+
+pub(super) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("缺少字符串参数 {key}"))
+}
+
+pub(super) fn flag(value: &Value, key: &str) -> bool {
+    value.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+impl Workspace {
+    pub(crate) fn execute(&self, name: &str, source: &str) -> ToolResult {
+        let mut changes = Vec::new();
+        let result = arguments(source).and_then(|args| match name {
+            "list_directory" | "create_directory" | "delete_directory" => {
+                directories::execute(self, name, &args)
+            }
+            "read_file" | "write_file" | "edit_file" | "delete_file" => {
+                files::execute(self, name, &args, &mut changes)
+            }
+            "create_skill" => authoring::skill(self, &args, &mut changes),
+            "apply_patch" => patch::execute(self, &args, &mut changes),
+            "move_path" | "copy_file" => transfer::execute(self, name, &args, &mut changes),
+            "glob_files" | "search_files" => search::execute(self, name, &args),
+            "run_command" => Err("命令工具必须通过异步执行入口调用".into()),
+            _ => Err(format!("未知的工作区工具：{name}")),
+        });
+        ToolResult::new(result, changes)
+    }
+
+    pub(crate) async fn execute_async(
+        &self,
+        name: &str,
+        source: &str,
+        progress: impl FnMut(&str),
+    ) -> ToolResult {
+        if name == "run_command" {
+            let result = match arguments(source) {
+                Ok(args) => super::command::run(self, &args, progress).await,
+                Err(error) => Err(error),
+            };
+            ToolResult::new(result, Vec::new())
+        } else {
+            self.execute(name, source)
+        }
+    }
+}

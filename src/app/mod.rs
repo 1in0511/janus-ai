@@ -1,0 +1,93 @@
+mod attachments;
+mod chat;
+
+mod events;
+mod interactions;
+mod lifecycle;
+mod models;
+mod navigation;
+mod persistence;
+mod routing;
+mod settings;
+mod settings_data;
+mod startup;
+mod updates;
+mod view;
+mod workspace;
+
+use crate::ui::pages::Page;
+use crate::{
+    agent::{Emit, Event},
+    domain::{SavedState, Settings},
+    storage::Store,
+    ui::{
+        components::{message_editor::MessageEdit, toast::Toast},
+        pages::settings::ConnectionStatus,
+    },
+};
+use std::{collections::HashMap, sync::mpsc, time::Instant};
+use tokio::sync::oneshot;
+
+struct Active {
+    request: u64,
+    cancel: oneshot::Sender<()>,
+}
+
+impl Active {
+    fn reply(request: u64, cancel: oneshot::Sender<()>) -> Self {
+        Self { request, cancel }
+    }
+}
+
+enum BackgroundRequest {
+    Models { settings: Settings, generation: u64 },
+    ConnectionTest { settings: Settings, generation: u64 },
+}
+
+pub(crate) struct JanusApp {
+    #[cfg(target_os = "macos")]
+    resize_repaint: Option<crate::platform::macos::ResizeRepaint>,
+    #[cfg(target_os = "macos")]
+    native_scrollbars: Option<crate::platform::macos::NativeScrollbars>,
+    #[cfg(target_os = "macos")]
+    preview_view: Option<crate::platform::macos::InlinePreview>,
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    preview_view: Option<crate::platform::desktop::InlinePreview>,
+    pending_preview: Option<crate::ui::content::PreviewRequest>,
+    state: SavedState,
+    store: Option<Store>,
+    receiver: mpsc::Receiver<Event>,
+    emit: Emit,
+    active: HashMap<u64, Active>,
+    tool_sessions: HashMap<u64, crate::agent::SessionTools>,
+    questions: HashMap<u64, interactions::PendingQuestion>,
+    next_request: u64,
+    next_chat: u64,
+    page: Page,
+    settings_draft: Settings,
+    settings_changed_at: Option<Instant>,
+    settings_workspace: Option<crate::ui::pages::settings::WorkspaceInstructions>,
+    data_busy: bool,
+    attachments_loading: std::collections::HashSet<u64>,
+    models_loading: bool,
+    models_pending: std::collections::HashSet<u64>,
+    route_cursor: HashMap<String, u64>,
+    models_generation: u64,
+    models_error: Option<String>,
+    models_last_attempt: Option<Instant>,
+    model_menu_requested: bool,
+    connection_status: ConnectionStatus,
+    updates: updates::State,
+    connection_generation: u64,
+    background_requests: Vec<BackgroundRequest>,
+    focus_input: bool,
+    editing: Option<MessageEdit>,
+    rename: Option<(u64, String)>,
+    notice: Option<String>,
+    toast: Option<Toast>,
+    dirty: bool,
+    last_save: Instant,
+}
+
+#[cfg(test)]
+mod tests;

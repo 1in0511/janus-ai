@@ -1,0 +1,206 @@
+use super::*;
+use crate::{
+    domain::{
+        Chat,
+        execution::{Step, StepKind, StepStatus},
+    },
+    ui::theme,
+};
+
+fn tool(id: &str, title: &str, args: serde_json::Value) -> Step {
+    let mut step = Step::new(id.into(), StepKind::Tool, title.into());
+    step.arguments = args.to_string();
+    step.finish(StepStatus::Completed, "完成");
+    step
+}
+
+fn append(chat: &mut Chat, text: &str) {
+    chat.messages.last_mut().unwrap().content.push_str(text);
+}
+
+fn fixture() -> Chat {
+    let mut chat = Chat::new(1);
+    chat.begin("Synthetic task".into());
+    chat.start_trace(9);
+    let mut model = Step::new("model:1".into(), StepKind::Model, "模型决策".into());
+    chat.update_step(9, model.clone());
+    append(
+        &mut chat,
+        "先读取文件。\n\n```rust\nlet first = 1;\n```\n\n",
+    );
+    model.finish(StepStatus::Completed, "模型决定调用 1 个工具");
+    chat.update_step(9, model);
+    chat.update_step(
+        9,
+        tool(
+            "read",
+            "读取文件 · first.rs",
+            serde_json::json!({"path":"first.rs"}),
+        ),
+    );
+    append(&mut chat, "\n\n");
+    let mut next = Step::new("model:2".into(), StepKind::Model, "模型决策".into());
+    chat.update_step(9, next.clone());
+    append(&mut chat, "读取完成，接下来执行检查。");
+    next.thinking = "根据读取结果继续检查。".into();
+    next.finish(StepStatus::Completed, "第二轮决策完成");
+    next.thinking_finished_at = Some(next.started_at + 500);
+    chat.update_step(9, next);
+    chat.update_step(
+        9,
+        tool(
+            "run",
+            "执行命令 · cargo check",
+            serde_json::json!({"command":"cargo check"}),
+        ),
+    );
+    append(&mut chat, "\n\n检查完成。");
+    chat
+}
+
+fn position(output: &egui::FullOutput, text: &str) -> egui::Pos2 {
+    output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(shape) if shape.galley.job.text.trim_end() == text => Some(shape.pos),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing {text}"))
+}
+
+fn frame(
+    context: &egui::Context,
+    chat: &Chat,
+    streaming: bool,
+    events: Vec<egui::Event>,
+) -> (egui::FullOutput, egui::Rect) {
+    let mut rect = egui::Rect::NOTHING;
+    let output = context.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900., 3000.),
+            )),
+            time: Some(context.input(|input| input.time) + 1. / 60.),
+            events,
+            ..Default::default()
+        },
+        |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                rect = ui
+                    .scope(|ui| {
+                        show(
+                            ui,
+                            Reply {
+                                message: &chat.messages[1],
+                                traces: &chat.traces.iter().collect::<Vec<_>>(),
+                                streaming,
+                                busy: streaming,
+                            },
+                            &mut None,
+                        )
+                    })
+                    .response
+                    .rect;
+            });
+        },
+    );
+    (output, rect)
+}
+
+#[test]
+fn streamed_actions_stay_between_their_prose_and_survive_reloading() {
+    let context = egui::Context::default();
+    theme::apply(&context);
+    egui_extras::install_image_loaders(&context);
+    let mut chat = fixture();
+    for streaming in [true, false] {
+        for _ in 0..40 {
+            frame(&context, &chat, streaming, vec![]);
+        }
+        let output = frame(&context, &chat, streaming, vec![]).0;
+        let order = [
+            "先读取文件。",
+            "let first = 1;",
+            "first.rs",
+            "思考完成",
+            "读取完成，接下来执行检查。",
+            "cargo check",
+            "检查完成。",
+        ];
+        for pair in order.windows(2) {
+            assert!(
+                position(&output, pair[0]).y < position(&output, pair[1]).y,
+                "{} before {}",
+                pair[0],
+                pair[1]
+            );
+        }
+        chat = serde_json::from_str(&serde_json::to_string(&chat).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn copy_is_below_the_last_action_and_copies_all_prose_once() {
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let mut chat = fixture();
+    // A failed or cancelled run can end after a tool, without final prose.
+    let end = chat.traces[0].steps.last().unwrap().text_offset.unwrap();
+    chat.messages[1].content.truncate(end);
+    for _ in 0..40 {
+        frame(&context, &chat, false, vec![]);
+    }
+    let (output, rect) = frame(&context, &chat, false, vec![]);
+    let pos = egui::pos2(rect.left() + 12., rect.bottom() - 12.);
+    assert!(pos.y > position(&output, "cargo check").y + 20.);
+    let (output, _) = frame(
+        &context,
+        &chat,
+        false,
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(output.platform_output.commands.iter().filter(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == &chat.messages[1].content)).count(), 1);
+}
+
+#[test]
+fn pending_and_invalid_positions_keep_all_text_and_actions_without_splitting_utf8() {
+    let mut chat = fixture();
+    for step in &mut chat.traces[0].steps {
+        step.text_offset = None;
+    }
+    let traces = [&chat.traces[0]];
+    let result = parts(&chat.messages[1].content, &traces);
+    assert!(
+        matches!(&result[0], Part::Actions { steps, .. } if steps.len() == chat.traces[0].steps.len())
+    );
+    assert!(
+        matches!(&result[1], Part::Text(range) if *range == (0..chat.messages[1].content.len()))
+    );
+    chat.traces[0].steps[0].text_offset = Some(1);
+    chat.traces[0].steps[1].text_offset = Some(usize::MAX);
+    let traces = [&chat.traces[0]];
+    let text: String = parts(&chat.messages[1].content, &traces)
+        .iter()
+        .filter_map(|part| match part {
+            Part::Text(range) => Some(&chat.messages[1].content[range.clone()]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, chat.messages[1].content);
+}

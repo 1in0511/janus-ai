@@ -1,0 +1,238 @@
+use super::Batch;
+use crate::domain::{Chat, SavedState, execution::Trace};
+use rusqlite::{Connection, OpenFlags, params};
+use std::{fs, io, path::Path, time::Duration};
+
+mod attachments;
+mod commands;
+mod context;
+
+const VERSION: i64 = 6;
+
+const SCHEMA: &str = "
+CREATE TABLE app (id INTEGER PRIMARY KEY CHECK(id=1), settings TEXT NOT NULL, selected INTEGER, sidebar INTEGER NOT NULL);
+CREATE TABLE chats (id INTEGER PRIMARY KEY, ordinal INTEGER NOT NULL, title TEXT NOT NULL, updated_at INTEGER NOT NULL, draft TEXT NOT NULL, workspace TEXT);
+CREATE TABLE messages (chat INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, position INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, reasoning TEXT, PRIMARY KEY(chat, position));
+CREATE TABLE traces (chat INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, position INTEGER NOT NULL, message INTEGER NOT NULL, request INTEGER NOT NULL, PRIMARY KEY(chat, position));
+CREATE TABLE steps (chat INTEGER NOT NULL, trace INTEGER NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(chat, trace, position), FOREIGN KEY(chat, trace) REFERENCES traces(chat, position) ON DELETE CASCADE);
+CREATE TABLE context_usage (chat INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, payload TEXT NOT NULL);
+CREATE TABLE attachments (chat INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, message INTEGER NOT NULL, position INTEGER NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(chat,message,position));
+CREATE TABLE message_commands (chat INTEGER NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(chat, position), FOREIGN KEY(chat, position) REFERENCES messages(chat, position) ON DELETE CASCADE);
+PRAGMA user_version=6;";
+
+fn error(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
+    io::Error::other(e)
+}
+fn json<T: serde::Serialize>(value: &T) -> io::Result<String> {
+    serde_json::to_string(value).map_err(error)
+}
+fn decode<T: serde::de::DeserializeOwned>(value: &str) -> io::Result<T> {
+    serde_json::from_str(value).map_err(error)
+}
+
+fn open(path: &Path, create: bool) -> io::Result<Connection> {
+    if create {
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("invalid storage path"))?;
+        fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::{fs::OpenOptionsExt, fs::PermissionsExt};
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(path)?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    let flags = if create {
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let connection = Connection::open_with_flags(path, flags).map_err(error)?;
+    connection
+        .busy_timeout(Duration::from_secs(2))
+        .map_err(error)?;
+    connection
+        .execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")
+        .map_err(error)?;
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(error)?;
+    if !(version == VERSION || create && version == 0) {
+        return Err(io::Error::other(format!(
+            "unsupported database version: {version}"
+        )));
+    }
+    Ok(connection)
+}
+
+pub(super) fn save(path: &Path, batch: &Batch) -> io::Result<()> {
+    let mut connection = open(path, true)?;
+    let transaction = connection.transaction().map_err(error)?;
+    let version: i64 = transaction
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(error)?;
+    if version == 0 {
+        transaction.execute_batch(SCHEMA).map_err(error)?;
+    }
+    transaction.execute("INSERT INTO app VALUES(1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET settings=excluded.settings, selected=excluded.selected, sidebar=excluded.sidebar WHERE settings IS NOT excluded.settings OR selected IS NOT excluded.selected OR sidebar IS NOT excluded.sidebar",
+        params![json(&batch.settings)?, batch.selected, batch.sidebar_open]).map_err(error)?;
+    transaction
+        .execute_batch("CREATE TEMP TABLE retained (id INTEGER PRIMARY KEY);")
+        .map_err(error)?;
+    for (ordinal, id) in batch.ids.iter().enumerate() {
+        transaction
+            .execute("INSERT INTO retained VALUES(?1)", [id])
+            .map_err(error)?;
+        transaction
+            .execute(
+                "UPDATE chats SET ordinal=?2 WHERE id=?1 AND ordinal<>?2",
+                params![id, ordinal],
+            )
+            .map_err(error)?;
+    }
+    transaction
+        .execute(
+            "DELETE FROM chats WHERE id NOT IN (SELECT id FROM retained)",
+            [],
+        )
+        .map_err(error)?;
+    for update in &batch.chats {
+        let chat = &update.metadata;
+        let ordinal = batch.ids.iter().position(|id| *id == chat.id).unwrap();
+        transaction.execute("INSERT INTO chats(id,ordinal,title,updated_at,draft,workspace) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET ordinal=excluded.ordinal,title=excluded.title,updated_at=excluded.updated_at,draft=excluded.draft,workspace=excluded.workspace WHERE ordinal IS NOT excluded.ordinal OR title IS NOT excluded.title OR updated_at IS NOT excluded.updated_at OR draft IS NOT excluded.draft OR workspace IS NOT excluded.workspace",
+            params![chat.id, ordinal, chat.title, chat.updated_at, chat.draft, chat.workspace.as_ref().map(json).transpose()?]).map_err(error)?;
+        context::save(&transaction, chat)?;
+        attachments::save(&transaction, chat.id, -1, &chat.draft_attachments)?;
+        for (position, message) in &update.messages {
+            attachments::save(
+                &transaction,
+                chat.id,
+                *position as i64,
+                &message.attachments,
+            )?;
+            transaction.execute("INSERT INTO messages VALUES(?1,?2,?3,?4,?5) ON CONFLICT(chat,position) DO UPDATE SET role=excluded.role, content=excluded.content, reasoning=excluded.reasoning WHERE role IS NOT excluded.role OR content IS NOT excluded.content OR reasoning IS NOT excluded.reasoning",
+                params![chat.id, position, json(&message.role)?, message.content, message.reasoning_content]).map_err(error)?;
+        }
+        commands::save(&transaction, chat.id, &update.commands)?;
+        transaction
+            .execute(
+                "DELETE FROM messages WHERE chat=?1 AND position>=?2",
+                params![chat.id, update.message_count],
+            )
+            .map_err(error)?;
+        transaction
+            .execute(
+                "DELETE FROM attachments WHERE chat=?1 AND message>=?2",
+                params![chat.id, update.message_count],
+            )
+            .map_err(error)?;
+        for trace in &update.traces {
+            let position = trace.position;
+            transaction.execute("INSERT INTO traces VALUES(?1,?2,?3,?4) ON CONFLICT(chat,position) DO UPDATE SET message=excluded.message, request=excluded.request WHERE message IS NOT excluded.message OR request IS NOT excluded.request",
+                params![chat.id, position, trace.message, trace.request]).map_err(error)?;
+            for (index, step) in &trace.steps {
+                transaction.execute("INSERT INTO steps VALUES(?1,?2,?3,?4) ON CONFLICT(chat,trace,position) DO UPDATE SET payload=excluded.payload WHERE payload IS NOT excluded.payload",
+                    params![chat.id, position, index, json(step)?]).map_err(error)?;
+            }
+            transaction
+                .execute(
+                    "DELETE FROM steps WHERE chat=?1 AND trace=?2 AND position>=?3",
+                    params![chat.id, position, trace.step_count],
+                )
+                .map_err(error)?;
+        }
+        transaction
+            .execute(
+                "DELETE FROM traces WHERE chat=?1 AND position>=?2",
+                params![chat.id, update.trace_count],
+            )
+            .map_err(error)?;
+    }
+    transaction.commit().map_err(error)
+}
+
+/// Remove attachment files that no saved chat refers to any more.
+pub(super) fn sweep_attachments(path: &Path) -> io::Result<usize> {
+    attachments::sweep(&open(path, false)?, path)
+}
+
+pub(super) fn load(path: &Path) -> io::Result<SavedState> {
+    let mut connection = open(path, false)?;
+    let transaction = connection.transaction().map_err(error)?;
+    let (settings, selected, sidebar_open): (String, Option<u64>, bool) = transaction
+        .query_row(
+            "SELECT settings,selected,sidebar FROM app WHERE id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(error)?;
+    let mut state = SavedState {
+        settings: decode(&settings)?,
+        selected,
+        sidebar_open,
+        chats: Vec::new(),
+    };
+    let mut statement = transaction
+        .prepare("SELECT id,title,updated_at,draft,workspace FROM chats ORDER BY ordinal")
+        .map_err(error)?;
+    let mut rows = statement.query([]).map_err(error)?;
+    while let Some(row) = rows.next().map_err(error)? {
+        let mut chat = Chat::new(row.get(0).map_err(error)?);
+        chat.title = row.get(1).map_err(error)?;
+        chat.updated_at = row.get(2).map_err(error)?;
+        chat.draft = row.get(3).map_err(error)?;
+        chat.workspace = row
+            .get::<_, Option<String>>(4)
+            .map_err(error)?
+            .as_deref()
+            .map(decode)
+            .transpose()?;
+        context::load(&transaction, &mut chat)?;
+        let mut messages = transaction
+            .prepare("SELECT role,content,reasoning FROM messages WHERE chat=?1 ORDER BY position")
+            .map_err(error)?;
+        let mut message_rows = messages.query([chat.id]).map_err(error)?;
+        while let Some(row) = message_rows.next().map_err(error)? {
+            chat.messages.push(crate::domain::Message {
+                replay: None,
+                attachments: Vec::new(),
+                role: decode(&row.get::<_, String>(0).map_err(error)?)?,
+                content: row.get(1).map_err(error)?,
+                reasoning_content: row.get(2).map_err(error)?,
+            });
+        }
+        commands::load(&transaction, &mut chat)?;
+        attachments::load(&transaction, &mut chat, path)?;
+        let mut traces = transaction
+            .prepare("SELECT position,message,request FROM traces WHERE chat=?1 ORDER BY position")
+            .map_err(error)?;
+        let mut trace_rows = traces.query([chat.id]).map_err(error)?;
+        while let Some(row) = trace_rows.next().map_err(error)? {
+            let position: usize = row.get(0).map_err(error)?;
+            let mut trace = Trace {
+                message: row.get(1).map_err(error)?,
+                request: row.get(2).map_err(error)?,
+                steps: Vec::new(),
+            };
+            let mut steps = transaction
+                .prepare("SELECT payload FROM steps WHERE chat=?1 AND trace=?2 ORDER BY position")
+                .map_err(error)?;
+            let entries = steps
+                .query_map(params![chat.id, position], |r| r.get::<_, String>(0))
+                .map_err(error)?;
+            for entry in entries {
+                trace.steps.push(decode(&entry.map_err(error)?)?);
+            }
+            chat.traces.push(trace);
+        }
+        state.chats.push(chat);
+    }
+    Ok(state)
+}

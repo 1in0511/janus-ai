@@ -1,0 +1,145 @@
+use super::Page;
+use super::{ConnectionStatus, JanusApp};
+use crate::agent::Event;
+
+impl JanusApp {
+    pub(super) fn events(&mut self) {
+        while let Ok(event) = self.receiver.try_recv() {
+            match event {
+                Event::AttachmentsAdded { chat, result } => self.attachments_added(chat, result),
+                Event::DataExported { result } => {
+                    self.data_busy = false;
+                    match result {
+                        Ok(()) => self.show_toast("对话已导出", false),
+                        Err(error) => self.show_toast(error, true),
+                    }
+                }
+                Event::DataImported { result } => {
+                    self.data_busy = false;
+                    match result {
+                        Ok(chats) => self.import_chats(chats.0),
+                        Err(error) => self.show_toast(error, true),
+                    }
+                }
+                Event::Question {
+                    chat,
+                    request,
+                    session,
+                    prompt,
+                    reply,
+                } if self.active.get(&chat).is_some_and(|a| a.request == request)
+                    && self
+                        .tool_sessions
+                        .get(&chat)
+                        .is_some_and(|s| s.id() == session)
+                    && !reply.is_closed() =>
+                {
+                    self.questions.insert(
+                        chat,
+                        super::interactions::PendingQuestion {
+                            request,
+                            form: crate::ui::components::question::QuestionForm::new(prompt),
+                            reply,
+                        },
+                    );
+                    if self.state.selected == Some(chat) {
+                        self.focus_input = false;
+                    }
+                }
+                Event::Step {
+                    chat,
+                    request,
+                    step,
+                } if self
+                    .active
+                    .get(&chat)
+                    .is_some_and(|job| job.request == request)
+                    || matches!(&step, crate::domain::execution::StepUpdate::Snapshot(step)
+                        if step.kind == crate::domain::execution::StepKind::Tool
+                        && step.status != crate::domain::execution::StepStatus::Running) =>
+                {
+                    if let Some(chat) = self.state.chats.iter_mut().find(|item| item.id == chat) {
+                        chat.apply_step(request, step);
+                        self.dirty = true;
+                    }
+                }
+                Event::Delta {
+                    chat,
+                    request,
+                    text,
+                } if self
+                    .active
+                    .get(&chat)
+                    .is_some_and(|job| job.request == request) =>
+                {
+                    if let Some(chat) = self.state.chats.iter_mut().find(|c| c.id == chat) {
+                        chat.append_answer(&text);
+                        self.dirty = true;
+                    }
+                }
+                Event::ContextUsage {
+                    chat,
+                    request,
+                    usage,
+                } if self
+                    .active
+                    .get(&chat)
+                    .is_some_and(|job| job.request == request) =>
+                {
+                    if let Some(chat) = self.state.chats.iter_mut().find(|c| c.id == chat) {
+                        chat.context_usage = Some(usage);
+                        chat.touch();
+                        self.dirty = true;
+                    }
+                }
+                Event::Finished {
+                    chat,
+                    request,
+                    error,
+                } if self
+                    .active
+                    .get(&chat)
+                    .is_some_and(|job| job.request == request) =>
+                {
+                    self.active.remove(&chat);
+                    self.questions.remove(&chat);
+                    if let Some(chat) = self.state.chats.iter_mut().find(|c| c.id == chat) {
+                        chat.finish(error);
+                    }
+                    self.dirty = true;
+                }
+                Event::Models {
+                    service,
+                    generation,
+                    result,
+                } if generation == self.models_generation => {
+                    self.models_received(service, result);
+                }
+                Event::ModelReasoning {
+                    service,
+                    generation,
+                    profiles,
+                } if generation == self.models_generation => {
+                    self.reasoning_received(service, profiles);
+                }
+                Event::ModelContexts {
+                    service,
+                    generation,
+                    contexts,
+                    updated_at,
+                } if generation == self.models_generation => {
+                    self.contexts_received(service, contexts, updated_at);
+                }
+                Event::ConnectionTest { generation, result }
+                    if self.page == Page::Settings && generation == self.connection_generation =>
+                {
+                    self.connection_status = match result {
+                        Ok(elapsed) => ConnectionStatus::Connected(elapsed),
+                        Err(error) => ConnectionStatus::Failed(error),
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+}

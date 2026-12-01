@@ -1,0 +1,294 @@
+use super::now;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+pub(crate) use super::command::CommandInvocation;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug, Hash)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Role {
+    System,
+    User,
+    Assistant,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Hash)]
+pub(crate) struct Message {
+    /// Derived from persisted execution records, never stored in the UI message.
+    #[serde(skip)]
+    pub replay: Option<super::transcript::Replay>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<super::attachment::Attachment>,
+    pub role: Role,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
+}
+
+impl Message {
+    pub(crate) fn text(role: Role, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            attachments: Vec::new(),
+            replay: None,
+            reasoning_content: None,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Chat {
+    #[serde(skip)]
+    pub(crate) revisions: revisions::Revisions,
+    pub id: u64,
+    pub title: String,
+    pub messages: Vec<Message>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub commands: BTreeMap<usize, CommandInvocation>,
+    pub updated_at: u64,
+    #[serde(default)]
+    pub draft: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub draft_attachments: Vec<super::attachment::Attachment>,
+    #[serde(default)]
+    pub workspace: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub traces: Vec<crate::domain::execution::Trace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<super::context::ContextUsage>,
+    // Private execution state is local to this chat, never imported from archives.
+    #[serde(skip)]
+    pub error: Option<String>,
+}
+
+impl Chat {
+    pub(crate) fn revision(&self) -> u64 {
+        self.revisions.version
+    }
+
+    // Metadata edits do not invalidate message or tool histories.
+    pub(crate) fn touch(&mut self) {
+        self.revisions.touch();
+    }
+
+    pub(crate) fn new(id: u64) -> Self {
+        Self {
+            revisions: revisions::Revisions::default(),
+            id,
+            title: "新对话".into(),
+            messages: vec![],
+            commands: BTreeMap::new(),
+            updated_at: now(),
+            draft: String::new(),
+            draft_attachments: Vec::new(),
+            workspace: None,
+            traces: Vec::new(),
+            context_usage: None,
+            error: None,
+        }
+    }
+
+    pub(crate) fn set_workspace(&mut self, path: Option<PathBuf>) {
+        self.touch();
+        if self.workspace != path {
+            self.context_usage = None;
+        }
+        self.workspace = path;
+        self.updated_at = now();
+    }
+
+    #[cfg(test)]
+    pub fn begin(&mut self, content: String) -> Vec<Message> {
+        self.begin_command(content, None);
+        self.context()
+    }
+
+    pub(crate) fn begin_command(&mut self, content: String, command: Option<CommandInvocation>) {
+        self.touch();
+        self.context_usage = None;
+        if self.messages.is_empty() {
+            self.title = if content.is_empty() {
+                command
+                    .as_ref()
+                    .map(|command| command.name.clone())
+                    .or_else(|| self.draft_attachments.first().map(|a| a.name.clone()))
+                    .unwrap_or_else(|| "新对话".into())
+            } else {
+                content.chars().take(26).collect()
+            };
+        }
+        self.error = None;
+        self.updated_at = now();
+        if let Some(command) = command {
+            self.commands.insert(self.messages.len(), command);
+        }
+        self.messages.push(Message {
+            replay: None,
+            attachments: std::mem::take(&mut self.draft_attachments),
+            reasoning_content: None,
+            role: Role::User,
+            content,
+        });
+        self.revisions.message(self.messages.len() - 1);
+        self.messages.push(Message {
+            replay: None,
+            attachments: Vec::new(),
+            reasoning_content: None,
+            role: Role::Assistant,
+            content: String::new(),
+        });
+        self.revisions.message(self.messages.len() - 1);
+    }
+
+    pub(crate) fn append_answer(&mut self, text: &str) {
+        if let Some(position) = self.messages.len().checked_sub(1) {
+            self.messages[position].content.push_str(text);
+            self.revisions.message(position);
+        }
+    }
+
+    pub(crate) fn finish(&mut self, error: Option<String>) {
+        self.touch();
+        self.finish_steps(
+            if error.is_some() {
+                crate::domain::execution::StepStatus::Failed
+            } else {
+                crate::domain::execution::StepStatus::Stopped
+            },
+            error.as_deref().unwrap_or("执行已停止"),
+        );
+        if self
+            .messages
+            .last()
+            .is_some_and(|m| m.role == Role::Assistant && m.content.is_empty())
+            && !self
+                .traces
+                .iter()
+                .any(|trace| trace.message == self.messages.len() - 1 && !trace.steps.is_empty())
+        {
+            self.messages.pop();
+            self.traces
+                .retain(|trace| trace.message < self.messages.len());
+            self.revisions
+                .truncate(self.messages.len(), self.traces.len());
+        }
+        self.error = error;
+        self.updated_at = now();
+    }
+
+    pub(crate) fn start_trace(&mut self, request: u64) {
+        self.touch();
+        if let Some(message) = self.messages.len().checked_sub(1) {
+            let first = self
+                .traces
+                .iter()
+                .position(|trace| trace.message == message)
+                .unwrap_or(self.traces.len());
+            self.traces.retain(|trace| trace.message != message);
+            self.traces.push(crate::domain::execution::Trace {
+                message,
+                request,
+                steps: Vec::new(),
+            });
+            self.revisions
+                .truncate(self.messages.len(), self.traces.len());
+            for (position, trace) in self.traces.iter().enumerate().skip(first) {
+                self.revisions.trace(position, trace.steps.len());
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn update_step(&mut self, request: u64, step: crate::domain::execution::Step) {
+        self.apply_step(request, step.into());
+    }
+
+    pub(crate) fn apply_step(
+        &mut self,
+        request: u64,
+        mut update: crate::domain::execution::StepUpdate,
+    ) {
+        if let Some((position, trace)) = self
+            .traces
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .find(|(_, trace)| trace.request == request)
+        {
+            if let super::execution::StepUpdate::Snapshot(step) = &mut update {
+                if step.kind == super::execution::StepKind::Model
+                    && step.status == super::execution::StepStatus::Completed
+                {
+                    if let Some(message) = self.messages.get_mut(trace.message) {
+                        message.reasoning_content = step.reasoning_content.clone();
+                        self.revisions.message(trace.message);
+                    }
+                }
+                step.text_offset = self.messages.get(trace.message).map(|m| m.content.len());
+            }
+            if let Some(index) = update.apply(&mut trace.steps) {
+                self.revisions.step(position, index);
+            }
+        }
+    }
+
+    pub(crate) fn finish_steps(
+        &mut self,
+        status: crate::domain::execution::StepStatus,
+        detail: &str,
+    ) {
+        let mut changed = false;
+        for (position, trace) in self.traces.iter_mut().enumerate() {
+            for (index, step) in trace.steps.iter_mut().enumerate() {
+                if step.status == crate::domain::execution::StepStatus::Running {
+                    step.finish(status, detail);
+                    self.revisions.step(position, index);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.touch();
+        }
+    }
+
+    pub(crate) fn restart_from(&mut self, position: usize, content: &str) -> Option<()> {
+        let message = self.messages.get(position)?;
+        let content = content.trim();
+        let command = self.commands.get(&position).cloned();
+        if message.role != Role::User
+            || (content.is_empty() && message.attachments.is_empty() && command.is_none())
+        {
+            return None;
+        }
+        let custom_title = (position == 0
+            && self.title != message.content.chars().take(26).collect::<String>())
+        .then(|| self.title.clone());
+        let original_attachments = message.attachments.clone();
+        let draft_attachments =
+            std::mem::replace(&mut self.draft_attachments, original_attachments);
+        self.messages.truncate(position);
+        self.commands.retain(|index, _| *index < position);
+        self.traces.retain(|trace| trace.message < position);
+        self.revisions
+            .truncate(self.messages.len(), self.traces.len());
+        self.begin_command(content.to_owned(), command);
+        self.draft_attachments = draft_attachments;
+        if let Some(title) = custom_title {
+            self.title = title;
+        }
+        Some(())
+    }
+}
+
+#[cfg(test)]
+mod command_tests;
+
+mod context;
+
+mod replay;
+mod revisions;
+#[cfg(test)]
+mod tests;

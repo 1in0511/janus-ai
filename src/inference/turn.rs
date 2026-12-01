@@ -1,0 +1,360 @@
+use super::{
+    Result,
+    decoder::{Decoder, response_text},
+    errors::{error_detail, http_error, service_message},
+    transport::{client, next_chunk, read_json, send_chat_request},
+    types::{Turn, TurnProgress},
+    watch::{Limits, StreamWatch},
+};
+use crate::domain::Settings;
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+pub(crate) async fn request_turn(
+    settings: &Settings,
+    make_body: impl Fn() -> Value,
+    delta: impl FnMut(String),
+    progress: impl FnMut(TurnProgress),
+) -> Result<Turn> {
+    request_turn_with_limits(
+        settings,
+        make_body,
+        delta,
+        progress,
+        Limits {
+            generation_idle: Duration::from_secs(settings.requests.idle_seconds),
+            total: Duration::from_secs(settings.requests.total_seconds),
+        },
+    )
+    .await
+}
+
+pub(super) async fn request_turn_with_limits(
+    settings: &Settings,
+    make_body: impl Fn() -> Value,
+    delta: impl FnMut(String),
+    progress: impl FnMut(TurnProgress),
+    limits: Limits,
+) -> Result<Turn> {
+    recover(settings, make_body, delta, progress, limits).await
+}
+
+async fn recover(
+    settings: &Settings,
+    make_body: impl Fn() -> Value,
+    mut delta: impl FnMut(String),
+    mut progress: impl FnMut(TurnProgress),
+    limits: Limits,
+) -> Result<Turn> {
+    let mut routes = vec![settings.clone()];
+    routes.extend(
+        settings
+            .model_services(&settings.model)
+            .into_iter()
+            .filter(|service| service.id != settings.id)
+            .map(|service| settings.routed_to(service, &settings.model)),
+    );
+    routes.sort_by_key(|route| !super::recovery::available(route));
+    let started = tokio::time::Instant::now();
+    let visible = std::sync::atomic::AtomicBool::new(false);
+    let mut last = String::new();
+    let mut first = String::new();
+    for (route_index, route) in routes.iter().enumerate() {
+        for attempt in 0..3 {
+            let remaining = limits.total.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err("模型请求恢复已达到总时限".into());
+            }
+            let result = tokio::time::timeout(
+                remaining,
+                attempt_turn(
+                    route,
+                    &make_body,
+                    &mut |text| {
+                        visible.store(true, std::sync::atomic::Ordering::Relaxed);
+                        delta(text);
+                    },
+                    &mut |update| {
+                        if matches!(
+                            &update,
+                            TurnProgress::Reasoning(_) | TurnProgress::ToolPreparing(_)
+                        ) {
+                            visible.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        progress(update);
+                    },
+                    Limits {
+                        total: remaining,
+                        ..limits
+                    },
+                ),
+            )
+            .await;
+            let result = result.unwrap_or_else(|_| {
+                Err(super::recovery::Failure::transient("模型请求已达到总时限"))
+            });
+            match result {
+                Ok(mut turn) => {
+                    super::recovery::success(route);
+                    turn.service_id = Some(route.id);
+                    turn.origin = Some(super::protocol::origin(route));
+                    return Ok(turn);
+                }
+                Err(error) => {
+                    last = error.message.clone();
+                    if first.is_empty() {
+                        first.clone_from(&last);
+                    }
+                    if !error.retryable || visible.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Err(last);
+                    }
+                    super::recovery::failed(route);
+                    if attempt < 2 {
+                        let delay = super::recovery::delay(attempt, error.delay);
+                        if delay >= limits.total.saturating_sub(started.elapsed()) {
+                            return Err(last);
+                        }
+                        progress(TurnProgress::Retrying {
+                            attempt: attempt + 1,
+                            delay,
+                        });
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+            }
+        }
+        if route_index + 1 < routes.len() {
+            progress(TurnProgress::Retrying {
+                attempt: 3,
+                delay: Duration::ZERO,
+            });
+        }
+    }
+    if first == last {
+        Err(last)
+    } else {
+        Err(format!("{first}（自动恢复未成功：{last}）"))
+    }
+}
+
+async fn attempt_turn(
+    settings: &Settings,
+    make_body: &impl Fn() -> Value,
+    mut delta: impl FnMut(String),
+    mut progress: impl FnMut(TurnProgress),
+    limits: Limits,
+) -> super::recovery::Result<Turn> {
+    let make_body = || super::protocol::for_route(make_body(), settings);
+    if settings.model.trim().is_empty() {
+        return Err("请先在对话输入框中选择模型".into());
+    }
+    let http = client(settings)?;
+    progress(TurnProgress::Requesting);
+    let body = make_body();
+    let (mut response, mut codec) = send_chat_request(&http, settings, &body).await?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let retry_after = super::recovery::retry_after(response.headers());
+        let error = http_error(response, &settings.api_key).await;
+        let wire = codec.retry(settings, &body, status.as_u16(), &error)?;
+        let Some(wire) = wire else {
+            return Err(super::recovery::Failure::http(
+                status.as_u16(),
+                error,
+                retry_after,
+            ));
+        };
+        progress(TurnProgress::Requesting);
+        response = super::transport::send_wire(&http, settings, &codec, wire).await?;
+        if !response.status().is_success() {
+            let status = response.status().as_u16();
+            let retry_after = super::recovery::retry_after(response.headers());
+            return Err(super::recovery::Failure::http(
+                status,
+                http_error(response, &settings.api_key).await,
+                retry_after,
+            ));
+        }
+    }
+    progress(TurnProgress::Connected);
+    let is_json = codec.framing == crate::inference::wire_types::Framing::Json
+        || response
+            .headers()
+            .get("content-type")
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|t| t.contains("application/json"));
+    if is_json {
+        let value = tokio::time::timeout(limits.total, read_json(response))
+            .await
+            .map_err(|_| {
+                format!(
+                    "等待模型完整响应超过 {} 秒，请检查模型服务状态。",
+                    limits.total.as_secs()
+                )
+            })??;
+        let mut decoder = Decoder::with_codec(codec);
+        let value = decoder.convert_complete(value)?;
+        let text = response_text(&value);
+        let has_text = !text.trim().is_empty();
+        if has_text {
+            delta(text.clone());
+        }
+        if value.get("error").is_some_and(|error| !error.is_null()) {
+            let detail = service_message(&value).unwrap_or("服务未说明错误原因");
+            return Err(format!(
+                "模型服务返回错误：{}",
+                error_detail(detail, &settings.api_key)
+            )
+            .into());
+        }
+        decoder.capture_complete(&value);
+        if let Some(error) = decoder.error.take() {
+            return Err(error_detail(&error, &settings.api_key).into());
+        }
+        if !decoder.done {
+            return Err("模型响应缺少完成标记，未执行本轮工具".into());
+        }
+        let turn = decoder.into_turn(text).validate()?;
+        if !turn.thinking.is_empty() {
+            progress(TurnProgress::Reasoning(
+                crate::domain::execution::TextUpdate {
+                    offset: 0,
+                    text: turn.thinking.clone(),
+                },
+            ));
+            progress(TurnProgress::ReasoningFinished);
+        }
+        for call in &turn.calls {
+            progress(TurnProgress::ToolPreparing(call.clone()));
+        }
+        if !has_text && turn.calls.is_empty() {
+            return Err("模型未返回文本回复".into());
+        }
+        return Ok(turn);
+    }
+    let mut decoder = Decoder::with_codec(codec);
+    let mut received = false;
+    let mut answer = String::new();
+    let mut total = 0;
+    let mut watch = StreamWatch::new(limits);
+    let mut previous_generation = 0;
+    let mut reasoning_finished = false;
+    let mut activity_at = Instant::now() - Duration::from_secs(1);
+    let mut preview_at = Instant::now();
+    let mut previews: BTreeMap<u64, (String, usize)> = BTreeMap::new();
+    loop {
+        let chunk = tokio::select! {
+            result=next_chunk(&mut response)=>result?,
+            _=tokio::time::sleep_until(watch.deadline())=>return Err(watch.error().into()),
+        };
+        let Some(chunk) = chunk else {
+            break;
+        };
+        total += chunk.len();
+        if total > 4_194_304 {
+            return Err("本轮回复超过 4 MiB，请缩小任务后重试。".into());
+        }
+        let had_answer = received;
+        for text in decoder
+            .feed(&chunk)
+            .map_err(|error| error_detail(&error, &settings.api_key))?
+        {
+            received = true;
+            answer.push_str(&text);
+            delta(text);
+        }
+        watch.observe(decoder.generated_bytes);
+        if let Some(update) = decoder.take_thinking_update() {
+            progress(TurnProgress::Reasoning(update));
+            previous_generation = decoder.generated_bytes;
+            activity_at = Instant::now();
+        } else if activity_at.elapsed() >= Duration::from_millis(200)
+            || decoder.done
+            || decoder.error.is_some()
+        {
+            let update = if decoder.generated_bytes > previous_generation {
+                Some(TurnProgress::Receiving)
+            } else if activity_at.elapsed() >= Duration::from_secs(1) {
+                Some(TurnProgress::Heartbeat)
+            } else {
+                None
+            };
+            if let Some(update) = update {
+                progress(update);
+                previous_generation = decoder.generated_bytes;
+                activity_at = Instant::now();
+            }
+        }
+        for (index, call) in &decoder.tool_calls {
+            let signature = (call.name.clone(), call.arguments.len());
+            let previous = previews.get(index);
+            if previous.is_none()
+                || (previous != Some(&signature)
+                    && (preview_at.elapsed() >= Duration::from_millis(100) || decoder.done))
+            {
+                let mut call = call.clone();
+                call.index = *index;
+                progress(TurnProgress::ToolPreparing(call));
+                previews.insert(*index, signature);
+                preview_at = Instant::now();
+            }
+        }
+        if decoder.reasoning_finished && !reasoning_finished {
+            progress(TurnProgress::ReasoningFinished);
+            reasoning_finished = true;
+        }
+        if received && !had_answer {
+            progress(TurnProgress::Receiving);
+            previous_generation = decoder.generated_bytes;
+            activity_at = Instant::now();
+        }
+        if let Some(error) = decoder.error.take() {
+            return Err(error_detail(&error, &settings.api_key).into());
+        }
+        if decoder.done {
+            break;
+        }
+    }
+    if !decoder.done {
+        for text in decoder
+            .feed(b"\n\n")
+            .map_err(|error| error_detail(&error, &settings.api_key))?
+        {
+            received = true;
+            answer.push_str(&text);
+            delta(text);
+        }
+        if let Some(update) = decoder.take_thinking_update() {
+            progress(TurnProgress::Reasoning(update));
+        }
+        if decoder.reasoning_finished && !reasoning_finished {
+            progress(TurnProgress::ReasoningFinished);
+        }
+        if let Some(error) = decoder.error.take() {
+            return Err(error_detail(&error, &settings.api_key).into());
+        }
+    }
+    if !decoder.done {
+        for text in decoder.finish_stream()? {
+            received = true;
+            answer.push_str(&text);
+            delta(text);
+        }
+    }
+    if !decoder.done {
+        return Err(super::recovery::Failure::transient(
+            "模型连接提前结束，已保留收到的内容，可点击重试。",
+        ));
+    }
+    let turn = decoder.into_turn(answer).validate()?;
+    if !received && turn.calls.is_empty() {
+        return Err("模型未返回文本回复".into());
+    }
+    for call in &turn.calls {
+        progress(TurnProgress::ToolPreparing(call.clone()));
+    }
+    Ok(turn)
+}

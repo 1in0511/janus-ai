@@ -1,0 +1,173 @@
+use crate::domain::Chat;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::{
+    fs,
+    io::{Read, Write},
+    path::Path,
+};
+
+const VERSION: u32 = 2;
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+pub(crate) struct ImportedChats(pub Vec<Chat>);
+impl std::fmt::Debug for ImportedChats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ImportedChats").field(&self.0.len()).finish()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Archive {
+    version: u32,
+    chats: Vec<Chat>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    assets: BTreeMap<String, String>,
+}
+
+pub(crate) fn export(path: &Path, mut chats: Vec<Chat>) -> Result<(), String> {
+    let mut assets = BTreeMap::new();
+    let mut asset_bytes = 0;
+    for attachment in all_attachments(&mut chats) {
+        if assets.contains_key(&attachment.id) {
+            continue;
+        }
+        crate::storage::attachments::hydrate(attachment)?;
+        let bytes = attachment.data.as_deref().unwrap();
+        asset_bytes += bytes.len();
+        if asset_bytes > 40 * 1024 * 1024 {
+            return Err("附件过多，导出内容超过 64 MiB".into());
+        }
+        assets.insert(attachment.id.clone(), STANDARD.encode(bytes));
+    }
+    let data = serde_json::to_vec_pretty(&Archive {
+        version: VERSION,
+        chats,
+        assets,
+    })
+    .map_err(|_| "无法序列化对话")?;
+    if data.len() as u64 > MAX_BYTES {
+        return Err("导出内容超过 64 MiB".into());
+    }
+    // Stage beside the destination before replacing it, preserving an existing
+    // export if serialization or writing fails.
+    let temporary = path.with_file_name(format!(
+        ".janus-export-{}-{}.tmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary).map_err(|_| "无法写入导出位置")?;
+    let result = (|| {
+        file.write_all(&data).map_err(|_| "导出写入失败")?;
+        file.sync_all().map_err(|_| "导出同步失败")?;
+        drop(file);
+        fs::rename(&temporary, path).map_err(|_| "无法保存导出文件")?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, String> {
+    let file = fs::File::open(path).map_err(|_| "无法打开对话文件")?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "无法读取对话文件")?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("对话文件不能超过 64 MiB".into());
+    }
+    let mut archive: Archive =
+        serde_json::from_slice(&bytes).map_err(|_| "不是有效的 Janus 对话文件")?;
+    if archive.version != VERSION {
+        return Err("暂不支持此版本的对话文件".into());
+    }
+    if archive.chats.len() > 10_000 {
+        return Err("一次最多导入 10000 个对话".into());
+    }
+    let repository = crate::storage::attachments::Repository::new(database);
+    let mut imported = BTreeMap::new();
+    for chat in &archive.chats {
+        crate::storage::attachments::check_count(&[], &chat.draft_attachments)?;
+        for message in &chat.messages {
+            crate::storage::attachments::check_count(&[], &message.attachments)?;
+        }
+    }
+    for attachment in all_attachments(&mut archive.chats) {
+        if let Some(owned) = imported.get(&attachment.id) {
+            *attachment = crate::domain::attachment::Attachment::clone(owned);
+            continue;
+        }
+        let encoded = archive
+            .assets
+            .get(&attachment.id)
+            .ok_or_else(|| format!("备份缺少附件 {}", attachment.name))?;
+        let bytes = STANDARD.decode(encoded).map_err(|_| "备份附件编码无效")?;
+        let owned = repository.add_bytes(&attachment.name, &bytes)?;
+        if owned.byte_len != attachment.byte_len || owned.media_type != attachment.media_type {
+            return Err("备份附件信息与内容不一致".into());
+        }
+        imported.insert(attachment.id.clone(), owned.clone());
+        *attachment = owned;
+    }
+    Ok(archive.chats)
+}
+
+fn all_attachments(
+    chats: &mut [Chat],
+) -> impl Iterator<Item = &mut crate::domain::attachment::Attachment> {
+    chats.iter_mut().flat_map(|chat| {
+        chat.draft_attachments.iter_mut().chain(
+            chat.messages
+                .iter_mut()
+                .flat_map(|m| m.attachments.iter_mut()),
+        )
+    })
+}
+
+#[cfg(test)]
+fn import(path: &Path) -> Result<Vec<Chat>, String> {
+    import_into(path, &crate::storage::Store::default_path())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn conversation_export_roundtrips_without_settings_or_credentials() {
+        let directory = std::env::temp_dir().join(format!(
+            "janus-archive-{}",
+            crate::domain::execution::timestamp()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("conversations.json");
+        let mut chat = Chat::new(1);
+        chat.begin("Unicode 你好".into());
+        export(&path, vec![chat]).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(json.get("settings").is_none());
+        assert_eq!(
+            import(&path).unwrap()[0].messages[0].content,
+            "Unicode 你好"
+        );
+        assert_eq!(json["version"], VERSION);
+        for version in [1, 3] {
+            fs::write(&path, format!(r#"{{"version":{version},"chats":[]}}"#)).unwrap();
+            assert!(import(&path).is_err());
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+}

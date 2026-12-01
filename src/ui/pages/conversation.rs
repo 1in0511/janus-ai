@@ -1,0 +1,198 @@
+mod history;
+mod timeline;
+
+use crate::{
+    domain::{Chat, Role, execution::StepStatus},
+    ui::{
+        components::{
+            message,
+            message_editor::{self, EditAction, MessageEdit},
+            terminals,
+        },
+        content::PreviewRequest,
+        layout::{centered, scroll},
+        theme,
+    },
+};
+use eframe::egui::{self, Frame, Margin, RichText, ScrollArea};
+use std::time::Duration;
+
+pub(crate) struct Conversation<'a> {
+    pub chat: &'a Chat,
+    pub reply_request: Option<u64>,
+    pub editing: &'a mut Option<MessageEdit>,
+    pub preview: &'a mut Option<PreviewRequest>,
+    pub terminals: &'a [crate::domain::terminal::TerminalSnapshot],
+}
+
+pub(crate) enum Action {
+    None,
+    Edit(usize),
+    CancelEdit,
+    SubmitEdit,
+    Restart(usize, String),
+    StopProcess(String),
+}
+
+fn previous_user(chat: &Chat, end: usize) -> Option<(usize, String)> {
+    chat.messages[..end]
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, message)| message.role == Role::User)
+        .map(|(position, message)| (position, message.content.clone()))
+}
+
+pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
+    let chat = props.chat;
+    let id = chat.id;
+    let busy = props.reply_request.is_some();
+    if let Some(request) = props.reply_request {
+        let key = egui::Id::new(("latest-submission", id));
+        let previous = ui.data_mut(|data| data.get_temp::<u64>(key));
+        if previous != Some(request) {
+            ui.data_mut(|data| data.insert_temp(key, request));
+            scroll::request_bottom(ui, ("messages", id));
+        }
+    }
+    let mut traces_by_message: std::collections::HashMap<usize, Vec<_>> =
+        std::collections::HashMap::new();
+    for trace in &chat.traces {
+        traces_by_message
+            .entry(trace.message)
+            .or_default()
+            .push(trace);
+    }
+    let mut retry = false;
+    let mut edit_message = None;
+    let mut restart = None;
+    let mut submit_edit = false;
+    let mut cancel_edit = false;
+    let mut stop_process = None;
+    scroll::show(
+        ui,
+        ("messages", id),
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .stick_to_bottom(theme::preferences(ui.ctx()).follow_output),
+        |ui| {
+            Frame::NONE
+                .inner_margin(Margin::symmetric(24, 0))
+                .show(ui, |ui| {
+                    centered(ui, theme::CONTENT_WIDTH, |ui| {
+                        ui.add_space(20.);
+                        let start = history::start(ui, chat);
+                        for (position, message) in chat.messages.iter().enumerate().skip(start) {
+                            let traces = traces_by_message
+                                .get(&position)
+                                .map(Vec::as_slice)
+                                .unwrap_or_default();
+                            let row = history::Row::new(ui, chat, position, traces);
+                            let dynamic = position + 1 == chat.messages.len()
+                                || props.editing.as_ref().is_some_and(|edit| {
+                                    edit.chat == id && edit.position == position
+                                })
+                                || traces.iter().any(|trace| {
+                                    trace
+                                        .steps
+                                        .iter()
+                                        .any(|step| step.status == StepStatus::Running)
+                                });
+                            if !row.skip(ui, dynamic) {
+                                ui.push_id((id, position), |ui| {
+                                    if message.role == Role::User {
+                                        if let Some(edit) = props.editing.as_mut().filter(|edit| {
+                                            edit.chat == id && edit.position == position
+                                        }) {
+                                            let action = message_editor::show(
+                                                ui,
+                                                edit,
+                                                &message.attachments,
+                                                chat.commands.contains_key(&position),
+                                            );
+                                            submit_edit |= action == EditAction::Submit;
+                                            cancel_edit |= action == EditAction::Cancel;
+                                        } else {
+                                            if message::user_with_attachments(
+                                                ui,
+                                                if message.content.is_empty() {
+                                                    chat.commands
+                                                        .get(&position)
+                                                        .map_or("", |command| command.name.as_str())
+                                                } else {
+                                                    &message.content
+                                                },
+                                                &message.attachments,
+                                            ) {
+                                                edit_message = Some(position);
+                                            }
+                                        }
+                                    } else if !message.content.trim().is_empty()
+                                        || traces.iter().any(|trace| !trace.steps.is_empty())
+                                    {
+                                        let generation = traces.first().map(|trace| trace.request);
+                                        ui.push_id(
+                                            ("reply", generation),
+                                            |ui| match timeline::show(
+                                                ui,
+                                                timeline::Reply {
+                                                    message,
+                                                    traces,
+                                                    streaming: busy
+                                                        && position + 1 == chat.messages.len(),
+                                                    busy,
+                                                },
+                                                props.preview,
+                                            ) {
+                                                message::Action::Retry => {
+                                                    restart = previous_user(chat, position)
+                                                }
+                                                message::Action::None => {}
+                                            },
+                                        );
+                                    } else if busy
+                                        && !traces.iter().any(|trace| !trace.steps.is_empty())
+                                    {
+                                        ui.label(RichText::new("正在启动请求…").weak());
+                                    }
+                                    ui.add_space(24.);
+                                });
+                                row.record(ui);
+                            }
+                        }
+                        stop_process = terminals::show(ui, props.terminals, props.preview);
+                        if let Some(error) = &chat.error {
+                            ui.label(
+                                RichText::new(error).color(theme::palette(ui.ctx()).error_text()),
+                            );
+                            if ui.button("重试").clicked() {
+                                retry = true;
+                            }
+                            ui.add_space(20.);
+                        }
+                        if busy {
+                            ui.ctx().request_repaint_after(Duration::from_millis(40));
+                        }
+                        ui.add_space(12.);
+                    })
+                });
+        },
+    );
+
+    if retry && !busy {
+        restart = previous_user(chat, chat.messages.len());
+    }
+    if let Some(session) = stop_process {
+        Action::StopProcess(session)
+    } else if cancel_edit {
+        Action::CancelEdit
+    } else if submit_edit {
+        Action::SubmitEdit
+    } else if let Some(position) = edit_message {
+        Action::Edit(position)
+    } else if let Some((position, content)) = restart {
+        Action::Restart(position, content)
+    } else {
+        Action::None
+    }
+}

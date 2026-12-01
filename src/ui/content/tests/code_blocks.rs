@@ -1,0 +1,163 @@
+use super::*;
+
+#[test]
+fn long_paths_keep_controls_visible_and_code_blocks_compact() {
+    let context = egui::Context::default();
+    let path = format!("{}page.html", "nested/".repeat(40));
+    let payload = serde_json::json!({
+        "path": path,
+        "html": "<h1>Hello</h1>",
+        "javascript": "document.title = 'ready';"
+    })
+    .to_string();
+    let mut render = |ui: &mut egui::Ui, preview: &mut Option<PreviewRequest>| {
+        parameters(ui, &payload, None, preview);
+    };
+    content_frame(&context, vec![], &mut render);
+    let (output, _) = content_frame(&context, vec![], &mut render);
+    let html = position(&output, "<h1>Hello</h1>");
+    let javascript = position(&output, "document.title = 'ready';");
+    assert!(html.y < 100., "code must follow its header without a gap");
+    assert!(javascript.y > html.y && javascript.y - html.y < 130.);
+    for label in ["预览", "复制代码"] {
+        let button = position(&output, label);
+        assert!(button.x > 0. && button.x < 610. && button.y < html.y);
+    }
+}
+
+#[test]
+fn long_code_wraps_and_uses_only_the_conversation_scrollbar() {
+    let context = egui::Context::default();
+    #[cfg(target_os = "macos")]
+    crate::ui::layout::scroll::enable_native(&context, true);
+    let source = format!(
+        "// {}\n{}",
+        "长行".repeat(300),
+        "let value = 42;\n".repeat(100)
+    );
+    let mut area = None;
+    let mut render = |ui: &mut egui::Ui, preview: &mut Option<PreviewRequest>| {
+        area = Some(crate::ui::layout::scroll::show(
+            ui,
+            "conversation",
+            egui::ScrollArea::vertical().auto_shrink([false, false]),
+            |ui| code(ui, &source, "rust", None, preview),
+        ));
+    };
+    content_frame(&context, vec![], &mut render);
+    #[cfg(target_os = "macos")]
+    let _ = crate::ui::layout::scroll::take_regions(&context);
+    let (output, _) = content_frame(&context, vec![], &mut render);
+    let code = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == source => Some(text),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        code.galley.size().y > 1000.,
+        "all code lines must contribute to the conversation height"
+    );
+    assert!(
+        code.galley.size().x <= 600.,
+        "long lines must wrap within the window"
+    );
+    assert!(
+        code.galley
+            .job
+            .sections
+            .iter()
+            .all(|section| section.format.font_id.size == CODE_FONT_SIZE)
+    );
+    let area = area.unwrap();
+    assert!(area.content_size.y >= code.galley.size().y);
+    #[cfg(target_os = "macos")]
+    {
+        let regions = crate::ui::layout::scroll::take_regions(&context);
+        assert_eq!(regions.len(), 1, "no nested code scrollbar");
+        assert_eq!(regions[0].id, area.id);
+    }
+}
+
+#[test]
+fn edits_show_red_green_lines_and_preview_and_copy_the_updated_source() {
+    let context = egui::Context::default();
+    context.set_visuals(egui::Visuals::light());
+    let change = FileChange {
+        path: "page.html".into(),
+        before: Some(format!("<h1>{}</h1>\n", "旧内容".repeat(150))),
+        after: format!("<h1>{}</h1>\n", "新内容".repeat(150)),
+    };
+    let mut render =
+        |ui: &mut egui::Ui, preview: &mut Option<PreviewRequest>| file_change(ui, &change, preview);
+    content_frame(&context, vec![], &mut render);
+    let (output, _) = content_frame(&context, vec![], &mut render);
+    let code = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text.contains("-<h1>") => Some(text),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        code.galley
+            .job
+            .sections
+            .iter()
+            .any(|section| section.format.color == ADDED_TEXT)
+    );
+    assert!(
+        code.galley
+            .job
+            .sections
+            .iter()
+            .any(|section| section.format.color == REMOVED_TEXT)
+    );
+    let backgrounds: Vec<_> = output
+        .shapes
+        .iter()
+        .flat_map(|shape| match &shape.shape {
+            egui::Shape::Vec(shapes) => shapes.as_slice(),
+            _ => &[],
+        })
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect)
+                if rect.fill == ADDED_BACKGROUND || rect.fill == REMOVED_BACKGROUND =>
+            {
+                Some(rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        backgrounds.len() > 2,
+        "wrapped continuations must keep their change color"
+    );
+    assert!(
+        backgrounds
+            .iter()
+            .all(|background| background.rect.width() <= 600.
+                && background.rect.width() > 400.
+                && background.rect.left() < 24.)
+    );
+    let (_, preview) = content_frame(&context, click(position(&output, "预览")), &mut render);
+    assert_eq!(preview.unwrap().html, change.after);
+    let copy_position = position(&output, "复制代码");
+    let (output, _) = content_frame(&context, click(copy_position), &mut render);
+    assert!(output.platform_output.commands.iter().any(
+        |command| matches!(command, egui::OutputCommand::CopyText(text) if text == &change.after)
+    ));
+    let (output, _) = content_frame(&context, vec![], &mut render);
+    assert_eq!(
+        position(&output, "已复制"),
+        copy_position,
+        "feedback must keep the button in place"
+    );
+    let (output, _) = frame(&context, "```diff\n-old\n+new\n```", vec![]);
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.job.text == "-old\n+new\n"
+            && text.galley.job.sections.iter().any(|section| section.format.color == ADDED_TEXT))));
+}

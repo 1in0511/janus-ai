@@ -1,0 +1,212 @@
+use super::Page;
+use super::{BackgroundRequest, ConnectionStatus, JanusApp};
+use crate::{agent, inference};
+use eframe::egui;
+use std::time::{Duration, Instant};
+
+pub(super) const SETTINGS_SAVE_DELAY: Duration = Duration::from_millis(500);
+
+impl JanusApp {
+    pub(super) fn open_settings(&mut self) {
+        if self.page == Page::Settings {
+            return;
+        }
+        self.close_preferences();
+        self.reset_connection_test();
+        self.settings_draft = self.state.settings.clone();
+        let workspace = self
+            .current_index()
+            .and_then(|index| self.state.chats[index].workspace.as_deref())
+            .and_then(|path| crate::workspace::Workspace::open(path).ok())
+            .map(|workspace| {
+                let result = workspace.read_instructions();
+                let error = result.as_ref().err().cloned();
+                let text = result.unwrap_or_default();
+                crate::ui::pages::settings::WorkspaceInstructions {
+                    workspace,
+                    saved: text.clone(),
+                    text,
+                    error,
+                }
+            });
+        if !self.settings_workspace.as_ref().is_some_and(|old| {
+            old.text != old.saved
+                && workspace
+                    .as_ref()
+                    .is_some_and(|new| new.workspace.root == old.workspace.root)
+        }) {
+            self.settings_workspace = workspace;
+        }
+        self.page = Page::Settings;
+        self.focus_input = false;
+        self.model_menu_requested = false;
+    }
+
+    pub(super) fn close_preferences(&mut self) {
+        if self.page == Page::Chat {
+            return;
+        }
+        self.save_settings();
+        self.page = Page::Chat;
+        self.settings_draft.api_key.clear();
+        self.reset_connection_test();
+        self.focus_current_input();
+    }
+
+    pub(super) fn reset_connection_test(&mut self) {
+        self.connection_generation += 1;
+        self.connection_status = ConnectionStatus::Idle;
+        self.background_requests
+            .retain(|request| !matches!(request, BackgroundRequest::ConnectionTest { .. }));
+    }
+
+    pub(super) fn test_connection(&mut self) {
+        self.save_settings();
+        self.reset_connection_test();
+        if let Err(error) = inference::endpoint(&self.settings_draft.base_url, "models") {
+            self.connection_status = ConnectionStatus::Failed(error);
+            return;
+        }
+        self.connection_status = ConnectionStatus::Testing;
+        let mut settings = self.settings_draft.clone();
+        settings.api_key = settings.api_key.trim().to_owned();
+        self.background_requests
+            .push(BackgroundRequest::ConnectionTest {
+                settings,
+                generation: self.connection_generation,
+            });
+    }
+
+    pub(super) fn dispatch_background_requests(&mut self) {
+        for request in self.background_requests.drain(..) {
+            match request {
+                BackgroundRequest::Models {
+                    settings,
+                    generation,
+                } => agent::spawn_models(settings, generation, self.emit.clone()),
+                BackgroundRequest::ConnectionTest {
+                    settings,
+                    generation,
+                } => agent::spawn_connection_test(settings, generation, self.emit.clone()),
+            }
+        }
+    }
+
+    pub(super) fn settings_edited(&mut self) {
+        self.reset_connection_test();
+        self.settings_changed_at = Some(Instant::now());
+        self.toast = None;
+    }
+
+    pub(super) fn autosave_settings(&mut self, context: &egui::Context) {
+        if let Some(changed_at) = self.settings_changed_at {
+            let remaining = SETTINGS_SAVE_DELAY.saturating_sub(changed_at.elapsed());
+            if remaining.is_zero() {
+                self.save_settings();
+            } else {
+                context.request_repaint_after(remaining);
+            }
+        }
+    }
+
+    pub(super) fn save_settings(&mut self) {
+        if self.settings_changed_at.take().is_none() {
+            return;
+        }
+        let workspace_changed = self
+            .settings_workspace
+            .as_ref()
+            .is_some_and(|w| w.text != w.saved);
+        let mut workspace_error = None;
+        if workspace_changed {
+            let workspace = self.settings_workspace.as_mut().unwrap();
+            match workspace.workspace.write_instructions(&workspace.text) {
+                Ok(()) => {
+                    workspace.saved.clone_from(&workspace.text);
+                    workspace.error = None;
+                }
+                Err(error) => {
+                    workspace.error = Some(error.clone());
+                    workspace_error = Some(error);
+                }
+            }
+        }
+        let mut next = self.settings_draft.clone();
+        next.chat_model.clone_from(&self.state.settings.chat_model);
+        next.normalize();
+        for service in std::iter::once(&mut next.connection).chain(&mut next.other_services) {
+            if let Some(previous) = self
+                .state
+                .settings
+                .services()
+                .find(|previous| previous.id == service.id)
+            {
+                if service.base_url != previous.base_url
+                    || service.api_key != previous.api_key
+                    || service.provider != previous.provider
+                    || service.protocol != previous.protocol
+                {
+                    service.clear_models();
+                } else {
+                    service.model.clone_from(&previous.model);
+                    service.known_models.clone_from(&previous.known_models);
+                    service.model_contexts.clone_from(&previous.model_contexts);
+                    service.model_contexts_updated_at = previous.model_contexts_updated_at;
+                    service.reasoning.clone_from(&previous.reasoning);
+                    service
+                        .reasoning_profiles
+                        .clone_from(&previous.reasoning_profiles);
+                }
+            }
+        }
+        let discovery_changed = next.services().count() != self.state.settings.services().count()
+            || next.services().any(|service| {
+                self.state
+                    .settings
+                    .services()
+                    .find(|old| old.id == service.id)
+                    .is_none_or(|old| {
+                        old.base_url != service.base_url
+                            || old.api_key != service.api_key
+                            || old.enabled != service.enabled
+                            || old.provider != service.provider
+                            || old.protocol != service.protocol
+                            || old.auto_context_window != service.auto_context_window
+                    })
+            })
+            || next.network != self.state.settings.network;
+        if next != self.state.settings {
+            for session in self.tool_sessions.values() {
+                session.set_disabled(&next.disabled_tool_groups);
+            }
+            self.settings_draft = next.clone();
+            self.state.settings = next;
+            if discovery_changed {
+                self.invalidate_models();
+            }
+            self.dirty = true;
+            match self.save_state() {
+                Ok(()) => self.show_toast("设置已自动保存", false),
+                Err(error) => self.show_toast(error, true),
+            }
+            if discovery_changed {
+                self.refresh_models();
+            }
+        } else if workspace_changed && workspace_error.is_none() {
+            self.show_toast("工作区指令已自动保存", false);
+        }
+        if let Some(error) = workspace_error {
+            self.show_toast(error, true);
+        }
+    }
+
+    fn invalidate_models(&mut self) {
+        self.models_generation += 1;
+        self.models_loading = false;
+        self.models_pending.clear();
+        self.models_error = None;
+        self.models_last_attempt = None;
+        self.background_requests
+            .retain(|r| !matches!(r, BackgroundRequest::Models { .. }));
+    }
+}

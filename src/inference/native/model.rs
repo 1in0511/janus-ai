@@ -1,0 +1,112 @@
+pub(crate) use crate::domain::settings::{ApiProtocol, Provider};
+use crate::inference::native::reasoning::{ReasoningEffort, ReasoningProfile};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Api {
+    Chat,
+    Responses,
+    Anthropic,
+    Gemini,
+    Ollama,
+}
+#[derive(Clone, Default, Serialize)]
+pub(crate) struct ModelService {
+    pub provider: Provider,
+    pub protocol: ApiProtocol,
+    pub base_url: String,
+    pub model: String,
+    pub max_output_tokens: Option<u32>,
+    pub reasoning: BTreeMap<String, ReasoningEffort>,
+    pub reasoning_profiles: BTreeMap<String, ReasoningProfile>,
+}
+// Project only the active model and public options. Credentials belong to transport.
+impl From<&crate::domain::settings::ModelService> for ModelService {
+    fn from(source: &crate::domain::settings::ModelService) -> Self {
+        Self {
+            provider: source.provider,
+            protocol: source.protocol,
+            base_url: source.base_url.clone(),
+            model: source.model.clone(),
+            max_output_tokens: source.max_output_tokens,
+            reasoning: source
+                .reasoning
+                .get_key_value(&source.model)
+                .map(|(k, v)| (k.clone(), *v))
+                .into_iter()
+                .collect(),
+            reasoning_profiles: source
+                .reasoning_profiles
+                .get_key_value(&source.model)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .into_iter()
+                .collect(),
+        }
+    }
+}
+impl ModelService {
+    /// The protocol to speak. One set in Settings wins. Otherwise a preset speaks its
+    /// own, except OpenAI at an address other than OpenAI's: that is a compatible
+    /// gateway, and `Auto` detects its protocol from the address and model as before.
+    pub(crate) fn protocol(&self) -> ApiProtocol {
+        match self.protocol {
+            ApiProtocol::Auto if self.gateway() => ApiProtocol::Auto,
+            ApiProtocol::Auto => self.provider.protocol(),
+            pinned => pinned,
+        }
+    }
+    /// An OpenAI-compatible service at an address other than OpenAI's own.
+    pub(crate) fn gateway(&self) -> bool {
+        self.provider == Provider::OpenAi && !self.official_openai()
+    }
+    pub(crate) fn official_openai(&self) -> bool {
+        self.provider == Provider::OpenAi && self.base_url.starts_with(Provider::OpenAi.base_url())
+    }
+    pub(crate) fn api(&self) -> Api {
+        let protocol = self.protocol();
+        match protocol {
+            ApiProtocol::ChatCompletions => return Api::Chat,
+            ApiProtocol::Responses => return Api::Responses,
+            ApiProtocol::Anthropic => return Api::Anthropic,
+            ApiProtocol::Gemini => return Api::Gemini,
+            ApiProtocol::Ollama => return Api::Ollama,
+            _ => {}
+        }
+        let host = reqwest::Url::parse(&self.base_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        match host.as_str() {
+            "api.anthropic.com" => Api::Anthropic,
+            "generativelanguage.googleapis.com" => Api::Gemini,
+            "api.openai.com" | "api.x.ai" => Api::Responses,
+            _ if self
+                .base_url
+                .trim_end_matches('/')
+                .ends_with("/anthropic/v1") =>
+            {
+                Api::Anthropic
+            }
+            _ if self.base_url.trim_end_matches('/').ends_with("/api")
+                && matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]") =>
+            {
+                Api::Ollama
+            }
+            _ if self.model.to_ascii_lowercase().contains("codex") => Api::Responses,
+            _ => Api::Chat,
+        }
+    }
+    pub(crate) fn policy(&self) -> Self {
+        let mut service = self.clone();
+        service.protocol = match self.api() {
+            Api::Chat => ApiProtocol::ChatCompletions,
+            Api::Responses => ApiProtocol::Responses,
+            Api::Anthropic => ApiProtocol::Anthropic,
+            Api::Gemini => ApiProtocol::Gemini,
+            Api::Ollama => ApiProtocol::Ollama,
+        };
+        service
+    }
+}

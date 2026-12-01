@@ -1,0 +1,199 @@
+use super::*;
+use crate::{
+    domain::settings::{ModelService, ReasoningEffort, ReasoningKind, ReasoningProfile},
+    inference::tests::support::{scripted_service, service, set_protocol},
+};
+use serde_json::json;
+
+fn wait_for_reply(app: &mut JanusApp) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app.active.is_empty() && Instant::now() < deadline {
+        app.events();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.active.is_empty());
+    assert!(
+        app.state.chats[0].error.is_none(),
+        "{:?}",
+        app.state.chats[0].error
+    );
+}
+
+#[test]
+fn new_instructions_round_robin_credentials_and_protocols_but_tool_continuations_stay_pinned() {
+    let text =
+        |t: &str| json!({"choices":[{"message":{"content":t},"finish_reason":"stop"}]}).to_string();
+    let write = json!({"choices":[{"message":{"tool_calls":[{"id":"call-route","type":"function",
+        "function":{"name":"write_file","arguments":json!({"path":"route.txt","content":"routed"}).to_string()}}]},
+        "finish_reason":"tool_calls"}]})
+    .to_string();
+    let written = text("written");
+    let answer = text("A");
+    let (mut first, server_a) = scripted_service(vec![
+        ("200 OK", "application/json", &write),
+        ("200 OK", "application/json", &written),
+        ("200 OK", "application/json", &answer),
+    ]);
+    first.id = 10;
+    first.model = "shared-model".into();
+    first.api_key = "fixture-a".into();
+    first.known_models = vec!["shared-model".into(), "first-only".into()];
+    let (mut second, server_b) = service(
+        "200 OK",
+        r#"{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"B"}]}],"status":"completed"}"#,
+        1,
+    );
+    second.id = 20;
+    set_protocol(&mut second, crate::inference::Api::Responses);
+    second.model = "shared-model".into();
+    second.api_key = "fixture-b".into();
+    second.known_models = vec!["shared-model".into(), "second-only".into()];
+    let mut app = app();
+    set_protocol(&mut first, crate::inference::Api::Chat);
+    app.state.settings.connection = first.connection;
+    app.state.settings.other_services = vec![second.connection];
+    app.state.settings.chat_model = "shared-model".into();
+    let root = crate::workspace::fixture();
+    app.state.chats[0].workspace = Some(root.clone());
+    assert_eq!(
+        app.state.settings.model_names(),
+        ["first-only", "second-only", "shared-model"]
+    );
+    for expected in [10, 20, 10] {
+        // Opening a menu and estimating context cannot consume a route.
+        assert_eq!(app.next_route().unwrap().id, expected);
+        assert_eq!(app.next_route().unwrap().id, expected);
+        app.start("Work on this instruction".into());
+        wait_for_reply(&mut app);
+        assert_eq!(app.display_settings(1).id, expected);
+    }
+    let requests_a = server_a.join().unwrap();
+    let requests_b = server_b.join().unwrap();
+    assert_eq!(requests_a.len(), 3);
+    for request in &requests_a {
+        assert!(request.starts_with("POST /v1/chat/completions "));
+        assert!(request.contains("Bearer fixture-a"));
+        assert!(!request.contains("fixture-b"));
+    }
+    // The tool continuation stayed on the service that issued the call: A's second
+    // request carries the write_file result instead of round-robining to B.
+    assert!(requests_a[1].contains("call-route"), "{}", requests_a[1]);
+    assert!(requests_b[0].starts_with("POST /v1/responses "));
+    assert!(requests_b[0].contains("Bearer fixture-b"));
+    assert!(!requests_b[0].contains("fixture-a"));
+    assert_eq!(
+        std::fs::read_to_string(root.join("route.txt")).unwrap(),
+        "routed"
+    );
+    app.stop(1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pooled_models_reasoning_and_selection_survive_service_editing_and_configuration_changes() {
+    let mut app = app();
+    app.state.settings.model = "shared-model".into();
+    app.state.settings.chat_model = "shared-model".into();
+    app.state
+        .settings
+        .reasoning
+        .insert("shared-model".into(), ReasoningEffort::High);
+    let profile = |levels| ReasoningProfile {
+        kind: ReasoningKind::OpenAi,
+        levels,
+        budget: None,
+        controls: Default::default(),
+    };
+    app.state.settings.reasoning_profiles.insert(
+        "shared-model".into(),
+        profile(vec![
+            ReasoningEffort::Low,
+            ReasoningEffort::High,
+            ReasoningEffort::Max,
+        ]),
+    );
+    app.state.settings.other_services.push(ModelService {
+        id: 2,
+
+        base_url: "https://second.example/v1".into(),
+        model: "another-model".into(),
+        known_models: vec!["shared-model".into(), "another-model".into()],
+        reasoning_profiles: [(
+            "shared-model".into(),
+            profile(vec![ReasoningEffort::Low, ReasoningEffort::High]),
+        )]
+        .into(),
+        ..Default::default()
+    });
+    let shared = app.state.settings.model_reasoning("shared-model").unwrap();
+    assert_eq!(shared.levels, [ReasoningEffort::Low, ReasoningEffort::High]);
+    assert_eq!(
+        shared.display_label(ReasoningEffort::Off, &app.state.settings),
+        "关闭"
+    );
+    assert_eq!(
+        shared.value_label(ReasoningEffort::Off, &app.state.settings),
+        "none"
+    );
+    assert_eq!(
+        app.take_route().unwrap().reasoning["shared-model"],
+        ReasoningEffort::High
+    );
+    app.state.settings.switch_service(2);
+    assert_eq!(app.state.settings.selected_model(), "shared-model");
+    let next = app.take_route().unwrap();
+    assert_eq!(next.id, 2);
+    assert_eq!(next.reasoning["shared-model"], ReasoningEffort::High);
+    let saved: Settings =
+        serde_json::from_str(&serde_json::to_string(&app.state.settings).unwrap()).unwrap();
+    assert_eq!(saved.selected_model(), "shared-model");
+    app.state.settings.connection.base_url.clear();
+    assert_eq!(app.next_route().unwrap().id, 1);
+}
+
+#[test]
+fn model_discovery_is_scoped_to_each_service_and_partial_failures_keep_other_models_usable() {
+    let mut app = app();
+    app.state.settings.other_services.push(ModelService {
+        id: 2,
+
+        base_url: "https://second.example/v1".into(),
+        ..Default::default()
+    });
+    app.refresh_models();
+    let generation = app.models_generation;
+    assert_eq!(app.background_requests.len(), 2);
+    (app.emit)(Event::Models {
+        service: 2,
+        generation,
+        result: Ok(vec!["second-model".into()]),
+    });
+    app.events();
+    assert!(app.models_loading);
+    assert!(
+        app.state
+            .settings
+            .model_names()
+            .contains(&"second-model".into())
+    );
+    assert_eq!(app.state.settings.model, "original-model");
+    (app.emit)(Event::Models {
+        service: 1,
+        generation,
+        result: Err("fixture failure".into()),
+    });
+    app.events();
+    assert!(!app.models_loading);
+    app.state.settings.chat_model = "second-model".into();
+    assert_eq!(app.next_route().unwrap().id, 2);
+    (app.emit)(Event::ModelReasoning {
+        service: 2,
+        generation: generation - 1,
+        profiles: Default::default(),
+    });
+    app.events();
+    assert_eq!(
+        app.state.settings.other_services[0].known_models,
+        ["second-model"]
+    );
+}

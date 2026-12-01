@@ -1,0 +1,291 @@
+pub(crate) mod catalog;
+
+use super::{Emit, Event};
+use crate::{
+    domain::question::{QuestionPrompt, QuestionReply},
+    workspace::{TerminalManager, ToolResult, Workspace},
+};
+use serde_json::{Value, json};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+use tokio::sync::{oneshot, watch};
+
+#[derive(Clone)]
+pub(crate) struct Interaction {
+    pub chat: u64,
+    pub request: u64,
+    pub emit: Emit,
+}
+
+struct Inner {
+    id: u64,
+    workspace: Workspace,
+    terminals: TerminalManager,
+    shell_health: tokio::sync::OnceCell<Result<(), String>>,
+    network: Mutex<crate::domain::settings::NetworkSettings>,
+    disabled: Mutex<std::collections::BTreeSet<String>>,
+    knowledge: Mutex<crate::workspace::knowledge::Knowledge>,
+    closed: watch::Sender<bool>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SessionTools(Arc<Inner>);
+
+impl SessionTools {
+    pub(crate) fn new(workspace: Workspace) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(Arc::new(Inner {
+            id: NEXT.fetch_add(1, Ordering::Relaxed) + 1,
+            terminals: TerminalManager::new(workspace.clone()),
+            shell_health: Default::default(),
+            network: Mutex::new(workspace.network.clone()),
+            disabled: Default::default(),
+            knowledge: Mutex::default(),
+            closed: watch::channel(false).0,
+            workspace,
+        }))
+    }
+    pub(crate) fn id(&self) -> u64 {
+        self.0.id
+    }
+    pub(crate) fn workspace(&self) -> &Workspace {
+        &self.0.workspace
+    }
+    pub(crate) fn terminals(&self) -> &TerminalManager {
+        &self.0.terminals
+    }
+    pub(crate) fn shutdown(&self) {
+        self.0.closed.send_replace(true);
+        self.0.terminals.shutdown();
+    }
+    pub(crate) fn set_network(&self, network: &crate::domain::settings::NetworkSettings) {
+        *self.0.network.lock().unwrap() = network.clone();
+        self.terminals().set_network(network);
+    }
+    pub(crate) fn set_disabled(&self, disabled: &std::collections::BTreeSet<String>) {
+        *self.0.disabled.lock().unwrap() = disabled.clone();
+    }
+    fn allowed(&self, name: &str) -> bool {
+        if matches!(name, "start_process" | "run_command")
+            && self.0.shell_health.get().is_some_and(Result::is_err)
+        {
+            return false;
+        }
+        catalog::group(name).is_some_and(|group| !self.0.disabled.lock().unwrap().contains(group))
+    }
+    pub(crate) async fn prepare(&self) -> Result<(), String> {
+        let workspace = self.0.workspace.clone();
+        if !self.allowed("read_file") {
+            *self.0.knowledge.lock().unwrap() = Default::default();
+            return Ok(());
+        }
+        let knowledge = tokio::task::spawn_blocking(move || {
+            crate::workspace::knowledge::Knowledge::discover(&workspace)
+        })
+        .await
+        .map_err(|_| "技能发现任务中断")?;
+        *self.0.knowledge.lock().unwrap() = knowledge;
+        Ok(())
+    }
+    pub(crate) fn definitions(&self) -> Vec<Value> {
+        let mut definitions = catalog::definitions();
+        definitions.extend(self.0.knowledge.lock().unwrap().definitions());
+        definitions.retain(|d| d["name"].as_str().is_some_and(|n| self.allowed(n)));
+        definitions
+    }
+    pub(crate) fn waits_for_input(&self, name: &str) -> bool {
+        catalog::behavior(name).is_some_and(|behavior| behavior.waiting_for_user)
+    }
+
+    pub(crate) async fn execute(
+        &self,
+        name: &str,
+        source: &str,
+        interaction: Option<&Interaction>,
+        progress: impl FnMut(&str),
+    ) -> ToolResult {
+        let mut closed = self.0.closed.subscribe();
+        if *closed.borrow() {
+            return ToolResult::new(Err("工具会话已关闭，请重新开始任务".into()), Vec::new());
+        }
+        if matches!(name, "start_process" | "run_command")
+            && !self.0.disabled.lock().unwrap().contains("terminal")
+        {
+            if let Err(reason) = self
+                .0
+                .shell_health
+                .get_or_init(|| probe_shell(&self.0.workspace))
+                .await
+            {
+                return ToolResult::new(Err(reason.clone()), Vec::new());
+            }
+        }
+        if !self.allowed(name) {
+            return ToolResult::new(Err(format!("工作区工具不可用：{name}")), Vec::new());
+        }
+        let args = match crate::workspace::tools::arguments(source) {
+            Ok(args) => args,
+            Err(error) => return ToolResult::new(Err(error), Vec::new()),
+        };
+        if let Some(result) =
+            self.0
+                .knowledge
+                .lock()
+                .unwrap()
+                .execute(&self.0.workspace, name, &args)
+        {
+            return ToolResult::new(result, Vec::new());
+        }
+        let Some(tool) = catalog::get(name) else {
+            return ToolResult::new(Err(format!("未知的工作区工具：{name}")), Vec::new());
+        };
+        let checked = jsonschema::validator_for(&tool.parameters)
+            .map_err(|e| e.to_string())
+            .and_then(|schema| schema.validate(&args).map_err(|e| e.to_string()))
+            .and_then(|_| self.scope(name, &args));
+        match checked {
+            Err(error) => return ToolResult::new(Err(error), Vec::new()),
+            Ok(Some(report)) => return ToolResult::new(Ok(report), Vec::new()),
+            Ok(None) => {}
+        }
+        tokio::select! {biased; _=closed.changed()=>ToolResult::new(Err("工具会话已关闭".into()),Vec::new()), result=self.execute_host(name,&args,interaction,progress)=>result}
+    }
+
+    fn scope(&self, name: &str, args: &Value) -> Result<Option<Value>, String> {
+        let scoped;
+        let args = if name == "create_skill" {
+            let name = args["name"].as_str().ok_or("缺少 Skill 名称")?;
+            crate::workspace::knowledge::Skill::validate_metadata(
+                name,
+                args["description"].as_str().unwrap_or(""),
+            )?;
+            scoped = json!({"path":format!(".janus/skills/{name}/SKILL.md")});
+            &scoped
+        } else {
+            args
+        };
+        self.0
+            .knowledge
+            .lock()
+            .unwrap()
+            .scope(&self.0.workspace, args)
+    }
+
+    async fn execute_host(
+        &self,
+        name: &str,
+        args: &Value,
+        interaction: Option<&Interaction>,
+        progress: impl FnMut(&str),
+    ) -> ToolResult {
+        if *self.0.closed.borrow() {
+            return ToolResult::new(Err("工具会话已关闭，请重新开始任务".into()), Vec::new());
+        }
+        if !matches!(
+            name,
+            "start_process"
+                | "read_process_output"
+                | "send_process_input"
+                | "stop_process"
+                | "list_processes"
+                | "ask_user"
+        ) {
+            let mut workspace = self.0.workspace.clone();
+            workspace.network = self.0.network.lock().unwrap().clone();
+            let result = workspace
+                .execute_async(name, &args.to_string(), progress)
+                .await;
+            if name == "create_skill" && result.change.is_some() {
+                self.0
+                    .knowledge
+                    .lock()
+                    .unwrap()
+                    .refresh_authored_skills(&workspace);
+            }
+            return result;
+        }
+        ToolResult::new(
+            self.control(name, args.clone(), interaction).await,
+            Vec::new(),
+        )
+    }
+    async fn control(
+        &self,
+        name: &str,
+        args: Value,
+        interaction: Option<&Interaction>,
+    ) -> Result<Value, String> {
+        match name {
+            "ask_user" => {
+                let prompt: QuestionPrompt =
+                    serde_json::from_value(args).map_err(|e| format!("问题参数无效：{e}"))?;
+                prompt.validate()?;
+                let i = interaction.ok_or("当前调用没有可交互的用户界面")?;
+                let (reply, receiver) = oneshot::channel();
+                (i.emit)(Event::Question {
+                    chat: i.chat,
+                    request: i.request,
+                    session: self.id(),
+                    prompt: prompt.clone(),
+                    reply,
+                });
+                let answer: QuestionReply = receiver.await.map_err(|_| "用户提问已取消")?;
+                prompt.validate_reply(&answer)?;
+                Ok(
+                    json!({"questions":prompt.questions,"answers":answer.answers,"skipped":answer.skipped}),
+                )
+            }
+            _ => {
+                let notify = if let Some(i) = interaction {
+                    let emit = i.emit.clone();
+                    Arc::new(move || emit(Event::TerminalChanged)) as Arc<dyn Fn() + Send + Sync>
+                } else {
+                    Arc::new(|| {})
+                };
+                self.terminals().execute(name, &args, notify).await
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+async fn probe_shell(workspace: &Workspace) -> Result<(), String> {
+    let backend = match std::env::consts::OS {
+        "windows" => "WSL2/Bubblewrap",
+        "linux" => "Bubblewrap",
+        "macos" => "sandbox-exec",
+        other => other,
+    };
+    // Exercise the actual launch, isolation and output path before giving it user input.
+    let result = workspace
+        .execute_async(
+            "run_command",
+            r#"{"command":"printf janus-shell-ready","timeout_ms":10000}"#,
+            |_| {},
+        )
+        .await;
+    let response: Value = serde_json::from_str(&result.output).map_err(|_| "沙箱探测结果无效")?;
+    let ready = response["exit_code"] == 0
+        && response["stdout"] == "janus-shell-ready"
+        && response.get("error").is_none();
+    crate::trace::event(
+        || json!({"event":"environment_probe","backend":backend,"ready":ready,"exit_code":response["exit_code"],"timed_out":response["timed_out"]}),
+    );
+    if ready {
+        return Ok(());
+    }
+    let detail = ["stderr", "stdout", "error"]
+        .into_iter()
+        .filter_map(|key| response[key].as_str())
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or("缺少启动确认");
+    Err(format!(
+        "{backend} 沙箱不可用：{}。修复后重新打开工作区。",
+        detail.chars().take(350).collect::<String>()
+    ))
+}

@@ -1,0 +1,66 @@
+use std::{sync::Arc, time::Duration};
+
+pub(crate) type Emit = Arc<dyn Fn(Event) + Send + Sync>;
+
+#[derive(Debug)]
+pub(crate) enum Event {
+    AttachmentsAdded {
+        chat: u64,
+        result: Result<Vec<crate::domain::attachment::Attachment>, String>,
+    },
+    Question {
+        chat: u64,
+        request: u64,
+        session: u64,
+        prompt: crate::domain::question::QuestionPrompt,
+        reply: tokio::sync::oneshot::Sender<crate::domain::question::QuestionReply>,
+    },
+    /// Wake the UI; terminal data is read from live snapshots.
+    TerminalChanged,
+    DataExported {
+        result: Result<(), String>,
+    },
+    DataImported {
+        result: Result<crate::storage::archive::ImportedChats, String>,
+    },
+    Step {
+        chat: u64,
+        request: u64,
+        step: crate::domain::execution::StepUpdate,
+    },
+    Delta {
+        chat: u64,
+        request: u64,
+        text: String,
+    },
+    ContextUsage {
+        chat: u64,
+        request: u64,
+        usage: crate::domain::context::ContextUsage,
+    },
+    Finished {
+        chat: u64,
+        request: u64,
+        error: Option<String>,
+    },
+    Models {
+        service: u64,
+        generation: u64,
+        result: Result<Vec<String>, String>,
+    },
+    ModelReasoning {
+        service: u64,
+        generation: u64,
+        profiles: std::collections::BTreeMap<String, crate::domain::settings::ReasoningProfile>,
+    },
+    ModelContexts {
+        service: u64,
+        generation: u64,
+        contexts: crate::domain::model::ModelContexts,
+        updated_at: u64,
+    },
+    ConnectionTest {
+        generation: u64,
+        result: Result<Duration, String>,
+    },
+}

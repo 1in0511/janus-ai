@@ -1,0 +1,141 @@
+use super::{Emit, Event, runtime::Session};
+use crate::domain::Message;
+use crate::domain::Settings;
+use std::{future::Future, thread, time::Instant};
+use tokio::sync::oneshot;
+
+type Result<T> = std::result::Result<T, String>;
+
+#[cfg(test)]
+pub fn spawn_chat(
+    settings: Settings,
+    messages: Vec<Message>,
+    workspace: Option<crate::workspace::Workspace>,
+    chat: u64,
+    request: u64,
+    emit: Emit,
+) -> oneshot::Sender<()> {
+    spawn_chat_with_tools(settings, messages, workspace, chat, request, emit, None)
+}
+
+#[cfg(test)]
+pub fn spawn_chat_with_tools(
+    settings: Settings,
+    messages: Vec<Message>,
+    workspace: Option<crate::workspace::Workspace>,
+    chat: u64,
+    request: u64,
+    emit: Emit,
+    tools: Option<super::SessionTools>,
+) -> oneshot::Sender<()> {
+    spawn_request(
+        settings,
+        messages,
+        workspace,
+        RequestEvents {
+            chat,
+            request,
+            emit,
+        },
+        tools,
+    )
+}
+
+pub(crate) struct RequestEvents {
+    pub chat: u64,
+    pub request: u64,
+    pub emit: Emit,
+}
+
+pub(crate) fn spawn_request(
+    settings: Settings,
+    messages: Vec<Message>,
+    workspace: Option<crate::workspace::Workspace>,
+    events: RequestEvents,
+    tools: Option<super::SessionTools>,
+) -> oneshot::Sender<()> {
+    let chat = events.chat;
+    let request = events.request;
+    let tools = tools.or_else(|| {
+        workspace
+            .as_ref()
+            .map(|w| super::SessionTools::new(w.clone()))
+    });
+    let (cancel, mut cancelled) = oneshot::channel();
+    thread::spawn(move || {
+        let emit = &events.emit;
+        let result = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime.block_on(async {
+                let cancellation = janus::core::Cancellation::default();
+                let generate = async {
+                    let delta = |text| {
+                        emit(Event::Delta {
+                            chat,
+                            request,
+                            text,
+                        })
+                    };
+                    let steps = |step| {
+                        emit(Event::Step {
+                            chat,
+                            request,
+                            step,
+                        })
+                    };
+                    let interaction = super::tools::Interaction {
+                        chat,
+                        request,
+                        emit: emit.clone(),
+                    };
+                    Session {
+                        settings: &settings,
+                        messages: &messages,
+                        workspace: workspace.as_ref(),
+                        tools: tools.as_ref(),
+                        interaction: Some(&interaction),
+                    }
+                    .run(delta, steps, &cancellation)
+                    .await
+                };
+                let generate = crate::trace::TASK.scope((chat, request), generate);
+                tokio::pin!(generate);
+                tokio::select! {
+                    biased;
+                    _ = &mut cancelled => {
+                        cancellation.cancel();
+                        if let Some(tools) = &tools { tools.terminals().stop_all(); }
+                        generate.await
+                    },
+                    result = &mut generate => result,
+                }
+            }),
+            Err(_) => Err("无法启动请求线程".into()),
+        };
+        emit(Event::Finished {
+            chat,
+            request,
+            error: result.err(),
+        });
+    });
+    cancel
+}
+
+pub(crate) fn spawn_connection_test(settings: Settings, generation: u64, emit: Emit) {
+    thread::spawn(move || {
+        let started = Instant::now();
+        let result =
+            run_request(crate::inference::test_connection(&settings)).map(|_| started.elapsed());
+        emit(Event::ConnectionTest { generation, result });
+    });
+}
+
+pub(crate) fn run_request<T>(request: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "无法启动请求线程".to_string())?
+        .block_on(request)
+}

@@ -1,0 +1,59 @@
+set -eu
+PATH=/usr/bin:/bin
+export PATH
+case "$(cat /proc/sys/kernel/osrelease)" in
+  *[Ww][Ss][Ll]2*) ;;
+  *) echo 'Janus requires a WSL2 distribution.' >&2; exit 126 ;;
+esac
+if [ ! -x /usr/bin/bwrap ]; then
+  echo 'Install Bubblewrap (/usr/bin/bwrap) in the WSL2 distribution.' >&2
+  exit 126
+fi
+
+base=$PWD
+workspace=$(wslpath -a "$workspace_windows")
+for path in /usr /bin /sbin /lib /lib64 /etc/alternatives /etc/ld.so.cache /etc/resolv.conf /etc/hosts /etc/nsswitch.conf /etc/ssl/certs /etc/pki /etc/os-release; do
+  if [ -e "$path" ]; then
+    set -- "$@" --ro-bind "$path" "$path"
+  fi
+done
+set -- "$@" --bind "$workspace" /workspace --bind "$base/guest" /janus-tmp \
+  --ro-bind "$base/command.sh" /janus-command --chdir "$workdir" \
+  --setenv HOME /janus-tmp/home --setenv TMPDIR /janus-tmp/tmp \
+  --setenv XDG_CACHE_HOME /janus-tmp/cache --setenv CARGO_HOME /janus-tmp/home/.cargo \
+  --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv LANG C.UTF-8 \
+  --setenv TERM dumb --setenv PYTHONUNBUFFERED 1 --setenv GIT_TERMINAL_PROMPT 0
+
+# A dedicated PID namespace reaps the command's descendants when bwrap exits.
+# The file lease also works if Windows terminates the wsl.exe relay abruptly.
+exec 3<&0
+/usr/bin/bwrap "$@" -- /bin/sh /janus-command <&3 &
+child=$!
+(
+  last=
+  stale=0
+  while kill -0 "$child" 2>/dev/null; do
+    if [ ! -f "$base/lease" ]; then
+      kill -KILL "$child" 2>/dev/null || :
+      exit
+    fi
+    lease=$(cat "$base/lease" 2>/dev/null || :)
+    if [ "$lease" = "$last" ] || [ -z "$lease" ]; then
+      stale=$((stale + 1))
+      if [ "$stale" -ge 12 ]; then
+        kill -KILL "$child" 2>/dev/null || :
+        exit
+      fi
+    else
+      last=$lease
+      stale=0
+    fi
+    sleep 1
+  done
+) </dev/null &
+watch=$!
+trap 'kill -KILL "$child" "$watch" 2>/dev/null || :' EXIT
+trap 'exit 130' HUP INT TERM
+status=0
+wait "$child" || status=$?
+exit "$status"

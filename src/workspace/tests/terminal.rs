@@ -1,0 +1,196 @@
+use super::*;
+use crate::{
+    agent::run_request,
+    domain::terminal::{TerminalSnapshot, TerminalStatus},
+};
+use serde_json::Value;
+use std::{sync::Arc, time::Duration};
+
+fn call(manager: &TerminalManager, name: &str, args: Value) -> Value {
+    run_request(manager.execute(name, &args, Arc::new(|| {}))).unwrap()
+}
+
+fn finished(manager: &TerminalManager, id: &str) -> TerminalSnapshot {
+    for _ in 0..200 {
+        let snapshot = manager
+            .snapshots()
+            .into_iter()
+            .find(|s| s.session_id == id)
+            .unwrap();
+        if !snapshot.status.active() {
+            return snapshot;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("terminal did not finish");
+}
+
+#[test]
+fn sessions_survive_request_runtimes_accept_input_and_use_output_cursors() {
+    let root = fixture();
+    let manager = TerminalManager::new(Workspace::open(&root).unwrap());
+    let started = call(
+        &manager,
+        "start_process",
+        json!({"command":"printf 'ready\\n'; while IFS= read -r line; do printf 'reply:%s\\n' \"$line\"; printf 'error:%s\\n' \"$line\" >&2; done"}),
+    );
+    let id = started["session_id"].as_str().unwrap();
+    let first = call(
+        &manager,
+        "read_process_output",
+        json!({"session_id":id,"wait_ms":2000}),
+    );
+    assert_eq!(first["stdout"], "ready\n", "{first}");
+    assert_eq!(first["status"], "running");
+    let input = call(
+        &manager,
+        "send_process_input",
+        json!({"session_id":id,"input":"你好\n","close_stdin":true}),
+    );
+    assert!(input["sent_bytes"].as_u64().unwrap() > 0);
+    let ended = finished(&manager, id);
+    assert_eq!(ended.status, TerminalStatus::Exited, "{ended:?}");
+    let next = call(
+        &manager,
+        "read_process_output",
+        json!({"session_id":id,"cursor":first["cursor"]}),
+    );
+    assert_eq!(next["stdout"], "reply:你好\n");
+    assert_eq!(next["stderr"], "error:你好\n");
+    let empty = call(
+        &manager,
+        "read_process_output",
+        json!({"session_id":id,"cursor":next["cursor"]}),
+    );
+    assert_eq!(empty["stdout"], "");
+    let listed = call(&manager, "list_processes", json!({}));
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
+    let other = TerminalManager::new(Workspace::open(&root).unwrap());
+    assert!(
+        run_request(other.execute(
+            "read_process_output",
+            &json!({"session_id":id}),
+            Arc::new(|| {})
+        ))
+        .is_err()
+    );
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn persistent_dev_server_can_listen_on_loopback_and_is_stoppable() {
+    let root = fixture();
+    fs::write(root.join("index.html"), "terminal-server-fixture").unwrap();
+    let manager = TerminalManager::new(Workspace::open(&root).unwrap());
+    let started = call(
+        &manager,
+        "start_process",
+        json!({"command":"/usr/bin/python3 -u -c 'import http.server; s=http.server.HTTPServer((\"127.0.0.1\",0),http.server.SimpleHTTPRequestHandler); print(s.server_port,flush=True); s.serve_forever()'"}),
+    );
+    let id = started["session_id"].as_str().unwrap();
+    let mut output = call(
+        &manager,
+        "read_process_output",
+        json!({"session_id":id,"wait_ms":10000}),
+    );
+    for _ in 0..4 {
+        if !output["stdout"].as_str().unwrap().trim().is_empty() || output["status"] != "running" {
+            break;
+        }
+        output = call(
+            &manager,
+            "read_process_output",
+            json!({"session_id":id,"cursor":output["cursor"],"wait_ms":10000}),
+        );
+    }
+    let port: u16 = output["stdout"]
+        .as_str()
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("server did not start: {output}"));
+    let body = run_request(async {
+        reqwest::get(format!("http://127.0.0.1:{port}/"))
+            .await
+            .map_err(|e| e.to_string())?
+            .text()
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .unwrap();
+    assert_eq!(body, "terminal-server-fixture");
+    let stopped = call(&manager, "stop_process", json!({"session_id":id}));
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert!(std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).is_err());
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn persistent_sessions_keep_sandbox_boundaries_and_bounded_output() {
+    let root = fixture();
+    let outside = fixture();
+    fs::write(outside.join("secret"), "fixture-secret").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+    let manager = TerminalManager::new(Workspace::open(&root).unwrap());
+    let started = call(
+        &manager,
+        "start_process",
+        json!({"command":"cat escape/secret"}),
+    );
+    let denied = finished(&manager, started["session_id"].as_str().unwrap());
+    assert_eq!(denied.status, TerminalStatus::Failed);
+    assert!(!denied.stdout.contains("fixture-secret"));
+    let started = call(
+        &manager,
+        "start_process",
+        json!({"command":"head -c 200000 /dev/zero | tr '\\000' x; printf finish"}),
+    );
+    let output = finished(&manager, started["session_id"].as_str().unwrap());
+    assert_eq!(output.status, TerminalStatus::Exited);
+    assert!(output.truncated);
+    assert!(output.stdout.len() <= 65536 && output.stdout.ends_with("finish"));
+    assert!(
+        run_request(manager.execute(
+            "start_process",
+            &json!({"command":"true","working_directory":".."}),
+            Arc::new(|| {})
+        ))
+        .is_err()
+    );
+    manager.shutdown();
+    assert!(
+        run_request(manager.execute("start_process", &json!({"command":"true"}), Arc::new(|| {})))
+            .is_err()
+    );
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outside).unwrap();
+}
+
+#[test]
+fn dropping_terminal_manager_kills_descendants_and_removes_private_home() {
+    let root = fixture();
+    let manager = TerminalManager::new(Workspace::open(&root).unwrap());
+    let started = call(
+        &manager,
+        "start_process",
+        json!({"command":"printf '%s\\n' \"$HOME\"; (sleep 0.4; printf escaped > marker) & wait"}),
+    );
+    let output = call(
+        &manager,
+        "read_process_output",
+        json!({"session_id":started["session_id"],"wait_ms":2000}),
+    );
+    let home = PathBuf::from(output["stdout"].as_str().unwrap().trim());
+    #[cfg(target_os = "macos")]
+    assert!(home.is_dir(), "{output}");
+    #[cfg(target_os = "linux")]
+    assert_eq!(home, PathBuf::from("/janus-tmp/home"), "{output}");
+    drop(manager);
+    assert!(!home.exists());
+    std::thread::sleep(Duration::from_millis(450));
+    assert!(!root.join("marker").exists());
+    fs::remove_dir_all(root).unwrap();
+}

@@ -1,0 +1,141 @@
+mod about;
+pub(crate) use about::UpdateStatus;
+mod workspace;
+use crate::ui::components::preference_fields as controls;
+mod data;
+mod general;
+mod services;
+
+use crate::{
+    domain::Settings,
+    ui::{
+        layout::{centered, scroll},
+        theme,
+    },
+};
+use eframe::egui::{self, Frame, Margin, RichText, ScrollArea};
+use std::{path::PathBuf, time::Duration};
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) enum ConnectionStatus {
+    #[default]
+    Idle,
+    Testing,
+    Connected(Duration),
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Tab {
+    #[default]
+    Services,
+    General,
+    Workspace,
+    Data,
+    About,
+}
+
+#[derive(Default)]
+pub(crate) struct Action {
+    pub edited: bool,
+    pub test_connection: bool,
+    pub check_updates: bool,
+    pub data: Option<DataAction>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DataAction {
+    OpenDirectory,
+    Export,
+    Import,
+    ClearImages,
+}
+
+pub(crate) struct DataInfo {
+    pub path: Option<PathBuf>,
+    pub database_bytes: u64,
+    pub image_bytes: usize,
+    pub conversations: usize,
+    pub busy: bool,
+}
+
+pub(crate) struct WorkspaceInstructions {
+    pub workspace: crate::workspace::Workspace,
+    pub text: String,
+    pub saved: String,
+    pub error: Option<String>,
+}
+
+pub(crate) fn show(
+    context: &egui::Context,
+    draft: &mut Settings,
+    status: &ConnectionStatus,
+    workspace: Option<&mut WorkspaceInstructions>,
+    info: &DataInfo,
+    update_status: &UpdateStatus,
+) -> Action {
+    let mut action = Action::default();
+    let id = egui::Id::new("settings-tab");
+    let mut tab = context
+        .data(|data| data.get_temp::<Tab>(id))
+        .unwrap_or_default();
+    egui::TopBottomPanel::top("settings-heading")
+        .show_separator_line(false)
+        .frame(
+            Frame::NONE
+                .fill(theme::palette(context).main)
+                .inner_margin(Margin::symmetric(24, 10)),
+        )
+        .show(context, |ui| {
+            centered(ui, theme::SETTINGS_WIDTH, |ui| {
+                ui.label(RichText::new("设置").strong());
+                ui.add_space(8.);
+                ui.horizontal(|ui| {
+                    for (value, label) in [
+                        (Tab::Services, "模型服务"),
+                        (Tab::General, "通用"),
+                        (Tab::Workspace, "工作区与工具"),
+                        (Tab::Data, "数据"),
+                        (Tab::About, "关于"),
+                    ] {
+                        ui.selectable_value(&mut tab, value, label);
+                    }
+                });
+            });
+        });
+    context.data_mut(|data| data.insert_temp(id, tab));
+    egui::CentralPanel::default()
+        .frame(Frame::NONE.fill(theme::palette(context).main))
+        .show(context, |ui| {
+            scroll::show(
+                ui,
+                ("settings-form", tab as u8),
+                ScrollArea::vertical().auto_shrink([false, false]),
+                |ui| {
+                    Frame::NONE
+                        .inner_margin(Margin::symmetric(24, 0))
+                        .show(ui, |ui| {
+                            centered(ui, theme::SETTINGS_WIDTH, |ui| {
+                                ui.add_space(16.);
+                                match tab {
+                                    Tab::Services => services::show(ui, draft, status, &mut action),
+                                    Tab::General => action.edited = general::show(ui, draft),
+                                    Tab::Workspace => {
+                                        action.edited = workspace::show(ui, draft, workspace)
+                                    }
+                                    Tab::Data => action.data = data::show(ui, info),
+                                    Tab::About => {
+                                        action.check_updates = about::show(ui, update_status)
+                                    }
+                                }
+                                ui.add_space(24.);
+                            });
+                        });
+                },
+            );
+        });
+    action
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,848 @@
+//! A plain tool loop over a context frame rebuilt for every model call.
+//!
+//! Each round the host renders what the model sees:
+//!
+//! - the system frame and the current request, always;
+//! - the last `RECENT_REQUESTS` earlier requests with their replies, in full, and
+//!   older ones as an index, one line each;
+//! - this request's tool rounds as they happened: what the model said, its reasoning
+//!   and provider blocks, every call of the round and its result, each result capped
+//!   at a size that keeps an ordinary file read or test run whole.
+//!
+//! Folding is overflow handling, not the default. Only when the frame would exceed
+//! its budget do the oldest rounds fold into one-line labels, and then several at
+//! once, so the prefix stays unchanged (and cacheable) for the rounds that follow.
+//! Nothing is lost: a folded result, a clipped middle or an earlier request is one
+//! `recall` away. This is the only runtime for a request with a workspace.
+
+use crate::{
+    agent::{
+        SessionTools,
+        context::{estimate_tokens, input_limit},
+        reporter::Reporter,
+        tools::Interaction,
+    },
+    domain::{
+        Message, Role, Settings,
+        execution::StepUpdate,
+        transcript::{RecordedCall, RecordedTurn, Replay},
+    },
+    inference::{self, ToolCall},
+};
+use serde_json::{Value, json};
+
+/// The largest tool result inlined whole; a larger one keeps its head and tail.
+pub(super) const INLINE_BYTES: usize = 32 * 1024;
+/// The per-result cap never drops below this, even for a small context window.
+const MIN_INLINE_BYTES: usize = 4096;
+/// Nor below this when many parallel calls share one round.
+const MIN_SHARE_BYTES: usize = 1024;
+/// Bytes of a folded round's own text kept beside its labels.
+const NOTE_BYTES: usize = 2048;
+/// Model calls per request: a guard against a runaway loop, not a working budget. The
+/// frame stays bounded however long a task runs, and a long read-and-recall task needs
+/// well over a hundred rounds. The one before last is told to save its results, the
+/// last to reply without tools.
+pub(super) const MAX_ROUNDS: usize = 200;
+/// Earlier requests sent in full with their replies; older ones are only indexed.
+pub(super) const RECENT_REQUESTS: usize = 2;
+/// Bytes of earlier requests the index lists at most, newest first. A user's requests are
+/// short and carry the rules they set, so they are listed nearly verbatim until this is
+/// spent; older ones are summarized in one line and stay reachable through `recall`. None
+/// is ever dropped (a 40-request session once lost its first 19, rules and all, to a hard
+/// limit here, and a 71-request one lost a rule cut off after 120 characters).
+const INDEX_BYTES: usize = 32 * 1024;
+/// Characters of one earlier request shown in its index line.
+const PRIOR_CHARS: usize = 1200;
+/// However large the window, the frame stays under this many tokens. A 96K-token read
+/// held inline was recalled without loss; past this, old tool output is likelier to
+/// dilute attention than to help, and `recall` reaches what folds.
+const FRAME_TOKENS_MAX: usize = 200_000;
+/// Floor for the frame budget on a very small window.
+const FRAME_TOKENS_MIN: usize = 2048;
+
+/// Sent as the last message of the round before the final one, so results the user
+/// asked for (a file to write, say) can still be saved with tools.
+const SAVE_NOW: &str = "Only one more round of tool calls is allowed for this request. Use it to \
+save the results you were asked to produce, such as files to write, even if they are \
+incomplete. After that you must reply without calling tools.";
+
+/// Sent as the last message of the final round.
+const WRAP_UP: &str = "This is the last model call allowed for this request. Do not call any \
+tools. Reply to the user now: what you completed, what is still unfinished, and the next \
+step you recommend.";
+
+/// One tool call and its result, as executed this request.
+pub(super) struct Exchange {
+    pub call: ToolCall,
+    pub output: String,
+    /// The result as inlined into the frame.
+    shown: String,
+    /// The line it folds into.
+    label: String,
+}
+
+impl Exchange {
+    fn new(index: usize, call: ToolCall, output: String, cap: usize) -> Self {
+        // A recall page is already sized by `recall` itself; capping it again would
+        // make the rest of a long result unreachable.
+        let shown = if call.name == "recall" {
+            output.clone()
+        } else {
+            inline(&output, &format!("tool:{index}"), cap)
+        };
+        let label = label(index, &call, &output);
+        Self {
+            call,
+            output,
+            shown,
+            label,
+        }
+    }
+}
+
+/// One model turn that called tools: what it said, the provider blocks that must be
+/// replayed with it, and the results of every call it made.
+pub(super) struct Round {
+    origin: Option<String>,
+    text: String,
+    reasoning: Option<String>,
+    output: Vec<Value>,
+    exchanges: Vec<Exchange>,
+    inline_tokens: usize,
+    folded_tokens: usize,
+}
+
+impl Round {
+    fn new(
+        origin: Option<String>,
+        text: String,
+        reasoning: Option<String>,
+        output: Vec<Value>,
+        exchanges: Vec<Exchange>,
+    ) -> Self {
+        let mut inline_tokens = estimate_tokens(&text)
+            + reasoning.as_deref().map_or(0, estimate_tokens)
+            + output
+                .iter()
+                .map(|o| estimate_tokens(&o.to_string()))
+                .sum::<usize>();
+        let mut folded_tokens = note(&text).map_or(0, |note| estimate_tokens(&note) + 2);
+        for exchange in &exchanges {
+            inline_tokens +=
+                estimate_tokens(&exchange.call.arguments) + estimate_tokens(&exchange.shown) + 16;
+            folded_tokens += estimate_tokens(&exchange.label) + 1;
+        }
+        Self {
+            origin,
+            text,
+            reasoning,
+            output,
+            exchanges,
+            inline_tokens,
+            folded_tokens,
+        }
+    }
+}
+
+/// An earlier request and the reply it received.
+pub(super) struct Prior {
+    pub request: String,
+    pub reply: String,
+    /// The tool calls behind the reply, as (label, full result): never inline, reachable
+    /// as `request:N/tool:M` and by search.
+    pub tools: Vec<(String, String)>,
+}
+
+/// The tool results an earlier reply carried in from the chat, labelled for `recall`.
+fn earlier_tools(message: &Message) -> Vec<(String, String)> {
+    let Some(replay) = &message.replay else {
+        return Vec::new();
+    };
+    replay
+        .turn
+        .calls
+        .iter()
+        .zip(&replay.results)
+        .map(|(call, result)| {
+            (
+                format!("{} {}", call.name, shorten(&call.arguments, 80)),
+                result.clone(),
+            )
+        })
+        .collect()
+}
+
+pub(super) struct Frame {
+    pub base: Vec<Message>,
+    pub current: Message,
+    pub prior: Vec<Prior>,
+    /// Bytes the index of earlier requests may take.
+    pub index_bytes: usize,
+}
+
+/// Split the conversation into earlier requests and the current one. The system
+/// frame comes from the prepared messages; history comes from the full transcript,
+/// which preparation deliberately drops.
+pub(super) fn split(prepared: &[Message], transcript: &[Message]) -> Result<Frame, String> {
+    let base: Vec<Message> = prepared
+        .iter()
+        .filter(|m| m.role == Role::System)
+        .cloned()
+        .collect();
+    let current = prepared
+        .iter()
+        .rfind(|m| m.role == Role::User)
+        .cloned()
+        .ok_or("缺少用户目标")?;
+    let last = transcript
+        .iter()
+        .rposition(|m| m.role == Role::User)
+        .unwrap_or(transcript.len());
+    let mut prior = Vec::new();
+    let mut pending: Option<String> = None;
+    for message in &transcript[..last] {
+        match message.role {
+            Role::User => {
+                if let Some(request) = pending.take() {
+                    prior.push(Prior {
+                        request,
+                        reply: String::new(),
+                        tools: Vec::new(),
+                    });
+                }
+                pending = Some(message.content.clone());
+            }
+            Role::Assistant => {
+                if let Some(request) = pending.take() {
+                    prior.push(Prior {
+                        request,
+                        reply: message.content.clone(),
+                        tools: earlier_tools(message),
+                    });
+                }
+            }
+            Role::System => {}
+        }
+    }
+    if let Some(request) = pending {
+        prior.push(Prior {
+            request,
+            reply: String::new(),
+            tools: Vec::new(),
+        });
+    }
+    Ok(Frame {
+        base,
+        current,
+        prior,
+        index_bytes: INDEX_BYTES,
+    })
+}
+
+fn shorten(text: &str, chars: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= chars {
+        return line;
+    }
+    let mut short: String = line.chars().take(chars).collect();
+    short.push('…');
+    short
+}
+
+/// Cut on a character boundary at or below `bytes`.
+fn head(text: &str, bytes: usize) -> &str {
+    let mut end = bytes.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// The last `bytes` or fewer, starting on a character boundary.
+fn tail(text: &str, bytes: usize) -> &str {
+    let mut start = text.len().saturating_sub(bytes);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
+/// Keep the head and the tail of `text` within about `bytes`; the middle is one
+/// `recall` away. The tail gets the larger share, because a command's errors and a
+/// test run's summary come last.
+fn clip(text: &str, bytes: usize, reference: &str) -> String {
+    if text.len() <= bytes {
+        return text.to_owned();
+    }
+    let head = head(text, bytes / 4);
+    let tail = tail(text, bytes - head.len());
+    let omitted = text.len() - head.len() - tail.len();
+    format!(
+        "{head}\n[... {omitted} bytes omitted; recall {{\"ref\":\"{reference}\"}} returns the full result ...]\n{tail}"
+    )
+}
+
+/// A tool result as inlined into the frame, at most about `cap` bytes.
+fn inline(output: &str, reference: &str, cap: usize) -> String {
+    if output.len() <= cap {
+        return output.to_owned();
+    }
+    // A structured result keeps its shape: each long string field is clipped on its
+    // own, so small fields such as exit_code, total_lines or next_page_arguments stay
+    // visible however long stdout or content is.
+    if let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(output) {
+        let mut strings: Vec<(String, usize)> = fields
+            .iter()
+            .filter_map(|(key, value)| value.as_str().map(|s| (key.clone(), s.len())))
+            .collect();
+        strings.sort_by_key(|(_, len)| *len);
+        let total: usize = strings.iter().map(|(_, len)| len).sum();
+        // Shorter fields stay whole; what they leave over is shared by the longer.
+        let mut room = cap.saturating_sub(output.len().saturating_sub(total));
+        let mut remaining = strings.len();
+        for (key, len) in strings {
+            let allowed = len.min(room / remaining);
+            remaining -= 1;
+            room -= allowed;
+            if allowed < len {
+                let text = fields.get(&key).and_then(Value::as_str).unwrap_or_default();
+                let clipped = clip(text, allowed, reference);
+                fields.insert(key, Value::String(clipped));
+            }
+        }
+        let shaped = Value::Object(fields).to_string();
+        if shaped.len() <= cap + cap / 4 {
+            return shaped;
+        }
+    }
+    clip(output, cap, reference)
+}
+
+/// One line naming what an older exchange did and how to get it back.
+fn label(index: usize, call: &ToolCall, output: &str) -> String {
+    let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+    let subject = ["path", "command", "pattern", "session_id", "ref"]
+        .iter()
+        .find_map(|key| arguments[*key].as_str())
+        .map(|s| format!(" {}", shorten(s, 60)))
+        .unwrap_or_default();
+    let failed = serde_json::from_str::<Value>(output)
+        .ok()
+        .and_then(|v| v.get("error").filter(|e| !e.is_null()).cloned())
+        .is_some();
+    format!(
+        "[tool:{index}] {}{subject} -> {} bytes{}",
+        call.name,
+        output.len(),
+        if failed { ", failed" } else { "" }
+    )
+}
+
+/// What a folded round keeps of the model's own text: its notes on what it found.
+fn note(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let kept = head(text, NOTE_BYTES);
+    Some(if kept.len() < text.len() {
+        format!("{kept}…")
+    } else {
+        kept.to_owned()
+    })
+}
+
+/// How many leading rounds to show as labels. It never shrinks within a request, and
+/// once the frame is over budget it folds down to three quarters of it, so the rounds
+/// that follow append to an unchanged prefix instead of shifting it every round. The
+/// latest round is always inline: the model has not seen its results yet.
+pub(super) fn fold(fixed: usize, rounds: &[Round], folded: usize, budget: usize) -> usize {
+    let total = |k: usize| {
+        fixed
+            + rounds[..k].iter().map(|r| r.folded_tokens).sum::<usize>()
+            + rounds[k..].iter().map(|r| r.inline_tokens).sum::<usize>()
+    };
+    let mut k = folded.min(rounds.len());
+    if total(k) <= budget {
+        return k;
+    }
+    while k + 1 < rounds.len() && total(k) > budget * 3 / 4 {
+        k += 1;
+    }
+    k
+}
+
+/// The messages for the next model call, rebuilt from scratch.
+pub(super) fn render(frame: &Frame, rounds: &[Round], folded: usize) -> Vec<Message> {
+    let mut messages = frame.base.clone();
+    if let Some(system) = messages.first_mut() {
+        system.content.push_str(
+            "\n\nYou work by calling tools. Each round you see the current request, the \
+             recent conversation, and this request's tool calls with their results. When \
+             the context grows long, older tool results fold into one-line labels; older \
+             requests are listed as an index. Call `recall` with a reference such as \
+             `tool:3` or `request:1` to read the full text behind a label or an omission \
+             note, or with a `query` to search everything earlier for a name or phrase. A result you have seen may fold away later, but what you write beside \
+             your tool calls stays: note the facts you will need from a result as soon as \
+             you have read it, instead of reading it again. When the request is done, \
+             answer without calling a tool.",
+        );
+    }
+    let recent = frame.prior.len().saturating_sub(RECENT_REQUESTS);
+    if recent > 0 {
+        // Newest first until the byte budget is spent; a request repeated word for word
+        // points at its first occurrence instead of being listed again.
+        let mut first: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for (i, prior) in frame.prior[..recent].iter().enumerate() {
+            first.entry(prior.request.trim()).or_insert(i);
+        }
+        let mut lines: Vec<String> = Vec::new();
+        let mut used = 0;
+        let mut listed = recent;
+        for i in (0..recent).rev() {
+            let prior = &frame.prior[i];
+            let mut outcome = if prior.reply.trim().is_empty() {
+                "no reply".to_owned()
+            } else {
+                format!("replied {} chars", prior.reply.chars().count())
+            };
+            if !prior.tools.is_empty() {
+                outcome.push_str(&format!(", {} tool results", prior.tools.len()));
+            }
+            let text = match first.get(prior.request.trim()) {
+                Some(&earlier) if earlier < i => format!("same request as request:{earlier}"),
+                _ => shorten(&prior.request, PRIOR_CHARS),
+            };
+            let line = format!("[request:{i}] {text} ({outcome})");
+            if used + line.len() > frame.index_bytes && !lines.is_empty() {
+                break;
+            }
+            used += line.len() + 1;
+            lines.push(line);
+            listed = i;
+        }
+        lines.reverse();
+        if listed > 0 {
+            lines.insert(
+                0,
+                format!(
+                    "[request:0] to [request:{}]: {listed} older requests, not listed. Recall with a \
+                     query to search them, or recall one of these references.",
+                    listed - 1
+                ),
+            );
+        }
+        messages.push(Message::text(
+            Role::User,
+            format!(
+                "Earlier requests in this conversation, oldest first. Rules, preferences and facts \
+                 the user stated in them still hold unless a later request replaced them. Recall a \
+                 reference for the full text, the reply and its tool results:\n{}",
+                lines.join("\n")
+            ),
+        ));
+    }
+    for (i, prior) in frame.prior.iter().enumerate().skip(recent) {
+        let reference = format!("request:{i}");
+        messages.push(Message::text(
+            Role::User,
+            clip(&prior.request, INLINE_BYTES, &reference),
+        ));
+        let mut reply = if prior.reply.trim().is_empty() {
+            "[no reply]".to_owned()
+        } else {
+            clip(&prior.reply, INLINE_BYTES, &reference)
+        };
+        if !prior.tools.is_empty() {
+            reply.push_str(&format!(
+                "\n\n[{} tool results behind this reply: recall {reference}/tool:0 to {reference}/tool:{}, or search them with a query.]",
+                prior.tools.len(),
+                prior.tools.len() - 1
+            ));
+        }
+        messages.push(Message::text(Role::Assistant, reply));
+    }
+    messages.push(frame.current.clone());
+    if folded > 0 {
+        let mut lines: Vec<String> = Vec::new();
+        for round in &rounds[..folded] {
+            if let Some(note) = note(&round.text) {
+                lines.push(format!("[your note] {note}"));
+            }
+            lines.extend(round.exchanges.iter().map(|e| e.label.clone()));
+        }
+        messages.push(Message::text(
+            Role::User,
+            format!(
+                "Earlier tool calls in this request, folded into labels. Recall a reference for \
+                 its full text, or recall with a query to search all of them at once:\n{}",
+                lines.join("\n")
+            ),
+        ));
+    }
+    for round in &rounds[folded..] {
+        messages.push(Message {
+            replay: Some(Replay {
+                turn: RecordedTurn {
+                    origin: round.origin.clone(),
+                    text: round.text.clone(),
+                    calls: round
+                        .exchanges
+                        .iter()
+                        .map(|exchange| RecordedCall {
+                            index: exchange.call.index,
+                            id: exchange.call.id.clone(),
+                            name: exchange.call.name.clone(),
+                            arguments: exchange.call.arguments.clone(),
+                        })
+                        .collect(),
+                    output: round.output.clone(),
+                    reasoning: round.reasoning.clone(),
+                },
+                results: round.exchanges.iter().map(|e| e.shown.clone()).collect(),
+            }),
+            ..Message::text(Role::Assistant, "")
+        });
+    }
+    messages
+}
+
+pub(super) fn recall_definition() -> Value {
+    json!({
+        "name": "recall",
+        "description": "Read back earlier context that is no longer shown in full. With ref, return the full text behind a reference such as tool:3 (an earlier tool result in this request), request:1 (an earlier request, its reply and the list of its tool results) or request:1/tool:0 (one tool result of an earlier request). With query, search every earlier tool result and request in this conversation for lines containing the text (case-insensitive) and return each matching line with its reference, oldest first, so the last match is the most recent. Prefer query when you need specific facts; it is one call instead of rereading. offset pages through long results or many matches.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string"},
+                "query": {"type": "string", "minLength": 1},
+                "offset": {"type": "integer", "minimum": 0}
+            },
+            "additionalProperties": false
+        }
+    })
+}
+
+/// Resolve a `recall` reference against this request's exchanges (the finished
+/// rounds, then the calls already run in the current one) and earlier requests. A
+/// page is at most `page` bytes, the room this call has in its round, so recalling
+/// can never overflow the frame; `next_offset` reaches the rest.
+fn recall(
+    arguments: &str,
+    frame: &Frame,
+    rounds: &[Round],
+    pending: &[Exchange],
+    page: usize,
+) -> String {
+    let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+    let reference = args["ref"].as_str().unwrap_or("");
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+    if let Some(query) = args["query"].as_str().filter(|q| !q.trim().is_empty()) {
+        return search(query, offset, frame, rounds, pending, page);
+    }
+    let text = match reference.split_once(':') {
+        Some(("tool", n)) => n.parse::<usize>().ok().and_then(|i| {
+            rounds
+                .iter()
+                .flat_map(|r| &r.exchanges)
+                .chain(pending)
+                .nth(i)
+                .map(|e| e.output.clone())
+        }),
+        Some(("request", rest)) => match rest.split_once("/tool:") {
+            Some((n, m)) => n
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| frame.prior.get(i))
+                .zip(m.parse::<usize>().ok())
+                .and_then(|(p, m)| p.tools.get(m))
+                .map(|(_, output)| output.clone()),
+            None => rest
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| frame.prior.get(i))
+                .map(|p| {
+                    let tools: Vec<String> = p
+                        .tools
+                        .iter()
+                        .enumerate()
+                        .map(|(m, (label, output))| {
+                            format!("{reference}/tool:{m} {label} -> {} bytes", output.len())
+                        })
+                        .collect();
+                    json!({"request": p.request, "reply": p.reply, "tool_results": tools})
+                        .to_string()
+                }),
+        },
+        _ => None,
+    };
+    let Some(text) = text else {
+        return json!({"error":format!("unknown reference: {reference}")}).to_string();
+    };
+    let mut start = offset.min(text.len());
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let page = head(&text[start..], page);
+    let mut result = json!({
+        "ref": reference,
+        "offset": start,
+        "total_bytes": text.len(),
+        "content": page,
+        "next_offset": (start + page.len() < text.len()).then_some(start + page.len()),
+    });
+    // Rereading the same result again and again is how a long task runs out of rounds
+    // (a measured run recalled each part up to a dozen times); a search gets the facts
+    // in one call.
+    let before = rounds
+        .iter()
+        .flat_map(|r| &r.exchanges)
+        .chain(pending)
+        .filter(|e| e.call.name == "recall")
+        .filter(|e| {
+            let args: Value = serde_json::from_str(&e.call.arguments).unwrap_or(Value::Null);
+            args["ref"] == reference && args.get("query").is_none_or(Value::is_null)
+        })
+        .count();
+    if before > 0 {
+        result["hint"] = json!(format!(
+            "You have read {reference} {} times before. To find specific facts, recall with a \
+             query instead: it searches every earlier result in one call. Note what you need \
+             beside your tool calls, since that text stays visible.",
+            before
+        ));
+    }
+    result.to_string()
+}
+
+/// The lines of a tool result as a reader sees them: a JSON result's string fields
+/// split on their own newlines, not one escaped line.
+fn lines(output: &str) -> Vec<String> {
+    fn collect(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::String(s) => out.extend(s.lines().map(str::to_owned)),
+            Value::Array(items) => items.iter().for_each(|v| collect(v, out)),
+            Value::Object(fields) => fields.values().for_each(|v| collect(v, out)),
+            _ => {}
+        }
+    }
+    match serde_json::from_str::<Value>(output) {
+        Ok(value) => {
+            let mut out = Vec::new();
+            collect(&value, &mut out);
+            out
+        }
+        Err(_) => output.lines().map(str::to_owned).collect(),
+    }
+}
+
+/// Lines of earlier requests and tool results containing `query`, oldest first, each
+/// with the reference it came from. Recall pages are skipped: they repeat a result
+/// that is searched already.
+fn search(
+    query: &str,
+    offset: usize,
+    frame: &Frame,
+    rounds: &[Round],
+    pending: &[Exchange],
+    page: usize,
+) -> String {
+    let needle = query.to_lowercase();
+    let mut matches: Vec<(String, String)> = Vec::new();
+    for (i, prior) in frame.prior.iter().enumerate() {
+        for line in prior.request.lines().chain(prior.reply.lines()) {
+            if line.to_lowercase().contains(&needle) {
+                matches.push((format!("request:{i}"), line.to_owned()));
+            }
+        }
+        for (m, (_, output)) in prior.tools.iter().enumerate() {
+            for line in lines(output) {
+                if line.to_lowercase().contains(&needle) {
+                    matches.push((format!("request:{i}/tool:{m}"), line));
+                }
+            }
+        }
+    }
+    let exchanges = rounds.iter().flat_map(|r| &r.exchanges).chain(pending);
+    for (i, exchange) in exchanges.enumerate() {
+        if exchange.call.name == "recall" {
+            continue;
+        }
+        for line in lines(&exchange.output) {
+            if line.to_lowercase().contains(&needle) {
+                matches.push((format!("tool:{i}"), line));
+            }
+        }
+    }
+    let total = matches.len();
+    let mut shown = Vec::new();
+    let mut used = 0;
+    let mut next = None;
+    for (index, (reference, line)) in matches.into_iter().enumerate().skip(offset) {
+        let line = clip(&line, 600, &reference);
+        let entry = json!({"ref": reference, "line": line});
+        let size = entry.to_string().len() + 1;
+        if used + size > page && !shown.is_empty() {
+            next = Some(index);
+            break;
+        }
+        used += size;
+        shown.push(entry);
+    }
+    json!({"query": query, "total_matches": total, "matches": shown, "next_offset": next})
+        .to_string()
+}
+
+/// Tokens the rendered messages may take, after the tool definitions and the
+/// model's output reserve.
+fn frame_budget(settings: &Settings, tool_specs: &[Value]) -> usize {
+    let tools = estimate_tokens(&json!(tool_specs).to_string());
+    // Most of the window: folding is for overflow, and a measured 96K-token read kept
+    // inline lost nothing. The tenth left over absorbs estimation error.
+    (input_limit(settings).saturating_sub(tools) * 9 / 10).clamp(FRAME_TOKENS_MIN, FRAME_TOKENS_MAX)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run(
+    settings: &Settings,
+    prepared: &[Message],
+    transcript: &[Message],
+    tools: &SessionTools,
+    interaction: Option<&Interaction>,
+    reporter: &mut Reporter<impl FnMut(StepUpdate)>,
+    delta: &mut impl FnMut(String),
+) -> Result<(), String> {
+    let mut frame = split(prepared, transcript)?;
+    let mut definitions = tools.definitions();
+    // `recall` reads back earlier tool results; with every tool group disabled there
+    // are none, and the request must advertise no tools at all.
+    if !definitions.is_empty() {
+        definitions.push(recall_definition());
+    }
+    let tool_specs: Vec<Value> = definitions
+        .iter()
+        .map(|d| json!({"type":"function","function":d}))
+        .collect();
+    let budget = frame_budget(settings, &tool_specs);
+    // The index of earlier requests takes at most about a quarter of the frame.
+    frame.index_bytes = budget.min(INDEX_BYTES);
+    // One round may take about half the budget (four bytes a token). The latest round
+    // is never folded, so this is what keeps a single huge result, or many parallel
+    // ones, from overflowing a small window.
+    let round_bytes = budget * 2;
+    let cap = round_bytes.clamp(MIN_INLINE_BYTES, INLINE_BYTES);
+    let fixed =
+        estimate_tokens(&inference::request_body(settings, &render(&frame, &[], 0)).to_string());
+    let mut rounds: Vec<Round> = Vec::new();
+    let mut folded = 0;
+    let mut calls = 0;
+    for round in 1..=MAX_ROUNDS {
+        let last = round == MAX_ROUNDS;
+        folded = fold(fixed, &rounds, folded, budget);
+        let mut messages = render(&frame, &rounds, folded);
+        if last {
+            messages.push(Message::text(Role::User, WRAP_UP));
+        } else if round == MAX_ROUNDS - 1 {
+            messages.push(Message::text(Role::User, SAVE_NOW));
+        }
+        let mut body = inference::request_body(settings, &messages);
+        if !tool_specs.is_empty() {
+            body["tools"] = json!(tool_specs);
+        }
+        if let Some(interaction) = interaction {
+            body["_janus_cache_key"] = json!(inference::cache_key(settings, interaction.chat));
+        }
+        let estimate = super::super::context::validate_packet(settings, &body)?;
+        crate::trace::event(|| {
+            json!({"event":"loop_frame","round":round,"messages":messages.len(),
+                   "rounds":rounds.len(),"folded":folded,"budget":budget,
+                   "frame_bytes":body.to_string().len()})
+        });
+        reporter.model_started(round);
+        let mut streamed = String::new();
+        let result = inference::request_turn(
+            settings,
+            || body.clone(),
+            |text| streamed.push_str(&text),
+            |progress| reporter.progress(progress),
+        )
+        .await;
+        reporter.model_finished(result.as_ref().map_err(String::as_str));
+        let mut turn = result?;
+        crate::trace::event(|| {
+            json!({"event":"loop_usage","round":round,
+                   "input_tokens":turn.usage.input_tokens(),
+                   "cached_tokens":turn.usage.cached_tokens(),
+                   "output_tokens":turn.usage.reported_output()})
+        });
+        // Report what this turn cost and which service answered: the composer shows
+        // the context meter for that service, and later requests round-robin from it.
+        if let Some(interaction) = interaction {
+            (interaction.emit)(crate::agent::Event::ContextUsage {
+                chat: interaction.chat,
+                request: interaction.request,
+                usage: super::super::context::turn_usage(settings, &turn, estimate, false),
+            });
+        }
+        let text = if turn.text.is_empty() {
+            streamed
+        } else {
+            std::mem::take(&mut turn.text)
+        };
+        if turn.calls.is_empty() {
+            turn.text = text;
+            turn.validate_tool_text()?;
+            delta(turn.text);
+            return Ok(());
+        }
+        if last {
+            // The wrap-up round still asked for tools. Its calls are not run; whatever
+            // it said is the reply.
+            if text.trim().is_empty() {
+                break;
+            }
+            delta(text);
+            return Ok(());
+        }
+        // Parallel calls of one round share its room.
+        let share = (round_bytes / turn.calls.len()).clamp(MIN_SHARE_BYTES, cap);
+        let mut exchanges: Vec<Exchange> = Vec::new();
+        for call in std::mem::take(&mut turn.calls) {
+            reporter.tool_started(&call);
+            let output = if call.name == "recall" {
+                let text = recall(&call.arguments, &frame, &rounds, &exchanges, share);
+                reporter.tool_finished(&call, &text, None);
+                text
+            } else {
+                if tools.waits_for_input(&call.name) {
+                    reporter.tool_waiting(&call);
+                }
+                let result = tools
+                    .execute(&call.name, &call.arguments, interaction, |out| {
+                        reporter.tool_output(&call, out)
+                    })
+                    .await;
+                let text = result.output.clone();
+                reporter.tool_completed(&call, result);
+                text
+            };
+            exchanges.push(Exchange::new(calls + exchanges.len(), call, output, share));
+        }
+        calls += exchanges.len();
+        rounds.push(Round::new(
+            turn.origin.take(),
+            text,
+            turn.reasoning_content.take(),
+            std::mem::take(&mut turn.output),
+            exchanges,
+        ));
+    }
+    Err(format!(
+        "已达到单次请求的 {MAX_ROUNDS} 轮模型调用上限，任务未完成"
+    ))
+}
+
+#[cfg(test)]
+#[path = "agent_loop_tests.rs"]
+mod tests;

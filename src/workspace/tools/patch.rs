@@ -1,0 +1,45 @@
+use super::{files, string};
+use crate::{domain::changes::FileChange, workspace::Workspace};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+pub(super) fn execute(
+    workspace: &Workspace,
+    args: &Value,
+    changes: &mut Vec<FileChange>,
+) -> Result<Value, String> {
+    let edits = args
+        .get("edits")
+        .and_then(Value::as_array)
+        .filter(|e| !e.is_empty() && e.len() <= 64)
+        .ok_or("edits 必须包含 1 到 64 项文本修改")?;
+    let mut plan: Vec<(PathBuf, FileChange)> = Vec::new();
+    for edit in edits {
+        let relative = string(edit, "path")?;
+        let path = workspace.resolve(relative, false)?;
+        if let Some((_, change)) = plan.iter_mut().find(|(p, _)| *p == path) {
+            change.after = files::edited(&change.after, edit)?;
+        } else {
+            let before = files::read_text(&path)?;
+            let after = files::edited(&before, edit)?;
+            plan.push((
+                path,
+                FileChange {
+                    path: relative.into(),
+                    before: Some(before),
+                    after,
+                },
+            ));
+        }
+    }
+    for (path, change) in &plan {
+        if files::read_text(path)?.as_str() != change.before.as_deref().unwrap_or("") {
+            return Err("文件在准备补丁时发生变化，请重新读取".into());
+        }
+    }
+    for (path, change) in plan {
+        files::replace(&path, &change.after)?;
+        changes.push(change);
+    }
+    Ok(json!({"patched_files":changes.len(),"edits":edits.len()}))
+}

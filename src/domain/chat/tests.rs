@@ -1,0 +1,179 @@
+use super::*;
+use crate::domain::SYSTEM;
+
+#[test]
+fn action_positions_are_captured_once_and_preserved_during_later_updates() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    let mut chat = Chat::new(1);
+    chat.begin("Test timeline".into());
+    chat.start_trace(1);
+    let mut model = Step::new("model:1".into(), StepKind::Model, "Model".into());
+    chat.update_step(1, model.clone());
+    chat.messages[1].content = "先说明，再操作。".into();
+    let offset = chat.messages[1].content.len();
+    let mut tool = Step::new("tool:1:0".into(), StepKind::Tool, "读取文件".into());
+    chat.update_step(1, tool.clone());
+    chat.messages[1].content.push_str("\n\n操作后的说明。");
+    model.finish(StepStatus::Completed, "模型已完成");
+    tool.finish(StepStatus::Completed, "工具已完成");
+    chat.update_step(1, model);
+    chat.update_step(1, tool);
+    assert_eq!(chat.traces[0].steps[0].text_offset, Some(0));
+    assert_eq!(chat.traces[0].steps[1].text_offset, Some(offset));
+    let mut value = serde_json::to_value(&chat.traces[0].steps[1]).unwrap();
+    value.as_object_mut().unwrap().remove("text_offset");
+    assert_eq!(
+        serde_json::from_value::<Step>(value).unwrap().text_offset,
+        None
+    );
+}
+
+#[test]
+fn answered_questions_remain_in_followup_context_and_are_removed_on_edit() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    let mut chat = Chat::new(1);
+    chat.begin("Ask first".into());
+    chat.start_trace(1);
+    let mut step = Step::new("tool:1:0".into(), StepKind::Tool, "询问用户".into());
+    step.output=r#"{"questions":[{"id":"language","question":"Choose language"}],"answers":[{"id":"language","selected":["Rust"],"text":"with tests"}],"skipped":false}"#.into();
+    step.finish(StepStatus::Completed, "已收到回答");
+    chat.update_step(1, step);
+    chat.messages.last_mut().unwrap().content = "Done".into();
+    chat.finish(None);
+    let saved = serde_json::to_string(&chat).unwrap();
+    let mut restored: Chat = serde_json::from_str(&saved).unwrap();
+    let followup = restored.begin("Continue".into());
+    assert!(
+        followup
+            .iter()
+            .any(|m| m.role == Role::User && m.content.contains("with tests"))
+    );
+    restored.restart_from(0, "Start again").unwrap();
+    let edited = restored.context();
+    assert!(!edited.iter().any(|m| m.content.contains("with tests")));
+}
+
+#[test]
+fn context_is_preserved_and_retry_replaces_the_failed_turn() {
+    let mut chat = Chat::new(1);
+    let first = chat.begin("你好".into());
+    assert_eq!(first.len(), 2);
+    chat.messages.last_mut().unwrap().content = "你好，有什么可以帮你？".into();
+    chat.finish(None);
+    let second = chat.begin("继续".into());
+    assert_eq!(second.len(), 4);
+    assert_eq!(second[2].role, Role::Assistant);
+    chat.finish(Some("断开".into()));
+    chat.restart_from(2, "继续").unwrap();
+    let retried = chat.context();
+    assert_eq!(retried.len(), 4);
+    assert_eq!(
+        chat.messages.iter().filter(|m| m.content == "继续").count(),
+        1
+    );
+}
+
+#[test]
+fn editing_an_earlier_turn_keeps_its_context_and_replaces_later_messages() {
+    let mut chat = Chat::new(1);
+    chat.begin("第一问".into());
+    chat.messages.last_mut().unwrap().content = "第一答".into();
+    chat.finish(None);
+    chat.begin("第二问".into());
+    chat.messages.last_mut().unwrap().content = "旧的第二答".into();
+    chat.finish(None);
+    chat.begin("第三问".into());
+    chat.draft = "未发送的草稿".into();
+    chat.restart_from(2, "  修改后的第二问  ").unwrap();
+    let context = chat.context();
+    assert_eq!(
+        context
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>(),
+        [SYSTEM, "第一问", "第一答", "修改后的第二问"]
+    );
+    assert_eq!(chat.messages.len(), 4);
+    assert_eq!(chat.messages[2].content, "修改后的第二问");
+    assert_eq!(chat.messages[3].role, Role::Assistant);
+    assert!(chat.messages[3].content.is_empty());
+    assert_eq!(chat.draft, "未发送的草稿");
+    assert!(chat.error.is_none());
+    let previous = serde_json::to_string(&chat).unwrap();
+    assert!(chat.restart_from(1, "不是用户消息").is_none());
+    assert!(chat.restart_from(2, "  ").is_none());
+    assert!(chat.restart_from(99, "不存在的消息").is_none());
+    assert_eq!(serde_json::to_string(&chat).unwrap(), previous);
+}
+
+#[test]
+fn editing_the_first_message_updates_only_an_automatic_title() {
+    let mut chat = Chat::new(1);
+    chat.begin("旧问题".into());
+    chat.restart_from(0, "新问题").unwrap();
+    assert_eq!(chat.title, "新问题");
+    chat.title = "自定义标题".into();
+    chat.restart_from(0, "再次修改").unwrap();
+    assert_eq!(chat.title, "自定义标题");
+}
+
+#[test]
+fn workspace_context_carries_earlier_text_but_never_replays_their_turns() {
+    let mut fresh = Chat::new(1);
+    let mut used = Chat::new(2);
+    for chat in [&mut fresh, &mut used] {
+        chat.set_workspace(Some(std::env::temp_dir()));
+    }
+    used.begin("unrelated old user message".into());
+    used.append_answer("unrelated old answer");
+    fresh.begin("current request".into());
+    used.begin("current request".into());
+    // A first request carries only itself.
+    let fresh = fresh.context();
+    assert_eq!(fresh.len(), 2);
+    assert_eq!(fresh[1].content, "current request");
+    // Later requests carry the earlier text, so the tool loop can index it. Without
+    // tool steps behind a reply there is nothing else to carry.
+    let used = used.context();
+    let contents: Vec<&str> = used.iter().skip(1).map(|m| m.content.as_str()).collect();
+    assert_eq!(
+        contents,
+        [
+            "unrelated old user message",
+            "unrelated old answer",
+            "current request"
+        ]
+    );
+    assert!(used.iter().all(|m| m.replay.is_none()));
+    assert_eq!(used.last().unwrap().role, Role::User);
+}
+
+#[test]
+fn workspace_context_carries_the_tool_results_behind_an_earlier_reply() {
+    use crate::domain::execution::{Step, StepKind};
+    let mut chat = Chat::new(1);
+    chat.set_workspace(Some(std::env::temp_dir()));
+    chat.begin("read the ticket".into());
+    chat.start_trace(1);
+    let mut step = Step::new(
+        "tool:1:0".into(),
+        StepKind::Tool,
+        "run python3 tools/ticket.py next".into(),
+    );
+    step.arguments = r#"{"command":"python3 tools/ticket.py next"}"#.into();
+    step.output = "Ticket T-1055 opened by Kofi Halvorsen".into();
+    chat.update_step(1, step);
+    chat.append_answer("Severity: S2");
+    chat.begin("current request".into());
+    let context = chat.context();
+    let reply = context.iter().find(|m| m.role == Role::Assistant).unwrap();
+    assert_eq!(reply.content, "Severity: S2");
+    let replay = reply.replay.as_ref().expect("tool results ride along");
+    assert_eq!(replay.results, ["Ticket T-1055 opened by Kofi Halvorsen"]);
+    assert_eq!(
+        replay.turn.calls[0].arguments,
+        r#"{"command":"python3 tools/ticket.py next"}"#
+    );
+    // The current request itself carries no replay.
+    assert!(context.last().unwrap().replay.is_none());
+}

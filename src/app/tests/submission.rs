@@ -1,0 +1,165 @@
+use super::*;
+use crate::{
+    agent::SessionTools,
+    domain::execution::{Step, StepKind, StepStatus},
+    inference::tests::support::service,
+    workspace::Workspace,
+};
+
+fn running(app: &mut JanusApp) -> oneshot::Receiver<()> {
+    app.state.chats[0].begin("Original instruction".into());
+    app.state.chats[0].append_answer("Partial answer");
+    app.state.chats[0].start_trace(9);
+    app.state.chats[0].update_step(
+        9,
+        Step::new("old-model".into(), StepKind::Model, "Model".into()),
+    );
+    let (cancel, cancelled) = oneshot::channel();
+    app.next_request = 9;
+    app.active.insert(1, Active::reply(9, cancel));
+    cancelled
+}
+
+#[test]
+fn sending_during_generation_cancels_the_old_reply_and_immediately_submits_the_draft() {
+    for click_button in [false, true] {
+        let (settings, server) = service(
+            "200 OK",
+            r#"{"choices":[{"message":{"content":"Replacement answer"},"finish_reason":"stop"}]}"#,
+            1,
+        );
+        let mut app = app();
+        app.state.settings.base_url = settings.base_url.clone();
+        let root = crate::workspace::fixture();
+        app.state.chats[0].workspace = Some(root.clone());
+        let old_tools = SessionTools::new(Workspace::open(&root).unwrap());
+        app.tool_sessions.insert(1, old_tools.clone());
+        let mut cancelled = running(&mut app);
+        app.state.chats[0].draft = "Replacement instruction".into();
+        app.focus_input = true;
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        theme::apply(&context);
+        egui_extras::install_image_loaders(&context);
+        chat_frame(&mut app, &context, vec![]);
+        let output = chat_frame(&mut app, &context, vec![]);
+        let events = if click_button {
+            let bounds = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.label() == Some("打断并发送"))
+                        .then(|| node.bounds())
+                        .flatten()
+                })
+                .expect("a busy composer with a draft offers interrupt-and-send");
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.) as f32,
+                ((bounds.y0 + bounds.y1) / 2.) as f32,
+            );
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        } else {
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]
+        };
+        chat_frame(&mut app, &context, events);
+        assert!(cancelled.try_recv().is_ok());
+        assert_eq!(app.active[&1].request, 10);
+        assert_ne!(app.tool_sessions[&1].id(), old_tools.id());
+        assert!(app.state.chats[0].draft.is_empty());
+        assert_eq!(app.state.chats[0].messages[1].content, "Partial answer");
+        assert_eq!(
+            app.state.chats[0].messages[2].content,
+            "Replacement instruction"
+        );
+        assert_eq!(
+            app.state.chats[0].traces[0].steps[0].status,
+            StepStatus::Stopped
+        );
+        (app.emit)(Event::Delta {
+            chat: 1,
+            request: 9,
+            text: "Stale answer".into(),
+        });
+        (app.emit)(Event::Finished {
+            chat: 1,
+            request: 9,
+            error: Some("Stale error".into()),
+        });
+        let requests = server.join().unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(
+            messages.last().unwrap()["content"],
+            "Replacement instruction"
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message["content"] == "Partial answer")
+        );
+        // The model is told the earlier reply was interrupted.
+        assert!(
+            messages.iter().any(|message| message["role"] == "assistant"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("stopped this reply"))),
+            "{body}"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.active.contains_key(&1) && Instant::now() < deadline {
+            app.events();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.active.is_empty());
+        assert_eq!(app.state.chats[0].messages[3].content, "Replacement answer");
+        assert!(app.state.chats[0].error.is_none());
+        app.stop(1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn blank_or_invalid_submissions_do_not_interrupt_an_active_reply() {
+    let mut app = app();
+    let mut cancelled = running(&mut app);
+    let original = serde_json::to_string(&app.state.chats[0]).unwrap();
+    app.start(" \n ".into());
+    app.state.settings.model.clear();
+    app.start("New instruction".into());
+    assert!(app.model_menu_requested);
+    assert!(matches!(
+        cancelled.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    assert_eq!(app.active[&1].request, 9);
+    assert_eq!(
+        serde_json::to_string(&app.state.chats[0]).unwrap(),
+        original
+    );
+    app.stop(1);
+}

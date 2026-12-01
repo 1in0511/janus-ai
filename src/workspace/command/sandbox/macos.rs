@@ -1,0 +1,221 @@
+use super::Environment;
+use crate::workspace::Workspace;
+use std::{
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+pub struct Runtime {
+    directory: PathBuf,
+    profile: String,
+    path: OsString,
+    rustup: Option<PathBuf>,
+    developer: Option<PathBuf>,
+}
+impl Runtime {
+    pub fn new(workspace: &Workspace) -> Result<Self, String> {
+        if !Path::new("/usr/bin/sandbox-exec").is_file() {
+            return Err("系统缺少 sandbox-exec，未启动未隔离的命令".into());
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .map_err(|_| "临时目录不可用")?;
+        let directory = base.join(format!(
+            "janus-command-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&directory)
+                .map_err(|_| "无法创建私有命令目录")?;
+        }
+        #[cfg(not(unix))]
+        fs::create_dir(&directory).map_err(|_| "无法创建私有命令目录")?;
+        let mut runtime = Self {
+            directory,
+            profile: String::new(),
+            path: std::env::var_os("PATH")
+                .unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+            rustup: None,
+            developer: None,
+        };
+        for child in ["home", "tmp", "cache"] {
+            fs::create_dir(runtime.directory.join(child)).map_err(|_| "无法初始化命令环境")?;
+        }
+        let mut read = vec![
+            PathBuf::from("/usr"),
+            PathBuf::from("/bin"),
+            PathBuf::from("/sbin"),
+            PathBuf::from("/System"),
+            PathBuf::from("/Library/Developer"),
+            PathBuf::from("/Library/Apple"),
+            PathBuf::from("/Library/Frameworks"),
+            PathBuf::from("/Applications/Xcode.app/Contents/Developer"),
+            PathBuf::from("/private/etc"),
+            PathBuf::from("/private/var/db/dyld"),
+            PathBuf::from("/private/var/db/xcode_select_link"),
+            PathBuf::from("/opt/homebrew"),
+        ];
+        if let Some(active) = active_developer_directory() {
+            // xcrun invokes tools that load frameworks next to Contents/Developer.
+            read.push(developer_read_root(&active).to_owned());
+            runtime.developer = Some(active);
+        }
+        if let Some(home) = janus::paths::home_directory() {
+            for part in [
+                ".rustup",
+                ".cargo/bin",
+                ".cargo/registry",
+                ".cargo/git",
+                ".nvm/versions",
+                ".pyenv/versions",
+                ".volta/tools/image",
+                ".local/share/mise/installs",
+                "Library/Python",
+            ] {
+                if let Ok(path) = home.join(part).canonicalize() {
+                    read.push(path);
+                }
+            }
+            runtime.rustup = home.join(".rustup").canonicalize().ok();
+            let mut paths: Vec<_> = std::env::split_paths(&runtime.path).collect();
+            for path in [
+                home.join(".cargo/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ] {
+                if path.is_dir() && !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+            runtime.path = std::env::join_paths(paths).map_err(|_| "PATH 包含无效路径")?;
+        }
+        read.push(workspace.root.clone());
+        read.push(runtime.directory.clone());
+        let filters = read
+            .iter()
+            .map(|p| format!("(subpath {})", quote(p)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        runtime.profile = format!(
+            "(version 1) (deny default) (allow process*) (allow sysctl-read) (allow mach-lookup) (allow file-read-metadata) (allow file-read* (literal \"/\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/random\") (literal \"/dev/urandom\") (subpath \"/dev/fd\") {filters}) (allow file-read* file-write* (subpath {}) (subpath {})) (allow file-write* (literal \"/dev/null\") (literal \"/dev/dtracehelper\")) (allow network-outbound (remote tcp) (remote udp))",
+            quote(&workspace.root),
+            quote(&runtime.directory)
+        );
+        if runtime.developer.is_some() {
+            runtime.profile.push_str(
+                " (allow file-read* (literal \"/Library/Preferences/com.apple.dt.Xcode.plist\"))",
+            );
+        }
+        runtime
+            .profile
+            .push_str(" (allow network-bind network-inbound (local ip \"localhost:*\"))");
+        // macOS resolves hostnames through this Unix socket, not outbound UDP alone.
+        runtime
+            .profile
+            .push_str(" (allow network-outbound (literal \"/private/var/run/mDNSResponder\"))");
+        Ok(runtime)
+    }
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+    pub fn command(
+        &self,
+        source: &str,
+        cwd: &Path,
+        env: &Environment,
+    ) -> Result<tokio::process::Command, String> {
+        let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
+        command
+            .args(["-p", &self.profile, "/bin/sh", "-c", source])
+            .current_dir(cwd)
+            .env_clear()
+            .envs(self.environment())
+            .envs(env);
+        Ok(command)
+    }
+    fn environment(&self) -> Vec<(OsString, OsString)> {
+        let mut vars = vec![
+            ("PATH".into(), self.path.clone()),
+            ("HOME".into(), self.directory.join("home").into_os_string()),
+            ("TMPDIR".into(), self.directory.join("tmp").into_os_string()),
+            (
+                "XDG_CACHE_HOME".into(),
+                self.directory.join("cache").into_os_string(),
+            ),
+            ("LANG".into(), "en_US.UTF-8".into()),
+            ("LC_ALL".into(), "en_US.UTF-8".into()),
+            ("TERM".into(), "dumb".into()),
+            ("PYTHONUNBUFFERED".into(), "1".into()),
+            ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+            (
+                "CARGO_HOME".into(),
+                self.directory.join("home/.cargo").into_os_string(),
+            ),
+        ];
+        if let Some(rustup) = &self.rustup {
+            vars.push(("RUSTUP_HOME".into(), rustup.clone().into_os_string()));
+        }
+        if let Some(developer) = &self.developer {
+            vars.push(("DEVELOPER_DIR".into(), developer.clone().into_os_string()));
+            vars.push((
+                "xcrun_db".into(),
+                self.directory.join("cache/xcrun_db").into_os_string(),
+            ));
+        }
+        vars
+    }
+}
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.directory);
+    }
+}
+fn active_developer_directory() -> Option<PathBuf> {
+    use std::sync::OnceLock;
+    static ACTIVE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    ACTIVE
+        .get_or_init(|| {
+            let mut command = std::process::Command::new("/usr/bin/xcode-select");
+            command.arg("-p").env_clear();
+            if let Some(directory) = std::env::var_os("DEVELOPER_DIR") {
+                command.env("DEVELOPER_DIR", directory);
+            }
+            let output = command.output().ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let path = PathBuf::from(std::str::from_utf8(&output.stdout).ok()?.trim())
+                .canonicalize()
+                .ok()?;
+            let trusted =
+                path.starts_with("/Applications") || path.starts_with("/Library/Developer");
+            (trusted && path.join("usr/bin").is_dir()).then_some(path)
+        })
+        .clone()
+}
+
+fn developer_read_root(developer: &Path) -> &Path {
+    developer
+        .ancestors()
+        .nth(2)
+        .filter(|bundle| {
+            developer.starts_with("/Applications")
+                && developer.ends_with("Contents/Developer")
+                && bundle
+                    .extension()
+                    .is_some_and(|extension| extension == "app")
+        })
+        .unwrap_or(developer)
+}
+
+fn quote(path: &Path) -> String {
+    serde_json::to_string(&path.to_string_lossy()).unwrap()
+}

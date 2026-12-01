@@ -1,0 +1,74 @@
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
+
+mod agent;
+mod app;
+mod domain;
+mod inference;
+mod trace;
+
+mod platform;
+mod storage;
+mod ui;
+mod workspace;
+use eframe::egui;
+
+fn main() -> eframe::Result<()> {
+    #[cfg(unix)]
+    if let Some(code) = workspace::run_process_guard() {
+        std::process::exit(code);
+    }
+    // One instance per data directory: a dev build with its own JANUS_DATA_DIR runs
+    // beside the installed app, and never touches the installed app's directory.
+    let Some(_instance) = platform::single_instance::acquire(&janus::paths::data_directory())
+        .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?
+    else {
+        eprintln!("Janus 已在运行。");
+        return Ok(());
+    };
+    let smoke = std::env::args_os().skip(1).any(|arg| arg == "--smoke-ui");
+    #[cfg(target_os = "linux")]
+    if !smoke {
+        platform::shortcut::on_installed_launch();
+    }
+    let window_size = [900., 650.];
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(ui::identity::NAME)
+        .with_app_id(ui::identity::APP_ID)
+        .with_icon(ui::identity::platform_icon(256).expect("invalid embedded Janus icon"))
+        .with_inner_size(window_size)
+        .with_min_inner_size([900., 608.])
+        .with_transparent(false);
+    #[cfg(target_os = "macos")]
+    let viewport = viewport
+        .with_fullsize_content_view(true)
+        .with_title_shown(false)
+        .with_titlebar_shown(false);
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    eframe::run_native(
+        ui::identity::NAME,
+        options,
+        Box::new(move |cc| {
+            #[cfg(target_os = "macos")]
+            platform::macos::apply_system_fonts(&cc.egui_ctx)?;
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            platform::desktop::apply_system_fonts(&cc.egui_ctx);
+            let app = app::JanusApp::new(cc)?;
+            #[cfg(target_os = "windows")]
+            platform::windows::set_taskbar_icon(cc);
+            #[cfg(target_os = "macos")]
+            platform::macos::apply_window_style(cc)?;
+            if smoke {
+                cc.egui_ctx.on_end_pass(
+                    "janus-startup-smoke",
+                    std::sync::Arc::new(|context| {
+                        context.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }),
+                );
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}

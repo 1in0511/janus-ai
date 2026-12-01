@@ -1,0 +1,28 @@
+mod command;
+pub(crate) mod tool;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub(crate) mod attachment;
+pub(crate) mod changes;
+mod chat;
+pub(crate) mod context;
+pub(crate) mod execution;
+pub(crate) mod model;
+pub(crate) mod question;
+mod session;
+pub(crate) mod settings;
+pub(crate) mod terminal;
+pub(crate) mod transcript;
+
+pub(crate) use chat::{Chat, CommandInvocation, Message, Role};
+pub(crate) use session::SavedState;
+pub(crate) use settings::Settings;
+
+pub(crate) const SYSTEM: &str = "You are a helpful interactive assistant. Answer in the user's language. Retain conversation context. No external action tools are connected: do not claim to have run commands, visited websites, or changed files.";
+
+pub(crate) fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}

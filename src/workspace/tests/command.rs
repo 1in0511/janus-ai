@@ -1,0 +1,301 @@
+use super::*;
+use crate::agent::run_request;
+use serde_json::Value;
+use std::time::Duration;
+
+fn command(workspace: &Workspace, args: Value) -> Value {
+    let result = run_request(async {
+        Ok(workspace
+            .execute_async("run_command", &args.to_string(), |_| {})
+            .await)
+    })
+    .unwrap();
+    serde_json::from_str(&result.output).unwrap()
+}
+
+#[test]
+#[ignore = "requires external HTTPS access"]
+fn sandbox_can_fetch_https_with_system_dns() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let result = command(
+        &workspace,
+        json!({"command":"/usr/bin/curl --noproxy '*' -sS --connect-timeout 5 --max-time 10 -o /dev/null -w '%{http_code}' https://example.com","timeout_ms":15000}),
+    );
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert_eq!(result["stdout"], "200", "{result}");
+}
+
+#[test]
+fn streams_both_outputs_and_reports_exit_status() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let mut progress = Vec::new();
+    let result = run_request(async {
+        Ok(workspace
+            .execute_async(
+                "run_command",
+                &json!({"command":"printf 'first'; sleep 0.15; printf 'second'; printf 'problem' >&2; exit 7"}).to_string(),
+                |output| progress.push(output.to_owned()),
+            )
+            .await)
+    })
+    .unwrap();
+    let result: Value = serde_json::from_str(&result.output).unwrap();
+    assert_eq!(result["stdout"], "firstsecond", "{result}");
+    assert_eq!(result["stderr"], "problem");
+    assert_eq!(result["exit_code"], 7);
+    assert!(result["error"].is_string());
+    assert!(
+        progress
+            .iter()
+            .any(|p| p.contains("first") && !p.contains("second"))
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn builds_and_runs_cpp_in_a_relative_working_directory() {
+    let root = fixture();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/main.cpp"),
+        "#include <cstdio>\nint main() { std::puts(\"compiled successfully\"); }\n",
+    )
+    .unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let result = command(
+        &workspace,
+        json!({"command":"c++ main.cpp -o program && ./program | /usr/bin/tr a-z A-Z","working_directory":"src","timeout_ms":30000}),
+    );
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert_eq!(result["stdout"], "COMPILED SUCCESSFULLY\n");
+    assert!(root.join("src/program").is_file());
+    #[cfg(target_os = "macos")]
+    {
+        let rust = command(&workspace, json!({"command":"rustc --version"}));
+        assert_eq!(rust["exit_code"], 0, "{rust}");
+        fs::create_dir_all(root.join("rust/src")).unwrap();
+        fs::write(
+            root.join("rust/Cargo.toml"),
+            "[package]\nname = \"tool_fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("rust/src/lib.rs"),
+            "#[test] fn adds() { assert_eq!(2 + 2, 4); }\n",
+        )
+        .unwrap();
+        let cargo = command(
+            &workspace,
+            json!({"command":"cargo test --offline --quiet","working_directory":"rust","timeout_ms":30000}),
+        );
+        assert_eq!(cargo["exit_code"], 0, "{cargo}");
+        assert!(cargo["stdout"].as_str().unwrap().contains("1 passed"));
+    }
+    let bad = command(
+        &workspace,
+        json!({"command":"true","working_directory":".."}),
+    );
+    assert!(bad["error"].is_string());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn sandbox_denies_outside_reads_writes_and_symlink_escapes() {
+    let root = fixture();
+    let outside = fixture();
+    fs::write(outside.join("private.txt"), "fixture-private").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    for source in [
+        format!("cat '{}/private.txt'", outside.display()),
+        "cat escape/private.txt".into(),
+        format!("printf changed > '{}/private.txt'", outside.display()),
+        "printf changed > escape/created.txt".into(),
+        format!(
+            "cd .. && cat '{}/private.txt'",
+            outside.file_name().unwrap().to_string_lossy()
+        ),
+    ] {
+        let result = command(&workspace, json!({"command":source}));
+        assert!(result["error"].is_string(), "{result}");
+        assert!(
+            !result["stdout"]
+                .as_str()
+                .unwrap()
+                .contains("fixture-private")
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(outside.join("private.txt")).unwrap(),
+        "fixture-private"
+    );
+    assert!(!outside.join("created.txt").exists());
+    let env = command(
+        &workspace,
+        json!({"command":"printf '%s\\n' \"$HOME\" \"$TMPDIR\"; env | cut -d= -f1"}),
+    );
+    assert_eq!(env["exit_code"], 0, "{env}");
+    let output = env["stdout"].as_str().unwrap();
+    let mut lines = output.lines();
+    let home = PathBuf::from(lines.next().unwrap());
+    let temp = PathBuf::from(lines.next().unwrap());
+    assert_ne!(home, PathBuf::from(std::env::var_os("HOME").unwrap()));
+    assert!(
+        !home.exists() && !temp.exists(),
+        "private environment was not removed"
+    );
+    for key in lines {
+        assert!(
+            [
+                "PATH",
+                "HOME",
+                "TMPDIR",
+                "XDG_CACHE_HOME",
+                "LANG",
+                "LC_ALL",
+                "TERM",
+                "PYTHONUNBUFFERED",
+                "GIT_TERMINAL_PROMPT",
+                "CARGO_HOME",
+                "RUSTUP_HOME",
+                "DEVELOPER_DIR",
+                "xcrun_db",
+                "HTTP_PROXY",
+                "http_proxy",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "ALL_PROXY",
+                "all_proxy",
+                "NO_PROXY",
+                "no_proxy",
+                "PWD",
+                "SHLVL",
+                "_"
+            ]
+            .contains(&key),
+            "unexpected inherited variable: {key}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outside).unwrap();
+}
+
+#[test]
+fn commands_receive_only_the_configured_proxy_environment() {
+    let root = fixture();
+    let mut workspace = Workspace::open(&root).unwrap();
+    workspace.network = crate::domain::settings::NetworkSettings {
+        mode: crate::domain::settings::ProxyMode::Custom,
+        scope: crate::domain::settings::ProxyScope::Tools,
+        proxy_url: "http://127.0.0.1:7890".into(),
+    };
+    let result = command(
+        &workspace,
+        json!({"command":"printf '%s\\n' \"$http_proxy\" \"$https_proxy\" \"$NO_PROXY\""}),
+    );
+    assert_eq!(result["exit_code"], 0, "{result}");
+    let stdout = result["stdout"].as_str().unwrap();
+    assert!(stdout.starts_with("http://127.0.0.1:7890\nhttp://127.0.0.1:7890\n"));
+    assert!(stdout.contains("127.0.0.1,::1"));
+    workspace.network.mode = crate::domain::settings::ProxyMode::Direct;
+    let result = command(
+        &workspace,
+        json!({"command":"printf '%s\\n' \"$http_proxy\" \"$NO_PROXY\""}),
+    );
+    assert_eq!(result["stdout"], "\n*\n");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn timeout_and_cancellation_kill_background_children() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let timed = command(
+        &workspace,
+        json!({"command":"(sleep 0.5; printf escaped > timeout-marker) & wait","timeout_ms":100}),
+    );
+    assert_eq!(timed["timed_out"], true, "{timed}");
+    let completed = command(
+        &workspace,
+        json!({"command":"(sleep 0.5; printf escaped > completed-marker) & printf done","timeout_ms":1000}),
+    );
+    assert_eq!(completed["exit_code"], 0, "{completed}");
+    assert_eq!(completed["timed_out"], false, "{completed}");
+    run_request(async {
+        let args = json!({"command":"(sleep 0.5; printf escaped > cancelled-marker) & printf started; wait"}).to_string();
+        let result = tokio::time::timeout(Duration::from_millis(150), workspace.execute_async("run_command", &args, |_| {})).await;
+        assert!(result.is_err());
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        Ok(())
+    }).unwrap();
+    assert!(!root.join("timeout-marker").exists());
+    assert!(!root.join("cancelled-marker").exists());
+    assert!(!root.join("completed-marker").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn captures_bounded_output_without_blocking_and_validates_arguments() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let result = command(
+        &workspace,
+        json!({"command":"head -c 200000 /dev/zero | tr '\\000' x; printf 'installation finished'; head -c 200000 /dev/zero | tr '\\000' y >&2; printf 'last warning' >&2"}),
+    );
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert_eq!(result["stdout"].as_str().unwrap().len(), 65_536);
+    assert_eq!(result["stderr"].as_str().unwrap().len(), 65_536);
+    assert_eq!(result["truncated"], true);
+    assert!(
+        result["stdout"]
+            .as_str()
+            .unwrap()
+            .ends_with("installation finished")
+    );
+    assert!(result["stderr"].as_str().unwrap().ends_with("last warning"));
+    for args in [
+        json!({"command":" "}),
+        json!({"command":"true","timeout_ms":0}),
+        json!({"command":"true","timeout_ms":"fast"}),
+    ] {
+        assert!(command(&workspace, args)["error"].is_string());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn buffered_progress_is_published_while_a_process_is_quiet_and_still_running() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let args = json!({"command":"printf 'Resolving dependencies\\n'; sleep 0.01; printf 'Downloading package 50%%\\n' >&2; sleep 0.8; printf done > finished"});
+    let mut pending_output_was_visible = false;
+    let result = run_request(async {
+        Ok(workspace
+            .execute_async("run_command", &args.to_string(), |output| {
+                let value: Value = serde_json::from_str(output).unwrap();
+                if value["stderr"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Downloading package 50%")
+                {
+                    assert!(
+                        !root.join("finished").exists(),
+                        "progress must arrive before completion"
+                    );
+                    assert_eq!(value["running"], true);
+                    pending_output_was_visible = true;
+                }
+            })
+            .await)
+    })
+    .unwrap();
+    assert!(pending_output_was_visible);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.output).unwrap()["exit_code"],
+        0
+    );
+    fs::remove_dir_all(root).unwrap();
+}

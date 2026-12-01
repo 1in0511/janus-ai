@@ -1,0 +1,99 @@
+use serde_json::Value;
+
+pub(super) fn service_message(value: &Value) -> Option<&str> {
+    [
+        "/error/message",
+        "/response/error/message",
+        "/response/incomplete_details/reason",
+        "/incomplete_details/reason",
+        "/error",
+        "/message",
+        "/detail",
+        "/error_description",
+    ]
+    .into_iter()
+    .find_map(|path| {
+        value
+            .pointer(path)
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+    })
+}
+
+pub(super) fn error_detail(message: &str, key: &str) -> String {
+    let message = if key.is_empty() {
+        message.to_owned()
+    } else {
+        message.replace(key, "[密钥已隐藏]")
+    };
+    let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = message.chars();
+    let mut detail: String = chars.by_ref().take(600).collect();
+    if chars.next().is_some() {
+        detail.push('…');
+    }
+    detail
+}
+
+pub(super) async fn http_error(mut response: reqwest::Response, key: &str) -> String {
+    let status = response.status();
+    let hint = match status.as_u16() {
+        401 | 403 => "认证失败或没有访问权限",
+        404 => "接口或模型不存在",
+        400 | 422 => "服务拒绝了请求参数",
+        429 => "请求受限或额度不足",
+        500..=599 => "模型服务或上游处理失败",
+        _ => "请求未成功",
+    };
+    let mut message = format!("模型服务返回 HTTP {}：{hint}", status.as_u16());
+    let mut bytes = Vec::new();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while let Ok(Some(chunk)) = response.chunk().await {
+            let count = (16_384 - bytes.len()).min(chunk.len());
+            bytes.extend_from_slice(&chunk[..count]);
+            if bytes.len() == 16_384 {
+                break;
+            }
+        }
+    })
+    .await;
+    let body = String::from_utf8_lossy(&bytes);
+    let raw = serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| {
+        if body.trim_start().starts_with('<') {
+            Value::Null
+        } else {
+            Value::String(body.into_owned())
+        }
+    });
+    let detail = {
+        let sanitized = redact(&raw, key);
+        let value = super::native::decode::http_error(
+            &serde_json::json!({"status":status.as_u16(),"body":sanitized}),
+        );
+        if value["context_limit"] == true {
+            message.push_str(" [context_length_exceeded]");
+        }
+        value["message"].as_str().map(|s| error_detail(s, key))
+    };
+    if let Some(detail) = detail.filter(|text| !text.is_empty()) {
+        message.push('\n');
+        message.push_str(&detail);
+    }
+    message
+}
+
+fn redact(value: &Value, key: &str) -> Value {
+    if key.is_empty() {
+        return value.clone();
+    }
+    match value {
+        Value::String(s) => Value::String(s.replace(key, "[密钥已隐藏]")),
+        Value::Array(a) => Value::Array(a.iter().map(|v| redact(v, key)).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, v)| (k.replace(key, "[密钥已隐藏]"), redact(v, key)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}

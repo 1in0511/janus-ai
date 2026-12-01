@@ -1,0 +1,60 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SendShortcut {
+    #[default]
+    Enter,
+    CommandEnter,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Expansion {
+    #[default]
+    Auto,
+    Expanded,
+    Collapsed,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Preferences {
+    pub font_size: f32,
+    pub code_font_size: f32,
+    pub line_spacing: f32,
+    pub send_shortcut: SendShortcut,
+    pub input_max_height: f32,
+    pub thinking: Expansion,
+    pub tool_details_expanded: bool,
+    pub follow_output: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            font_size: 15.,
+            code_font_size: 13.,
+            line_spacing: 1.65,
+            send_shortcut: SendShortcut::Enter,
+            input_max_height: 180.,
+            thinking: Expansion::Auto,
+            tool_details_expanded: false,
+            follow_output: true,
+        }
+    }
+}
+impl Preferences {
+    pub(crate) fn normalize(&mut self) {
+        fn bounded(value: f32, default: f32, min: f32, max: f32) -> f32 {
+            if value.is_finite() {
+                value.clamp(min, max)
+            } else {
+                default
+            }
+        }
+        self.font_size = bounded(self.font_size, 15., 12., 22.);
+        self.code_font_size = bounded(self.code_font_size, 13., 10., 22.);
+        self.line_spacing = bounded(self.line_spacing, 1.65, 1.2, 2.);
+        self.input_max_height = bounded(self.input_max_height, 180., 80., 360.);
+    }
+}

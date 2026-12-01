@@ -1,0 +1,183 @@
+use super::{Active, JanusApp};
+use crate::{
+    agent, domain::Role, ui::components::message_editor::MessageEdit, workspace::Workspace,
+};
+
+impl JanusApp {
+    pub(super) fn start(&mut self, text: String) {
+        let Some(index) = self.current_index() else {
+            return;
+        };
+        let id = self.state.chats[index].id;
+        if (text.trim().is_empty() && self.state.chats[index].draft_attachments.is_empty())
+            || self.attachments_loading.contains(&id)
+        {
+            return;
+        }
+        if !self.request_ready() {
+            return;
+        }
+        if self.active.contains_key(&id) {
+            self.stop(id);
+        }
+        self.state.chats[index].begin_command(text, None);
+        self.state.chats[index].draft.clear();
+        self.editing = None;
+        self.start_request(id);
+    }
+
+    pub(super) fn request_ready(&mut self) -> bool {
+        if let Some(index) = self.current_index() {
+            if let Err(error) = Workspace::restore(self.state.chats[index].workspace.as_deref()) {
+                self.show_toast(error, true);
+                return false;
+            }
+        }
+        if self.state.settings.selected_model().trim().is_empty() {
+            self.model_menu_requested = true;
+            return false;
+        }
+        if self.next_route().is_none() {
+            if self
+                .state
+                .settings
+                .services()
+                .any(|service| self.state.settings.service_available(service))
+            {
+                self.model_menu_requested = true;
+            } else {
+                self.open_settings();
+            }
+            return false;
+        }
+        true
+    }
+
+    fn start_request(&mut self, id: u64) {
+        let Some(mut settings) = self.take_route() else {
+            return;
+        };
+        settings.other_services = self
+            .state
+            .settings
+            .services()
+            .filter(|s| s.id != settings.id)
+            .cloned()
+            .collect();
+        let Some(chat) = self.state.chats.iter().find(|chat| chat.id == id) else {
+            return;
+        };
+        let workspace = match Workspace::restore(chat.workspace.as_deref()) {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                if let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) {
+                    chat.finish(Some(error.clone()));
+                }
+                self.show_toast(error, true);
+                self.dirty = true;
+                return;
+            }
+        }
+        .map(|mut workspace| {
+            workspace.network = self.state.settings.network.clone();
+            workspace
+        });
+        self.next_request += 1;
+        let demand = chat.context();
+        let tools = workspace.as_ref().map(|workspace| {
+            let tools = self
+                .tool_sessions
+                .entry(id)
+                .or_insert_with(|| agent::SessionTools::new(workspace.clone()))
+                .clone();
+            tools.set_network(&self.state.settings.network);
+            tools
+        });
+        let request = self.next_request;
+        self.state
+            .chats
+            .iter_mut()
+            .find(|chat| chat.id == id)
+            .unwrap()
+            .start_trace(request);
+        let cancel = agent::spawn_request(
+            settings,
+            demand,
+            workspace,
+            agent::RequestEvents {
+                chat: id,
+                request,
+                emit: self.emit.clone(),
+            },
+            tools,
+        );
+        self.active.insert(id, Active::reply(request, cancel));
+        self.dirty = true;
+        self.focus_input = true;
+    }
+
+    pub(super) fn edit_message(&mut self, position: usize) {
+        let Some(index) = self.current_index() else {
+            return;
+        };
+        let chat = &self.state.chats[index];
+        let Some(message) = chat.messages.get(position).filter(|m| m.role == Role::User) else {
+            return;
+        };
+        self.editing = Some(MessageEdit {
+            chat: chat.id,
+            position,
+            content: message.content.clone(),
+            focus: true,
+        });
+        self.focus_input = false;
+    }
+
+    pub(super) fn prepare_restart(&mut self, position: usize, content: &str) -> Option<u64> {
+        let index = self.current_index()?;
+        if !self.state.chats[index]
+            .messages
+            .get(position)
+            .is_some_and(|message| {
+                message.role == Role::User
+                    && (!content.trim().is_empty()
+                        || !message.attachments.is_empty()
+                        || self.state.chats[index].commands.contains_key(&position))
+            })
+            || !self.request_ready()
+        {
+            return None;
+        }
+        let chat = &self.state.chats[index];
+        let id = chat.id;
+        self.stop(id);
+        if let Some(tools) = self.tool_sessions.remove(&id) {
+            tools.shutdown();
+        }
+        self.state.chats[index].restart_from(position, content)?;
+        self.editing = None;
+        self.dirty = true;
+        Some(id)
+    }
+
+    pub(super) fn restart_message(&mut self, position: usize, content: &str) {
+        if let Some(id) = self.prepare_restart(position, content) {
+            self.start_request(id);
+        }
+    }
+
+    pub(super) fn stop(&mut self, id: u64) {
+        self.questions.remove(&id);
+        // Retire the old session before a new request can start using terminals.
+        if let Some(tools) = self.tool_sessions.remove(&id) {
+            tools.shutdown();
+        }
+        if let Some(job) = self.active.remove(&id) {
+            let _ = job.cancel.send(());
+            if let Some(chat) = self.state.chats.iter_mut().find(|c| c.id == id) {
+                chat.finish(None);
+            }
+            self.dirty = true;
+        }
+    }
+}

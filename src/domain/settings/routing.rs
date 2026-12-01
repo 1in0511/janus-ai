@@ -1,0 +1,93 @@
+use super::{ModelService, ReasoningProfile, Settings};
+use std::collections::BTreeSet;
+
+impl Settings {
+    pub(crate) fn service_available(&self, service: &ModelService) -> bool {
+        service.enabled && service.configured()
+    }
+
+    pub(crate) fn selected_model(&self) -> &str {
+        if self.chat_model.is_empty() {
+            &self.model
+        } else {
+            &self.chat_model
+        }
+    }
+
+    pub(crate) fn model_names(&self) -> Vec<String> {
+        self.services()
+            .filter(|service| self.service_available(service))
+            .flat_map(|service| {
+                service
+                    .known_models
+                    .iter()
+                    .chain(std::iter::once(&service.model))
+            })
+            .filter(|model| !model.is_empty())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    pub(crate) fn model_services(&self, model: &str) -> Vec<&ModelService> {
+        let mut services: Vec<_> = self
+            .services()
+            .filter(|service| {
+                self.service_available(service)
+                    && !model.is_empty()
+                    && (service.model == model
+                        || service.known_models.iter().any(|name| name == model))
+            })
+            .collect();
+        services.sort_by_key(|service| service.id);
+        services
+    }
+
+    pub(crate) fn routed_to(&self, service: &ModelService, model: &str) -> Self {
+        let mut settings = Self {
+            connection: service.clone(),
+            other_services: Vec::new(),
+            chat_model: self.chat_model.clone(),
+            preferences: self.preferences,
+            network: self.network.clone(),
+            requests: self.requests.clone(),
+            instructions: self.instructions.clone(),
+            disabled_tool_groups: self.disabled_tool_groups.clone(),
+        };
+        settings.model = model.into();
+        if let Some((_, effort)) = self
+            .services()
+            .filter_map(|source| {
+                source
+                    .reasoning
+                    .get(model)
+                    .map(|effort| (source.id, *effort))
+            })
+            .min_by_key(|(id, _)| *id)
+        {
+            settings.reasoning.insert(model.into(), effort);
+        }
+        settings
+    }
+
+    pub(crate) fn model_reasoning(&self, model: &str) -> Option<ReasoningProfile> {
+        let mut profiles = self
+            .model_services(model)
+            .into_iter()
+            .map(|service| ReasoningProfile::for_service(&self.routed_to(service, model)));
+        let mut profile = profiles.next()??;
+        for other in profiles {
+            let other = other?;
+            profile.levels.retain(|level| other.levels.contains(level));
+        }
+        (!profile.levels.is_empty()).then_some(profile)
+    }
+}
+
+impl ModelService {
+    pub(crate) fn configured(&self) -> bool {
+        reqwest::Url::parse(self.base_url.trim())
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+    }
+}

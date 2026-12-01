@@ -1,0 +1,63 @@
+use super::*;
+use crate::storage::attachments::Repository;
+
+#[test]
+fn loading_removes_attachment_files_no_chat_refers_to() {
+    let store = store();
+    let repository = Repository::new(&store.path);
+    let sent = repository.add_bytes("sent.txt", b"sent").unwrap();
+    let draft = repository.add_bytes("draft.txt", b"draft").unwrap();
+    let deleted = repository.add_bytes("deleted.txt", b"deleted").unwrap();
+    let removed_draft = repository.add_bytes("removed.txt", b"removed").unwrap();
+    let path_of =
+        |a: &crate::domain::attachment::Attachment| a.path.as_ref().unwrap().to_path_buf();
+
+    let mut state = fixture();
+    state.chats[0].messages[0].attachments.push(sent.clone());
+    state.chats[0].draft_attachments = vec![draft.clone(), removed_draft.clone()];
+    let mut doomed = Chat::new(99);
+    doomed.draft_attachments.push(deleted.clone());
+    state.chats.push(doomed);
+    store.save(&state).unwrap();
+
+    // The user deletes a chat and drops one draft attachment; only rows change.
+    state.chats.retain(|chat| chat.id != 99);
+    state.chats[0].draft_attachments.pop();
+    state.chats[0].touch();
+    store.save(&state).unwrap();
+    assert!(path_of(&deleted).exists() && path_of(&removed_draft).exists());
+
+    // A file that is not an attachment is never touched.
+    let directory = path_of(&sent).parent().unwrap().to_path_buf();
+    fs::write(directory.join("notes.txt"), "keep").unwrap();
+
+    let loaded = Store::new(store.path.clone()).load().unwrap();
+    assert!(path_of(&sent).exists() && path_of(&draft).exists());
+    assert!(!path_of(&deleted).exists(), "deleted chat's file is swept");
+    assert!(
+        !path_of(&removed_draft).exists(),
+        "removed draft's file is swept"
+    );
+    assert!(directory.join("notes.txt").exists());
+    // What is still referenced loads and reads back.
+    let mut kept = loaded.chats[0].messages[0].attachments[0].clone();
+    crate::storage::attachments::hydrate(&mut kept).unwrap();
+    assert_eq!(kept.data.as_deref(), Some(&b"sent"[..]));
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_database_that_fails_to_load_sweeps_nothing() {
+    let store = store();
+    let repository = Repository::new(&store.path);
+    let kept = repository.add_bytes("kept.txt", b"kept").unwrap();
+    let mut state = fixture();
+    state.chats[0].draft_attachments.push(kept.clone());
+    store.save(&state).unwrap();
+    let db = Connection::open(&store.path).unwrap();
+    db.execute_batch("PRAGMA user_version=99;").unwrap();
+    drop(db);
+    assert!(Store::new(store.path.clone()).load().is_err());
+    assert!(kept.path.as_ref().unwrap().exists());
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}

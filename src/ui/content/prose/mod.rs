@@ -1,0 +1,144 @@
+mod anchors;
+mod autolink;
+mod blocks;
+mod cache;
+mod details;
+mod inline;
+mod list;
+mod math;
+mod media;
+mod table;
+mod text_layout;
+mod tree;
+
+use super::preview::PreviewRequest;
+use anchors::Document;
+use eframe::egui;
+use inline::{InlineStyle, inline};
+use pulldown_cmark::{CodeBlockKind, Event, Tag};
+use tree::Node;
+
+#[cfg(test)]
+pub fn show(ui: &mut egui::Ui, source: &str) {
+    show_streamed(ui, source, None, &mut None);
+}
+
+pub(super) fn show_streamed(
+    ui: &mut egui::Ui,
+    source: &str,
+    stream: Option<super::streaming::Stream<'_>>,
+    preview: &mut Option<PreviewRequest>,
+) {
+    let nodes = cache::nodes(ui.ctx(), source);
+    let document = Document::new(ui.id().with("markdown-document"), &nodes);
+    ui.scope(|ui| {
+        ui.visuals_mut().code_bg_color = egui::Color32::TRANSPARENT;
+        Renderer {
+            preview,
+            footnotes_started: false,
+        }
+        .sequence(
+            ui,
+            &nodes,
+            InlineStyle {
+                stream,
+                document: Some(&document),
+                ..Default::default()
+            },
+        );
+    });
+}
+
+struct Renderer<'a> {
+    preview: &'a mut Option<PreviewRequest>,
+    footnotes_started: bool,
+}
+
+fn is_inline(node: &Node<'_>) -> bool {
+    node.details.is_none()
+        && matches!(
+            &node.event,
+            Event::Start(
+                Tag::Emphasis
+                    | Tag::Strong
+                    | Tag::Strikethrough
+                    | Tag::Link { .. }
+                    | Tag::Image { .. }
+            ) | Event::Text(_)
+                | Event::Code(_)
+                | Event::Html(_)
+                | Event::InlineHtml(_)
+                | Event::SoftBreak
+                | Event::HardBreak
+                | Event::FootnoteReference(_)
+                | Event::TaskListMarker(_)
+                | Event::InlineMath(_)
+        )
+}
+
+impl Renderer<'_> {
+    fn sequence(&mut self, ui: &mut egui::Ui, nodes: &[Node<'_>], style: InlineStyle<'_>) {
+        let mut spans = Vec::new();
+        for node in nodes {
+            if is_inline(node) {
+                spans.push(node);
+                continue;
+            }
+            inline(ui, &spans, style);
+            spans.clear();
+            ui.push_id(node.offset, |ui| self.block(ui, node, style));
+        }
+        inline(ui, &spans, style);
+    }
+
+    fn block(&mut self, ui: &mut egui::Ui, node: &Node<'_>, style: InlineStyle<'_>) {
+        if let Some(details) = &node.details {
+            details::show(ui, self, node, details, style);
+            return;
+        }
+        match &node.event {
+            Event::Start(Tag::Paragraph) => self.sequence(ui, &node.children, style),
+            Event::DisplayMath(source) => math::display(ui, source, style),
+            Event::Start(Tag::Heading { id, .. }) => self.heading(ui, node, id.as_deref(), style),
+            Event::Start(Tag::List(start)) => list::show(ui, self, node, *start, style),
+            Event::Start(Tag::BlockQuote(_)) => self.quote(ui, node, style),
+            Event::Start(Tag::Table(alignments)) => table::show(ui, node, alignments, style),
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let language = match kind {
+                    CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or("text"),
+                    CodeBlockKind::Indented => "text",
+                };
+                let response = ui.scope(|ui| {
+                    super::code(
+                        ui,
+                        &tree::text(&node.children),
+                        language,
+                        None,
+                        self.preview,
+                    )
+                });
+                if let Some(stream) = style.stream {
+                    stream.block_tail(response.response.rect);
+                }
+            }
+            Event::Start(Tag::DefinitionListTitle) => inline(
+                ui,
+                &node.children.iter().collect::<Vec<_>>(),
+                InlineStyle {
+                    strong: true,
+                    ..style
+                },
+            ),
+            Event::Start(Tag::DefinitionListDefinition) => {
+                ui.indent("definition", |ui| self.sequence(ui, &node.children, style));
+            }
+            Event::Start(Tag::FootnoteDefinition(label)) => self.footnote(ui, node, label, style),
+            Event::Start(Tag::MetadataBlock(_)) => {}
+            Event::Rule => self.rule(ui, style),
+            _ => self.sequence(ui, &node.children, style),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

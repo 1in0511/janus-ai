@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Janus" Language="1033" Version="$(var.Version)"
+           Manufacturer="Janus" UpgradeCode="9CD9338E-62FE-463C-B24E-16404F3FCBC4">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Janus is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="Janus.exe" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="Janus.exe" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/1in0511/janus-ai" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <UIRef Id="WixUI_InstallDir" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.Payload)\LICENSE.rtf" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="Janus">
+          <Component Id="DesktopApplication" Guid="*" Win64="yes">
+            <File Id="JanusExe" Source="$(var.Payload)\janus.exe" KeyPath="yes">
+              <Shortcut Id="StartMenuJanus" Directory="ProgramMenuFolder" Name="Janus"
+                        WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="Janus.exe" IconIndex="0" />
+              <Shortcut Id="DesktopJanus" Directory="DesktopFolder" Name="Janus"
+                        WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="Janus.exe" IconIndex="0" />
+            </File>
+          </Component>
+          <Component Id="ProjectLicense" Guid="*" Win64="yes">
+            <File Id="License" Source="$(var.Payload)\LICENSE" KeyPath="yes" />
+          </Component>
+          <Component Id="ProjectNotice" Guid="*" Win64="yes">
+            <File Id="Notice" Source="$(var.Payload)\NOTICE" KeyPath="yes" />
+          </Component>
+          <Directory Id="ThirdPartyLicenseFolder" Name="licenses">
+            <Component Id="LatexNotice" Guid="*" Win64="yes">
+              <File Id="LatexNoticeFile" Source="$(var.Payload)\licenses\LaTeX-Rust-NOTICE.txt" KeyPath="yes" />
+            </Component>
+            <Component Id="MathFontLicense" Guid="*" Win64="yes">
+              <File Id="MathFontLicenseFile" Source="$(var.Payload)\licenses\STIXTwoMath-OFL.txt" KeyPath="yes" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="DesktopFolder" />
+    </Directory>
+    <Feature Id="Janus" Title="Janus" Level="1">
+      <ComponentRef Id="DesktopApplication" />
+      <ComponentRef Id="ProjectLicense" />
+      <ComponentRef Id="ProjectNotice" />
+      <ComponentRef Id="LatexNotice" />
+      <ComponentRef Id="MathFontLicense" />
+    </Feature>
+  </Product>
+</Wix>

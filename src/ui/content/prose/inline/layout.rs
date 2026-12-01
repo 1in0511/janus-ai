@@ -1,0 +1,204 @@
+use super::{InlineStyle, Node, font_size, line_height};
+use eframe::egui::{self, RichText, text::LayoutJob};
+use pulldown_cmark::{Event, Tag};
+
+pub(super) fn append(
+    ui: &egui::Ui,
+    nodes: &[&Node<'_>],
+    style: InlineStyle<'_>,
+    job: &mut LayoutJob,
+    links: &mut Vec<(usize, String)>,
+    formulas: &mut Vec<super::super::math::InlineFormula>,
+) {
+    for node in nodes {
+        let text = match &node.event {
+            Event::Text(text)
+            | Event::Html(text)
+            | Event::InlineHtml(text)
+            | Event::DisplayMath(text) => text.to_string(),
+            Event::InlineMath(text) => {
+                let section = job.sections.len();
+                if super::super::math::append(ui, text, style, job, formulas) {
+                    if let Some(link) = style.link {
+                        links.push((section, link.into()));
+                    }
+                } else {
+                    append_text(
+                        ui,
+                        text,
+                        InlineStyle {
+                            code: true,
+                            ..style
+                        },
+                        job,
+                        links,
+                    );
+                }
+                continue;
+            }
+            Event::Code(text) => {
+                append_text(
+                    ui,
+                    text,
+                    InlineStyle {
+                        code: true,
+                        ..style
+                    },
+                    job,
+                    links,
+                );
+                continue;
+            }
+            Event::SoftBreak => " ".into(),
+            Event::HardBreak => "\n".into(),
+            Event::FootnoteReference(name) => {
+                let number = style
+                    .document
+                    .map(|doc| doc.number(name))
+                    .unwrap_or_else(|| name.to_string());
+                let target = format!("#fn-{name}");
+                append_text(
+                    ui,
+                    &format!("[{number}]"),
+                    InlineStyle {
+                        link: Some(&target),
+                        ..style
+                    },
+                    job,
+                    links,
+                );
+                continue;
+            }
+            Event::TaskListMarker(_) => continue,
+            Event::Start(tag) => {
+                let style = tagged(tag, style);
+                append(
+                    ui,
+                    &node.children.iter().collect::<Vec<_>>(),
+                    style,
+                    job,
+                    links,
+                    formulas,
+                );
+                continue;
+            }
+            _ => continue,
+        };
+        append_text(ui, &text, style, job, links);
+    }
+}
+
+pub(super) fn tagged<'a>(tag: &'a Tag<'_>, style: InlineStyle<'a>) -> InlineStyle<'a> {
+    match tag {
+        Tag::Strong => InlineStyle {
+            strong: true,
+            ..style
+        },
+        Tag::Emphasis => InlineStyle {
+            emphasis: true,
+            ..style
+        },
+        Tag::Strikethrough => InlineStyle {
+            strike: true,
+            ..style
+        },
+        Tag::Link { dest_url, .. } => InlineStyle {
+            link: Some(dest_url),
+            ..style
+        },
+        _ => style,
+    }
+}
+
+pub(super) fn append_text(
+    ui: &egui::Ui,
+    text: &str,
+    style: InlineStyle<'_>,
+    job: &mut LayoutJob,
+    links: &mut Vec<(usize, String)>,
+) {
+    if style.link.is_some() {
+        append_styled_text(ui, text, style, job, links);
+        return;
+    }
+    let mut start = 0;
+    for range in super::super::autolink::ranges(text) {
+        if range.start > start {
+            append_styled_text(ui, &text[start..range.start], style, job, links);
+        }
+        let url = &text[range.clone()];
+        append_styled_text(
+            ui,
+            url,
+            InlineStyle {
+                link: Some(url),
+                ..style
+            },
+            job,
+            links,
+        );
+        start = range.end;
+    }
+    if start < text.len() {
+        append_styled_text(ui, &text[start..], style, job, links);
+    }
+}
+
+fn append_styled_text(
+    ui: &egui::Ui,
+    text: &str,
+    style: InlineStyle<'_>,
+    job: &mut LayoutJob,
+    links: &mut Vec<(usize, String)>,
+) {
+    let font_size = font_size(ui);
+    let mut rich = RichText::new(text)
+        .size(font_size)
+        .line_height(Some(line_height(ui)));
+    if style.strong {
+        rich = rich.strong();
+    }
+    if style.emphasis {
+        rich = rich.italics();
+    }
+    if style.strike {
+        rich = rich.strikethrough();
+    }
+    if style.weak {
+        rich = rich.weak();
+    }
+    let colors = crate::ui::theme::palette(ui.ctx());
+    if colors.customized {
+        rich = rich.color(if style.weak {
+            colors.muted
+        } else {
+            ui.visuals().text_color()
+        });
+    }
+    if style.code {
+        rich = rich.monospace();
+    }
+    if style.link.is_some() {
+        rich = rich.color(ui.visuals().hyperlink_color).underline();
+    }
+    let first = job.sections.len();
+    rich.append_to(
+        job,
+        ui.style(),
+        egui::FontSelection::Default,
+        egui::Align::Center,
+    );
+    if style.strong {
+        let family = egui::FontFamily::Name(crate::ui::theme::STRONG_FONT_FAMILY.into());
+        let available = ui.fonts(|fonts| fonts.families().contains(&family));
+        for section in &mut job.sections[first..] {
+            section.format.background = egui::Color32::TRANSPARENT;
+            if available {
+                section.format.font_id.family = family.clone();
+            }
+        }
+    }
+    if let Some(url) = style.link {
+        links.extend((first..job.sections.len()).map(|section| (section, url.into())));
+    }
+}

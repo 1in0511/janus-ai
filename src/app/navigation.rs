@@ -1,0 +1,67 @@
+use super::JanusApp;
+use crate::domain::Chat;
+
+impl JanusApp {
+    pub(super) fn current_index(&self) -> Option<usize> {
+        self.state
+            .selected
+            .and_then(|id| self.state.chats.iter().position(|c| c.id == id))
+    }
+
+    pub(super) fn new_chat(&mut self) {
+        self.close_preferences();
+        if let Some(chat) = self.state.chats.iter().find(|c| {
+            c.messages.is_empty()
+                && c.workspace.is_none()
+                && c.draft.is_empty()
+                && !self.active.contains_key(&c.id)
+        }) {
+            self.state.selected = Some(chat.id);
+        } else {
+            let id = self.next_chat;
+            self.next_chat += 1;
+            self.state.chats.push(Chat::new(id));
+            self.state.selected = Some(id);
+        }
+        self.focus_input = true;
+        self.dirty = true;
+    }
+
+    pub(super) fn focus_current_input(&mut self) {
+        self.focus_input = true;
+        if let Some(edit) = self
+            .editing
+            .as_mut()
+            .filter(|edit| Some(edit.chat) == self.state.selected)
+        {
+            edit.focus = true;
+            self.focus_input = false;
+        }
+    }
+
+    pub(super) fn select_chat(&mut self, id: u64) {
+        self.close_preferences();
+        self.state.selected = Some(id);
+        self.focus_current_input();
+        self.dirty = true;
+    }
+
+    pub(super) fn delete_chat(&mut self, id: u64) {
+        let Some(index) = self.state.chats.iter().position(|chat| chat.id == id) else {
+            return;
+        };
+        if self.editing.as_ref().is_some_and(|edit| edit.chat == id) {
+            self.editing = None;
+        }
+        self.stop(id);
+        if let Some(tools) = self.tool_sessions.remove(&id) {
+            tools.shutdown();
+        }
+        self.state.chats.remove(index);
+        if self.state.selected == Some(id) {
+            self.state.selected = None;
+            self.new_chat();
+        }
+        self.dirty = true;
+    }
+}

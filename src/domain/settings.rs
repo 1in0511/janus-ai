@@ -1,0 +1,212 @@
+mod network;
+mod preferences;
+mod provider;
+mod reasoning;
+mod routing;
+
+pub(crate) use network::{NetworkSettings, ProxyMode, ProxyScope};
+pub(crate) use preferences::{Expansion, Preferences, SendShortcut};
+pub(crate) use provider::Provider;
+pub(crate) use reasoning::{
+    ReasoningBudget, ReasoningControl, ReasoningEffort, ReasoningKind, ReasoningProfile,
+};
+use serde::{Deserialize, Serialize};
+use std::ops::{Deref, DerefMut};
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ApiProtocol {
+    #[default]
+    Auto,
+    ChatCompletions,
+    Responses,
+    Anthropic,
+    Gemini,
+    Ollama,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ModelService {
+    pub id: u64,
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+    pub known_models: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api_key: String,
+    pub provider: Provider,
+    pub protocol: ApiProtocol,
+    pub enabled: bool,
+    pub max_output_tokens: Option<u32>,
+    pub context_window_tokens: u32,
+    pub auto_context_window: bool,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub model_contexts: super::model::ModelContexts,
+    pub model_contexts_updated_at: u64,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub reasoning: std::collections::BTreeMap<String, ReasoningEffort>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub reasoning_profiles: std::collections::BTreeMap<String, ReasoningProfile>,
+}
+impl Default for ModelService {
+    fn default() -> Self {
+        Self {
+            id: 1,
+            name: "默认服务".into(),
+            base_url: String::new(),
+            model: String::new(),
+            known_models: Vec::new(),
+            api_key: String::new(),
+            provider: Provider::OpenAi,
+            protocol: ApiProtocol::Auto,
+            enabled: true,
+            max_output_tokens: None,
+            context_window_tokens: 32_768,
+            auto_context_window: true,
+            model_contexts: Default::default(),
+            model_contexts_updated_at: 0,
+            reasoning: Default::default(),
+            reasoning_profiles: Default::default(),
+        }
+    }
+}
+
+impl ModelService {
+    pub(crate) fn detected_context(&self) -> Option<&super::model::ModelContext> {
+        self.auto_context_window
+            .then(|| self.model_contexts.get(&self.model))
+            .flatten()
+            .filter(|context| context.valid())
+    }
+
+    pub(crate) fn context_window(&self) -> u32 {
+        self.detected_context().map_or_else(
+            || self.context_window_tokens.clamp(4096, 2_097_152),
+            |context| context.window,
+        )
+    }
+
+    pub(crate) fn clear_models(&mut self) {
+        self.model.clear();
+        self.known_models.clear();
+        self.model_contexts.clear();
+        self.reasoning_profiles.clear();
+        self.model_contexts_updated_at = 0;
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct RequestSettings {
+    pub connect_seconds: u64,
+    pub response_seconds: u64,
+    pub idle_seconds: u64,
+    pub total_seconds: u64,
+}
+impl Default for RequestSettings {
+    fn default() -> Self {
+        Self {
+            connect_seconds: 15,
+            response_seconds: 60,
+            idle_seconds: 180,
+            total_seconds: 900,
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Settings {
+    #[serde(flatten)]
+    pub connection: ModelService,
+    /// Inactive connections; switching swaps with connection rather than copying credentials.
+    pub other_services: Vec<ModelService>,
+    /// Conversation selection is independent of the service being edited.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub chat_model: String,
+    pub preferences: Preferences,
+    pub network: NetworkSettings,
+    pub requests: RequestSettings,
+    pub instructions: String,
+    pub disabled_tool_groups: std::collections::BTreeSet<String>,
+}
+impl Deref for Settings {
+    type Target = ModelService;
+    fn deref(&self) -> &Self::Target {
+        &self.connection
+    }
+}
+impl DerefMut for Settings {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.connection
+    }
+}
+impl Settings {
+    pub(crate) fn services(&self) -> impl Iterator<Item = &ModelService> {
+        std::iter::once(&self.connection).chain(&self.other_services)
+    }
+    pub(crate) fn switch_service(&mut self, id: u64) -> bool {
+        let Some(index) = self.other_services.iter().position(|s| s.id == id) else {
+            return false;
+        };
+        std::mem::swap(&mut self.connection, &mut self.other_services[index]);
+        true
+    }
+    pub(crate) fn add_service(&mut self) {
+        let id = self
+            .services()
+            .map(|s| s.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let next = ModelService {
+            id,
+            name: format!("服务 {id}"),
+            ..Default::default()
+        };
+        self.other_services
+            .push(std::mem::replace(&mut self.connection, next));
+    }
+    pub(crate) fn remove_service(&mut self) -> bool {
+        if !self.can_remove_service() {
+            return false;
+        }
+        self.connection = self
+            .other_services
+            .pop()
+            .unwrap_or_else(|| self.empty_service());
+        true
+    }
+    pub(crate) fn can_remove_service(&self) -> bool {
+        !self.other_services.is_empty() || self.connection != self.empty_service()
+    }
+    fn empty_service(&self) -> ModelService {
+        ModelService {
+            id: self.id,
+            ..Default::default()
+        }
+    }
+    pub(crate) fn normalize(&mut self) {
+        for service in std::iter::once(&mut self.connection).chain(&mut self.other_services) {
+            service.base_url = service.base_url.trim().trim_end_matches('/').to_owned();
+            service.api_key = service.api_key.trim().to_owned();
+            service.max_output_tokens = service
+                .max_output_tokens
+                .map(|tokens| tokens.clamp(1, 262_144));
+            service.context_window_tokens = service.context_window_tokens.clamp(4096, 2_097_152);
+            service.model_contexts.retain(|_, context| context.valid());
+        }
+        self.preferences.normalize();
+        self.requests.connect_seconds = self.requests.connect_seconds.clamp(1, 120);
+        self.requests.response_seconds = self.requests.response_seconds.clamp(1, 600);
+        self.requests.idle_seconds = self.requests.idle_seconds.clamp(1, 1800);
+        self.requests.total_seconds = self
+            .requests
+            .total_seconds
+            .clamp(self.requests.idle_seconds, 7200);
+    }
+}
+
+#[cfg(test)]
+mod tests;

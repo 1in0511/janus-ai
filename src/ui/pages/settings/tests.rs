@@ -1,0 +1,162 @@
+use super::*;
+
+#[test]
+fn numeric_controls_are_vertically_aligned_with_their_labels_at_each_font_size() {
+    for font_size in [12., 15., 22.] {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        #[cfg(target_os = "macos")]
+        crate::platform::macos::apply_system_fonts(&context).unwrap();
+        theme::apply_preferences(
+            &context,
+            crate::domain::settings::Preferences {
+                font_size,
+                ..Default::default()
+            },
+        );
+        let output = context.run(egui::RawInput::default(), |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                controls::seconds(ui, "建立连接超时", &mut 15, 1..=120);
+                crate::ui::atoms::slider(ui, "全局字号", &mut 15., 12. ..=22., 1.);
+            });
+        });
+        let center = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => {
+                        Some(text.pos.y + text.galley.size().y / 2.)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        for (label, value) in [("建立连接超时", "15 秒"), ("全局字号", "15")] {
+            assert!(
+                (center(label) - center(value)).abs() <= 0.5,
+                "font {font_size}: {label}={}, value={}",
+                center(label),
+                center(value)
+            );
+        }
+    }
+}
+
+#[test]
+fn dropdown_text_is_vertically_aligned_with_its_label_at_each_font_size() {
+    for font_size in [12., 15., 22.] {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        theme::apply_preferences(
+            &context,
+            crate::domain::settings::Preferences {
+                font_size,
+                ..Default::default()
+            },
+        );
+        let output = context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(660., 608.),
+                )),
+                ..Default::default()
+            },
+            |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    controls::choice(
+                        ui,
+                        "Send shortcut",
+                        &mut 0,
+                        &[(0, "Enter"), (1, "Command + Enter")],
+                    );
+                });
+            },
+        );
+        let center = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => {
+                        Some(text.pos.y + text.galley.size().y / 2.)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(
+            (center("Send shortcut") - center("Enter")).abs() <= 0.5,
+            "font {font_size}: label={}, dropdown={}",
+            center("Send shortcut"),
+            center("Enter")
+        );
+    }
+}
+
+#[test]
+fn all_settings_groups_fit_the_content_width_and_keep_data_actions_separate_from_edits() {
+    let context = egui::Context::default();
+    theme::apply(&context);
+    egui_extras::install_image_loaders(&context);
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::apply_system_fonts(&context).unwrap();
+    let mut draft = Settings::default();
+    let info = DataInfo {
+        path: None,
+        database_bytes: 0,
+        image_bytes: 0,
+        conversations: 2,
+        busy: false,
+    };
+    for (tab, label) in [
+        (Tab::Services, "API 根地址"),
+        (Tab::General, "阅读"),
+        (Tab::Workspace, "默认指令"),
+        (Tab::Data, "本地数据"),
+        (Tab::About, "开源与致谢"),
+    ] {
+        context.data_mut(|data| data.insert_temp(egui::Id::new("settings-tab"), tab));
+        for _ in 0..2 {
+            let mut action = Action::default();
+            let output = context.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(660., 608.),
+                    )),
+                    ..Default::default()
+                },
+                |context| {
+                    action = show(
+                        context,
+                        &mut draft,
+                        &ConnectionStatus::Idle,
+                        None,
+                        &info,
+                        &UpdateStatus::Idle,
+                    );
+                },
+            );
+            assert!(
+                !action.edited && !action.test_connection && action.data.is_none(),
+                "tab {} edited={}, test={}",
+                tab as u8,
+                action.edited,
+                action.test_connection
+            );
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,egui::Shape::Text(text) if text.galley.job.text==label)));
+            for shape in &output.shapes {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                    assert!(
+                        rect.right() <= 660.5,
+                        "overflow: {:?} {rect:?}",
+                        text.galley.job.text
+                    );
+                }
+            }
+        }
+    }
+}

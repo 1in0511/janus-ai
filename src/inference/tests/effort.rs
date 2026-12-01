@@ -1,0 +1,220 @@
+use super::*;
+use crate::domain::settings::{
+    ModelService, Provider, ReasoningEffort as Effort, ReasoningKind, ReasoningProfile,
+};
+use crate::inference::Api;
+
+fn configured(provider: Provider, model: &str, effort: Effort) -> Settings {
+    let mut settings = Settings {
+        connection: ModelService {
+            provider,
+            model: model.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    settings.reasoning.insert(model.into(), effort);
+    settings
+}
+
+#[test]
+fn reasoning_parameters_follow_the_provider_and_model_not_a_universal_field() {
+    let cases = [
+        (
+            Provider::OpenAi,
+            "gpt-5.4",
+            Effort::Xhigh,
+            Api::Responses,
+            "/reasoning/effort",
+            json!("xhigh"),
+        ),
+        (
+            Provider::OpenAi,
+            "o3",
+            Effort::Low,
+            Api::Chat,
+            "/reasoning_effort",
+            json!("low"),
+        ),
+        (
+            Provider::Anthropic,
+            "claude-sonnet-4-6",
+            Effort::High,
+            Api::Anthropic,
+            "/output_config/effort",
+            json!("high"),
+        ),
+        (
+            Provider::Anthropic,
+            "claude-sonnet-4-5",
+            Effort::Medium,
+            Api::Anthropic,
+            "/thinking/budget_tokens",
+            json!(4096),
+        ),
+        (
+            Provider::Gemini,
+            "gemini-3-pro-preview",
+            Effort::Low,
+            Api::Gemini,
+            "/generationConfig/thinkingConfig/thinkingLevel",
+            json!("LOW"),
+        ),
+        (
+            Provider::Gemini,
+            "gemini-2.5-flash",
+            Effort::Off,
+            Api::Gemini,
+            "/generationConfig/thinkingConfig/thinkingBudget",
+            json!(0),
+        ),
+        (
+            Provider::DeepSeek,
+            "deepseek-v4.1-flash-1017",
+            Effort::Max,
+            Api::Chat,
+            "/reasoning_effort",
+            json!("max"),
+        ),
+        (
+            Provider::Qwen,
+            "deepseek-v4.1-flash-1017",
+            Effort::High,
+            Api::Chat,
+            "/thinking_budget",
+            json!(8192),
+        ),
+        (
+            Provider::Qwen,
+            "qwen3.8-max",
+            Effort::Off,
+            Api::Chat,
+            "/enable_thinking",
+            json!(false),
+        ),
+        (
+            Provider::Moonshot,
+            "kimi-k3.1-pro",
+            Effort::Max,
+            Api::Chat,
+            "/reasoning_effort",
+            json!("max"),
+        ),
+        (
+            Provider::MiniMax,
+            "MiniMax-M3.1-Flash",
+            Effort::Xhigh,
+            Api::Anthropic,
+            "/output_config/effort",
+            json!("xhigh"),
+        ),
+        (
+            Provider::Zai,
+            "glm-5.3",
+            Effort::Low,
+            Api::Chat,
+            "/reasoning_effort",
+            json!("low"),
+        ),
+        (
+            Provider::Ollama,
+            "gpt-oss:20b",
+            Effort::Medium,
+            Api::Ollama,
+            "/think",
+            json!("medium"),
+        ),
+        (
+            Provider::Ollama,
+            "qwen3:8b",
+            Effort::Off,
+            Api::Ollama,
+            "/think",
+            json!(false),
+        ),
+    ];
+    for (provider, model, effort, api, path, expected) in cases {
+        let settings = configured(provider, model, effort);
+        let body = request_body(&settings, &[], api);
+        assert_eq!(body.pointer(path), Some(&expected), "{provider:?} {model}");
+        if matches!(model, "kimi-k3.1-pro" | "glm-5.3") {
+            assert!(body.get("thinking").is_none());
+        }
+    }
+}
+
+#[test]
+fn unsupported_levels_and_custom_wire_formats_do_not_emit_invalid_controls() {
+    let settings = configured(Provider::Gemini, "gemini-3-pro-preview", Effort::Medium);
+    assert_eq!(
+        request_body(&settings, &[], Api::Gemini)
+            .pointer("/generationConfig/thinkingConfig/thinkingLevel"),
+        Some(&json!("LOW"))
+    );
+    // A compatible gateway serving a Claude model over Chat Completions.
+    let mut settings = configured(Provider::OpenAi, "claude-sonnet-4-6", Effort::High);
+    settings.base_url = "https://gateway.example/v1".into();
+    set_protocol(&mut settings, Api::Chat);
+    assert!(ReasoningProfile::for_service(&settings).is_none());
+    assert!(
+        request_body(&settings, &[], Api::Chat)
+            .get("thinking")
+            .is_none()
+    );
+    let mut settings = configured(Provider::Anthropic, "claude-sonnet-4-5", Effort::High);
+    settings.max_output_tokens = Some(512);
+    assert!(crate::inference::prepare_attachments(&settings, &mut []).is_err());
+}
+
+#[test]
+fn discovered_levels_override_fallbacks_and_survive_service_switching_and_serialization() {
+    let mut settings = configured(Provider::OpenRouter, "vendor/model", Effort::High);
+    let model = settings.model.clone();
+    settings.reasoning_profiles.insert(
+        model,
+        ReasoningProfile {
+            kind: ReasoningKind::OpenRouter,
+            levels: vec![Effort::Low, Effort::High],
+            budget: None,
+            controls: Default::default(),
+        },
+    );
+    assert!(
+        !ReasoningProfile::for_service(&settings)
+            .unwrap()
+            .levels
+            .contains(&Effort::Off)
+    );
+    assert_eq!(
+        request_body(&settings, &[], Api::Chat)["reasoning"]["effort"],
+        "high"
+    );
+    settings.add_service();
+    settings.switch_service(1);
+    let restored: Settings =
+        serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+    assert_eq!(
+        ReasoningProfile::for_service(&restored)
+            .unwrap()
+            .selected(&restored),
+        Effort::High
+    );
+}
+
+#[test]
+fn missing_choices_use_low_while_internal_requests_can_omit_controls() {
+    let mut settings = configured(Provider::DeepSeek, "deepseek-v4.1-flash-1017", Effort::High);
+    settings.reasoning.clear();
+    assert_eq!(
+        request_body(&settings, &[], Api::Chat)["reasoning_effort"],
+        "low"
+    );
+    let model = settings.model.clone();
+    settings.reasoning_profiles.insert(
+        model,
+        ReasoningProfile::empty(ReasoningKind::ThinkingEffort),
+    );
+    let body = request_body(&settings, &[], Api::Chat);
+    assert!(body.get("reasoning_effort").is_none());
+    assert!(body.get("thinking").is_none());
+}

@@ -1,0 +1,239 @@
+//! Per-request model codec state and bounded protocol history.
+use super::{Result, native, transport};
+use crate::domain::Settings;
+use crate::inference::wire_types::{Complete, Event, Framing, WireRequest};
+use native::model::{Api, ApiProtocol, ModelService};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+mod models;
+pub(super) use models::discover;
+
+pub(super) struct Codec {
+    state: Value,
+    pub framing: Framing,
+    pub opaque: Option<Value>,
+    connection: ModelService,
+    api: Api,
+    retried: bool,
+    pub complete_done: Option<bool>,
+    opaque_bytes: usize,
+    session_key: String,
+}
+
+impl Codec {
+    pub(super) fn new(settings: &Settings) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        let connection = ModelService::from(&settings.connection);
+        let metadata = serde_json::to_string(&connection).map_err(|e| e.to_string())?;
+        let session_key = format!(
+            "{}:{:x}",
+            metadata,
+            Sha256::digest(settings.api_key.as_bytes())
+        );
+        let api = sessions()
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&session_key).copied())
+            .unwrap_or_else(|| connection.api());
+        Ok(Self {
+            api,
+            retried: false,
+            state: Value::Null,
+            framing: Framing::Sse,
+            opaque: None,
+            complete_done: None,
+            opaque_bytes: 0,
+            session_key,
+            connection,
+        })
+    }
+
+    pub(super) fn validate_attachments(&self, has_pdf: bool) -> Result<()> {
+        native::wire::validate(&self.connection, self.api, has_pdf)
+    }
+    #[cfg(test)]
+    pub(super) fn describe(&self) -> Value {
+        json!({"api":self.api, "auth":native::wire::auth(&self.connection,self.api)})
+    }
+    #[cfg(test)]
+    pub(super) fn use_test_api(&mut self, api: super::Api) {
+        if api != super::Api::Native {
+            self.api = serde_json::from_value(json!(api)).unwrap();
+        }
+    }
+    pub(super) fn request(&mut self, settings: &Settings, body: &Value) -> Result<WireRequest> {
+        let mut body = body.clone();
+        let history = body
+            .as_object_mut()
+            .and_then(|m| m.remove("_janus_history"))
+            .unwrap_or_else(|| json!([]));
+        let request = native::wire::request(
+            &self.connection,
+            self.api,
+            body,
+            history,
+            settings.context_window(),
+        )?;
+        self.state = json!({"api":self.api,"retried":self.retried});
+        self.framing = request.framing;
+        Ok(request)
+    }
+
+    pub(super) fn complete(&mut self, value: Value) -> Result<Value> {
+        let result: Complete = decode(native::decode::complete(self.api, value)?)?;
+        self.opaque = result.opaque;
+        self.complete_done = result.done;
+        Ok(result.response)
+    }
+
+    pub(super) fn event(&mut self, value: Value) -> Result<Event> {
+        let result: Event = decode(native::decode::event(self.api, value, &mut self.state)?)?;
+        if result.events.len() > 64 || result.opaque_patches.len() > 256 {
+            return Err("模型协议单帧事件过多".into());
+        }
+        if result.opaque.is_some() {
+            self.opaque.clone_from(&result.opaque);
+        }
+        for patch in &result.opaque_patches {
+            self.opaque_bytes = self
+                .opaque_bytes
+                .saturating_add(patch.path.len() + patch.value.to_string().len());
+            if self.opaque_bytes > 16_777_216 {
+                return Err("协议历史超过 16 MiB".into());
+            }
+            apply_patch(self.opaque.get_or_insert_with(|| json!({})), patch)?;
+        }
+        Ok(result)
+    }
+    pub(super) fn retry(
+        &mut self,
+        settings: &Settings,
+        body: &Value,
+        status: u16,
+        error: &str,
+    ) -> Result<Option<WireRequest>> {
+        let pinned = self.connection.protocol != ApiProtocol::Auto;
+        let detail = error.to_ascii_lowercase();
+        let unsupported = matches!(status, 404 | 405 | 501)
+            || [
+                "endpoint not supported",
+                "unsupported endpoint",
+                "unknown endpoint",
+                "endpoint not found",
+            ]
+            .iter()
+            .any(|s| detail.contains(s));
+        if pinned || self.retried || !unsupported {
+            return Ok(None);
+        }
+        self.api = match self.api {
+            Api::Chat => Api::Responses,
+            Api::Responses => Api::Chat,
+            _ => return Ok(None),
+        };
+        self.retried = true;
+        self.request(settings, body).map(Some)
+    }
+    pub(super) fn remember(&self) {
+        if let Ok(mut cache) = sessions().lock() {
+            if cache.len() >= 256 {
+                cache.clear();
+            }
+            cache.insert(self.session_key.clone(), self.api);
+        }
+    }
+    pub(super) fn auth(&self) -> super::wire_types::Auth {
+        native::wire::auth(&self.connection, self.api)
+    }
+}
+fn apply_patch(root: &mut Value, patch: &crate::inference::wire_types::OpaquePatch) -> Result<()> {
+    if patch.path.len() > 1024 || !patch.path.starts_with('/') {
+        return Err("无效协议历史路径".into());
+    }
+    let segments = patch.path[1..]
+        .split('/')
+        .map(|s| s.replace("~1", "/").replace("~0", "~"))
+        .collect::<Vec<_>>();
+    if segments.len() > 8 || segments.iter().any(|s| s.is_empty() || s.len() > 256) {
+        return Err("协议历史路径超过限制".into());
+    }
+    let mut node = root;
+    for key in &segments[..segments.len() - 1] {
+        if !node.is_object() {
+            return Err("协议历史结构无效".into());
+        }
+        node = node
+            .as_object_mut()
+            .unwrap()
+            .entry(key)
+            .or_insert_with(|| json!({}));
+    }
+    let key = segments.last().unwrap();
+    let object = node.as_object_mut().ok_or("协议历史结构无效")?;
+    if patch.append {
+        let suffix = patch.value.as_str().ok_or("协议历史增量必须是文本")?;
+        let value = object.entry(key).or_insert_with(|| json!(""));
+        let mut text = value.as_str().ok_or("协议历史增量类型无效")?.to_owned();
+        if text.len() + suffix.len() > 4_194_304 {
+            return Err("协议历史超过限制".into());
+        }
+        text.push_str(suffix);
+        *value = json!(text);
+    } else {
+        object.insert(key.clone(), patch.value.clone());
+    }
+    Ok(())
+}
+
+/// Only paths on the user-configured origin can receive authentication. The
+/// transport client independently refuses redirects, including same-host ones.
+pub(super) fn endpoint(settings: &Settings, path: &str) -> Result<reqwest::Url> {
+    if path.len() > 4096
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains('#')
+        || reqwest::Url::parse(path).is_ok()
+    {
+        return Err("模型协议请求必须使用同源相对路径".into());
+    }
+    let base = transport::endpoint(&settings.base_url, "")?;
+    let url = base.join(path).map_err(|_| "模型协议请求路径无效")?;
+    if url.origin() != base.origin() || !url.username().is_empty() || url.password().is_some() {
+        return Err("模型协议不能改变认证请求的来源".into());
+    }
+    Ok(url)
+}
+
+pub(crate) fn provider_profile(
+    settings: &Settings,
+    catalog: Option<&Value>,
+) -> Option<crate::domain::settings::ReasoningProfile> {
+    let service = Codec::new(settings).ok()?.connection.policy();
+    let profile = match catalog {
+        Some(model) => native::reasoning::catalog(&service, model),
+        None => native::reasoning::profile(&service),
+    }?;
+    Some(native::reasoning::present(profile, &service))
+}
+
+fn sessions() -> &'static std::sync::Mutex<std::collections::HashMap<String, Api>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Api>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+pub(super) fn catalog_policy(settings: &Settings) -> (bool, Option<String>) {
+    Codec::new(settings)
+        .map(|codec| {
+            (
+                codec.api != Api::Ollama,
+                native::provider::catalog_id(&codec.connection).map(str::to_owned),
+            )
+        })
+        .unwrap_or((true, None))
+}
+
+fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
+    serde_json::from_value(value).map_err(|e| format!("模型协议返回格式无效：{e}"))
+}
