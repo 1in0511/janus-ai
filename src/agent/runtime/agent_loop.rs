@@ -115,6 +115,7 @@ pub(super) struct Round {
 
 impl Round {
     fn new(
+        index: usize,
         origin: Option<String>,
         text: String,
         reasoning: Option<String>,
@@ -127,7 +128,7 @@ impl Round {
                 .iter()
                 .map(|o| estimate_tokens(&o.to_string()))
                 .sum::<usize>();
-        let mut folded_tokens = note(&text).map_or(0, |note| estimate_tokens(&note) + 2);
+        let mut folded_tokens = note(index, &text).map_or(0, |note| estimate_tokens(&note) + 2);
         for exchange in &exchanges {
             inline_tokens +=
                 estimate_tokens(&exchange.call.arguments) + estimate_tokens(&exchange.shown) + 16;
@@ -339,42 +340,80 @@ fn label(index: usize, call: &ToolCall, output: &str) -> String {
     )
 }
 
-/// What a folded round keeps of the model's own text: its notes on what it found.
-fn note(text: &str) -> Option<String> {
+/// What a folded round keeps of the model's own text, labelled `note:N`: its notes on
+/// what it found. A long note keeps its start; `recall note:N` returns all of it.
+fn note(index: usize, text: &str) -> Option<String> {
     let text = text.trim();
     if text.is_empty() {
         return None;
     }
     let kept = head(text, NOTE_BYTES);
     Some(if kept.len() < text.len() {
-        format!("{kept}…")
+        format!(
+            "[note:{index}] {kept}… [{} more bytes: recall note:{index}]",
+            text.len() - kept.len()
+        )
     } else {
-        kept.to_owned()
+        format!("[note:{index}] {kept}")
     })
 }
 
-/// How many leading rounds to show as labels. It never shrinks within a request, and
-/// once the frame is over budget it folds down to three quarters of it, so the rounds
-/// that follow append to an unchanged prefix instead of shifting it every round. The
-/// latest round is always inline: the model has not seen its results yet.
-pub(super) fn fold(fixed: usize, rounds: &[Round], folded: usize, budget: usize) -> usize {
-    let total = |k: usize| {
+/// How far the rounds are folded: the first `folded` show as labels and notes, and of
+/// those the first `terse` only as one line of reference ranges.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Folding {
+    pub folded: usize,
+    pub terse: usize,
+}
+
+/// Tokens of the one line that stands for the terse rounds.
+const TERSE_TOKENS: usize = 64;
+
+/// How far to fold for the next call. Neither count shrinks within a request, and once
+/// the frame is over budget it folds down to three quarters of it, so the rounds that
+/// follow append to an unchanged prefix instead of shifting it every round. Rounds fold
+/// to labels first; only when labels and notes alone overflow do the oldest go terse,
+/// which bounds the frame however many rounds a task takes. The latest round is always
+/// inline: the model has not seen its results yet.
+pub(super) fn fold(fixed: usize, rounds: &[Round], previous: Folding, budget: usize) -> Folding {
+    let total = |k: usize, t: usize| {
         fixed
-            + rounds[..k].iter().map(|r| r.folded_tokens).sum::<usize>()
+            + if t > 0 { TERSE_TOKENS } else { 0 }
+            + rounds[t..k].iter().map(|r| r.folded_tokens).sum::<usize>()
             + rounds[k..].iter().map(|r| r.inline_tokens).sum::<usize>()
     };
-    let mut k = folded.min(rounds.len());
-    if total(k) <= budget {
-        return k;
+    let mut k = previous.folded.min(rounds.len());
+    let mut t = previous.terse.min(k);
+    if total(k, t) <= budget {
+        return Folding {
+            folded: k,
+            terse: t,
+        };
     }
-    while k + 1 < rounds.len() && total(k) > budget * 3 / 4 {
+    while k + 1 < rounds.len() && total(k, t) > budget * 3 / 4 {
         k += 1;
     }
-    k
+    while t < k && total(k, t) > budget * 3 / 4 {
+        t += 1;
+    }
+    Folding {
+        folded: k,
+        terse: t,
+    }
+}
+
+/// Fold everything that may fold: the fallback when a frame still does not fit.
+fn fold_all(rounds: &[Round]) -> Folding {
+    let k = rounds.len().saturating_sub(1);
+    Folding {
+        folded: k,
+        terse: k,
+    }
 }
 
 /// The messages for the next model call, rebuilt from scratch.
-pub(super) fn render(frame: &Frame, rounds: &[Round], folded: usize) -> Vec<Message> {
+pub(super) fn render(frame: &Frame, rounds: &[Round], folding: Folding) -> Vec<Message> {
+    let Folding { folded, terse } = folding;
     let mut messages = frame.base.clone();
     if let Some(system) = messages.first_mut() {
         system.content.push_str(
@@ -382,10 +421,12 @@ pub(super) fn render(frame: &Frame, rounds: &[Round], folded: usize) -> Vec<Mess
              recent conversation, and this request's tool calls with their results. When \
              the context grows long, older tool results fold into one-line labels; older \
              requests are listed as an index. Call `recall` with a reference such as \
-             `tool:3` or `request:1` to read the full text behind a label or an omission \
-             note, or with a `query` to search everything earlier for a name or phrase. A result you have seen may fold away later, but what you write beside \
-             your tool calls stays: note the facts you will need from a result as soon as \
-             you have read it, instead of reading it again. When the request is done, \
+             `tool:3`, `note:2` or `request:1` to read the full text behind a label or an \
+             omission note, or with a `query` to search everything earlier for a name or \
+             phrase. A result you have seen may fold away later, but what you write beside \
+             your tool calls stays as your note: write down the facts you will need from a \
+             result as soon as you have read it, instead of reading it again. When the \
+             request is done, \
              answer without calling a tool.",
         );
     }
@@ -466,10 +507,18 @@ pub(super) fn render(frame: &Frame, rounds: &[Round], folded: usize) -> Vec<Mess
     messages.push(frame.current.clone());
     if folded > 0 {
         let mut lines: Vec<String> = Vec::new();
-        for round in &rounds[..folded] {
-            if let Some(note) = note(&round.text) {
-                lines.push(format!("[your note] {note}"));
-            }
+        if terse > 0 {
+            let calls: usize = rounds[..terse].iter().map(|r| r.exchanges.len()).sum();
+            lines.push(format!(
+                "[note:0] to [note:{}] and [tool:0] to [tool:{}]: the {terse} oldest rounds and \
+                 their {calls} tool calls, folded further to fit. Recall a reference, or search \
+                 them with a query.",
+                terse - 1,
+                calls.saturating_sub(1),
+            ));
+        }
+        for (i, round) in rounds.iter().enumerate().take(folded).skip(terse) {
+            lines.extend(note(i, &round.text));
             lines.extend(round.exchanges.iter().map(|e| e.label.clone()));
         }
         messages.push(Message::text(
@@ -511,7 +560,7 @@ pub(super) fn render(frame: &Frame, rounds: &[Round], folded: usize) -> Vec<Mess
 pub(super) fn recall_definition() -> Value {
     json!({
         "name": "recall",
-        "description": "Read back earlier context that is no longer shown in full. With ref, return the full text behind a reference such as tool:3 (an earlier tool result in this request), request:1 (an earlier request, its reply and the list of its tool results) or request:1/tool:0 (one tool result of an earlier request). With query, search every earlier tool result and request in this conversation for lines containing the text (case-insensitive) and return each matching line with its reference, oldest first, so the last match is the most recent. Prefer query when you need specific facts; it is one call instead of rereading. offset pages through long results or many matches.",
+        "description": "Read back earlier context that is no longer shown in full. With ref, return the full text behind a reference such as tool:3 (an earlier tool result in this request), note:2 (what you wrote beside your tool calls in round 2 of this request), request:1 (an earlier request, its reply and the list of its tool results) or request:1/tool:0 (one tool result of an earlier request). With query, search every earlier tool result, note and request in this conversation for lines containing the text (case-insensitive) and return each matching line with its reference, oldest first, so the last match is the most recent. Prefer query when you need specific facts; it is one call instead of rereading. offset pages through long results or many matches.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -542,6 +591,11 @@ fn recall(
         return search(query, offset, frame, rounds, pending, page);
     }
     let text = match reference.split_once(':') {
+        Some(("note", n)) => n
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| rounds.get(i))
+            .map(|r| r.text.clone()),
         Some(("tool", n)) => n.parse::<usize>().ok().and_then(|i| {
             rounds
                 .iter()
@@ -664,16 +718,30 @@ fn search(
             }
         }
     }
-    let exchanges = rounds.iter().flat_map(|r| &r.exchanges).chain(pending);
-    for (i, exchange) in exchanges.enumerate() {
-        if exchange.call.name == "recall" {
-            continue;
-        }
-        for line in lines(&exchange.output) {
-            if line.to_lowercase().contains(&needle) {
-                matches.push((format!("tool:{i}"), line));
+    let mut index = 0;
+    let mut tool = |exchange: &Exchange, matches: &mut Vec<(String, String)>| {
+        // Recall pages repeat what is searched already.
+        if exchange.call.name != "recall" {
+            for line in lines(&exchange.output) {
+                if line.to_lowercase().contains(&needle) {
+                    matches.push((format!("tool:{index}"), line));
+                }
             }
         }
+        index += 1;
+    };
+    for (r, round) in rounds.iter().enumerate() {
+        for line in round.text.lines() {
+            if line.to_lowercase().contains(&needle) {
+                matches.push((format!("note:{r}"), line.to_owned()));
+            }
+        }
+        for exchange in &round.exchanges {
+            tool(exchange, &mut matches);
+        }
+    }
+    for exchange in pending {
+        tool(exchange, &mut matches);
     }
     let total = matches.len();
     let mut shown = Vec::new();
@@ -732,32 +800,59 @@ pub(super) async fn run(
     // ones, from overflowing a small window.
     let round_bytes = budget * 2;
     let cap = round_bytes.clamp(MIN_INLINE_BYTES, INLINE_BYTES);
-    let fixed =
-        estimate_tokens(&inference::request_body(settings, &render(&frame, &[], 0)).to_string());
+    let fixed = estimate_tokens(
+        &inference::request_body(settings, &render(&frame, &[], Folding::default())).to_string(),
+    );
     let mut rounds: Vec<Round> = Vec::new();
-    let mut folded = 0;
+    let mut folding = Folding::default();
     let mut calls = 0;
+    // Estimated over actual input tokens, from the last reported usage. The estimate is a
+    // byte heuristic; where the provider counts more (code, JSON, some tokenizers) the
+    // budget shrinks to match, so the frame still fits. It never grows past the estimate.
+    let mut scale = 1.0_f64;
     for round in 1..=MAX_ROUNDS {
         let last = round == MAX_ROUNDS;
-        folded = fold(fixed, &rounds, folded, budget);
-        let mut messages = render(&frame, &rounds, folded);
-        if last {
-            messages.push(Message::text(Role::User, WRAP_UP));
-        } else if round == MAX_ROUNDS - 1 {
-            messages.push(Message::text(Role::User, SAVE_NOW));
-        }
-        let mut body = inference::request_body(settings, &messages);
-        if !tool_specs.is_empty() {
-            body["tools"] = json!(tool_specs);
-        }
-        if let Some(interaction) = interaction {
-            body["_janus_cache_key"] = json!(inference::cache_key(settings, interaction.chat));
-        }
-        let estimate = super::super::context::validate_packet(settings, &body)?;
+        let body_for = |folding: Folding| {
+            let mut messages = render(&frame, &rounds, folding);
+            if last {
+                messages.push(Message::text(Role::User, WRAP_UP));
+            } else if round == MAX_ROUNDS - 1 {
+                messages.push(Message::text(Role::User, SAVE_NOW));
+            }
+            let mut body = inference::request_body(settings, &messages);
+            if !tool_specs.is_empty() {
+                body["tools"] = json!(tool_specs);
+            }
+            if let Some(interaction) = interaction {
+                body["_janus_cache_key"] = json!(inference::cache_key(settings, interaction.chat));
+            }
+            (body, messages.len())
+        };
+        let fits = |body: &Value| {
+            let estimate = super::super::context::validate_packet(settings, body)?;
+            if (estimate as f64 / scale) as usize > input_limit(settings) {
+                return Err(
+                    "本次请求超出模型的上下文上限，请减少材料或选择更大上下文的模型。".to_owned(),
+                );
+            }
+            Ok(estimate)
+        };
+        folding = fold(fixed, &rounds, folding, (budget as f64 * scale) as usize);
+        let (mut body, mut count) = body_for(folding);
+        let estimate = match fits(&body) {
+            Ok(estimate) => estimate,
+            // Fold everything that may fold and try once more before giving up.
+            Err(_) if !rounds.is_empty() => {
+                folding = fold_all(&rounds);
+                (body, count) = body_for(folding);
+                fits(&body)?
+            }
+            Err(error) => return Err(error),
+        };
         crate::trace::event(|| {
-            json!({"event":"loop_frame","round":round,"messages":messages.len(),
-                   "rounds":rounds.len(),"folded":folded,"budget":budget,
-                   "frame_bytes":body.to_string().len()})
+            json!({"event":"loop_frame","round":round,"messages":count,
+                   "rounds":rounds.len(),"folded":folding.folded,"terse":folding.terse,
+                   "budget":budget,"scale":scale,"frame_bytes":body.to_string().len()})
         });
         reporter.model_started(round);
         let streamed = std::cell::RefCell::new(String::new());
@@ -776,6 +871,9 @@ pub(super) async fn run(
         let streamed = streamed.into_inner();
         reporter.model_finished(result.as_ref().map_err(String::as_str));
         let mut turn = result?;
+        if let Some(actual) = turn.usage.input_tokens().filter(|&n| n > 0) {
+            scale = (estimate as f64 / actual as f64).clamp(0.5, 1.0);
+        }
         crate::trace::event(|| {
             json!({"event":"loop_usage","round":round,
                    "input_tokens":turn.usage.input_tokens(),
@@ -837,6 +935,7 @@ pub(super) async fn run(
         }
         calls += exchanges.len();
         rounds.push(Round::new(
+            rounds.len(),
             turn.origin.take(),
             text,
             turn.reasoning_content.take(),

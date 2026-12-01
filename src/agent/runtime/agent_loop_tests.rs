@@ -276,11 +276,111 @@ fn a_long_task_folds_old_rounds_in_batches_and_stays_bounded() {
     // beside them survives the fold as its note.
     let last = labels(&sent[30]).unwrap();
     assert!(last.contains("[tool:0] read_file big.txt"), "{last}");
+    assert!(last.contains("[note:0] NOTE_1 found nothing yet"), "{last}");
+    assert!(sent[30].to_string().contains("recall"));
+}
+
+#[test]
+fn notes_never_overflow_the_frame_however_many_rounds_fold() {
+    // Forty rounds that each write a 2 KiB note: their notes alone are more than the
+    // default 32K window holds once folded, so the oldest must fold further instead of
+    // failing the request.
+    let filler = "n".repeat(2000);
+    let mut script: Vec<String> = (0..40)
+        .map(|i| {
+            calls(
+                &format!("NOTE_{i} {filler}"),
+                &[("read_file", json!({"path":"a.txt","start_line":i + 1}))],
+            )
+        })
+        .collect();
+    script.push(answer("done"));
+    let (result, sent) = drive(
+        script,
+        vec![Message::text(Role::User, "keep notes")],
+        &[("a.txt", &"line\n".repeat(50))],
+    );
+    assert_eq!(result.unwrap(), "done");
+    let last = labels(&sent[40]).unwrap();
+    assert!(last.contains("folded further to fit"), "{last}");
+    assert!(last.starts_with("Earlier tool calls"), "{last}");
+    // Rounds folded more recently still keep their notes, by reference.
     assert!(
-        last.contains("[your note] NOTE_1 found nothing yet"),
+        last.lines()
+            .skip(2)
+            .any(|l| l.starts_with("[note:") && l.contains("] NOTE_")),
         "{last}"
     );
-    assert!(sent[30].to_string().contains("recall"));
+    // Going terse happens in batches too, so the prefix rarely moves.
+    let blocks: Vec<Option<String>> = sent.iter().map(labels).collect();
+    let changes = blocks.windows(2).filter(|w| w[0] != w[1]).count();
+    assert!(changes < 20, "refolded every round: {changes}");
+}
+
+#[test]
+fn a_provider_counting_more_tokens_shrinks_the_frame() {
+    // The same thirty reads, once as estimated and once with the provider reporting far
+    // more input tokens than the estimate: the frame must fold to fit the real count.
+    let line = "x".repeat(150);
+    let big: String = (0..100).map(|i| format!("{line}{i}\n")).collect();
+    let run = |inflated: bool| {
+        let mut script: Vec<String> = (1..=30)
+            .map(|i| {
+                let mut turn: Value = serde_json::from_str(&calls(
+                    "",
+                    &[("read_file", json!({"path":"big.txt","start_line":i}))],
+                ))
+                .unwrap();
+                if inflated {
+                    turn["usage"] = json!({"prompt_tokens": 1_000_000, "completion_tokens": 1});
+                }
+                turn.to_string()
+            })
+            .collect();
+        script.push(answer("done"));
+        let (result, sent) = drive(
+            script,
+            vec![Message::text(Role::User, "read big.txt thirty times")],
+            &[("big.txt", &big)],
+        );
+        assert_eq!(result.unwrap(), "done");
+        sent[10..]
+            .iter()
+            .map(|b| b.to_string().len())
+            .max()
+            .unwrap()
+    };
+    let (estimated, counted) = (run(false), run(true));
+    assert!(counted < estimated * 3 / 4, "{counted} vs {estimated}");
+}
+
+#[test]
+fn a_note_is_recalled_whole_and_found_by_search() {
+    // A note longer than a folded round keeps: its end is reachable by reference and by
+    // search, like any tool result.
+    let note = format!("{} FACT_ALPHA is 42", "m".repeat(3000));
+    let script = vec![
+        calls(&note, &[("read_file", json!({"path":"a.txt"}))]),
+        call("recall", json!({"ref":"note:0"})),
+        call("recall", json!({"query":"fact_alpha"})),
+        answer("42"),
+    ];
+    let (result, sent) = drive(
+        script,
+        vec![Message::text(Role::User, "remember")],
+        &[("a.txt", "x\n")],
+    );
+    assert_eq!(result.unwrap(), "42");
+    let page: Value = serde_json::from_str(&tool_results(&sent[2]).pop().unwrap()).unwrap();
+    assert!(
+        page["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("FACT_ALPHA is 42"),
+        "{page}"
+    );
+    let found: Value = serde_json::from_str(&tool_results(&sent[3]).pop().unwrap()).unwrap();
+    assert_eq!(found["matches"][0]["ref"], "note:0", "{found}");
 }
 
 #[test]
