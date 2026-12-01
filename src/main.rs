@@ -45,6 +45,9 @@ fn main() -> eframe::Result<()> {
         .with_titlebar_shown(false);
     let options = eframe::NativeOptions {
         viewport,
+        // Open in the middle of the primary display every time, not where the
+        // system's default cascade would place it.
+        centered: true,
         ..Default::default()
     };
     eframe::run_native(
