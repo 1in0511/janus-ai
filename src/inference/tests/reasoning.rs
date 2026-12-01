@@ -134,6 +134,7 @@ fn heartbeat_only_stream_times_out_but_active_reasoning_can_keep_generating() {
             super::super::watch::Limits {
                 generation_idle: Duration::from_secs(1),
                 total: Duration::from_secs(8),
+                restart: false,
             },
         ));
         if reasoning {

@@ -36,9 +36,18 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
 
     pub(crate) fn model_started(&mut self, round: usize) {
         self.round = round;
-        let mut id = format!("model:{round}");
-        if self.steps.contains_key(&id) {
-            id.push_str(":retry");
+        // Each attempt at a round gets its own step, so a void attempt and its tool
+        // previews never share ids with the one that completes.
+        let base = format!("model:{round}");
+        let mut id = base.clone();
+        let mut attempt = 1;
+        while self.steps.contains_key(&id) {
+            id = if attempt == 1 {
+                format!("{base}:retry")
+            } else {
+                format!("{base}:retry{attempt}")
+            };
+            attempt += 1;
         }
         self.model_id.clone_from(&id);
         let mut step = Step::new(
@@ -88,6 +97,10 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
                 step.finish_thinking();
             }
         }
+        if let TurnProgress::Restarting { attempt, delay } = progress {
+            self.restart(attempt, delay);
+            return;
+        }
         if let TurnProgress::Retrying { attempt, delay } = progress {
             self.model_detail(&format!(
                 "连接暂时不可用，{:.1} 秒后重试（第 {attempt} 次）",
@@ -132,9 +145,35 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
                 TurnProgress::Reasoning(_) => unreachable!(),
                 TurnProgress::ReasoningFinished => unreachable!(),
                 TurnProgress::ToolPreparing(_) => unreachable!(),
-                TurnProgress::Retrying { .. } => unreachable!(),
+                TurnProgress::Retrying { .. } | TurnProgress::Restarting { .. } => {
+                    unreachable!()
+                }
             });
         }
+    }
+
+    /// The connection dropped mid-response: close this attempt and its unfinished tool
+    /// previews (none of them ran), then open a fresh step for the next attempt.
+    fn restart(&mut self, attempt: usize, delay: std::time::Duration) {
+        let prefix = format!("{}:", self.model_id.replacen("model:", "tool:", 1));
+        for step in self.steps.values_mut() {
+            let preview = step.id.strip_prefix(&prefix).is_some_and(|index| {
+                !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
+            });
+            if preview && step.status == StepStatus::Running {
+                step.finish(StepStatus::Failed, "连接中断，本次调用未执行");
+                (self.emit)(step.clone().into());
+            }
+        }
+        if let Some(step) = self.steps.get_mut(&self.model_id) {
+            step.finish(StepStatus::Failed, "连接中断，已重新发起本轮");
+            (self.emit)(step.clone().into());
+        }
+        self.model_started(self.round);
+        self.model_detail(&format!(
+            "连接中断，{:.1} 秒后重新发起本轮（第 {attempt} 次）",
+            delay.as_secs_f32()
+        ));
     }
 
     fn model_detail(&mut self, detail: &str) {

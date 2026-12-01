@@ -5,12 +5,16 @@ use tokio::time::Instant;
 pub(super) struct Limits {
     pub generation_idle: Duration,
     pub total: Duration,
+    /// The caller discards a failed attempt's partial output on `TurnProgress::Restarting`,
+    /// so a connection lost mid-response can be tried again.
+    pub restart: bool,
 }
 impl Default for Limits {
     fn default() -> Self {
         Self {
             generation_idle: Duration::from_secs(180),
             total: Duration::from_secs(900),
+            restart: false,
         }
     }
 }
@@ -43,13 +47,16 @@ impl StreamWatch {
     pub(super) fn deadline(&self) -> Instant {
         (self.last_generation + self.limits.generation_idle).min(self.started + self.limits.total)
     }
-    pub(super) fn error(&self) -> String {
+    /// A stalled stream may resume on a new connection; the overall limit is final.
+    pub(super) fn error(&self) -> super::recovery::Failure {
         if Instant::now() >= self.started + self.limits.total {
-            format!(
+            return format!(
                 "本轮模型请求已达到 {} 秒上限，可停止后重试。",
                 self.limits.total.as_secs()
             )
-        } else if self.generated == 0 {
+            .into();
+        }
+        super::recovery::Failure::transient(if self.generated == 0 {
             format!(
                 "模型服务已连接，但连续 {} 秒未返回正文、推理或工具参数，可能只在发送心跳；请检查模型服务状态。",
                 self.limits.generation_idle.as_secs()
@@ -59,7 +66,7 @@ impl StreamWatch {
                 "模型生成中断：连续 {} 秒没有新的正文、推理或工具参数，请检查模型服务状态后重试。",
                 self.limits.generation_idle.as_secs()
             )
-        }
+        })
     }
 }
 
@@ -78,5 +85,15 @@ mod tests {
         assert_eq!(watch.deadline(), deadline);
         watch.observe_at(start + Duration::from_secs(850), 300);
         assert_eq!(watch.deadline(), start + Duration::from_secs(900));
+    }
+
+    #[test]
+    fn a_stalled_stream_may_be_retried_but_the_overall_limit_is_final() {
+        assert!(StreamWatch::new(Limits::default()).error().retryable);
+        let spent = StreamWatch::new(Limits {
+            total: Duration::ZERO,
+            ..Limits::default()
+        });
+        assert!(!spent.error().retryable);
     }
 }

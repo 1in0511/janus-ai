@@ -760,14 +760,20 @@ pub(super) async fn run(
                    "frame_bytes":body.to_string().len()})
         });
         reporter.model_started(round);
-        let mut streamed = String::new();
-        let result = inference::request_turn(
+        let streamed = std::cell::RefCell::new(String::new());
+        let result = inference::request_round(
             settings,
             || body.clone(),
-            |text| streamed.push_str(&text),
-            |progress| reporter.progress(progress),
+            |text| streamed.borrow_mut().push_str(&text),
+            |progress| {
+                if matches!(progress, inference::TurnProgress::Restarting { .. }) {
+                    streamed.borrow_mut().clear();
+                }
+                reporter.progress(progress)
+            },
         )
         .await;
+        let streamed = streamed.into_inner();
         reporter.model_finished(result.as_ref().map_err(String::as_str));
         let mut turn = result?;
         crate::trace::event(|| {

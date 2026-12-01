@@ -13,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// One model turn whose text streams straight to the reader: once any of it has been
+/// shown, a failure is reported rather than tried again.
 pub(crate) async fn request_turn(
     settings: &Settings,
     make_body: impl Fn() -> Value,
@@ -24,12 +26,29 @@ pub(crate) async fn request_turn(
         make_body,
         delta,
         progress,
-        Limits {
-            generation_idle: Duration::from_secs(settings.requests.idle_seconds),
-            total: Duration::from_secs(settings.requests.total_seconds),
-        },
+        limits(settings, false),
     )
     .await
+}
+
+/// One round of the tool loop. Nothing runs until the turn is complete, so a connection
+/// lost mid-response is requested again; the caller drops the partial output when it
+/// sees `TurnProgress::Restarting`.
+pub(crate) async fn request_round(
+    settings: &Settings,
+    make_body: impl Fn() -> Value,
+    delta: impl FnMut(String),
+    progress: impl FnMut(TurnProgress),
+) -> Result<Turn> {
+    request_turn_with_limits(settings, make_body, delta, progress, limits(settings, true)).await
+}
+
+fn limits(settings: &Settings, restart: bool) -> Limits {
+    Limits {
+        generation_idle: Duration::from_secs(settings.requests.idle_seconds),
+        total: Duration::from_secs(settings.requests.total_seconds),
+        restart,
+    }
 }
 
 pub(super) async fn request_turn_with_limits(
@@ -62,8 +81,15 @@ async fn recover(
     let visible = std::sync::atomic::AtomicBool::new(false);
     let mut last = String::new();
     let mut first = String::new();
+    let mut retries = 0;
     for (route_index, route) in routes.iter().enumerate() {
-        for attempt in 0..3 {
+        let final_route = route_index + 1 == routes.len();
+        let tries = if final_route {
+            super::recovery::ATTEMPTS
+        } else {
+            super::recovery::FAILOVER_ATTEMPTS
+        };
+        for attempt in 0..tries {
             let remaining = limits.total.saturating_sub(started.elapsed());
             if remaining.is_zero() {
                 return Err("模型请求恢复已达到总时限".into());
@@ -108,29 +134,39 @@ async fn recover(
                     if first.is_empty() {
                         first.clone_from(&last);
                     }
-                    if !error.retryable || visible.load(std::sync::atomic::Ordering::Relaxed) {
+                    let shown = visible.swap(false, std::sync::atomic::Ordering::Relaxed);
+                    if !error.retryable || shown && !limits.restart {
                         return Err(last);
                     }
                     super::recovery::failed(route);
-                    if attempt < 2 {
-                        let delay = super::recovery::delay(attempt, error.delay);
-                        if delay >= limits.total.saturating_sub(started.elapsed()) {
-                            return Err(last);
-                        }
-                        progress(TurnProgress::Retrying {
-                            attempt: attempt + 1,
-                            delay,
-                        });
-                        tokio::time::sleep(delay).await;
+                    let again_here = attempt + 1 < tries;
+                    if !again_here && final_route {
+                        break;
                     }
+                    // Another try on this service waits; switching to the next does not.
+                    let delay = if again_here {
+                        super::recovery::delay(attempt, error.delay)
+                    } else {
+                        Duration::ZERO
+                    };
+                    if delay >= limits.total.saturating_sub(started.elapsed()) {
+                        return Err(last);
+                    }
+                    retries += 1;
+                    progress(if shown {
+                        TurnProgress::Restarting {
+                            attempt: retries,
+                            delay,
+                        }
+                    } else {
+                        TurnProgress::Retrying {
+                            attempt: retries,
+                            delay,
+                        }
+                    });
+                    tokio::time::sleep(delay).await;
                 }
             }
-        }
-        if route_index + 1 < routes.len() {
-            progress(TurnProgress::Retrying {
-                attempt: 3,
-                delay: Duration::ZERO,
-            });
         }
     }
     if first == last {
@@ -248,7 +284,7 @@ async fn attempt_turn(
     loop {
         let chunk = tokio::select! {
             result=next_chunk(&mut response)=>result?,
-            _=tokio::time::sleep_until(watch.deadline())=>return Err(watch.error().into()),
+            _=tokio::time::sleep_until(watch.deadline())=>return Err(watch.error()),
         };
         let Some(chunk) = chunk else {
             break;

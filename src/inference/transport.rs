@@ -84,6 +84,8 @@ pub(crate) fn client_for(settings: &Settings, target: &str) -> Result<Client> {
 pub(super) fn connection_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
         "请求超时，可以重试或检查模型服务。".into()
+    } else if error.is_body() || error.is_decode() {
+        "与模型服务的连接中断，可以重试或检查网络和代理。".into()
     } else {
         "无法连接模型服务，请检查 API 地址、网络和代理。".into()
     }

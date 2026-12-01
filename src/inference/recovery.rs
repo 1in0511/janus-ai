@@ -27,7 +27,9 @@ impl Failure {
         }
     }
     pub(super) fn connection(error: reqwest::Error) -> Self {
-        let retryable = error.is_timeout() || error.is_connect() || error.is_body();
+        // A dropped or reset connection, before or during the response, is worth
+        // another try; only a request that could not be built is not.
+        let retryable = !error.is_builder();
         Self {
             message: super::transport::connection_error(error),
             retryable,
@@ -97,8 +99,20 @@ pub(super) fn failed(settings: &Settings) {
         }
     }
 }
+/// Tries per service. With another service for the same model, a failing one gets a
+/// few quick tries before the next takes over; the last one keeps trying for about
+/// half a minute, enough to ride out a dropped Wi-Fi, VPN or proxy connection.
+pub(super) const FAILOVER_ATTEMPTS: usize = 3;
+pub(super) const ATTEMPTS: usize = 6;
+const BACKOFF: Duration = if cfg!(test) {
+    Duration::from_millis(10)
+} else {
+    Duration::from_secs(1)
+};
+
+/// Wait before the next try: what the service asked for, else 1, 2, 4, 8, 16 seconds.
 pub(super) fn delay(attempt: usize, requested: Option<Duration>) -> Duration {
-    requested.unwrap_or_else(|| Duration::from_millis(250 * (1 << attempt.min(4))))
+    requested.unwrap_or(BACKOFF * (1u32 << attempt.min(4)))
 }
 
 pub(super) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {

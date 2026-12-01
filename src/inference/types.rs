@@ -31,6 +31,12 @@ pub(crate) enum TurnProgress {
         attempt: usize,
         delay: std::time::Duration,
     },
+    /// The connection failed after part of the response had arrived; that partial
+    /// output is void and the whole turn is requested again after `delay`.
+    Restarting {
+        attempt: usize,
+        delay: std::time::Duration,
+    },
     Requesting,
     Connected,
     Receiving,

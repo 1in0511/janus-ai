@@ -157,3 +157,100 @@ fn retry_after_respects_dates_and_cancellation_interrupts_backoff() {
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(server.join().unwrap().len(), 1);
 }
+
+#[test]
+fn a_tool_round_cut_off_mid_response_is_requested_again_without_running_its_preview() {
+    // The first attempt streams part of a tool call and then the connection ends.
+    let cut = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\"\"}}]}}]}\n\n";
+    let write = super::agent_tools::tool_turn(
+        false,
+        &[("write_file", json!({"path":"once.txt","content":"one"}))],
+    );
+    let done = super::agent_tools::text_turn(false, "written");
+    let (mut settings, server) = scripted_service(vec![
+        ("200 OK", "text/event-stream", cut),
+        ("200 OK", "application/json", &write),
+        ("200 OK", "application/json", &done),
+    ]);
+    settings.model = "restart-fixture".into();
+    let root = crate::workspace::fixture();
+    let mut answer = String::new();
+    let mut steps = Vec::new();
+    run_request(crate::agent::run(
+        &settings,
+        &[Message {
+            replay: None,
+            attachments: vec![],
+            role: Role::User,
+            content: "Write once".into(),
+            reasoning_content: None,
+        }],
+        &crate::workspace::Workspace::open(&root).unwrap(),
+        |text| answer.push_str(&text),
+        |step| step.record(&mut steps),
+    ))
+    .unwrap();
+    assert_eq!(answer, "written");
+    assert_eq!(fs::read_to_string(root.join("once.txt")).unwrap(), "one");
+    assert_eq!(server.join().unwrap().len(), 3);
+    use crate::domain::execution::{StepKind, StepStatus};
+    // Snapshots are recorded in order; the last one for an id is its final state.
+    let latest = |id: &str| steps.iter().rev().find(|s| s.id == id).unwrap();
+    assert_eq!(latest("model:1").status, StepStatus::Failed);
+    let preview = latest("tool:1:0");
+    assert_eq!(preview.status, StepStatus::Failed);
+    assert!(!preview.result_confirmed);
+    let mut ran: Vec<_> = steps
+        .iter()
+        .filter(|s| s.kind == StepKind::Tool && s.result_confirmed)
+        .map(|s| s.id.as_str())
+        .collect();
+    ran.dedup();
+    assert_eq!(ran, ["tool:1:retry:0"]);
+    assert_eq!(latest("model:1:retry").status, StepStatus::Completed);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_single_service_keeps_trying_through_a_longer_outage_then_gives_up() {
+    let busy = (
+        "503 Unavailable",
+        "application/json",
+        r#"{"error":{"message":"busy"}}"#,
+    );
+    let attempts = super::super::recovery::ATTEMPTS;
+    let mut script = vec![busy; attempts - 1];
+    script.push(("200 OK", "application/json", DONE));
+    let (mut settings, server) = scripted_service(script);
+    settings.model = "outage-fixture".into();
+    let mut delays = Vec::new();
+    let turn = run_request(super::super::request_turn(
+        &settings,
+        || crate::inference::request_body(&settings, &[]),
+        |_| {},
+        |p| {
+            if let TurnProgress::Retrying { delay, .. } = p {
+                delays.push(delay);
+            }
+        },
+    ))
+    .unwrap();
+    assert_eq!(turn.text, "done");
+    assert_eq!(server.join().unwrap().len(), attempts);
+    // Each wait doubles.
+    assert!(
+        delays.windows(2).all(|pair| pair[1] == pair[0] * 2),
+        "{delays:?}"
+    );
+
+    let (mut settings, server) = scripted_service(vec![busy; attempts]);
+    settings.model = "outage-fixture".into();
+    let result = run_request(super::super::request_turn(
+        &settings,
+        || crate::inference::request_body(&settings, &[]),
+        |_| {},
+        |_| {},
+    ));
+    assert!(result.is_err());
+    assert_eq!(server.join().unwrap().len(), attempts);
+}
