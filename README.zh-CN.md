@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/rust-1.85%2B%20%C2%B7%20edition%202024-orange?style=flat-square&logo=rust" alt="Rust 1.85+, edition 2024">
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square" alt="Platform: macOS | Windows | Linux">
   <img src="https://img.shields.io/badge/GUI-egui%20%2F%20eframe%200.31-5c6bc0?style=flat-square" alt="GUI: egui / eframe 0.31">
-  <img src="https://img.shields.io/badge/version-1.0.0-green?style=flat-square" alt="Version 1.0.0">
+  <img src="https://img.shields.io/badge/version-1.0.1-green?style=flat-square" alt="Version 1.0.1">
 </p>
 
 ## 特点
