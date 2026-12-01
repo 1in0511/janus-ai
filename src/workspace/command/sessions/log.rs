@@ -16,6 +16,29 @@ pub(super) struct State {
     chunks: VecDeque<Chunk>,
     bytes: usize,
     dropped_before: u64,
+    /// The start of a multibyte character whose rest has not been read yet, per stream
+    /// (stdout, stderr). Held back so no chunk begins or ends inside a character: a
+    /// cursor or a dropped chunk then never splits one.
+    partial: [Vec<u8>; 2],
+}
+
+/// Where an unfinished UTF-8 sequence at the end of `bytes` begins, or `bytes.len()`.
+fn complete_prefix(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    for back in 1..=len.min(3) {
+        let byte = bytes[len - back];
+        if byte & 0xc0 == 0x80 {
+            continue;
+        }
+        let width = match byte {
+            0xc0..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf7 => 4,
+            _ => return len,
+        };
+        return if back < width { len - back } else { len };
+    }
+    len
 }
 
 impl State {
@@ -39,10 +62,19 @@ impl State {
             bytes: 0,
             dropped_before: 0,
             stop_requested: false,
+            partial: Default::default(),
         }
     }
 
     pub(super) fn append(&mut self, bytes: &[u8], stderr: bool) {
+        let mut data = std::mem::take(&mut self.partial[usize::from(stderr)]);
+        data.extend_from_slice(bytes);
+        let complete = complete_prefix(&data);
+        self.partial[usize::from(stderr)] = data.split_off(complete);
+        self.push(data, stderr);
+    }
+
+    fn push(&mut self, bytes: Vec<u8>, stderr: bool) {
         if bytes.is_empty() {
             return;
         }
@@ -51,7 +83,7 @@ impl State {
         self.chunks.push_back(Chunk {
             sequence: self.view.cursor,
             stderr,
-            bytes: bytes.to_vec(),
+            bytes,
         });
         while self.bytes > 65_536 {
             if let Some(chunk) = self.chunks.pop_front() {
@@ -84,6 +116,11 @@ impl State {
         code: Option<i32>,
         error: Option<String>,
     ) {
+        // Output ended: whatever was held back is all there will be.
+        for stderr in [false, true] {
+            let rest = std::mem::take(&mut self.partial[usize::from(stderr)]);
+            self.push(rest, stderr);
+        }
         self.view.status = status;
         self.view.exit_code = code;
         self.view.error = error;
@@ -111,8 +148,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "demonstrates bug: read_process_output with a cursor between two chunks that \
-                split a character returns U+FFFD on both sides, and the character is lost"]
     fn reading_with_a_cursor_never_splits_a_character() {
         let text = "你好世界".as_bytes();
         let mut log = state();
@@ -126,8 +161,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "demonstrates bug: when old output is dropped to keep the log bounded, the oldest \
-                kept chunk can begin inside a character and the snapshot starts with U+FFFD"]
     fn dropping_old_output_never_leaves_half_a_character() {
         let mut log = state();
         // 3-byte characters in 1000-byte chunks: chunk edges fall inside characters.
@@ -144,5 +177,20 @@ mod tests {
             snapshot.stdout.chars().take(4).collect::<String>()
         );
         assert!(text.ends_with(&snapshot.stdout));
+    }
+
+    #[test]
+    fn output_that_ends_inside_a_character_is_kept_when_the_process_ends() {
+        let mut log = state();
+        log.append(&"好".as_bytes()[..2], false);
+        log.append(b"\xff", true);
+        log.finish(
+            crate::domain::terminal::TerminalStatus::Exited,
+            Some(0),
+            None,
+        );
+        let snapshot = log.snapshot(0);
+        assert_eq!(snapshot.stdout, "\u{fffd}");
+        assert_eq!(snapshot.stderr, "\u{fffd}");
     }
 }
