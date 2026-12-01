@@ -83,8 +83,12 @@ impl InlinePreview {
             ));
             let _: () = msg_send![&*content.web, setAccessibilityLabel: &*NSString::from_str(&format!("预览 · {}", request.title))];
             if content.html != request.html {
+                // The same content policy as on Linux and Windows: the page reaches no
+                // network. (Navigation by script or link is not blocked here: that needs
+                // a navigation delegate.)
+                let html = crate::platform::preview_policy::sandbox_html(request);
                 let _: Option<Retained<AnyObject>> = msg_send_id![&*content.web,
-                    loadHTMLString: &*NSString::from_str(&request.html) baseURL: Option::<&NSURL>::None];
+                    loadHTMLString: &*NSString::from_str(&html) baseURL: Option::<&NSURL>::None];
                 content.html.clone_from(&request.html);
             }
             content.host.setHidden(false);

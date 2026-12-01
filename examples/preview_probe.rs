@@ -10,9 +10,9 @@
 //! The app's preview code lives in the binary crate and needs eframe's window, so it is
 //! reproduced here rather than called; keep the two in step.
 //!
-//! Run on macOS: `cargo run --example preview_probe`. With `JANUS_PROBE_CSP=1` the page
-//! is first wrapped the way `src/platform/desktop/preview.rs::sandbox_html` wraps it on
-//! Linux and Windows, to compare the two policies under the same engine.
+//! Run on macOS: `cargo run --example preview_probe`. The page is wrapped the way
+//! `src/platform/preview_policy.rs::sandbox_html` wraps it; with `JANUS_PROBE_RAW=1` it
+//! is loaded unwrapped, as the macOS preview did before that policy applied there.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -75,7 +75,7 @@ fetch("file:///etc/hosts").then(r => r.text())
 setTimeout(() => {{ location.href = "{base}/navigated"; }}, 1500);
 </script></body></html>"#
         );
-        let html = if std::env::var_os("JANUS_PROBE_CSP").is_some() {
+        let html = if std::env::var_os("JANUS_PROBE_RAW").is_none() {
             format!(
                 "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src 'none'; form-action 'none'; base-uri 'none'\"><title>probe</title>{html}"
             )

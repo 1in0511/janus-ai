@@ -1,3 +1,4 @@
+use crate::platform::preview_policy::sandbox_html;
 use crate::ui::content::PreviewRequest;
 use eframe::egui;
 use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
@@ -129,18 +130,6 @@ fn create(
         .with_navigation_handler(|url| url == "about:blank")
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .build_as_child(parent)?)
-}
-
-fn sandbox_html(request: &PreviewRequest) -> String {
-    let title = request
-        .title
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    format!(
-        "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src 'none'; form-action 'none'; base-uri 'none'\"><title>{title}</title>{}",
-        request.html
-    )
 }
 
 pub(crate) fn fallback_needed(context: &egui::Context) -> bool {
