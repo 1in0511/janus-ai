@@ -87,6 +87,23 @@ fn live_desktop_submission() {
     if std::env::var_os("JANUS_BENCH_NO_WORKSPACE").is_none() {
         app.state.chats[0].set_workspace(Some(workspace.path().canonicalize().unwrap()));
     }
+    // JANUS_BENCH_HISTORY (a JSONL file of {"role","content"} lines) is an earlier
+    // conversation the chat already holds before the first request, the way a long
+    // session looks when the user comes back to it.
+    if let Ok(path) = std::env::var("JANUS_BENCH_HISTORY") {
+        let chat = &mut app.state.chats[0];
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let entry: Value = serde_json::from_str(line).unwrap();
+            chat.messages.push(crate::domain::Message {
+                replay: None,
+                attachments: Vec::new(),
+                role: serde_json::from_value(entry["role"].clone()).unwrap(),
+                content: entry["content"].as_str().unwrap().to_owned(),
+                reasoning_content: None,
+            });
+        }
+        println!("BENCH_HISTORY {}", chat.messages.len());
+    }
     // JANUS_BENCH_TASKS (a JSON array) runs a whole conversation, one request after
     // another in the same chat, the way a user keeps working in one session.
     let tasks: Vec<String> = match std::env::var("JANUS_BENCH_TASKS") {
@@ -133,6 +150,15 @@ fn live_desktop_submission() {
         .filter(|s| s.kind == StepKind::Tool && s.result_confirmed)
         .count();
     println!("BENCH_TOOL_RESULTS {confirmed}");
+    // Every tool call with its arguments, so a harness can check what the agent touched.
+    for step in chat.traces.iter().flat_map(|t| &t.steps) {
+        if step.kind == StepKind::Tool {
+            println!(
+                "BENCH_TOOL {}",
+                serde_json::json!({"title": step.title, "arguments": step.arguments})
+            );
+        }
+    }
     if !conversation {
         assert!(chat.error.is_none(), "{:?}", chat.error);
     }
