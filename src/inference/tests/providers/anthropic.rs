@@ -66,12 +66,22 @@ fn claude_and_minimax_preserve_signed_blocks_on_archive_replay() {
             );
         }
         let followup = body(&requests[1]);
+        let system = &followup["system"][0];
         assert!(
-            followup["system"]
+            system["text"]
                 .as_str()
                 .unwrap()
                 .contains("interactive assistant")
         );
+        // Breakpoints close the stable prefix and the round's new tail.
+        assert_eq!(system["cache_control"]["type"], "ephemeral");
+        assert_eq!(
+            followup["messages"].as_array().unwrap().last().unwrap()["content"][0]["cache_control"]
+                ["type"],
+            "ephemeral"
+        );
+        let marked = followup.to_string().matches("cache_control").count();
+        assert_eq!(marked, 2);
         assert!(followup["tools"][0]["input_schema"].is_object());
         assert_eq!(followup["max_tokens"], 8192);
         let history = followup["messages"].as_array().unwrap();

@@ -379,8 +379,11 @@ pub(crate) fn request(
         Api::Anthropic => {
             let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"max_tokens":service.max_output_tokens.unwrap_or(8192)});
             if !system.is_empty() {
-                b["system"] = json!(system.join("\n\n"));
+                // Claude caches only up to explicit breakpoints. One closes the stable
+                // tools + system prefix, so every request of the conversation reads it.
+                b["system"] = json!([{"type":"text","text":system.join("\n\n"),"cache_control":{"type":"ephemeral"}}]);
             }
+            mark_cache_tail(&mut b["messages"]);
             b
         }
         Api::Gemini => {
@@ -465,6 +468,27 @@ pub(crate) fn request(
             Framing::Sse
         },
     })
+}
+
+/// Put a moving Claude cache breakpoint on the last block of the conversation. The tool
+/// loop appends each round to an unchanged prefix, so the next round reads everything up
+/// to here from the cache and pays full price only for what it adds. Thinking blocks
+/// cannot carry a breakpoint, and an empty text block is rejected with one.
+fn mark_cache_tail(messages: &mut Value) {
+    let Some(blocks) = messages
+        .as_array_mut()
+        .and_then(|m| m.last_mut())
+        .and_then(|m| m["content"].as_array_mut())
+    else {
+        return;
+    };
+    if let Some(block) = blocks.iter_mut().rev().find(|b| match b["type"].as_str() {
+        Some("text") => b["text"].as_str().is_some_and(|t| !t.is_empty()),
+        Some("image" | "document" | "tool_result" | "tool_use") => true,
+        _ => false,
+    }) {
+        block["cache_control"] = json!({"type":"ephemeral"});
+    }
 }
 
 pub(crate) fn validate(service: &ModelService, api: Api, has_pdf: bool) -> Result<(), String> {

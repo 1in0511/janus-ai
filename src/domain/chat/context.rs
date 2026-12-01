@@ -10,13 +10,35 @@ const STOPPED_REPLY: &str = "[The user stopped this reply before it finished.]";
 
 impl Chat {
     /// The tool calls and their full results behind the reply at `position`.
+    /// `recall` pages are left out: they repeat results already listed here, and a later
+    /// search would otherwise find each fact again inside its own earlier answers.
     fn tool_results(&self, position: usize) -> Option<Replay> {
-        let steps: Vec<_> = self
+        let traces: Vec<_> = self
             .traces
             .iter()
             .filter(|trace| trace.message == position)
+            .collect();
+        // A tool step's id is its model step's id with `model:` turned into `tool:`,
+        // followed by the call's index; only the model step records the tool's name.
+        let recalls: std::collections::HashSet<String> = traces
+            .iter()
+            .flat_map(|trace| &trace.steps)
+            .filter(|step| step.kind == StepKind::Model)
+            .filter_map(|step| step.turn.as_ref().map(|turn| (step, turn)))
+            .flat_map(|(step, turn)| {
+                turn.calls
+                    .iter()
+                    .filter(|call| call.name == "recall")
+                    .map(move |call| {
+                        format!("{}:{}", step.id.replacen("model:", "tool:", 1), call.index)
+                    })
+            })
+            .collect();
+        let steps: Vec<_> = traces
+            .iter()
             .flat_map(|trace| &trace.steps)
             .filter(|step| step.kind == StepKind::Tool && !step.output.is_empty())
+            .filter(|step| !recalls.contains(&step.id))
             .collect();
         if steps.is_empty() {
             return None;

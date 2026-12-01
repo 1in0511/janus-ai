@@ -177,3 +177,45 @@ fn workspace_context_carries_the_tool_results_behind_an_earlier_reply() {
     // The current request itself carries no replay.
     assert!(context.last().unwrap().replay.is_none());
 }
+
+#[test]
+fn earlier_recall_pages_are_not_carried_into_later_requests() {
+    use crate::domain::{
+        execution::{Step, StepKind, StepStatus},
+        transcript::{RecordedCall, RecordedTurn},
+    };
+    let mut chat = Chat::new(1);
+    chat.set_workspace(Some(std::env::temp_dir()));
+    chat.begin("read the ticket".into());
+    chat.start_trace(1);
+    let call = |index: u64, name: &str| RecordedCall {
+        index,
+        id: format!("call-{index}"),
+        name: name.into(),
+        arguments: "{}".into(),
+    };
+    let mut model = Step::new("model:1".into(), StepKind::Model, "Model".into());
+    model.turn = Some(RecordedTurn {
+        origin: None,
+        text: String::new(),
+        calls: vec![call(0, "run_command"), call(1, "recall")],
+        output: Vec::new(),
+        reasoning: None,
+    });
+    model.finish(StepStatus::Completed, "模型已完成");
+    chat.update_step(1, model);
+    let mut read = Step::new("tool:1:0".into(), StepKind::Tool, "运行命令".into());
+    read.output = "Ticket T-1055 opened by Kofi Halvorsen".into();
+    chat.update_step(1, read);
+    let mut recall = Step::new("tool:1:1".into(), StepKind::Tool, "回看".into());
+    recall.output =
+        r#"{"query":"T-1055","matches":[{"ref":"tool:0","line":"Ticket T-1055 opened by Kofi Halvorsen"}]}"#
+            .into();
+    chat.update_step(1, recall);
+    chat.append_answer("Severity: S2");
+    chat.begin("current request".into());
+    let context = chat.context();
+    let reply = context.iter().find(|m| m.role == Role::Assistant).unwrap();
+    let replay = reply.replay.as_ref().expect("tool results ride along");
+    assert_eq!(replay.results, ["Ticket T-1055 opened by Kofi Halvorsen"]);
+}
