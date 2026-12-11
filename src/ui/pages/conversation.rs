@@ -29,6 +29,8 @@ pub(crate) struct Conversation<'a> {
     pub find: &'a mut Option<Find>,
     /// The models a reply can be written again with.
     pub models: &'a [String],
+    /// Where model prices are looked up.
+    pub settings: &'a crate::domain::Settings,
 }
 
 pub(crate) enum Action {
@@ -249,6 +251,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                                     busy,
                                                     undoable: chat.can_undo(position),
                                                     models: props.models,
+                                                    settings: props.settings,
                                                 },
                                                 props.preview,
                                             ) {

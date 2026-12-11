@@ -7,7 +7,7 @@ mod tests;
 use crate::{
     domain::{
         Settings,
-        model::{ContextSource, ModelContext, ModelContexts},
+        model::{ContextSource, ModelContext, ModelContexts, Price},
         now,
     },
     inference::{Result, transport::client_for},
@@ -43,14 +43,13 @@ impl Catalog {
                 .iter()
                 .filter_map(|(name, value)| {
                     let limit = &value["limit"];
-                    Some((
-                        name.clone(),
-                        ModelContext::new(
-                            limit["context"].as_u64()?,
-                            limit["input"].as_u64(),
-                            ContextSource::ModelsDev,
-                        )?,
-                    ))
+                    let mut context = ModelContext::new(
+                        limit["context"].as_u64()?,
+                        limit["input"].as_u64(),
+                        ContextSource::ModelsDev,
+                    )?;
+                    context.price = Price::from_catalog(&value["cost"]);
+                    Some((name.clone(), context))
                 })
                 .collect();
             if !contexts.is_empty() {
@@ -176,6 +175,14 @@ async fn enrich_contexts(
             .iter()
             .all(|name| settings.known_models.contains(name))
         && names.iter().all(|name| contexts.contains_key(name))
+        // Contexts saved before prices were kept are looked up again.
+        && contexts.values().all(|context| {
+            context.price.is_some()
+                || !matches!(
+                    context.source,
+                    ContextSource::ModelsDev | ContextSource::ModelsDevAlias
+                )
+        })
     {
         return (contexts, updated);
     }

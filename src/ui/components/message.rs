@@ -27,6 +27,62 @@ pub(crate) enum Action {
     RetryWith(String),
 }
 
+/// The tokens a reply used, and what they cost in US dollars when the price is known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Spend {
+    pub usage: crate::domain::execution::Usage,
+    pub cost: Option<f64>,
+}
+
+impl Spend {
+    fn label(&self) -> String {
+        let tokens =
+            crate::ui::components::composer::compact_tokens(self.usage.input + self.usage.output);
+        match self.cost {
+            Some(cost) => format!("{tokens} tokens · {}", dollars(cost)),
+            None => format!("{tokens} tokens"),
+        }
+    }
+
+    fn details(&self) -> String {
+        let Spend { usage, cost } = self;
+        let mut lines = vec![if usage.cached > 0 {
+            tf!(
+                "输入 {} tokens，其中 {} 来自缓存",
+                "Input {} tokens, {} of them from the cache",
+                usage.input,
+                usage.cached
+            )
+        } else {
+            tf!("输入 {} tokens", "Input {} tokens", usage.input)
+        }];
+        lines.push(tf!(
+            "输出 {} tokens（含思考）",
+            "Output {} tokens, thinking included",
+            usage.output
+        ));
+        if let Some(cost) = cost {
+            lines.push(tf!(
+                "约 {}，按 models.dev 公布的价格估算，以服务商账单为准",
+                "About {}, estimated from the prices models.dev lists; the provider's bill is what counts",
+                dollars(*cost)
+            ));
+        }
+        lines.join("\n")
+    }
+}
+
+/// A cost in US dollars, with enough digits to tell small amounts apart.
+pub(crate) fn dollars(cost: f64) -> String {
+    match cost {
+        cost if cost <= 0. => "$0".into(),
+        cost if cost < 0.0001 => "<$0.0001".into(),
+        cost if cost < 0.01 => format!("${cost:.4}"),
+        cost if cost < 1. => format!("${cost:.3}"),
+        cost => format!("${cost:.2}"),
+    }
+}
+
 /// The model that wrote a reply, and the ones it could be written again with.
 pub(crate) struct ReplyModel<'a> {
     pub name: &'a str,
@@ -194,6 +250,7 @@ pub(crate) fn assistant_actions(
     ui: &mut egui::Ui,
     text: &str,
     model: Option<ReplyModel<'_>>,
+    spend: Option<Spend>,
     busy: bool,
     undoable: bool,
     opacity: f32,
@@ -266,6 +323,15 @@ pub(crate) fn assistant_actions(
                         .on_hover_text(t!("生成这条回复的模型", "The model that wrote this reply"));
                     }
                     None => {}
+                }
+                if let Some(spend) = spend {
+                    ui.add_space(6.);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(spend.label()).small().weak())
+                            .truncate()
+                            .selectable(false),
+                    )
+                    .on_hover_text(spend.details());
                 }
             });
         });

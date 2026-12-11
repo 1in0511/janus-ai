@@ -99,6 +99,7 @@ fn frame(
                                 busy: streaming,
                                 undoable: false,
                                 models: &[],
+                                settings: &Default::default(),
                             },
                             &mut None,
                         )
@@ -241,4 +242,59 @@ fn pending_and_invalid_positions_keep_all_text_and_actions_without_splitting_utf
         })
         .collect();
     assert_eq!(text, chat.messages[1].content);
+}
+
+#[test]
+fn a_reply_adds_up_its_calls_and_prices_them_only_when_every_model_has_a_price() {
+    use crate::domain::{
+        execution::Usage,
+        model::{ContextSource, ModelContext, Price},
+    };
+    let mut chat = Chat::new(1);
+    chat.begin("Plan it".into());
+    chat.start_trace(1);
+    for (id, model, input) in [
+        ("model:1", "priced", 1_000_000),
+        ("model:2", "priced", 500_000),
+    ] {
+        let mut step = Step::new(id.into(), StepKind::Model, "Model".into());
+        step.model = Some(model.into());
+        step.usage = Some(Usage {
+            input,
+            cached: 0,
+            output: 1_000,
+        });
+        step.finish(StepStatus::Completed, "done");
+        chat.update_step(1, step);
+    }
+    let traces: Vec<_> = chat.traces.iter().collect();
+    let mut settings = crate::domain::Settings::default();
+    let mut context = ModelContext::new(200_000, None, ContextSource::ModelsDev).unwrap();
+    context.price = Some(Price {
+        input: 2.,
+        output: 10.,
+        cache_read: None,
+    });
+    settings
+        .connection
+        .model_contexts
+        .insert("priced".into(), context);
+    let total = spend(&traces, &settings).unwrap();
+    assert_eq!(total.usage.input, 1_500_000);
+    assert_eq!(total.usage.output, 2_000);
+    assert!((total.cost.unwrap() - (3. + 0.02)).abs() < 1e-9);
+    // A call by a model without a known price leaves the cost out, not low.
+    let mut step = Step::new("model:3".into(), StepKind::Model, "Model".into());
+    step.model = Some("unpriced".into());
+    step.usage = Some(Usage::default());
+    step.finish(StepStatus::Completed, "done");
+    chat.update_step(1, step);
+    let traces: Vec<_> = chat.traces.iter().collect();
+    assert_eq!(spend_of(&traces, &settings), None);
+    // Without reported usage there is nothing to show.
+    assert!(spend(&[], &settings).is_none());
+}
+
+fn spend_of(traces: &[&Trace], settings: &crate::domain::Settings) -> Option<f64> {
+    spend(traces, settings).and_then(|spend| spend.cost)
 }

@@ -77,6 +77,7 @@ impl Harness {
                                 ui,
                                 &self.message.content,
                                 None,
+                                None,
                                 busy,
                                 false,
                                 opacity,
@@ -293,6 +294,7 @@ fn picking_another_model_under_a_reply_asks_to_write_it_again_with_that_model() 
                             name: "gpt-a",
                             choices: &choices,
                         }),
+                        None,
                         false,
                         false,
                         1.,
@@ -338,4 +340,36 @@ fn picking_another_model_under_a_reply_asks_to_write_it_again_with_that_model() 
     let (output, _) = frame(vec![]);
     let (_, action) = frame(click(center(&output, "gpt-b")));
     assert_eq!(action, Action::RetryWith("gpt-b".into()));
+}
+
+#[test]
+fn a_reply_shows_its_tokens_and_cost_with_the_details_on_hover() {
+    use crate::domain::execution::Usage;
+    let spend = Spend {
+        usage: Usage {
+            input: 12_000,
+            cached: 8_000,
+            output: 340,
+        },
+        cost: Some(0.0123),
+    };
+    assert_eq!(spend.label(), "12.3K tokens · $0.012");
+    let details = spend.details();
+    assert!(details.contains("12000") && details.contains("8000") && details.contains("340"));
+    assert!(details.contains("models.dev"));
+    let unpriced = Spend {
+        cost: None,
+        ..spend
+    };
+    assert_eq!(unpriced.label(), "12.3K tokens");
+    assert!(!unpriced.details().contains("models.dev"));
+    for (cost, shown) in [
+        (0., "$0"),
+        (0.00004, "<$0.0001"),
+        (0.0042, "$0.0042"),
+        (0.123, "$0.123"),
+        (12.345, "$12.35"),
+    ] {
+        assert_eq!(dollars(cost), shown);
+    }
 }

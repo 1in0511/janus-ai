@@ -62,6 +62,8 @@ pub(super) struct Reply<'a> {
     pub undoable: bool,
     /// The models the reply can be written again with.
     pub models: &'a [String],
+    /// Where model prices are looked up.
+    pub settings: &'a crate::domain::Settings,
 }
 
 pub(super) fn show(
@@ -76,6 +78,7 @@ pub(super) fn show(
         busy,
         undoable,
         models,
+        settings,
     } = reply;
     let receiving = traces
         .last()
@@ -122,13 +125,37 @@ pub(super) fn show(
                 name,
                 choices: models,
             });
+        let spend = spend(traces, settings);
         ui.push_id("reply-actions", |ui| {
-            message::assistant_actions(ui, &message.content, model, busy, undoable, opacity)
+            message::assistant_actions(ui, &message.content, model, spend, busy, undoable, opacity)
         })
         .inner
     } else {
         message::Action::None
     }
+}
+
+/// The tokens the reply's model calls used, and what they cost when every model's
+/// price is known.
+fn spend(traces: &[&Trace], settings: &crate::domain::Settings) -> Option<message::Spend> {
+    let mut usage = crate::domain::execution::Usage::default();
+    let mut cost = Some(0.);
+    let mut any = false;
+    for step in traces.iter().flat_map(|trace| &trace.steps) {
+        let Some(used) = step.usage else {
+            continue;
+        };
+        any = true;
+        usage += used;
+        let price = step
+            .model
+            .as_deref()
+            .and_then(|model| settings.model_price(model));
+        cost = cost
+            .zip(price)
+            .map(|(cost, price)| cost + price.cost(&used));
+    }
+    any.then_some(message::Spend { usage, cost })
 }
 
 #[cfg(test)]

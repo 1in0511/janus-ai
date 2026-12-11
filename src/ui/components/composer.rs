@@ -257,7 +257,7 @@ fn usage_label(
     ));
 }
 
-fn compact_tokens(tokens: u64) -> String {
+pub(crate) fn compact_tokens(tokens: u64) -> String {
     match tokens {
         0..1_000 => tokens.to_string(),
         1_000..1_000_000 => trim_zero(format!("{:.1}", tokens as f64 / 1e3)) + "K",

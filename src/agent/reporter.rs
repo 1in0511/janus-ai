@@ -263,6 +263,7 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
                         detail.push_str(" · ");
                         detail.push_str(&usage);
                     }
+                    step.usage = turn.usage.recorded();
                     if let Some(reason) = &turn.finish_reason {
                         detail.push_str(t!(" · 结束原因：", " · finish reason: "));
                         detail.extend(reason.chars().take(80));

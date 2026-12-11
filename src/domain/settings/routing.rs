@@ -30,6 +30,12 @@ impl Settings {
             .collect()
     }
 
+    /// What `model` costs, from the first service that knows its price.
+    pub(crate) fn model_price(&self, model: &str) -> Option<crate::domain::model::Price> {
+        self.services()
+            .find_map(|service| service.model_contexts.get(model)?.price)
+    }
+
     pub(crate) fn model_services(&self, model: &str) -> Vec<&ModelService> {
         let mut services: Vec<_> = self
             .services()

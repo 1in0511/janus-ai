@@ -40,6 +40,20 @@ impl TokenUsage {
         self.total = usage["total_tokens"].as_u64().or(self.total);
     }
 
+    /// The usage kept with a model step, when the service reported any.
+    pub(crate) fn recorded(&self) -> Option<crate::domain::execution::Usage> {
+        let output = self.output_context_tokens();
+        if self.input.is_none() && output.is_none() {
+            return None;
+        }
+        let input = self.input.unwrap_or(0);
+        Some(crate::domain::execution::Usage {
+            input,
+            cached: self.cached.unwrap_or(0).min(input),
+            output: output.unwrap_or(0),
+        })
+    }
+
     pub(crate) fn input_tokens(&self) -> Option<u64> {
         self.input
     }

@@ -389,6 +389,7 @@ impl JanusApp {
                         terminals: &terminals,
                         find: &mut self.find,
                         models: &models,
+                        settings: &self.state.settings,
                     },
                 )
             })

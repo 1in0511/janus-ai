@@ -216,6 +216,21 @@ fn a_chat_sends_its_own_instructions_after_the_default_ones() {
     app.state.chats[0].instructions = "  Answer as a ship's cook.\n".into();
     app.start("What is for dinner?".into());
     wait_for_reply(&mut app);
+    // The model step keeps what the call used, for the reply's token count and cost.
+    let used: Vec<_> = app.state.chats[0]
+        .traces
+        .iter()
+        .flat_map(|trace| &trace.steps)
+        .filter_map(|step| step.usage)
+        .collect();
+    assert_eq!(
+        used,
+        [crate::domain::execution::Usage {
+            input: 120,
+            cached: 0,
+            output: 2
+        }]
+    );
     // The meter still reads this chat's last call with its instructions in place.
     assert!(
         app.state.chats[0]

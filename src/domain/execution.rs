@@ -101,6 +101,28 @@ impl StepUpdate {
     }
 }
 
+/// Tokens a model call used. `input` includes the `cached` part read from the
+/// provider's prompt cache; `output` includes thinking.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Hash)]
+pub(crate) struct Usage {
+    pub input: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cached: u64,
+    pub output: u64,
+}
+
+impl std::ops::AddAssign for Usage {
+    fn add_assign(&mut self, other: Self) {
+        self.input += other.input;
+        self.cached += other.cached;
+        self.output += other.output;
+    }
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Hash)]
 pub(crate) struct Step {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -112,6 +134,9 @@ pub(crate) struct Step {
     /// The model that answered, on model steps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The tokens a model step used, as the service reported them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
     pub title: String,
     pub status: StepStatus,
     pub detail: String,
@@ -144,6 +169,7 @@ impl Step {
             id,
             kind,
             model: None,
+            usage: None,
             title,
             status: StepStatus::Running,
             detail: String::new(),

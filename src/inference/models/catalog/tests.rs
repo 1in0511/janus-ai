@@ -34,6 +34,39 @@ fn matching_uses_model_ids_across_all_catalog_categories() {
 }
 
 #[test]
+fn prices_come_from_the_catalog_and_aliases_keep_only_one_they_agree_on() {
+    let catalog = Catalog::parse(&json!({
+        "anthropic":{"models":{"claude-fixture":{"limit":{"context":200000},"cost":{"input":3,"output":15,"cache_read":0.3}}}},
+        "bedrock":{"models":{"claude-fixture":{"limit":{"context":200000},"cost":{"input":3,"output":15,"cache_read":0.3}}}},
+        "openai":{"models":{"gpt-fixture":{"limit":{"context":400000},"cost":{"input":1.25,"output":10}}}},
+        "azure":{"models":{"gpt-fixture":{"limit":{"context":400000},"cost":{"input":2.5,"output":10}}}},
+        "free":{"models":{"free-fixture":{"limit":{"context":32000},"cost":{"input":0,"output":0}}}}
+    }))
+    .unwrap();
+    let price = catalog.lookup("claude-fixture").unwrap().price.unwrap();
+    assert_eq!(
+        (price.input, price.output, price.cache_read),
+        (3., 15., Some(0.3))
+    );
+    let usage = crate::domain::execution::Usage {
+        input: 1_000_000,
+        cached: 500_000,
+        output: 100_000,
+    };
+    // 0.5M uncached at $3, 0.5M cached at $0.30 and 0.1M out at $15.
+    assert!((price.cost(&usage) - (1.5 + 0.15 + 1.5)).abs() < 1e-9);
+    assert!(catalog.lookup("gpt-fixture").unwrap().price.is_none());
+    assert!(catalog.lookup("free-fixture").unwrap().price.is_none());
+    // Without a cache rate, cached input costs as much as the rest.
+    let flat = crate::domain::model::Price {
+        input: 2.,
+        output: 0.,
+        cache_read: None,
+    };
+    assert!((flat.cost(&usage) - 2.).abs() < 1e-9);
+}
+
+#[test]
 fn context_enrichment_is_independent_of_the_protocol_and_endpoint() {
     let catalog = Arc::new(catalog());
     for provider in [Provider::DeepSeek, Provider::OpenAi, Provider::Qwen] {

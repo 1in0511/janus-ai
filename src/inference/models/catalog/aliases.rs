@@ -15,17 +15,25 @@ pub(super) fn conservative<'a>(
 ) -> Option<ModelContext> {
     let mut window = None;
     let mut input = None;
+    // A price is kept only when every match agrees on it.
+    let mut price = None;
     for context in contexts {
+        price = match window {
+            None => context.price,
+            Some(_) => price.filter(|price| Some(*price) == context.price),
+        };
         window = Some(window.map_or(context.window, |n: u32| n.min(context.window)));
         if let Some(limit) = context.input {
             input = Some(input.map_or(limit, |n: u32| n.min(limit)));
         }
     }
-    ModelContext::new(
+    let mut context = ModelContext::new(
         window? as u64,
         input.map(u64::from),
         ContextSource::ModelsDevAlias,
-    )
+    )?;
+    context.price = price;
+    Some(context)
 }
 
 pub(super) fn lookup(contexts: &ModelContexts, name: &str) -> Option<ModelContext> {

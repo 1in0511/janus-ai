@@ -17,6 +17,46 @@ pub(crate) struct ModelContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<u32>,
     pub source: ContextSource,
+    /// What the model costs, as models.dev lists it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<Price>,
+}
+
+/// US dollars per million tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Price {
+    pub input: f64,
+    pub output: f64,
+    /// Input read from the provider's prompt cache, when it is billed apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<f64>,
+}
+
+impl Price {
+    /// A price from a models.dev `cost` entry; free or unpriced models have none.
+    pub(crate) fn from_catalog(cost: &serde_json::Value) -> Option<Self> {
+        let rate = |key: &str| {
+            cost[key]
+                .as_f64()
+                .filter(|rate| rate.is_finite() && *rate >= 0.)
+        };
+        let price = Self {
+            input: rate("input")?,
+            output: rate("output")?,
+            cache_read: rate("cache_read"),
+        };
+        (price.input > 0. || price.output > 0.).then_some(price)
+    }
+
+    /// What `usage` costs at this price.
+    pub(crate) fn cost(&self, usage: &super::execution::Usage) -> f64 {
+        let cached = usage.cached.min(usage.input);
+        let cache_rate = self.cache_read.unwrap_or(self.input);
+        ((usage.input - cached) as f64 * self.input
+            + cached as f64 * cache_rate
+            + usage.output as f64 * self.output)
+            / 1e6
+    }
 }
 
 impl ModelContext {
@@ -28,6 +68,7 @@ impl ModelContext {
             window: window as u32,
             input: input.filter(|n| *n > 0).map(|n| n.min(window) as u32),
             source,
+            price: None,
         })
     }
 
