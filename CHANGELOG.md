@@ -1,0 +1,51 @@
+# Changelog
+
+All notable changes to Janus. Versions follow [Semantic Versioning](https://semver.org/).
+
+## Unreleased
+
+### Added
+
+- English interface, following the system language, alongside Simplified Chinese.
+- Dark appearance that follows the system, or can be fixed to light or dark.
+- MCP tools in workspace chats, from local servers or remote ones over Streamable HTTP, set up with the usual `mcpServers` JSON.
+- `fetch_url` tool: workspace chats can read a web page as text.
+- Optional approval before commands, MCP tools or file changes run.
+- Undo for the file changes a reply made with the file tools.
+- Find in the open chat with Cmd+F (Ctrl+F), with matches marked in replies, code and your own messages; chat search from the sidebar with Cmd+K (Ctrl+K), opening the chat on the match.
+- Copy or export a chat as Markdown from the sidebar.
+- Sidebar dots for chats that are replying, waiting for an answer or have a new reply.
+- The Dock icon bounces or the taskbar flashes when a reply finishes, or needs you, while Janus is in the background.
+- Option to keep workspace commands off the network.
+- Crash reports saved locally, with a way to open them or report the problem on the next start.
+- The window opens at the size it was left.
+- Keyboard shortcuts listed under Settings → About.
+- A first start without a model service points to adding one.
+
+### Changed
+
+- Workspace replies stream as they arrive and are kept when a request fails.
+- Plain chats keep within the model's window: the first exchange and the newest ones are sent, and the model is told how many messages were left out.
+- Earlier requests stay in the index from both ends, so rules given at the start remain in force.
+- Overloaded services (529 and overload errors inside a stream) are retried, and Claude's reply keeps room beside its thinking.
+- Messages about an unreachable service say whether the connection was refused, the host was not found or its certificate was rejected.
+- Regenerating or editing an earlier message, deleting a chat and removing a service ask for confirmation first.
+
+### Fixed
+
+- Remote images in replies load only when clicked; links open only for web and mail addresses.
+- Commands and file tools can no longer change `.git` configuration or hooks, and git settings planted by commands are disabled.
+- An unreadable database can be set aside from the notice bar instead of silently stopping saves.
+- Escape stops only a running request, not an idle chat's background processes.
+- CRLF files can be edited; GBK and UTF-16 files are reported instead of failing.
+- Code fenced as `rust`, `python`, `javascript`, `bash` and other common names is highlighted.
+- Commands run with older Bubblewrap versions on Linux.
+- MCP servers are told when a tool call is stopped or times out.
+
+### Release
+
+- Releases ship the licenses of every bundled crate and SHA-256 checksums.
+
+## 1.0.2
+
+See the [release page](https://github.com/1in0511/janus-ai/releases/tag/v1.0.2).
