@@ -141,6 +141,7 @@ fn a_command_reports_the_files_it_changed_and_they_can_be_undone() {
     fs::remove_dir_all(store).unwrap();
 }
 
+#[cfg(unix)]
 fn json_args(command: &str) -> String {
     serde_json::json!({ "command": command }).to_string()
 }
