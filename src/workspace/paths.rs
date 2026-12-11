@@ -12,6 +12,9 @@ pub(crate) struct Workspace {
     /// installed tools and downloaded packages stay; without it every command starts
     /// with an empty home.
     pub guest: Option<PathBuf>,
+    /// Where snapshots taken around each command are kept, so its changes can be
+    /// undone; without it they are not taken.
+    pub snapshots: Option<PathBuf>,
 }
 
 impl Workspace {
@@ -56,6 +59,7 @@ impl Workspace {
             root,
             network: Default::default(),
             guest: None,
+            snapshots: None,
         })
     }
 

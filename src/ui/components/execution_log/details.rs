@@ -60,6 +60,14 @@ fn output(
     }
 }
 
+fn file_changes(ui: &mut egui::Ui, step: &Step, preview: &mut Option<content::PreviewRequest>) {
+    for (index, change) in step.change.iter().chain(&step.changes).enumerate() {
+        ui.push_id(("file-change", index), |ui| {
+            content::file_change(ui, change, preview)
+        });
+    }
+}
+
 pub(super) fn show(ui: &mut egui::Ui, step: &Step, preview: &mut Option<content::PreviewRequest>) {
     let response = Frame::NONE
         .inner_margin(Margin {
@@ -105,13 +113,9 @@ pub(super) fn show(ui: &mut egui::Ui, step: &Step, preview: &mut Option<content:
             );
             let arguments: Value = serde_json::from_str(&step.arguments).unwrap_or(Value::Null);
             let path = arguments.get("path").and_then(Value::as_str);
-            if step.change.is_some() || !step.changes.is_empty() {
-                for (index, change) in step.change.iter().chain(&step.changes).enumerate() {
-                    ui.push_id(("file-change", index), |ui| {
-                        content::file_change(ui, change, preview)
-                    });
-                }
-            } else if let Some(command) = arguments.get("command").and_then(Value::as_str) {
+            let command = arguments.get("command").and_then(Value::as_str);
+            let changed = step.change.is_some() || !step.changes.is_empty();
+            if let Some(command) = command {
                 if let Some(directory) = arguments.get("working_directory").and_then(Value::as_str)
                 {
                     ui.weak(tf!(
@@ -120,15 +124,21 @@ pub(super) fn show(ui: &mut egui::Ui, step: &Step, preview: &mut Option<content:
                     ));
                 }
                 log_text(ui, command, false);
+            } else if changed {
+                file_changes(ui, step, preview);
             } else if !step.arguments.is_empty() {
                 ui.push_id("parameters", |ui| {
                     content::parameters(ui, &step.arguments, path, preview)
                 });
             }
             if !step.output.is_empty()
-                && (step.change.is_none() || step.status == StepStatus::Failed)
+                && (command.is_some() || !changed || step.status == StepStatus::Failed)
             {
                 ui.push_id("result", |ui| output(ui, step, path, preview));
+            }
+            // The files a command changed follow what it printed.
+            if command.is_some() && changed {
+                file_changes(ui, step, preview);
             }
         });
     let rect = response.response.rect;

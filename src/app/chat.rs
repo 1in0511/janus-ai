@@ -110,6 +110,10 @@ impl JanusApp {
                 .store
                 .as_ref()
                 .map(|store| store.sandbox_directory(&workspace.root));
+            workspace.snapshots = self
+                .store
+                .as_ref()
+                .map(|store| store.snapshot_directory(&workspace.root));
             workspace
         });
         self.next_request += 1;

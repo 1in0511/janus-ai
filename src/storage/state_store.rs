@@ -44,6 +44,16 @@ impl Store {
     /// next: under the user cache directory for the everyday data, and beside any other
     /// data, so that a separate data directory keeps its own.
     pub(crate) fn sandbox_directory(&self, workspace: &Path) -> PathBuf {
+        self.cache("sandbox", workspace)
+    }
+
+    /// Where the snapshots taken around commands in `workspace` are kept; commands
+    /// cannot write there.
+    pub(crate) fn snapshot_directory(&self, workspace: &Path) -> PathBuf {
+        self.cache("snapshots", workspace)
+    }
+
+    fn cache(&self, kind: &str, workspace: &Path) -> PathBuf {
         let base = if self.path == Self::default_path() {
             janus::paths::cache_directory()
         } else {
@@ -51,8 +61,7 @@ impl Store {
                 .parent()
                 .map_or_else(janus::paths::cache_directory, Path::to_path_buf)
         };
-        base.join("sandbox")
-            .join(janus::paths::workspace_key(workspace))
+        base.join(kind).join(janus::paths::workspace_key(workspace))
     }
 
     pub(crate) fn load(&self) -> io::Result<SavedState> {

@@ -3,6 +3,7 @@ pub(crate) mod git_guard;
 pub(crate) mod instructions;
 pub(crate) mod knowledge;
 mod paths;
+pub(crate) mod snapshots;
 pub(crate) mod tools;
 
 pub(crate) use command::TerminalManager;

@@ -99,11 +99,40 @@ impl Workspace {
         progress: impl FnMut(&str),
     ) -> ToolResult {
         if name == "run_command" {
-            let result = match arguments(source) {
-                Ok(args) => super::command::run(self, &args, progress).await,
-                Err(error) => Err(error),
+            let args = match arguments(source) {
+                Ok(args) => args,
+                Err(error) => return ToolResult::new(Err(error), Vec::new()),
             };
-            ToolResult::new(result, Vec::new())
+            // Snapshots around the command find the text files it changed, so they can
+            // be shown and undone like the file tools' changes.
+            let workspace = self.clone();
+            let before = tokio::task::spawn_blocking(move || {
+                let snapshots = super::snapshots::Snapshots::open(&workspace)?;
+                let tree = snapshots.take()?;
+                Some((snapshots, tree))
+            })
+            .await
+            .ok()
+            .flatten();
+            let mut result = super::command::run(self, &args, progress).await;
+            let mut changes = Vec::new();
+            if let Some((snapshots, before)) = before {
+                let changed = tokio::task::spawn_blocking(move || {
+                    snapshots
+                        .take()
+                        .map(|after| snapshots.changes(&before, &after))
+                        .unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default();
+                changes = changed.changes;
+                if let Ok(output) = &mut result {
+                    if !changes.is_empty() || changed.untracked > 0 {
+                        output["files_changed"] = json!(changes.len() + changed.untracked);
+                    }
+                }
+            }
+            ToolResult::new(result, changes)
         } else if name == "fetch_url" {
             let result = match arguments(source) {
                 Ok(args) => web::fetch(&self.network, &args).await,

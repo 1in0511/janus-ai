@@ -11,7 +11,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - MCP tools in workspace chats, from local servers or remote ones over Streamable HTTP, set up with the usual `mcpServers` JSON.
 - `fetch_url` tool: workspace chats can read a web page as text.
 - Optional approval before commands, MCP tools or file changes run.
-- Undo for the file changes a reply made with the file tools.
+- Undo for the file changes a reply made with the file tools, and, when Git is installed, for the text files its shell commands changed; a command's step shows the files it changed.
 - Find in the open chat with Cmd+F (Ctrl+F), with matches marked in replies, code and your own messages; chat search from the sidebar with Cmd+K (Ctrl+K), opening the chat on the match; it also finds chats by the name of their workspace folder.
 - Copy or export a chat as Markdown from the sidebar.
 - Pin chats to the top of the sidebar from their right-click menu.
