@@ -51,5 +51,6 @@ Add a test with each fix or feature. Interface code is tested too: the tests dri
 - Keep changes focused: one fix or feature per pull request, with the reason in the description.
 - Commit messages start with a type: `feat:`, `fix:`, `docs:`, `test:`, `style:`, `refactor:`.
 - Security problems go through [SECURITY.md](SECURITY.md), not a public issue.
+- Changing what the database stores: raise `VERSION` in `src/storage/state_store/database.rs`, add a step to `MIGRATIONS` that brings the previous version up to it, and add a test that builds a database of the previous version and opens it (see `src/storage/state_store/tests/migration.rs`). Older versions of Janus then refuse the data instead of misreading it.
 
 By contributing you agree that your work is licensed under the [Apache License 2.0](LICENSE).
