@@ -750,3 +750,48 @@ fn hovering_a_chat_in_the_sidebar_shows_the_folder_it_works_in() {
         "{texts:?}"
     );
 }
+
+#[test]
+fn the_welcome_page_says_what_a_workspace_adds_until_one_is_chosen() {
+    let mut app = app();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let texts = |app: &mut JanusApp| {
+        let output = context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        );
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let hint = |texts: &[String]| {
+        texts
+            .iter()
+            .any(|text| text.starts_with("选择一个工作区后"))
+    };
+    let shown = texts(&mut app);
+    assert!(hint(&shown), "{shown:?}");
+    app.state.chats[0].set_workspace(Some(crate::workspace::fixture()));
+    assert!(!hint(&texts(&mut app)));
+    // Without a usable service the page asks for one instead.
+    app.state.chats[0].set_workspace(None);
+    app.state.settings.base_url.clear();
+    let shown = texts(&mut app);
+    assert!(!hint(&shown));
+    assert!(
+        shown.iter().any(|text| text.starts_with("开始前先添加")),
+        "{shown:?}"
+    );
+}

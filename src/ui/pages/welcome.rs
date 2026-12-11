@@ -2,10 +2,12 @@ use crate::ui::theme;
 use eframe::egui::{self, Align, RichText};
 
 /// The empty chat: a greeting above the composer and, until a model service can be
-/// used, a way to add one. Returns whether that was clicked.
+/// used, a way to add one; once one can, what choosing a workspace adds. Returns
+/// whether adding a service was clicked.
 pub(crate) fn show(
     ui: &mut egui::Ui,
     needs_service: bool,
+    has_workspace: bool,
     composer: impl FnOnce(&mut egui::Ui),
 ) -> bool {
     let font_size = theme::font_size(ui.ctx()) + 9.;
@@ -41,6 +43,17 @@ pub(crate) fn show(
             );
             ui.add_space(6.);
             add_service = ui.button(t!("添加模型服务", "Add model service")).clicked();
+        });
+    } else if !has_workspace {
+        ui.add_space(16.);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(t!(
+                    "选择一个工作区后，Janus 可以读写其中的文件、运行命令，并使用 MCP 工具。",
+                    "Choose a workspace and Janus can read and change its files, run commands and use MCP tools."
+                ))
+                .weak(),
+            );
         });
     }
     add_service

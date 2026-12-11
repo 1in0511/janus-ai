@@ -257,7 +257,10 @@ impl JanusApp {
                         let needs_service = !settings
                             .services()
                             .any(|service| settings.service_available(service));
-                        if welcome::show(ui, needs_service, |ui| self.composer(ui)) {
+                        let has_workspace = self
+                            .current_index()
+                            .is_some_and(|index| self.state.chats[index].workspace.is_some());
+                        if welcome::show(ui, needs_service, has_workspace, |ui| self.composer(ui)) {
                             self.open_settings();
                         }
                     } else {
