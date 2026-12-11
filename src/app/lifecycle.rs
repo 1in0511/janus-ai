@@ -103,8 +103,12 @@ impl JanusApp {
         }
         let zoom = context.zoom_factor();
         context.input(|input| {
-            self.window
-                .follow(input.viewport(), input.screen_rect().size(), zoom)
+            // The size the system gave, not egui's stand-in before it has one.
+            let screen = input
+                .raw
+                .screen_rect
+                .map_or(egui::Vec2::ZERO, |rect| rect.size());
+            self.window.follow(input.viewport(), screen, zoom)
         });
         let previous_page = self.page;
         self.events();

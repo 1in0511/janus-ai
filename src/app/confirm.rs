@@ -209,9 +209,12 @@ impl JanusApp {
             ..
         } = pending
         {
-            if self.state.selected == Some(chat) && self.request_ready() {
+            // Restarting runs in whatever chat is selected, so only once the copy is.
+            if self.state.selected == Some(chat)
+                && self.request_ready()
+                && self.branch_chat(chat, position)
+            {
                 self.editing = None;
-                self.branch_chat(chat, position);
                 self.restart_message(position, &content);
             }
         }

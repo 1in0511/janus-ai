@@ -74,13 +74,21 @@ fn open(path: &Path, create: bool) -> io::Result<Connection> {
     let mut version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(error)?;
-    if let Some(first) = MIGRATIONS.iter().position(|(from, _)| *from == version) {
-        let transaction = connection.transaction().map_err(error)?;
-        for (_, migration) in &MIGRATIONS[first..] {
-            transaction.execute_batch(migration).map_err(error)?;
+    let migratable = MIGRATIONS.iter().position(|(from, _)| *from == version);
+    if let Some(first) = migratable {
+        let migrated = connection.transaction().and_then(|transaction| {
+            for (_, migration) in &MIGRATIONS[first..] {
+                transaction.execute_batch(migration)?;
+            }
+            transaction.commit()
+        });
+        match migrated {
+            Ok(()) => version = VERSION,
+            // A file that cannot be written now (read-only, or locked by another
+            // program) is still read as it is; saving reports the problem instead.
+            Err(_) if !create => return Ok(connection),
+            Err(e) => return Err(error(e)),
         }
-        transaction.commit().map_err(error)?;
-        version = VERSION;
     }
     if version > VERSION {
         return Err(io::Error::other(tf!(
@@ -204,8 +212,16 @@ pub(super) fn load(path: &Path) -> io::Result<SavedState> {
         sidebar_open,
         chats: Vec::new(),
     };
+    // Data that could not be brought up to date has no pins yet.
+    let version: i64 = transaction
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(error)?;
     let mut statement = transaction
-        .prepare("SELECT id,title,updated_at,draft,workspace,pinned FROM chats ORDER BY ordinal")
+        .prepare(if version < 7 {
+            "SELECT id,title,updated_at,draft,workspace,0 FROM chats ORDER BY ordinal"
+        } else {
+            "SELECT id,title,updated_at,draft,workspace,pinned FROM chats ORDER BY ordinal"
+        })
         .map_err(error)?;
     let mut rows = statement.query([]).map_err(error)?;
     while let Some(row) = rows.next().map_err(error)? {

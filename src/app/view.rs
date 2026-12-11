@@ -388,7 +388,9 @@ impl JanusApp {
                 self.request_restart(position, content, false)
             }
             conversation::Action::UndoChanges(position) => self.request_undo(id, position),
-            conversation::Action::Branch(position) => self.branch_chat(id, position),
+            conversation::Action::Branch(position) => {
+                self.branch_chat(id, position);
+            }
         }
         ui.ctx().request_repaint();
     }

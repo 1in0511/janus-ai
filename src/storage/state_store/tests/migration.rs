@@ -48,3 +48,33 @@ fn data_saved_before_pinning_opens_and_a_pin_survives_a_restart() {
     drop(db);
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn data_from_before_pinning_that_cannot_be_written_is_still_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let store = store();
+    fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+    let db = Connection::open(&store.path).unwrap();
+    db.execute_batch(VERSION_6).unwrap();
+    db.execute(
+        "INSERT INTO app VALUES(1,?1,7,1)",
+        [serde_json::to_string(&SavedState::default().settings).unwrap()],
+    )
+    .unwrap();
+    db.execute("INSERT INTO chats VALUES(7,0,'只读对话',1,'',NULL)", [])
+        .unwrap();
+    drop(db);
+    fs::set_permissions(&store.path, fs::Permissions::from_mode(0o444)).unwrap();
+    let state = store.load().unwrap();
+    assert_eq!(state.chats[0].title, "只读对话");
+    assert!(!state.chats[0].pinned);
+    assert!(store.save(&state).is_err(), "saving says it cannot");
+    let version = Connection::open(&store.path)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    assert_eq!(version, 6, "left as it was");
+    fs::set_permissions(&store.path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}
