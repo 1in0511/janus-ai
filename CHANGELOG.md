@@ -41,6 +41,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Code fenced as `rust`, `python`, `javascript`, `bash` and other common names is highlighted.
 - Commands run with older Bubblewrap versions on Linux.
 - MCP servers are told when a tool call is stopped or times out.
+- The window size is remembered on Wayland, under keyboard zoom and after minimizing.
+- Two crashes in the same millisecond keep both reports.
 
 ### Release
 
