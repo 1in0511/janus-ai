@@ -128,3 +128,70 @@ fn find_steps_through_matching_messages_marks_them_and_closes_with_escape() {
             .any(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill == color))
     );
 }
+
+#[test]
+fn find_does_not_open_over_the_welcome_page_of_an_empty_chat() {
+    let mut app = app();
+    assert!(app.state.chats[0].messages.is_empty());
+    app.open_find();
+    assert!(app.find.is_none());
+}
+
+#[test]
+fn opening_a_chat_from_the_search_finds_the_text_in_it() {
+    let mut app = app();
+    let mut other = Chat::new(2);
+    other.title = "Release plan".into();
+    other
+        .messages
+        .push(Message::text(Role::User, "Where is the NEEDLE?"));
+    other
+        .messages
+        .push(Message::text(Role::Assistant, "In the haystack."));
+    app.state.chats.push(other);
+    app.search = "needle".into();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                time: Some(context.input(|input| input.time) + 1. / 60.),
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    frame(&mut app, vec![]);
+    let row = text_at(&frame(&mut app, vec![]), "Release plan").expect("the match is listed");
+    let at = row + egui::vec2(10., 8.);
+    frame(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(app.state.selected, Some(2));
+    let mut output = frame(&mut app, vec![]);
+    for _ in 0..5 {
+        output = frame(&mut app, vec![]);
+    }
+    assert!(app.find.as_ref().is_some_and(|find| find.chat == 2));
+    assert!(text_at(&output, "1/1").is_some());
+}

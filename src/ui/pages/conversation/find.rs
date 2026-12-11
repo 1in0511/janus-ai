@@ -35,6 +35,16 @@ impl Find {
         }
     }
 
+    /// A bar already looking for `query`, as when the chat was opened from a search;
+    /// the cursor stays where it was.
+    pub(crate) fn searching(chat: u64, query: &str) -> Self {
+        Self {
+            query: query.to_owned(),
+            focus: false,
+            ..Self::new(chat)
+        }
+    }
+
     /// Puts the cursor back in the field, with its text selected.
     pub(crate) fn focus(&mut self) {
         self.focus = true;

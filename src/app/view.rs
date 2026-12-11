@@ -135,7 +135,23 @@ impl JanusApp {
         match action {
             Some(sidebar::Action::NewChat) => self.new_chat(),
             Some(sidebar::Action::Settings) => self.open_settings(),
-            Some(sidebar::Action::Select(id)) => self.select_chat(id),
+            Some(sidebar::Action::Select(id)) => {
+                self.select_chat(id);
+                // Opened from a search: show where in the chat the text is.
+                let query = self.search.trim();
+                let found = self.state.chats.iter().any(|chat| {
+                    chat.id == id
+                        && !query.is_empty()
+                        && chat.messages.iter().any(|message| {
+                            crate::ui::content::find::occurrences(&message.content, query)
+                                .next()
+                                .is_some()
+                        })
+                });
+                if found {
+                    self.find = Some(conversation::Find::searching(id, query));
+                }
+            }
             Some(sidebar::Action::Rename(id, title)) => self.rename = Some((id, title)),
             Some(sidebar::Action::CopyMarkdown(id)) => {
                 if let Some(chat) = self.state.chats.iter().find(|chat| chat.id == id) {
@@ -281,7 +297,12 @@ impl JanusApp {
 
     /// Opens the find bar over the selected conversation, or puts the cursor back in it.
     pub(super) fn open_find(&mut self) {
-        let Some(id) = self.state.selected else {
+        // An empty chat shows the welcome page, with nothing to find.
+        let Some(id) = self
+            .current_index()
+            .filter(|index| !self.state.chats[*index].messages.is_empty())
+            .map(|index| self.state.chats[index].id)
+        else {
             return;
         };
         match &mut self.find {
