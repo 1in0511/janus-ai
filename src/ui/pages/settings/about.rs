@@ -154,6 +154,10 @@ fn shortcuts(ui: &mut egui::Ui) {
             format(Modifiers::COMMAND, Key::K),
         ),
         (
+            t!("显示或隐藏侧栏", "Show or hide the sidebar"),
+            format(Modifiers::COMMAND, Key::Backslash),
+        ),
+        (
             t!(
                 "打开侧边栏中的第 1–9 个对话",
                 "Open the 1st–9th chat in the sidebar"

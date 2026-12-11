@@ -46,15 +46,12 @@ pub(crate) fn show(
                 } else {
                     12.
                 });
-                if atoms::icon_button(
-                    ui,
-                    Icon::Sidebar,
-                    t!("显示或隐藏侧栏", "Show or hide sidebar"),
-                    34.,
-                    false,
-                )
-                .clicked()
-                {
+                let label = if cfg!(target_os = "macos") {
+                    t!("显示或隐藏侧栏 ⌘\\", "Show or hide sidebar ⌘\\")
+                } else {
+                    t!("显示或隐藏侧栏 Ctrl+\\", "Show or hide sidebar Ctrl+\\")
+                };
+                if atoms::icon_button(ui, Icon::Sidebar, label, 34., false).clicked() {
                     action = Some(Action::ToggleSidebar);
                     context.request_repaint();
                 }

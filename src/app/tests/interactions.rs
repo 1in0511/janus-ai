@@ -579,7 +579,7 @@ fn continuing_from_a_reply_opens_a_copy_and_keeps_the_original() {
 }
 
 #[test]
-fn command_and_a_digit_open_the_chat_listed_in_that_place() {
+fn command_and_a_digit_open_the_chat_listed_in_that_place_and_a_backslash_hides_the_list() {
     let mut app = app();
     app.state.chats[0].draft.clear();
     let now = crate::domain::now();
@@ -627,6 +627,12 @@ fn command_and_a_digit_open_the_chat_listed_in_that_place() {
         Some(3),
         "no ninth chat: nothing changes"
     );
+    // Command and a backslash hide the sidebar and bring it back.
+    assert!(app.state.sidebar_open);
+    press(&mut app, egui::Key::Backslash);
+    assert!(!app.state.sidebar_open);
+    press(&mut app, egui::Key::Backslash);
+    assert!(app.state.sidebar_open);
 }
 
 #[test]

@@ -133,6 +133,10 @@ impl JanusApp {
         if !blocked && context.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
             self.open_settings();
         }
+        if !blocked && context.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Backslash)) {
+            self.state.sidebar_open = !self.state.sidebar_open;
+            self.dirty = true;
+        }
         if !blocked {
             // Cmd+1 … Cmd+9 open the chats in the order the sidebar lists them.
             const DIGITS: [Key; 9] = [
