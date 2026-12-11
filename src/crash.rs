@@ -49,10 +49,27 @@ fn report(thread: &str, panic: &str, backtrace: &str) -> String {
 }
 
 /// Saves `report` as `crash-<milliseconds>.txt` and drops the oldest beyond [`KEEP`].
+/// A second panic in the same millisecond (often caused by the first) takes the next
+/// free number rather than replacing the report that has the cause.
 fn write(directory: &Path, report: &str, time: u128) -> io::Result<PathBuf> {
+    use std::io::Write as _;
     fs::create_dir_all(directory)?;
-    let path = directory.join(format!("crash-{time}.txt"));
-    fs::write(&path, report)?;
+    let mut later = 0;
+    let (path, mut file) = loop {
+        let path = directory.join(format!("crash-{}.txt", time + later));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => break (path, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && later < 1000 => {
+                later += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    file.write_all(report.as_bytes())?;
     let mut reports = reports(directory);
     if reports.len() > KEEP {
         reports.sort_unstable();
@@ -129,6 +146,13 @@ mod tests {
         );
         write(&directory, &text, 300).unwrap();
         assert_eq!(take_unseen(&directory), 1);
+        // A second panic in the same millisecond keeps the first report.
+        let cause = write(&directory, "cause", 400).unwrap();
+        let effect = write(&directory, "effect", 400).unwrap();
+        assert_ne!(cause, effect);
+        assert_eq!(fs::read_to_string(&cause).unwrap(), "cause");
+        assert_eq!(fs::read_to_string(&effect).unwrap(), "effect");
+        assert_eq!(take_unseen(&directory), 2);
         for time in 1000..1030 {
             write(&directory, &text, time).unwrap();
         }
