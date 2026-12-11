@@ -190,3 +190,34 @@ fn manual_collapse_survives_stream_updates_and_compact_typography_is_local() {
     assert!(!contains(&next_round, "More received text."));
     assert!(context.style().override_font_id.is_none());
 }
+
+#[test]
+fn the_group_summary_counts_in_words_and_skips_empty_counts() {
+    let step = |kind| {
+        let mut step = Step::new("step".into(), kind, "Step".into());
+        step.finish(StepStatus::Completed, "done");
+        step
+    };
+    let tool = step(StepKind::Tool);
+    let model = step(StepKind::Model);
+    assert_eq!(summary(&[tool.clone(), tool.clone()]), "2 次工具调用");
+    assert_eq!(
+        summary(&[tool.clone(), model.clone(), model.clone()]),
+        "1 次工具调用，2 次模型响应"
+    );
+    crate::i18n::english_on_this_thread(true);
+    let english = [
+        summary(std::slice::from_ref(&tool)),
+        summary(&[tool.clone(), model.clone()]),
+        summary(&[tool.clone(), tool, model.clone(), model]),
+    ];
+    crate::i18n::english_on_this_thread(false);
+    assert_eq!(
+        english,
+        [
+            "1 tool call",
+            "1 tool call, 1 model response",
+            "2 tool calls, 2 model responses"
+        ]
+    );
+}

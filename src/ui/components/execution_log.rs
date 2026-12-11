@@ -25,10 +25,22 @@ fn summary(steps: &[Step]) -> String {
         .iter()
         .filter(|step| step.status == StepStatus::Failed)
         .count();
-    let mut label = tf!(
-        "{tools} 次工具调用，{models} 次模型响应",
-        "{tools} tool calls, {models} model responses"
-    );
+    let mut counts = Vec::new();
+    if tools > 0 {
+        counts.push(if tools == 1 {
+            t!("1 次工具调用", "1 tool call").to_owned()
+        } else {
+            tf!("{tools} 次工具调用", "{tools} tool calls")
+        });
+    }
+    if models > 0 {
+        counts.push(if models == 1 {
+            t!("1 次模型响应", "1 model response").to_owned()
+        } else {
+            tf!("{models} 次模型响应", "{models} model responses")
+        });
+    }
+    let mut label = counts.join(t!("，", ", "));
     if failed > 0 {
         label.push_str(&tf!(" · {failed} 项失败", " · {failed} failed"));
     } else if steps.iter().any(|step| step.status == StepStatus::Running) {

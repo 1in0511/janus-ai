@@ -5,18 +5,14 @@ fn run_and_rows_collapse_independently_and_show_real_command_output() {
     let context = egui::Context::default();
     let mut trace = fixture();
     let initial = advance(&context, &trace, 24);
-    assert!(contains(&initial, "2 次工具调用，0 次模型响应"));
+    assert!(contains(&initial, "2 次工具调用"));
     assert!(contains(&initial, "cargo check"));
     assert!(!contains(&initial, "checks passed"));
     frame(&context, &trace, click_tag(&initial, "执行命令"));
     let expanded = advance(&context, &trace, 24);
     assert!(contains(&expanded, "checks passed"));
     assert!(!contains(&expanded, "<h1>New</h1>"));
-    frame(
-        &context,
-        &trace,
-        click_tag(&expanded, "2 次工具调用，0 次模型响应"),
-    );
+    frame(&context, &trace, click_tag(&expanded, "2 次工具调用"));
     let closed = advance(&context, &trace, 24);
     assert!(!contains(&closed, "cargo check"));
     trace.steps.push(tool(
@@ -26,13 +22,9 @@ fn run_and_rows_collapse_independently_and_show_real_command_output() {
         serde_json::json!({"content":"fn main() {}"}),
     ));
     let changed = advance(&context, &trace, 24);
-    assert!(contains(&changed, "3 次工具调用，0 次模型响应"));
+    assert!(contains(&changed, "3 次工具调用"));
     assert!(!contains(&changed, "main.rs"));
-    frame(
-        &context,
-        &trace,
-        click_tag(&changed, "3 次工具调用，0 次模型响应"),
-    );
+    frame(&context, &trace, click_tag(&changed, "3 次工具调用"));
     let reopened = advance(&context, &trace, 24);
     assert!(contains(&reopened, "checks passed"));
     assert!(contains(&reopened, "main.rs"));
