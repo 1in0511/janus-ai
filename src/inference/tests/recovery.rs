@@ -381,3 +381,79 @@ fn a_reply_is_capped_by_what_it_holds_not_by_the_events_around_it() {
     assert!(error.contains("4 MiB"), "{error}");
     let _ = server.join();
 }
+
+#[derive(Debug)]
+struct Cause(&'static str, Option<std::io::Error>);
+
+impl std::fmt::Display for Cause {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Cause {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.1.as_ref().map(|io| io as _)
+    }
+}
+
+#[test]
+fn unreachable_services_are_told_apart_and_rejected_certificates_are_not_retried() {
+    use super::super::transport::Unreachable;
+    let of = |cause: Cause| Unreachable::from_causes(Some(&cause));
+    let io = |kind, text: &str| Some(std::io::Error::new(kind, text.to_owned()));
+    assert_eq!(
+        of(Cause(
+            "dns error",
+            io(
+                std::io::ErrorKind::Other,
+                "failed to lookup address information"
+            )
+        )),
+        Unreachable::UnknownHost
+    );
+    assert_eq!(
+        of(Cause(
+            "client error (Connect)",
+            io(
+                std::io::ErrorKind::InvalidData,
+                "invalid peer certificate: UnknownIssuer"
+            )
+        )),
+        Unreachable::Certificate("invalid peer certificate: UnknownIssuer".into())
+    );
+    assert!(!Unreachable::Certificate(String::new()).retryable());
+    assert_eq!(
+        of(Cause(
+            "client error (Connect)",
+            io(std::io::ErrorKind::ConnectionReset, "reset")
+        )),
+        Unreachable::Interrupted
+    );
+    assert_eq!(
+        of(Cause("tunnel failed", None)),
+        Unreachable::Other(Some("tunnel failed".into()))
+    );
+
+    // A real refusal: nothing listens on a port that was just freed.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let error = run_request(async {
+        Ok::<_, String>(
+            client
+                .get(format!("http://127.0.0.1:{port}/v1/models"))
+                .send()
+                .await
+                .unwrap_err(),
+        )
+    })
+    .unwrap();
+    assert_eq!(Unreachable::of(&error), Unreachable::Refused);
+    let message = super::super::transport::connection_error(error);
+    assert!(message.contains("127.0.0.1"), "{message}");
+    assert!(message.contains("拒绝"), "{message}");
+}

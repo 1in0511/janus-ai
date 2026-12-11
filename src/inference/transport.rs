@@ -106,22 +106,116 @@ pub(crate) fn client_for(settings: &Settings, target: &str) -> Result<Client> {
     })
 }
 
-pub(super) fn connection_error(error: reqwest::Error) -> String {
-    if error.is_timeout() {
-        t!(
-            "请求超时，可以重试或检查模型服务。",
-            "The request timed out; retry or check the model service."
-        )
-        .into()
-    } else if error.is_body() || error.is_decode() {
-        t!("与模型服务的连接中断，可以重试或检查网络和代理。", "The connection to the model service was interrupted; retry or check the network and proxy.").into()
-    } else {
-        t!(
-            "无法连接模型服务，请检查 API 地址、网络和代理。",
-            "Could not connect to the model service; check the API URL, network and proxy."
-        )
-        .into()
+/// Why a request never got an answer, as far as the error chain tells.
+#[derive(Debug, PartialEq)]
+pub(super) enum Unreachable {
+    TimedOut,
+    Interrupted,
+    Refused,
+    UnknownHost,
+    /// The service's certificate was not accepted; the detail says why.
+    Certificate(String),
+    /// Anything else, with the innermost error's own words when there are any.
+    Other(Option<String>),
+}
+
+impl Unreachable {
+    pub(super) fn of(error: &reqwest::Error) -> Self {
+        if error.is_timeout() {
+            return Self::TimedOut;
+        }
+        if error.is_body() || error.is_decode() {
+            return Self::Interrupted;
+        }
+        Self::from_causes(std::error::Error::source(error))
     }
+
+    /// Reads the chain of causes below the client's own error.
+    pub(super) fn from_causes(mut source: Option<&(dyn std::error::Error + 'static)>) -> Self {
+        let mut innermost = None;
+        while let Some(cause) = source {
+            if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+                use std::io::ErrorKind::*;
+                match io.kind() {
+                    ConnectionRefused => return Self::Refused,
+                    ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof => {
+                        return Self::Interrupted;
+                    }
+                    TimedOut => return Self::TimedOut,
+                    _ => {}
+                }
+            }
+            let text = cause.to_string();
+            let lower = text.to_ascii_lowercase();
+            if lower.contains("certificate") || lower.contains("unknownissuer") {
+                return Self::Certificate(text);
+            }
+            if lower.contains("dns error")
+                || lower.contains("failed to lookup address")
+                || lower.contains("no such host")
+                || lower.contains("name or service not known")
+            {
+                return Self::UnknownHost;
+            }
+            innermost = Some(text);
+            source = cause.source();
+        }
+        Self::Other(innermost)
+    }
+
+    /// Another try cannot change the outcome of a rejected certificate.
+    pub(super) fn retryable(&self) -> bool {
+        !matches!(self, Self::Certificate(_))
+    }
+
+    fn message(&self, host: &str) -> String {
+        match self {
+            Self::TimedOut => t!(
+                "请求超时，可以重试或检查模型服务。",
+                "The request timed out; retry or check the model service."
+            )
+            .into(),
+            Self::Interrupted => t!(
+                "与模型服务的连接中断，可以重试或检查网络和代理。",
+                "The connection to the model service was interrupted; retry or check the network and proxy."
+            )
+            .into(),
+            Self::Refused => tf!(
+                "连接 {host} 被拒绝。请检查 API 地址和端口、服务是否在运行，以及代理设置。",
+                "The connection to {host} was refused. Check the API URL and port, that the service is running, and the proxy."
+            ),
+            Self::UnknownHost => tf!(
+                "找不到 {host}。请检查 API 地址、网络和代理。",
+                "Could not find {host}. Check the API URL, the network and the proxy."
+            ),
+            Self::Certificate(detail) => tf!(
+                "{host} 的证书未通过验证（{detail}）。请检查 API 地址；如果代理会解密 HTTPS 流量，也请检查代理。",
+                "The certificate of {host} was not accepted ({detail}). Check the API URL, and the proxy if it inspects HTTPS traffic."
+            ),
+            Self::Other(detail) => {
+                let mut message: String = t!(
+                    "无法连接模型服务，请检查 API 地址、网络和代理。",
+                    "Could not connect to the model service; check the API URL, network and proxy."
+                )
+                .into();
+                if let Some(detail) = detail {
+                    message.push_str(&tf!("（{detail}）", " ({detail})"));
+                }
+                message
+            }
+        }
+    }
+}
+
+/// What the user is told when a request gets no answer. Only the host is named: the
+/// full URL can carry a key in its query.
+pub(super) fn connection_error(error: reqwest::Error) -> String {
+    let host = error
+        .url()
+        .and_then(|url| url.host_str())
+        .unwrap_or(t!("模型服务", "the service"))
+        .to_owned();
+    Unreachable::of(&error).message(&host)
 }
 
 /// Observe the same encoded request that the network client will send.

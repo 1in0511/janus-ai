@@ -31,7 +31,8 @@ impl Failure {
     pub(super) fn connection(error: reqwest::Error) -> Self {
         // A dropped or reset connection, before or during the response, is worth
         // another try; only a request that could not be built is not.
-        let retryable = !error.is_builder();
+        let retryable =
+            !error.is_builder() && super::transport::Unreachable::of(&error).retryable();
         Self {
             message: super::transport::connection_error(error),
             retryable,
