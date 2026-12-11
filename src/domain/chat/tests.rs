@@ -307,3 +307,31 @@ fn chats_match_their_title_or_messages_ignoring_letter_case() {
     assert!(super::contains_ignoring_case("abc", ""));
     assert!(!super::contains_ignoring_case("ab", "abc"));
 }
+
+#[test]
+fn a_chat_reads_as_markdown_with_who_wrote_each_message() {
+    let mut chat = Chat::new(1);
+    chat.title = "  Plan: v2/launch?  ".into();
+    chat.messages.push(Message::text(Role::System, "hidden"));
+    let mut question = Message::text(Role::User, "What ships first?\n");
+    question
+        .attachments
+        .push(crate::domain::attachment::Attachment {
+            id: "a".into(),
+            name: "roadmap.pdf".into(),
+            media_type: "application/pdf".into(),
+            byte_len: 3,
+            path: None,
+            data: None,
+        });
+    chat.messages.push(question);
+    chat.messages
+        .push(Message::text(Role::Assistant, "Search, then **export**."));
+    assert_eq!(
+        chat.markdown(),
+        "# Plan: v2/launch?\n\n## 你\n\nWhat ships first?\n\n- 附件：roadmap.pdf\n\n## Janus\n\nSearch, then **export**.\n"
+    );
+    assert_eq!(chat.markdown_file_name(), "Plan- v2-launch-.md");
+    chat.title = " ..  ".into();
+    assert_eq!(chat.markdown_file_name(), "Janus.md");
+}

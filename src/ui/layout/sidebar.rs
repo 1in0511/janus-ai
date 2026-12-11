@@ -29,6 +29,8 @@ pub(crate) enum Action {
     Settings,
     Select(u64),
     Rename(u64, String),
+    CopyMarkdown(u64),
+    ExportMarkdown(u64),
     Delete(u64),
 }
 
@@ -152,11 +154,18 @@ pub(crate) fn show(
                         &response,
                         &[
                             MenuItem::new(t!("重命名", "Rename"), Icon::Edit),
+                            MenuItem::new(t!("复制为 Markdown", "Copy as Markdown"), Icon::Copy),
+                            MenuItem::new(
+                                t!("导出为 Markdown…", "Export as Markdown…"),
+                                Icon::Document,
+                            ),
                             MenuItem::new(t!("删除对话", "Delete chat"), Icon::Trash).destructive(),
                         ],
                     ) {
                         Some(0) => action = Some(Action::Rename(id, title.clone())),
-                        Some(1) => action = Some(Action::Delete(id)),
+                        Some(1) => action = Some(Action::CopyMarkdown(id)),
+                        Some(2) => action = Some(Action::ExportMarkdown(id)),
+                        Some(3) => action = Some(Action::Delete(id)),
                         _ => {}
                     }
                     response.tooltip(title);

@@ -3,7 +3,7 @@ mod fonts;
 mod preview;
 mod scrollbars;
 pub use folders::{choose_attachments, choose_directory};
-pub use folders::{choose_export, choose_import};
+pub use folders::{choose_export, choose_import, choose_save};
 pub use fonts::apply_system_fonts;
 pub use preview::InlinePreview;
 pub use scrollbars::NativeScrollbars;

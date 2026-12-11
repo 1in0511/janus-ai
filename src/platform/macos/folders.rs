@@ -1,5 +1,5 @@
 use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSSavePanel};
-use objc2_foundation::{MainThreadMarker, NSString, NSURL, ns_string};
+use objc2_foundation::{MainThreadMarker, NSString, NSURL};
 use std::path::{Path, PathBuf};
 
 pub fn choose_directory(current: Option<&Path>) -> Result<Option<PathBuf>, String> {
@@ -42,6 +42,18 @@ fn choose_named_directory(
 }
 
 pub fn choose_export() -> Result<Option<PathBuf>, String> {
+    choose_save(
+        t!("导出对话", "Export chats"),
+        "Janus-conversations.json",
+        ("JSON", "json"),
+    )
+}
+
+pub fn choose_save(
+    title: &str,
+    file_name: &str,
+    _filter: (&str, &str),
+) -> Result<Option<PathBuf>, String> {
     let main = MainThreadMarker::new().ok_or(t!(
         "文件选择需要在主线程运行",
         "The file picker must run on the main thread"
@@ -49,8 +61,8 @@ pub fn choose_export() -> Result<Option<PathBuf>, String> {
     // SAFETY: The save panel and returned URL are used only on the main thread.
     unsafe {
         let panel = NSSavePanel::savePanel(main);
-        panel.setTitle(Some(&*NSString::from_str(t!("导出对话", "Export chats"))));
-        panel.setNameFieldStringValue(ns_string!("Janus-conversations.json"));
+        panel.setTitle(Some(&*NSString::from_str(title)));
+        panel.setNameFieldStringValue(&NSString::from_str(file_name));
         panel.setCanCreateDirectories(true);
         if panel.runModal() != NSModalResponseOK {
             return Ok(None);

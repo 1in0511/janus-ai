@@ -207,3 +207,29 @@ fn the_sidebar_search_finds_chats_by_title_or_message_and_escape_clears_it() {
     let output = chat_frame(&mut app, &context, vec![]);
     assert!(drawn(&output, "Refactor parser") && drawn(&output, "旅行计划"));
 }
+
+#[test]
+fn a_chat_is_copied_as_markdown_from_its_sidebar_menu() {
+    let mut app = app();
+    let mut chat = Chat::new(2);
+    chat.title = "Release notes".into();
+    chat.messages.push(Message::text(Role::User, "Draft them"));
+    app.state.chats.push(chat);
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let output = chat_frame(&mut app, &context, vec![]);
+    let mut open = click(&output, "Release notes");
+    for event in &mut open {
+        if let egui::Event::PointerButton { button, .. } = event {
+            *button = egui::PointerButton::Secondary;
+        }
+    }
+    chat_frame(&mut app, &context, open);
+    let output = chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, click(&output, "复制为 Markdown"));
+    let copied = output.platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text)
+            if text == "# Release notes\n\n## 你\n\nDraft them\n")
+    });
+    assert!(copied, "{:?}", output.platform_output.commands);
+}

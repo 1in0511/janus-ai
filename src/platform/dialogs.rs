@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
-pub use super::macos::{choose_attachments, choose_directory, choose_export, choose_import};
+pub use super::macos::{
+    choose_attachments, choose_directory, choose_export, choose_import, choose_save,
+};
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod desktop {
@@ -22,10 +24,22 @@ mod desktop {
     }
 
     pub(crate) fn choose_export() -> Result<Option<PathBuf>, String> {
+        choose_save(
+            t!("导出对话", "Export chats"),
+            "Janus-conversations.json",
+            ("JSON", "json"),
+        )
+    }
+
+    pub(crate) fn choose_save(
+        title: &str,
+        file_name: &str,
+        (kind, extension): (&str, &str),
+    ) -> Result<Option<PathBuf>, String> {
         Ok(FileDialog::new()
-            .set_title(t!("导出对话", "Export chats"))
-            .set_file_name("Janus-conversations.json")
-            .add_filter("JSON", &["json"])
+            .set_title(title)
+            .set_file_name(file_name)
+            .add_filter(kind, &[extension])
             .save_file())
     }
 

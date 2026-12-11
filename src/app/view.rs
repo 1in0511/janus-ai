@@ -123,8 +123,39 @@ impl JanusApp {
             Some(sidebar::Action::Settings) => self.open_settings(),
             Some(sidebar::Action::Select(id)) => self.select_chat(id),
             Some(sidebar::Action::Rename(id, title)) => self.rename = Some((id, title)),
+            Some(sidebar::Action::CopyMarkdown(id)) => {
+                if let Some(chat) = self.state.chats.iter().find(|chat| chat.id == id) {
+                    context.copy_text(chat.markdown());
+                    self.show_toast(t!("已复制为 Markdown", "Copied as Markdown"), false);
+                }
+            }
+            Some(sidebar::Action::ExportMarkdown(id)) => self.export_markdown(id),
             Some(sidebar::Action::Delete(id)) => self.request_delete(id),
             None => {}
+        }
+    }
+
+    /// Saves a chat as Markdown where the user chooses.
+    fn export_markdown(&mut self, id: u64) {
+        let Some(chat) = self.state.chats.iter().find(|chat| chat.id == id) else {
+            return;
+        };
+        let (document, name) = (chat.markdown(), chat.markdown_file_name());
+        let path = match crate::platform::dialogs::choose_save(
+            t!("导出为 Markdown", "Export as Markdown"),
+            &name,
+            ("Markdown", "md"),
+        ) {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(error) => return self.show_toast(error, true),
+        };
+        match std::fs::write(&path, document) {
+            Ok(()) => self.show_toast(t!("对话已导出", "Chat exported"), false),
+            Err(error) => self.show_toast(
+                tf!("无法写入文件：{error}", "Could not write the file: {error}"),
+                true,
+            ),
         }
     }
 

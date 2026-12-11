@@ -325,6 +325,7 @@ impl Chat {
 mod command_tests;
 
 mod context;
+mod markdown;
 
 mod replay;
 mod revisions;
