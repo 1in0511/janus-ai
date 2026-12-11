@@ -74,7 +74,8 @@ impl Snapshots {
             return false;
         }
         let mut init = base(&self.git);
-        init.args(["init", "--bare", "-q"]).arg(&self.store);
+        init.args(["init", "--bare", "-q"])
+            .arg(janus::paths::plain(&self.store));
         let info = self.store.join("info");
         finish(init, None).is_some()
             && std::fs::create_dir_all(&info).is_ok()
@@ -240,16 +241,18 @@ impl Snapshots {
     }
 
     fn run(&self, args: &[&str], input: Option<&[u8]>) -> Option<Vec<u8>> {
+        // Git takes no `\\?\` paths, which canonicalizing gives on Windows.
+        let root = janus::paths::plain(&self.root);
         let mut git_dir = OsString::from("--git-dir=");
-        git_dir.push(&self.store);
+        git_dir.push(janus::paths::plain(&self.store));
         let mut work_tree = OsString::from("--work-tree=");
-        work_tree.push(&self.root);
+        work_tree.push(&root);
         let mut command = base(&self.git);
         command
             .arg(git_dir)
             .arg(work_tree)
             .args(args)
-            .current_dir(&self.root);
+            .current_dir(root);
         finish(command, input)
     }
 }

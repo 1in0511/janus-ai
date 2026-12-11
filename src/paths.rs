@@ -60,3 +60,16 @@ pub fn workspace_key(workspace: &std::path::Path) -> String {
         .collect();
     format!("{name}-{hash:016x}")
 }
+
+/// A path without the `\\?\` prefix that canonicalizing adds on Windows, which other
+/// programs such as Git do not accept.
+pub fn plain(path: &std::path::Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => path.to_path_buf(),
+    }
+}

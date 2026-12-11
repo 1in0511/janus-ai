@@ -517,16 +517,7 @@ fn answer(id: &Value, method: &str, root: &Path) -> Value {
 
 /// Windows spells a canonical path `\\?\C:\…`, which cmd.exe, and so `npx.cmd`, cannot
 /// start in, and which servers do not expect in a root.
-fn plain(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{rest}"));
-    }
-    match text.strip_prefix(r"\\?\") {
-        Some(rest) => PathBuf::from(rest),
-        None => path.to_path_buf(),
-    }
-}
+use janus::paths::plain;
 
 fn file_uri(path: &Path) -> String {
     let text = plain(path).to_string_lossy().replace('\\', "/");
