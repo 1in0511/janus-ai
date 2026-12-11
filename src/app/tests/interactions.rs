@@ -368,3 +368,61 @@ fn a_reply_that_finishes_in_the_background_asks_for_attention_once() {
     finish(&mut app, 3);
     assert_eq!(asked(&frame(&mut app, false)), None);
 }
+
+#[test]
+fn a_reply_finished_out_of_view_is_marked_in_the_sidebar_until_opened() {
+    let mut app = app();
+    let mut other = Chat::new(2);
+    other.title = "Background work".into();
+    other
+        .messages
+        .push(Message::text(Role::User, "Run the long job"));
+    app.state.chats.push(other);
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                time: Some(context.input(|input| input.time) + 1. / 60.),
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let dots = |output: &egui::FullOutput, color: egui::Color32| {
+        output
+            .shapes
+            .iter()
+            .filter(
+                |shape| matches!(&shape.shape, egui::Shape::Circle(circle) if circle.fill == color),
+            )
+            .count()
+    };
+    let finish = |app: &mut JanusApp, chat: u64, request: u64| {
+        let (cancel, _cancelled) = tokio::sync::oneshot::channel();
+        app.active.insert(chat, Active::reply(request, cancel));
+        (app.emit)(crate::agent::Event::Finished {
+            chat,
+            request,
+            error: None,
+        });
+    };
+    let unseen = context.style().visuals.hyperlink_color;
+    finish(&mut app, 1, 1);
+    finish(&mut app, 2, 2);
+    let output = frame(&mut app);
+    assert_eq!(app.unseen.iter().copied().collect::<Vec<_>>(), [2]);
+    assert_eq!(
+        dots(&output, unseen),
+        1,
+        "only the chat out of view is marked"
+    );
+    app.select_chat(2);
+    let output = frame(&mut app);
+    assert!(app.unseen.is_empty());
+    assert_eq!(dots(&output, unseen), 0);
+}

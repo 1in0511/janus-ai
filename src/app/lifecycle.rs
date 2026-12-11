@@ -104,6 +104,11 @@ impl JanusApp {
         context.input(|input| self.window.follow(input.viewport()));
         let previous_page = self.page;
         self.events();
+        if self.page == Page::Chat {
+            if let Some(id) = self.state.selected {
+                self.unseen.remove(&id);
+            }
+        }
         if let Some(kind) = self.attention.take() {
             // The system stops asking once the window comes to the front.
             if !context.input(|input| input.viewport().focused.unwrap_or(true)) {

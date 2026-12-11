@@ -131,6 +131,8 @@ impl JanusApp {
                         chat.finish(error);
                     }
                     self.dirty = true;
+                    // Cleared at once when the chat is the one in view.
+                    self.unseen.insert(chat);
                     self.call_attention(eframe::egui::UserAttentionType::Informational);
                 }
                 Event::Models {

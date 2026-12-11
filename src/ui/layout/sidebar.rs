@@ -22,12 +22,23 @@ pub(crate) struct SidebarState<'a> {
     pub selected: Option<u64>,
     pub page: Page,
     pub open: bool,
-    pub running: &'a [u64],
+    /// What each chat with something going on shows at the end of its row.
+    pub activity: &'a std::collections::HashMap<u64, Activity>,
     pub search: &'a mut String,
     /// The chats that match the search, while there is one.
     pub matches: Option<&'a [u64]>,
     /// Set to the search field while it has keyboard focus, for Escape to clear it.
     pub search_focus: &'a mut Option<egui::Id>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Activity {
+    /// A reply is being written.
+    Running,
+    /// A question or approval waits for the user.
+    Waiting,
+    /// A reply finished while the chat was not in view.
+    Unseen,
 }
 
 pub(crate) enum Action {
@@ -162,11 +173,25 @@ pub(crate) fn show(
                     if response.clicked() {
                         action = Some(Action::Select(id));
                     }
-                    if state.running.contains(&id) {
+                    let activity = state.activity.get(&id).copied();
+                    if let Some(activity) = activity {
+                        let color = match activity {
+                            Activity::Running => {
+                                // A slow pulse, so a running reply reads as alive.
+                                let time = ui.input(|input| input.time) as f32;
+                                ui.ctx()
+                                    .request_repaint_after(std::time::Duration::from_millis(50));
+                                ui.visuals()
+                                    .text_color()
+                                    .gamma_multiply(0.45 + 0.55 * (0.5 + 0.5 * (time * 3.).sin()))
+                            }
+                            Activity::Waiting => egui::Color32::from_rgb(235, 140, 0),
+                            Activity::Unseen => ui.visuals().hyperlink_color,
+                        };
                         ui.painter().circle_filled(
-                            response.rect.right_center() - egui::vec2(7., 0.),
-                            2.5,
-                            ui.visuals().text_color(),
+                            response.rect.right_center() - egui::vec2(9., 0.),
+                            3.,
+                            color,
                         );
                     }
                     match atoms::context_menu(
@@ -188,7 +213,17 @@ pub(crate) fn show(
                         Some(3) => action = Some(Action::Delete(id)),
                         _ => {}
                     }
-                    response.tooltip(title);
+                    match activity {
+                        Some(Activity::Running) => {
+                            response.tooltip(tf!("{title}\n正在回复", "{title}\nReplying"))
+                        }
+                        Some(Activity::Waiting) => response
+                            .tooltip(tf!("{title}\n等待你的回答", "{title}\nWaiting for you")),
+                        Some(Activity::Unseen) => {
+                            response.tooltip(tf!("{title}\n有新回复", "{title}\nNew reply"))
+                        }
+                        None => response.tooltip(title),
+                    };
                 }
             });
         });

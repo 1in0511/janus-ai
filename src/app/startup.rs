@@ -113,6 +113,7 @@ impl JanusApp {
             search_focus: None,
             find: None,
             attention: None,
+            unseen: Default::default(),
             confirm: None,
             unreadable,
             notice,

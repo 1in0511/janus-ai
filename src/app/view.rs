@@ -99,7 +99,21 @@ impl JanusApp {
     }
 
     pub(super) fn sidebar(&mut self, context: &egui::Context, openness: f32) {
-        let running: Vec<_> = self.active.keys().copied().collect();
+        let mut activity: std::collections::HashMap<u64, sidebar::Activity> = self
+            .unseen
+            .iter()
+            .map(|id| (*id, sidebar::Activity::Unseen))
+            .collect();
+        activity.extend(
+            self.active
+                .keys()
+                .map(|id| (*id, sidebar::Activity::Running)),
+        );
+        activity.extend(
+            self.questions
+                .keys()
+                .map(|id| (*id, sidebar::Activity::Waiting)),
+        );
         let matches = self.search_matches();
         let action = sidebar::show(
             context,
@@ -109,7 +123,7 @@ impl JanusApp {
                 selected: self.state.selected,
                 page: self.page,
                 open: self.state.sidebar_open,
-                running: &running,
+                activity: &activity,
                 search: &mut self.search,
                 matches: matches.as_deref(),
                 search_focus: &mut self.search_focus,

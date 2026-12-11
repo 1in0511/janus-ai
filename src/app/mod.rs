@@ -93,6 +93,8 @@ pub(crate) struct JanusApp {
     find: Option<crate::ui::pages::conversation::Find>,
     /// What to ask of the window manager once the frame runs, if Janus is in the background.
     attention: Option<eframe::egui::UserAttentionType>,
+    /// Chats whose reply finished while they were not in view, until they are opened.
+    unseen: std::collections::HashSet<u64>,
     confirm: Option<confirm::Pending>,
     /// The store whose database could not be read at startup, kept until the user
     /// sets it aside; nothing is saved meanwhile, so the original file stays intact.
