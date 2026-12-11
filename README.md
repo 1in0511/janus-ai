@@ -44,7 +44,7 @@
 
 Installers for macOS, Windows and Linux are on the [Releases](https://github.com/1in0511/janus-ai/releases/latest) page.
 
-The interface is in English or Simplified Chinese, following the system language; change it under Settings → General. Light and dark colors follow the system too, or can be fixed there. Cmd+K (Ctrl+K) searches all chats; Cmd+F (Ctrl+F) finds text in the open one and steps through the messages that hold it.
+The interface is in English or Simplified Chinese, following the system language; change it under Settings → General. Light and dark colors follow the system too, or can be fixed there. Cmd+K (Ctrl+K) searches all chats; Cmd+F (Ctrl+F) finds text in the open one and steps through the messages that hold it. Right-click a chat to pin it to the top. The branch button under a reply continues from there in a new chat, so trying another direction never deletes the old one.
 
 Run from source (Rust 1.85+):
 
