@@ -31,7 +31,6 @@ pub(crate) use tools::SessionTools;
 
 #[cfg(test)]
 pub(crate) use chat::stream_chat;
-#[cfg(test)]
 pub(crate) use jobs::run_request;
 #[cfg(test)]
 pub(crate) use reporter::Reporter;

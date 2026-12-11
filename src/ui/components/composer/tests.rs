@@ -39,7 +39,7 @@ fn frame_with_usage(
                         chat: 1,
                         text,
                         attachments: &[],
-                        attaching: false,
+                        attaching: None,
                         workspace: None,
                         instructions: "",
                         prompts: &settings.prompts,

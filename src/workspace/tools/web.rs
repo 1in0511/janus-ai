@@ -101,6 +101,27 @@ pub(super) async fn fetch(network: &NetworkSettings, args: &Value) -> Result<Val
     Ok(output)
 }
 
+/// A web page read for a message, as readable text.
+pub(crate) struct Page {
+    pub title: String,
+    pub url: String,
+    pub text: String,
+    /// The page goes on past what was read.
+    pub more: bool,
+}
+
+/// Reads the start of the page at `url` as text, as `fetch_url` does.
+pub(crate) async fn read_page(network: &NetworkSettings, url: &str) -> Result<Page, String> {
+    let output = fetch(network, &json!({ "url": url })).await?;
+    let field = |key: &str| output[key].as_str().unwrap_or_default().to_owned();
+    Ok(Page {
+        title: field("title"),
+        url: field("url"),
+        text: field("text"),
+        more: output.get("next_start").is_some(),
+    })
+}
+
 fn looks_like_html(text: &str) -> bool {
     let head: String = text
         .chars()

@@ -53,6 +53,9 @@ pub(crate) struct Preferences {
     /// Bounce the Dock icon or flash the taskbar when a reply finishes, or needs the
     /// user, while Janus is in the background.
     pub attention: bool,
+    /// Read the web pages linked in a message to a chat without a workspace and send
+    /// them along, so any model can use them.
+    pub read_links: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -68,6 +71,7 @@ impl Default for Preferences {
             tool_details_expanded: false,
             follow_output: true,
             attention: true,
+            read_links: true,
         }
     }
 }

@@ -41,6 +41,8 @@ fn app() -> JanusApp {
         settings_workspace: None,
         data_busy: false,
         attachments_loading: Default::default(),
+        links_reading: Default::default(),
+        links_read: Default::default(),
         models_loading: false,
         models_pending: Default::default(),
         route_cursor: Default::default(),

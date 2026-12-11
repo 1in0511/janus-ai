@@ -101,6 +101,15 @@ pub(super) fn show(
             ),
         )
         .changed();
+    changed |= ui
+        .checkbox(
+            &mut draft.preferences.read_links,
+            t!(
+                "发送带链接的消息时读取网页（无工作区的对话）",
+                "Read the pages a message links to when sending it (chats without a workspace)"
+            ),
+        )
+        .changed();
     changed |= controls::choice(
         ui,
         t!("执行前确认", "Ask before running"),

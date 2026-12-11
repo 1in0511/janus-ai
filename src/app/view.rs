@@ -226,7 +226,13 @@ impl JanusApp {
                         chat: id,
                         text: &mut chat.draft,
                         attachments: &chat.draft_attachments,
-                        attaching: self.attachments_loading.contains(&id),
+                        attaching: if self.links_reading.contains_key(&id) {
+                            Some(t!("正在读取链接…", "Reading links…"))
+                        } else if self.attachments_loading.contains(&id) {
+                            Some(t!("正在添加附件…", "Adding attachments…"))
+                        } else {
+                            None
+                        },
                         workspace: chat.workspace.as_deref(),
                         instructions: &chat.instructions,
                         prompts: &self.state.settings.prompts,

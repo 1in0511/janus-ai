@@ -5,6 +5,7 @@ mod confirm;
 mod events;
 mod interactions;
 mod lifecycle;
+mod links;
 mod models;
 mod navigation;
 mod persistence;
@@ -94,6 +95,10 @@ pub(crate) struct JanusApp {
     settings_workspace: Option<crate::ui::pages::settings::WorkspaceInstructions>,
     data_busy: bool,
     attachments_loading: std::collections::HashSet<u64>,
+    /// Chats whose message waits for the pages it links to, with the message as sent.
+    links_reading: HashMap<u64, String>,
+    /// The links already read for each chat's next message.
+    links_read: HashMap<u64, Vec<String>>,
     models_loading: bool,
     models_pending: std::collections::HashSet<u64>,
     route_cursor: HashMap<String, u64>,

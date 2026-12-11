@@ -11,7 +11,8 @@ pub(crate) struct Composer<'a> {
     pub chat: u64,
     pub text: &'a mut String,
     pub attachments: &'a [crate::domain::attachment::Attachment],
-    pub attaching: bool,
+    /// What is being added to the message while the message waits for it.
+    pub attaching: Option<&'static str>,
     pub workspace: Option<&'a Path>,
     /// What this chat asks of the model on top of the default instructions.
     pub instructions: &'a str,
@@ -155,7 +156,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                 action.remove_attachment = ui.push_id(("draft-attachments", props.chat), |ui| {
                     super::attachments::show(ui, props.attachments, true)
                 }).inner;
-                if props.attaching { ui.horizontal(|ui| { ui.spinner(); ui.weak(t!("正在添加附件…", "Adding attachments…")); }); }
+                if let Some(label) = props.attaching { ui.horizontal(|ui| { ui.spinner(); ui.weak(label); }); }
                 let edit = crate::ui::layout::scroll::show(
                     ui,
                     ("composer-text", props.chat),
@@ -191,7 +192,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                 }
                 ui.add_space(4.);
                 ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 36.), Layout::left_to_right(Align::Center), |ui| {
-                    ui.add_enabled_ui(!props.attaching, |ui| {
+                    ui.add_enabled_ui(props.attaching.is_none(), |ui| {
                         action.attach = atoms::circle_button(ui, Icon::Attach, t!("添加图片或文件", "Add images or files"), 32.).clicked();
                     });
                     ui.add_enabled_ui(!props.busy, |ui| {
@@ -204,7 +205,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                             action.stop =
                                 atoms::icon_button(ui, Icon::Stop, t!("停止生成", "Stop generating"), 36., true).clicked();
                         } else {
-                            ui.add_enabled_ui(!props.attaching && !empty, |ui| {
+                            ui.add_enabled_ui(props.attaching.is_none() && !empty, |ui| {
                                 action.send |=
                                     atoms::icon_button(ui, Icon::Send, if props.busy { t!("打断并发送", "Interrupt and send") } else { t!("发送消息", "Send message") }, 36., true)
                                         .clicked();
@@ -220,7 +221,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
             });
     });
 
-    action.send &= !props.attaching;
+    action.send &= props.attaching.is_none();
     action
 }
 

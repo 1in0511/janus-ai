@@ -17,12 +17,13 @@ impl JanusApp {
         {
             return;
         }
-        if !self.request_ready() {
+        if !self.request_ready() || self.read_links(index, &text) {
             return;
         }
         if self.active.contains_key(&id) {
             self.stop(id);
         }
+        self.links_read.remove(&id);
         let chat = &mut self.state.chats[index];
         let command = chat.draft_command.take();
         chat.begin_command(text, command);

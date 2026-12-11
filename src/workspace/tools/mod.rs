@@ -6,6 +6,7 @@ mod search;
 mod transfer;
 mod undo;
 mod web;
+pub(crate) use web::{Page, read_page};
 
 use super::Workspace;
 use crate::domain::changes::FileChange;

@@ -16,6 +16,12 @@ impl JanusApp {
         while let Ok(event) = self.receiver.try_recv() {
             match event {
                 Event::AttachmentsAdded { chat, result } => self.attachments_added(chat, result),
+                Event::LinksRead {
+                    chat,
+                    links,
+                    added,
+                    failed,
+                } => self.links_read(chat, links, added, failed),
                 Event::DataExported { result } => {
                     self.data_busy = false;
                     match result {

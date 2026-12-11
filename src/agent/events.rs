@@ -8,6 +8,13 @@ pub(crate) enum Event {
         chat: u64,
         result: Result<Vec<crate::domain::attachment::Attachment>, String>,
     },
+    /// The pages a message links to, read before it is sent.
+    LinksRead {
+        chat: u64,
+        links: Vec<String>,
+        added: Vec<crate::domain::attachment::Attachment>,
+        failed: Vec<String>,
+    },
     Question {
         chat: u64,
         request: u64,

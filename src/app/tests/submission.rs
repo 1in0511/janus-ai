@@ -157,3 +157,115 @@ fn blank_or_invalid_submissions_do_not_interrupt_an_active_reply() {
     );
     app.stop(1);
 }
+
+/// Sends `draft` in a chat without a workspace whose tools reach the web through
+/// `service`'s fixture server, and waits until the reply is in.
+fn send_with_links(settings: &crate::domain::settings::Settings, draft: &str) -> JanusApp {
+    use crate::domain::settings::{NetworkSettings, ProxyMode, ProxyScope};
+    let mut app = app();
+    app.state.settings.base_url = settings.base_url.clone();
+    app.state.settings.network = NetworkSettings {
+        mode: ProxyMode::Custom,
+        scope: ProxyScope::Tools,
+        proxy_url: settings.base_url.trim_end_matches("/v1").into(),
+        offline_commands: false,
+    };
+    app.state.chats[0].draft = draft.into();
+    app.start(draft.into());
+    assert!(app.links_reading.contains_key(&1));
+    assert!(app.state.chats[0].messages.is_empty());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while (app.links_reading.contains_key(&1) || !app.active.is_empty())
+        && std::time::Instant::now() < deadline
+    {
+        app.events();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.active.is_empty() && app.links_reading.is_empty());
+    app
+}
+
+#[test]
+fn a_link_in_a_chat_without_a_workspace_is_read_and_goes_with_the_message() {
+    let page = "<html><head><title>Release notes</title></head>\
+        <body><nav>Home</nav><main><p>Cargo learned a new trick.</p></main></body></html>";
+    let reply = r#"{"choices":[{"message":{"content":"Summarised"},"finish_reason":"stop"}]}"#;
+    let (settings, server) = crate::inference::tests::support::scripted_service(vec![
+        ("200 OK", "text/html; charset=utf-8", page),
+        ("200 OK", "application/json", reply),
+    ]);
+    let app = send_with_links(&settings, "总结一下 http://example.com/notes。");
+    let requests = server.join().unwrap();
+    assert!(
+        requests[0].starts_with("GET http://example.com/notes "),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].contains("Cargo learned a new trick"),
+        "{}",
+        requests[1]
+    );
+    assert!(requests[1].contains("Source: http://example.com/notes"));
+    let chat = &app.state.chats[0];
+    assert_eq!(
+        chat.messages[0].content,
+        "总结一下 http://example.com/notes。"
+    );
+    let names: Vec<_> = chat.messages[0]
+        .attachments
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect();
+    assert_eq!(names, ["Release notes.md"]);
+    assert!(chat.draft.is_empty() && chat.draft_attachments.is_empty());
+    assert!(app.links_read.is_empty() && app.attachments_loading.is_empty());
+    assert!(app.toast.is_none());
+}
+
+#[test]
+fn a_link_that_cannot_be_read_does_not_hold_the_message_back() {
+    let reply = r#"{"choices":[{"message":{"content":"Answered"},"finish_reason":"stop"}]}"#;
+    let (settings, server) = crate::inference::tests::support::scripted_service(vec![
+        ("404 Not Found", "text/plain", "gone"),
+        ("200 OK", "application/json", reply),
+    ]);
+    let app = send_with_links(&settings, "What was at http://example.com/old ?");
+    let requests = server.join().unwrap();
+    assert!(!requests[1].contains("Source:"));
+    let chat = &app.state.chats[0];
+    assert!(chat.messages[0].attachments.is_empty());
+    assert_eq!(chat.messages[1].content, "Answered");
+    let toast = app.toast.as_ref().expect("the unread link is mentioned");
+    assert!(
+        !toast.error && toast.message.contains("example.com: HTTP 404"),
+        "{}",
+        toast.message
+    );
+}
+
+#[test]
+fn links_are_not_read_with_a_workspace_or_with_the_preference_off() {
+    for workspace in [true, false] {
+        let (settings, _server) = service(
+            "200 OK",
+            r#"{"choices":[{"message":{"content":"Direct"},"finish_reason":"stop"}]}"#,
+            1,
+        );
+        let mut app = app();
+        app.state.settings.base_url = settings.base_url.clone();
+        if workspace {
+            app.state.chats[0].workspace = Some(crate::workspace::fixture());
+        } else {
+            app.state.settings.preferences.read_links = false;
+        }
+        app.state.chats[0].draft = "see https://example.com/x".into();
+        app.start("see https://example.com/x".into());
+        assert!(app.links_reading.is_empty() && app.attachments_loading.is_empty());
+        assert_eq!(
+            app.state.chats[0].messages[0].content,
+            "see https://example.com/x"
+        );
+        app.stop(1);
+    }
+}
