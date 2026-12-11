@@ -18,25 +18,41 @@ use std::{
 pub(super) fn read_text(dir: &Dir, path: &Path) -> Result<String, String> {
     let file = dir
         .open(path)
-        .map_err(|error| denied(&error, "无法打开文件"))?;
-    if !file.metadata().map_err(|_| "无法读取文件信息")?.is_file() {
-        return Err("只能读取普通文本文件".into());
+        .map_err(|error| denied(&error, t!("无法打开文件", "Cannot open the file")))?;
+    if !file
+        .metadata()
+        .map_err(|_| t!("无法读取文件信息", "Cannot read the file information"))?
+        .is_file()
+    {
+        return Err(t!(
+            "只能读取普通文本文件",
+            "Only regular text files can be read"
+        )
+        .into());
     }
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "无法读取文件")?;
+        .map_err(|_| t!("无法读取文件", "Cannot read the file"))?;
     if bytes.len() > MAX_FILE_BYTES {
-        return Err("文件超过 1 MiB，请使用命令工具处理".into());
+        return Err(t!(
+            "文件超过 1 MiB，请使用命令工具处理",
+            "The file exceeds 1 MiB; use the command tool"
+        )
+        .into());
     }
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
-        return Err("文件是 UTF-16 编码，可用 run_command 配合 iconv 读取或转换".into());
+        return Err(t!(
+            "文件是 UTF-16 编码，可用 run_command 配合 iconv 读取或转换",
+            "The file is UTF-16 encoded; read or convert it with run_command and iconv"
+        )
+        .into());
     }
     if bytes.contains(&0) {
-        return Err("文件包含二进制数据".into());
+        return Err(t!("文件包含二进制数据", "The file contains binary data").into());
     }
     String::from_utf8(bytes).map_err(|_| {
-        "文件不是 UTF-8 文本（可能是 GBK 等其他编码），可用 run_command 配合 iconv 读取或转换"
+        t!("文件不是 UTF-8 文本（可能是 GBK 等其他编码），可用 run_command 配合 iconv 读取或转换", "The file is not UTF-8 text (it may use another encoding such as GBK); read or convert it with run_command and iconv")
             .into()
     })
 }
@@ -44,7 +60,9 @@ pub(super) fn read_text(dir: &Dir, path: &Path) -> Result<String, String> {
 /// A name for a temporary file next to `path`.
 pub(super) fn staging(path: &Path) -> Result<std::path::PathBuf, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let parent = path.parent().ok_or("无效的文件路径")?;
+    let parent = path
+        .parent()
+        .ok_or(t!("无效的文件路径", "Invalid file path"))?;
     Ok(parent.join(format!(
         ".janus-write-{}-{}",
         std::process::id(),
@@ -56,19 +74,28 @@ pub(super) fn staging(path: &Path) -> Result<std::path::PathBuf, String> {
 /// if it exists. The caller moves it into place.
 pub(super) fn stage(dir: &Dir, path: &Path, content: &str) -> Result<std::path::PathBuf, String> {
     if content.len() > MAX_FILE_BYTES {
-        return Err("单次写入不能超过 1 MiB".into());
+        return Err(t!(
+            "单次写入不能超过 1 MiB",
+            "A single write cannot exceed 1 MiB"
+        )
+        .into());
     }
     let temporary = staging(path)?;
     let mut file = dir
         .open_with(&temporary, OpenOptions::new().write(true).create_new(true))
-        .map_err(|error| denied(&error, "无法创建临时文件"))?;
+        .map_err(|error| {
+            denied(
+                &error,
+                t!("无法创建临时文件", "Cannot create a temporary file"),
+            )
+        })?;
     let result = (|| {
         if let Ok(metadata) = dir.metadata(path) {
             file.set_permissions(metadata.permissions())
-                .map_err(|_| "无法保留文件权限")?;
+                .map_err(|_| t!("无法保留文件权限", "Cannot preserve the file permissions"))?;
         }
         file.write_all(content.as_bytes())
-            .map_err(|_| "无法写入文件")?;
+            .map_err(|_| t!("无法写入文件", "Cannot write the file"))?;
         Ok(())
     })();
     drop(file);
@@ -86,7 +113,7 @@ pub(super) fn replace(dir: &Dir, path: &Path, content: &str) -> Result<(), Strin
     let temporary = stage(dir, path, content)?;
     dir.rename(&temporary, dir, path).map_err(|error| {
         let _ = dir.remove_file(&temporary);
-        denied(&error, "无法替换文件")
+        denied(&error, t!("无法替换文件", "Cannot replace the file"))
     })
 }
 
@@ -124,7 +151,11 @@ pub(super) fn edited(before: &str, args: &Value) -> Result<String, String> {
     let old = string(args, "old_text")?;
     let new = string(args, "new_text")?;
     if old.is_empty() {
-        return Err("old_text 不能为空；创建或完全替换文件请用 write_file".into());
+        return Err(t!(
+            "old_text 不能为空；创建或完全替换文件请用 write_file",
+            "old_text cannot be empty; use write_file to create or fully replace a file"
+        )
+        .into());
     }
     // The model sees CRLF lines without their `\r`; match and write in the file's own
     // line endings.
@@ -138,11 +169,16 @@ pub(super) fn edited(before: &str, args: &Value) -> Result<String, String> {
     let (old, new) = (old.as_str(), new.as_str());
     let count = before.matches(old).count();
     if count == 0 {
-        return Err("未找到 old_text，文件可能已变化，请重新读取".into());
+        return Err(t!(
+            "未找到 old_text，文件可能已变化，请重新读取",
+            "old_text was not found; the file may have changed, read it again"
+        )
+        .into());
     }
     if count > 1 && !flag(args, "replace_all") {
-        return Err(format!(
-            "old_text 匹配 {count} 处，请补充唯一上下文或设置 replace_all"
+        return Err(tf!(
+            "old_text 匹配 {count} 处，请补充唯一上下文或设置 replace_all",
+            "old_text matches {count} places; add context to make it unique or set replace_all"
         ));
     }
     let after = if flag(args, "replace_all") {
@@ -151,7 +187,7 @@ pub(super) fn edited(before: &str, args: &Value) -> Result<String, String> {
         before.replacen(old, new, 1)
     };
     if after.len() > MAX_FILE_BYTES {
-        return Err("修改后的文件超过 1 MiB".into());
+        return Err(t!("修改后的文件超过 1 MiB", "The modified file exceeds 1 MiB").into());
     }
     Ok(after)
 }
@@ -169,10 +205,14 @@ pub(super) fn execute(
         writable(&path)?;
         let metadata = dir
             .symlink_metadata(&path)
-            .map_err(|_| "无法读取文件信息")?;
+            .map_err(|_| t!("无法读取文件信息", "Cannot read the file information"))?;
         let link = is_entry_link(&metadata);
         if !metadata.is_file() && !link {
-            return Err("请使用 delete_directory 删除目录".into());
+            return Err(t!(
+                "请使用 delete_directory 删除目录",
+                "Use delete_directory to delete a directory"
+            )
+            .into());
         }
         let before = (!link).then(|| read_text(&dir, &path).ok()).flatten();
         // A Windows directory symlink is removed as a directory.
@@ -184,7 +224,7 @@ pub(super) fn execute(
                     Err(error)
                 }
             })
-            .map_err(|_| "无法删除文件")?;
+            .map_err(|_| t!("无法删除文件", "Cannot delete the file"))?;
         if let Some(before) = before {
             changes.push(FileChange {
                 path: relative.into(),
@@ -199,10 +239,17 @@ pub(super) fn execute(
         writable(&path)?;
     }
     let exists = match dir.metadata(&path) {
-        Ok(metadata) if !metadata.is_file() => return Err("只能操作普通文件".into()),
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(t!("只能操作普通文件", "Only regular files can be operated on").into());
+        }
         Ok(_) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => return Err(denied(&error, "无法读取文件信息")),
+        Err(error) => {
+            return Err(denied(
+                &error,
+                t!("无法读取文件信息", "Cannot read the file information"),
+            ));
+        }
     };
     if name == "read_file" {
         let text = read_text(&dir, &path)?;
@@ -225,7 +272,11 @@ pub(super) fn execute(
             .map(|(i, line)| format!("{}: {line}", i + 1))
             .collect();
         if content.iter().map(String::len).sum::<usize>() > MAX_OUTPUT_BYTES {
-            return Err("选取的文本超过 64 KiB，请减少 line_count".into());
+            return Err(t!(
+                "选取的文本超过 64 KiB，请减少 line_count",
+                "The selected text exceeds 64 KiB; reduce line_count"
+            )
+            .into());
         }
         let mut page =
             json!({"content":content.join("\n"),"total_lines":lines.len(),"start_line":start});
@@ -239,10 +290,10 @@ pub(super) fn execute(
     let before = exists.then(|| read_text(&dir, &path).ok());
     let after = if name == "edit_file" {
         edited(
-            before
-                .as_ref()
-                .and_then(|x| x.as_deref())
-                .ok_or("文件不是可编辑的 UTF-8 文本")?,
+            before.as_ref().and_then(|x| x.as_deref()).ok_or(t!(
+                "文件不是可编辑的 UTF-8 文本",
+                "The file is not editable UTF-8 text"
+            ))?,
             args,
         )?
     } else {
@@ -253,7 +304,11 @@ pub(super) fn execute(
     };
     let parent = path.parent().unwrap_or(Path::new("."));
     if !dir.is_dir(crate::workspace::paths::here(parent)) {
-        return Err("父目录不存在，请先使用 create_directory".into());
+        return Err(t!(
+            "父目录不存在，请先使用 create_directory",
+            "The parent directory does not exist; use create_directory first"
+        )
+        .into());
     }
     replace(&dir, &path, &after)?;
     let before = match before {

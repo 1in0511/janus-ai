@@ -34,11 +34,20 @@ impl ToolResult {
 
 pub(crate) fn arguments(source: &str) -> Result<Value, String> {
     if source.len() > MAX_FILE_BYTES + 65_536 {
-        return Err("工具参数过大".into());
+        return Err(t!("工具参数过大", "The tool arguments are too large").into());
     }
-    let value: Value = serde_json::from_str(source).map_err(|_| "工具参数不是有效 JSON")?;
+    let value: Value = serde_json::from_str(source).map_err(|_| {
+        t!(
+            "工具参数不是有效 JSON",
+            "The tool arguments are not valid JSON"
+        )
+    })?;
     if !value.is_object() {
-        return Err("工具参数必须是 JSON 对象".into());
+        return Err(t!(
+            "工具参数必须是 JSON 对象",
+            "The tool arguments must be a JSON object"
+        )
+        .into());
     }
     Ok(value)
 }
@@ -47,7 +56,7 @@ pub(super) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, String>
     value
         .get(key)
         .and_then(Value::as_str)
-        .ok_or_else(|| format!("缺少字符串参数 {key}"))
+        .ok_or_else(|| tf!("缺少字符串参数 {key}", "Missing string argument {key}"))
 }
 
 pub(super) fn flag(value: &Value, key: &str) -> bool {
@@ -68,8 +77,15 @@ impl Workspace {
             "apply_patch" => patch::execute(self, &args, &mut changes),
             "move_path" | "copy_file" => transfer::execute(self, name, &args, &mut changes),
             "glob_files" | "search_files" => search::execute(self, name, &args),
-            "run_command" => Err("命令工具必须通过异步执行入口调用".into()),
-            _ => Err(format!("未知的工作区工具：{name}")),
+            "run_command" => Err(t!(
+                "命令工具必须通过异步执行入口调用",
+                "The command tool must be called through the asynchronous entry point"
+            )
+            .into()),
+            _ => Err(tf!(
+                "未知的工作区工具：{name}",
+                "Unknown workspace tool: {name}"
+            )),
         });
         ToolResult::new(result, changes)
     }

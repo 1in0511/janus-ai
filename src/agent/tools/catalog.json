@@ -43,6 +43,7 @@
       }
     },
     "behavior": {
+      "label_en": "Ask question",
       "label": "结构化提问",
       "waiting_for_user": true,
       "instructions": "Use the available question tool when input is required; it waits for the user's explicit answer.",
@@ -50,11 +51,13 @@
       "results": [
         {
           "field": "/skipped",
+          "text_en": "Skipped by user",
           "text": "用户已跳过",
           "equals": true
         },
         {
           "field": "/answers",
+          "text_en": "Answer received",
           "text": "已收到回答"
         }
       ]
@@ -77,6 +80,7 @@
       }
     },
     "behavior": {
+      "label_en": "Delete file",
       "label": "删除文件",
       "subject": "path",
       "waiting_for_user": false,
@@ -85,6 +89,7 @@
       "results": [
         {
           "field": "/deleted",
+          "text_en": "Deleted",
           "text": "已删除",
           "equals": true
         }
@@ -111,6 +116,7 @@
       }
     },
     "behavior": {
+      "label_en": "Delete directory",
       "label": "删除目录",
       "subject": "path",
       "waiting_for_user": false,
@@ -119,6 +125,7 @@
       "results": [
         {
           "field": "/deleted",
+          "text_en": "Deleted",
           "text": "已删除",
           "equals": true
         }
@@ -146,15 +153,18 @@
       }
     },
     "behavior": {
+      "label_en": "Write file",
       "label": "写入文件",
       "subject": "path",
       "waiting_for_user": false,
       "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
       "icon": "edit",
+      "label_template_en": "Write {{/content|lines}} lines",
       "label_template": "写入 {{/content|lines}} 行",
       "results": [
         {
           "field": "/written_bytes",
+          "text_en": "Wrote {{/written_bytes}} bytes",
           "text": "已写入 {{/written_bytes}} 字节"
         }
       ]
@@ -188,6 +198,7 @@
       }
     },
     "behavior": {
+      "label_en": "Edit file",
       "label": "编辑文件",
       "subject": "path",
       "waiting_for_user": false,
@@ -196,6 +207,7 @@
       "results": [
         {
           "field": "/written_bytes",
+          "text_en": "Wrote {{/written_bytes}} bytes",
           "text": "已写入 {{/written_bytes}} 字节"
         }
       ]
@@ -243,6 +255,7 @@
       }
     },
     "behavior": {
+      "label_en": "Apply patch",
       "label": "应用补丁",
       "subject": "path",
       "waiting_for_user": false,
@@ -251,6 +264,7 @@
       "results": [
         {
           "field": "/patched_files",
+          "text_en": "Changed {{/patched_files}} files",
           "text": "已修改 {{/patched_files}} 个文件"
         }
       ]
@@ -273,6 +287,7 @@
       }
     },
     "behavior": {
+      "label_en": "Create directory",
       "label": "创建目录",
       "subject": "path",
       "waiting_for_user": false,
@@ -301,6 +316,7 @@
       }
     },
     "behavior": {
+      "label_en": "Move path",
       "label": "移动路径",
       "subject": "source",
       "waiting_for_user": false,
@@ -309,6 +325,7 @@
       "results": [
         {
           "field": "/moved",
+          "text_en": "Moved",
           "text": "已移动",
           "equals": true
         }
@@ -336,6 +353,7 @@
       }
     },
     "behavior": {
+      "label_en": "Copy file",
       "label": "复制文件",
       "subject": "source",
       "waiting_for_user": false,
@@ -368,40 +386,48 @@
       }
     },
     "behavior": {
+      "label_en": "Run command",
       "label": "执行命令",
       "subject": "command",
       "waiting_for_user": false,
       "instructions": "Outbound networking and system DNS are permitted for available command tools. Use network clients such as curl -sS for live data and APIs. Offline model inference does not mean local tools are offline. Check connectivity using tools; preserve stderr and exit status on failure, and distinguish an unreachable endpoint from general network unavailability. Keep dependency installation and build output visible: avoid quiet/silent flags or redirecting logs away, and prefer npm install --loglevel=info so progress is observable.",
       "icon": "terminal",
+      "progress_en": "Command running · receiving output",
       "progress": "命令运行中 · 正在接收输出",
       "results": [
         {
           "field": "/status",
+          "text_en": "Terminal running",
           "text": "终端运行中",
           "equals": "running"
         },
         {
           "field": "/status",
+          "text_en": "Terminal starting",
           "text": "终端启动中",
           "equals": "starting"
         },
         {
           "field": "/status",
+          "text_en": "Terminal stopped",
           "text": "终端已停止",
           "equals": "stopped"
         },
         {
           "field": "/status",
+          "text_en": "Terminal exited",
           "text": "终端已结束",
           "equals": "exited"
         },
         {
           "field": "/status",
+          "text_en": "Terminal failed",
           "text": "终端执行失败",
           "equals": "failed"
         },
         {
           "field": "/exit_code",
+          "text_en": "Exit code {{/exit_code}}",
           "text": "退出码 {{/exit_code}}"
         }
       ]
@@ -427,11 +453,13 @@
       }
     },
     "behavior": {
+      "label_en": "Start terminal",
       "label": "启动终端",
       "subject": "command",
       "waiting_for_user": false,
       "instructions": "Outbound networking and system DNS are permitted for available command tools. Use network clients such as curl -sS for live data and APIs. Offline model inference does not mean local tools are offline. Check connectivity using tools; preserve stderr and exit status on failure, and distinguish an unreachable endpoint from general network unavailability. Keep dependency installation and build output visible: avoid quiet/silent flags or redirecting logs away, and prefer npm install --loglevel=info so progress is observable.\nPersistent terminals have piped input (not a PTY), survive replies, and remain scoped to this conversation and workspace. They stop when Janus exits or restarts. Use the available terminal tools for long-running foreground programs; bind development servers to 127.0.0.1. Do not daemonize or detach programs with nohup, setsid, '&', or start_new_session; keep them managed and stoppable. Read output with a cursor, send input including newlines, and stop unneeded sessions.",
       "icon": "terminal",
+      "progress_en": "Command running · receiving output",
       "progress": "命令运行中 · 正在接收输出",
       "context": [
         "terminals"
@@ -439,31 +467,37 @@
       "results": [
         {
           "field": "/status",
+          "text_en": "Terminal running",
           "text": "终端运行中",
           "equals": "running"
         },
         {
           "field": "/status",
+          "text_en": "Terminal starting",
           "text": "终端启动中",
           "equals": "starting"
         },
         {
           "field": "/status",
+          "text_en": "Terminal stopped",
           "text": "终端已停止",
           "equals": "stopped"
         },
         {
           "field": "/status",
+          "text_en": "Terminal exited",
           "text": "终端已结束",
           "equals": "exited"
         },
         {
           "field": "/status",
+          "text_en": "Terminal failed",
           "text": "终端执行失败",
           "equals": "failed"
         },
         {
           "field": "/exit_code",
+          "text_en": "Exit code {{/exit_code}}",
           "text": "退出码 {{/exit_code}}"
         }
       ]
@@ -495,39 +529,47 @@
       }
     },
     "behavior": {
+      "label_en": "Read terminal",
       "label": "读取终端",
       "waiting_for_user": false,
       "instructions": "",
       "icon": "terminal",
+      "progress_en": "Command running · receiving output",
       "progress": "命令运行中 · 正在接收输出",
       "results": [
         {
           "field": "/status",
+          "text_en": "Terminal running",
           "text": "终端运行中",
           "equals": "running"
         },
         {
           "field": "/status",
+          "text_en": "Terminal starting",
           "text": "终端启动中",
           "equals": "starting"
         },
         {
           "field": "/status",
+          "text_en": "Terminal stopped",
           "text": "终端已停止",
           "equals": "stopped"
         },
         {
           "field": "/status",
+          "text_en": "Terminal exited",
           "text": "终端已结束",
           "equals": "exited"
         },
         {
           "field": "/status",
+          "text_en": "Terminal failed",
           "text": "终端执行失败",
           "equals": "failed"
         },
         {
           "field": "/exit_code",
+          "text_en": "Exit code {{/exit_code}}",
           "text": "退出码 {{/exit_code}}"
         }
       ]
@@ -556,39 +598,47 @@
       }
     },
     "behavior": {
+      "label_en": "Send to terminal",
       "label": "输入终端",
       "waiting_for_user": false,
       "instructions": "",
       "icon": "terminal",
+      "progress_en": "Command running · receiving output",
       "progress": "命令运行中 · 正在接收输出",
       "results": [
         {
           "field": "/status",
+          "text_en": "Terminal running",
           "text": "终端运行中",
           "equals": "running"
         },
         {
           "field": "/status",
+          "text_en": "Terminal starting",
           "text": "终端启动中",
           "equals": "starting"
         },
         {
           "field": "/status",
+          "text_en": "Terminal stopped",
           "text": "终端已停止",
           "equals": "stopped"
         },
         {
           "field": "/status",
+          "text_en": "Terminal exited",
           "text": "终端已结束",
           "equals": "exited"
         },
         {
           "field": "/status",
+          "text_en": "Terminal failed",
           "text": "终端执行失败",
           "equals": "failed"
         },
         {
           "field": "/exit_code",
+          "text_en": "Exit code {{/exit_code}}",
           "text": "退出码 {{/exit_code}}"
         }
       ]
@@ -611,39 +661,47 @@
       }
     },
     "behavior": {
+      "label_en": "Stop terminal",
       "label": "停止终端",
       "waiting_for_user": false,
       "instructions": "",
       "icon": "terminal",
+      "progress_en": "Command running · receiving output",
       "progress": "命令运行中 · 正在接收输出",
       "results": [
         {
           "field": "/status",
+          "text_en": "Terminal running",
           "text": "终端运行中",
           "equals": "running"
         },
         {
           "field": "/status",
+          "text_en": "Terminal starting",
           "text": "终端启动中",
           "equals": "starting"
         },
         {
           "field": "/status",
+          "text_en": "Terminal stopped",
           "text": "终端已停止",
           "equals": "stopped"
         },
         {
           "field": "/status",
+          "text_en": "Terminal exited",
           "text": "终端已结束",
           "equals": "exited"
         },
         {
           "field": "/status",
+          "text_en": "Terminal failed",
           "text": "终端执行失败",
           "equals": "failed"
         },
         {
           "field": "/exit_code",
+          "text_en": "Exit code {{/exit_code}}",
           "text": "退出码 {{/exit_code}}"
         }
       ]
@@ -660,39 +718,47 @@
       "properties": {}
     },
     "behavior": {
+      "label_en": "List terminals",
       "label": "列出终端",
       "waiting_for_user": false,
       "instructions": "",
       "icon": "terminal",
+      "progress_en": "Command running · receiving output",
       "progress": "命令运行中 · 正在接收输出",
       "results": [
         {
           "field": "/status",
+          "text_en": "Terminal running",
           "text": "终端运行中",
           "equals": "running"
         },
         {
           "field": "/status",
+          "text_en": "Terminal starting",
           "text": "终端启动中",
           "equals": "starting"
         },
         {
           "field": "/status",
+          "text_en": "Terminal stopped",
           "text": "终端已停止",
           "equals": "stopped"
         },
         {
           "field": "/status",
+          "text_en": "Terminal exited",
           "text": "终端已结束",
           "equals": "exited"
         },
         {
           "field": "/status",
+          "text_en": "Terminal failed",
           "text": "终端执行失败",
           "equals": "failed"
         },
         {
           "field": "/exit_code",
+          "text_en": "Exit code {{/exit_code}}",
           "text": "退出码 {{/exit_code}}"
         }
       ]
@@ -719,6 +785,7 @@
       }
     },
     "behavior": {
+      "label_en": "List directory",
       "label": "查看目录",
       "subject": "path",
       "waiting_for_user": false,
@@ -727,11 +794,13 @@
       "results": [
         {
           "field": "/total_entries",
+          "text_en": "Directory is empty",
           "text": "目录为空",
           "equals": 0
         },
         {
           "field": "/entries",
+          "text_en": "Listed {{/entries|count}} items",
           "text": "已列出 {{/entries|count}} 个项目"
         }
       ]
@@ -763,6 +832,7 @@
       }
     },
     "behavior": {
+      "label_en": "Read file",
       "label": "读取文件",
       "subject": "path",
       "waiting_for_user": false,
@@ -771,6 +841,7 @@
       "results": [
         {
           "field": "/total_lines",
+          "text_en": "Read · file has {{/total_lines}} lines",
           "text": "读取完成 · 文件共 {{/total_lines}} 行"
         }
       ]
@@ -804,6 +875,7 @@
       }
     },
     "behavior": {
+      "label_en": "Find files",
       "label": "查找文件",
       "subject": "path",
       "waiting_for_user": false,
@@ -812,11 +884,13 @@
       "results": [
         {
           "field": "/truncated",
+          "text_en": "Found {{/matches|count}} · truncated",
           "text": "找到 {{/matches|count}} 项 · 已截断",
           "equals": true
         },
         {
           "field": "/matches",
+          "text_en": "Found {{/matches|count}}",
           "text": "找到 {{/matches|count}} 项"
         }
       ]
@@ -859,6 +933,7 @@
       }
     },
     "behavior": {
+      "label_en": "Search contents",
       "label": "搜索内容",
       "subject": "path",
       "waiting_for_user": false,
@@ -867,11 +942,13 @@
       "results": [
         {
           "field": "/truncated",
+          "text_en": "Found {{/matches|count}} · truncated",
           "text": "找到 {{/matches|count}} 项 · 已截断",
           "equals": true
         },
         {
           "field": "/matches",
+          "text_en": "Found {{/matches|count}}",
           "text": "找到 {{/matches|count}} 项"
         }
       ]

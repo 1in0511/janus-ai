@@ -43,7 +43,12 @@ fn kept_directories(
             .create(&*directory)
             .and_then(|()| directory.canonicalize())
             .map(|path| *directory = path)
-            .map_err(|_| "无法创建命令的主目录")?;
+            .map_err(|_| {
+                t!(
+                    "无法创建命令的主目录",
+                    "Could not create the command's home directory"
+                )
+            })?;
     }
     Ok(Some(kept))
 }

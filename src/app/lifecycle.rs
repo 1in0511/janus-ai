@@ -107,13 +107,15 @@ impl eframe::App for JanusApp {
                 if unreadable {
                     ui.horizontal(|ui| {
                         set_aside = ui
-                            .button("备份原数据并新建")
+                            .button(t!("备份原数据并新建", "Back up old data and start fresh"))
                             .on_hover_text(
-                                "把读不出的数据库和附件移到数据目录下的 unreadable-时间 文件夹，\
-                                 然后从当前状态开始重新保存",
+                                t!(
+                                    "把读不出的数据库和附件移到数据目录下的 unreadable-时间 文件夹，然后从当前状态开始重新保存",
+                                    "Moves the unreadable database and attachments to an unreadable-<time> folder in the data folder, then starts saving again from the current state."
+                                ),
                             )
                             .clicked();
-                        open = ui.button("打开数据目录").clicked();
+                        open = ui.button(t!("打开数据目录", "Open data folder")).clicked();
                     });
                 }
             });

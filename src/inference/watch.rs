@@ -50,20 +50,23 @@ impl StreamWatch {
     /// A stalled stream may resume on a new connection; the overall limit is final.
     pub(super) fn error(&self) -> super::recovery::Failure {
         if Instant::now() >= self.started + self.limits.total {
-            return format!(
+            return tf!(
                 "本轮模型请求已达到 {} 秒上限，可停止后重试。",
+                "This model request hit the {} second limit; stop and retry.",
                 self.limits.total.as_secs()
             )
             .into();
         }
         super::recovery::Failure::transient(if self.generated == 0 {
-            format!(
+            tf!(
                 "模型服务已连接，但连续 {} 秒未返回正文、推理或工具参数，可能只在发送心跳；请检查模型服务状态。",
+                "The model service is connected but returned no text, thinking or tool arguments for {} seconds, and may only be sending heartbeats; check the model service.",
                 self.limits.generation_idle.as_secs()
             )
         } else {
-            format!(
+            tf!(
                 "模型生成中断：连续 {} 秒没有新的正文、推理或工具参数，请检查模型服务状态后重试。",
+                "Model generation stalled: no new text, thinking or tool arguments for {} seconds; check the model service and retry.",
                 self.limits.generation_idle.as_secs()
             )
         })

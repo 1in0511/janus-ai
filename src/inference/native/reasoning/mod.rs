@@ -32,8 +32,8 @@ pub(crate) use catalog::{catalog, present};
 impl ReasoningProfile {
     pub(crate) fn native_label(&self, effort: ReasoningEffort, service: &ModelService) -> String {
         match effort {
-            ReasoningEffort::Off => "关闭".into(),
-            ReasoningEffort::On => "开启".into(),
+            ReasoningEffort::Off => t!("关闭", "Off").into(),
+            ReasoningEffort::On => t!("开启", "On").into(),
             _ => self.native_value(effort, service),
         }
     }

@@ -29,21 +29,36 @@ pub(super) fn execute(
         writable(&from)?;
     }
     if dir.symlink_metadata(&to).is_ok() {
-        return Err("目标已存在，不会覆盖".into());
+        return Err(t!(
+            "目标已存在，不会覆盖",
+            "The destination already exists and will not be overwritten"
+        )
+        .into());
     }
     if !dir.is_dir(here(to.parent().unwrap_or(Path::new("")))) {
-        return Err("目标父目录不存在，请先创建".into());
+        return Err(t!(
+            "目标父目录不存在，请先创建",
+            "The destination's parent directory does not exist; create it first"
+        )
+        .into());
     }
     if to.starts_with(&from) {
-        return Err("目标不能位于源目录内部".into());
+        return Err(t!(
+            "目标不能位于源目录内部",
+            "The destination cannot be inside the source directory"
+        )
+        .into());
     }
-    let metadata = dir.symlink_metadata(&from).map_err(|_| "无法读取源文件")?;
+    let metadata = dir
+        .symlink_metadata(&from)
+        .map_err(|_| t!("无法读取源文件", "Cannot read the source file"))?;
     let before = metadata
         .is_file()
         .then(|| read_text(&dir, &from).ok())
         .flatten();
     if name == "move_path" {
-        rename_exclusive(&dir, &from, &to).map_err(|error| format!("移动失败：{error}"))?;
+        rename_exclusive(&dir, &from, &to)
+            .map_err(|error| tf!("移动失败：{error}", "Move failed: {error}"))?;
         if let Some(text) = before {
             changes.push(FileChange {
                 path: source.into(),
@@ -59,27 +74,44 @@ pub(super) fn execute(
         return Ok(json!({"source":source,"destination":destination,"moved":true}));
     }
     if !metadata.is_file() || is_entry_link(&metadata) {
-        return Err("copy_file 只复制普通文件；目录请使用命令工具".into());
+        return Err(t!(
+            "copy_file 只复制普通文件；目录请使用命令工具",
+            "copy_file copies only regular files; use the command tool for directories"
+        )
+        .into());
     }
     if metadata.len() > 64 * MAX_FILE_BYTES as u64 {
-        return Err("复制文件超过 64 MiB，请使用命令工具".into());
+        return Err(t!(
+            "复制文件超过 64 MiB，请使用命令工具",
+            "The file to copy exceeds 64 MiB; use the command tool"
+        )
+        .into());
     }
     let mut input = dir
         .open(&from)
-        .map_err(|error| denied(&error, "无法读取源文件"))?
+        .map_err(|error| denied(&error, t!("无法读取源文件", "Cannot read the source file")))?
         .take(64 * MAX_FILE_BYTES as u64 + 1);
     let mut output = dir
         .open_with(&to, OpenOptions::new().write(true).create_new(true))
-        .map_err(|error| denied(&error, "无法创建目标文件"))?;
+        .map_err(|error| {
+            denied(
+                &error,
+                t!("无法创建目标文件", "Cannot create the destination file"),
+            )
+        })?;
     let result = (|| {
-        let copied = io::copy(&mut input, &mut output).map_err(|_| "复制失败")?;
-        output.flush().map_err(|_| "复制失败")?;
+        let copied =
+            io::copy(&mut input, &mut output).map_err(|_| t!("复制失败", "Copy failed"))?;
+        output.flush().map_err(|_| t!("复制失败", "Copy failed"))?;
         if copied > 64 * MAX_FILE_BYTES as u64 {
-            return Err("源文件在复制时增大，请重试");
+            return Err(t!(
+                "源文件在复制时增大，请重试",
+                "The source file grew while being copied; try again"
+            ));
         }
         output
             .set_permissions(metadata.permissions())
-            .map_err(|_| "无法保留文件权限")?;
+            .map_err(|_| t!("无法保留文件权限", "Cannot preserve the file permissions"))?;
         Ok(copied)
     })();
     drop(output);

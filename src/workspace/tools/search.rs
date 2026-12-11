@@ -26,7 +26,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
         .and_then(Value::as_str)
         .unwrap_or("**/*");
     if pattern.len() > 4096 {
-        return Err("搜索表达式过长".into());
+        return Err(t!("搜索表达式过长", "The search expression is too long").into());
     }
     let limit = args
         .get("limit")
@@ -38,7 +38,8 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     } else {
         args.get("glob").and_then(Value::as_str).unwrap_or("**/*")
     };
-    let glob = Pattern::new(glob_source).map_err(|e| format!("无效的 glob：{e}"))?;
+    let glob =
+        Pattern::new(glob_source).map_err(|e| tf!("无效的 glob：{e}", "Invalid glob: {e}"))?;
     let matcher = if name == "search_files" {
         let pattern = string(args, "pattern")?;
         let pattern = if flag(args, "regex") {
@@ -51,7 +52,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                 .case_insensitive(flag(args, "case_insensitive"))
                 .size_limit(2 * MAX_FILE_BYTES)
                 .build()
-                .map_err(|e| format!("搜索表达式无效：{e}"))?,
+                .map_err(|e| tf!("搜索表达式无效：{e}", "Invalid search expression: {e}"))?,
         )
     } else {
         None
@@ -86,12 +87,16 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
         }
         if metadata.is_dir() {
             let mut entries = Vec::new();
-            for entry in dir.read_dir(&path).map_err(|_| "无法搜索目录")? {
+            for entry in dir
+                .read_dir(&path)
+                .map_err(|_| t!("无法搜索目录", "Cannot search the directory"))?
+            {
                 if entries.len() + visited > 20_000 {
                     truncated = true;
                     break;
                 }
-                let entry = entry.map_err(|_| "无法读取目录项")?;
+                let entry =
+                    entry.map_err(|_| t!("无法读取目录项", "Cannot read a directory entry"))?;
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 if !flag(args, "include_hidden")
@@ -117,7 +122,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
         };
         let search_relative = shown(
             path.strip_prefix(&search_root)
-                .map_err(|_| "搜索路径超出范围")?,
+                .map_err(|_| t!("搜索路径超出范围", "The search path is out of range"))?,
         );
         if !glob.matches_with(&search_relative, options)
             && !glob.matches_with(

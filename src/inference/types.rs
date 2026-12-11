@@ -97,7 +97,7 @@ impl Turn {
             })
         });
         if raw_call {
-            return Err("模型服务将 DSML 工具调用作为普通文本返回，未执行本轮工具。请检查模型服务的工具调用兼容性；停用或卸载的工具不会执行。".into());
+            return Err(t!("模型服务将 DSML 工具调用作为普通文本返回，未执行本轮工具。请检查模型服务的工具调用兼容性；停用或卸载的工具不会执行。", "The model service returned DSML tool calls as plain text, so no tools were run this turn. Check the service's tool call compatibility; disabled or uninstalled tools are not run.").into());
         }
         Ok(())
     }
@@ -106,27 +106,29 @@ impl Turn {
         match self.finish_reason.as_deref() {
             Some("context_window_exceeded") => {
                 return Err(
-                    "模型上下文窗口超限（context_window_exceeded），未执行本轮工具。".into(),
+                    t!("模型上下文窗口超限（context_window_exceeded），未执行本轮工具。", "The model's context window was exceeded (context_window_exceeded), so no tools were run this turn.").into(),
                 );
             }
             Some("length") => {
-                return Err("模型输出达到长度限制（finish_reason=length），本轮未完成，未执行本轮工具；已保留收到的文本，可继续或调整模型输出限制。".into());
+                return Err(t!("模型输出达到长度限制（finish_reason=length），本轮未完成，未执行本轮工具；已保留收到的文本，可继续或调整模型输出限制。", "The model output hit the length limit (finish_reason=length), so this turn is incomplete and no tools were run; the received text is kept, and you can continue or raise the output limit.").into());
             }
             Some(reason @ ("content_filter" | "insufficient_system_resource" | "pause_turn")) => {
-                return Err(format!(
-                    "模型服务中断了输出（finish_reason={reason}），本轮未完成，未执行本轮工具。"
+                return Err(tf!(
+                    "模型服务中断了输出（finish_reason={reason}），本轮未完成，未执行本轮工具。",
+                    "The model service cut off the output (finish_reason={reason}), so this turn is incomplete and no tools were run."
                 ));
             }
             Some(reason @ ("incomplete" | "failed" | "cancelled" | "queued" | "in_progress")) => {
-                return Err(format!(
-                    "模型响应未完成（status={reason}），未执行本轮工具。"
+                return Err(tf!(
+                    "模型响应未完成（status={reason}），未执行本轮工具。",
+                    "The model response is incomplete (status={reason}), so no tools were run this turn."
                 ));
             }
             Some("tool_calls") if self.calls.is_empty() => {
-                return Err("模型以工具调用结束（finish_reason=tool_calls），但未返回工具调用，未执行本轮工具；请检查模型服务的工具调用兼容性。".into());
+                return Err(t!("模型以工具调用结束（finish_reason=tool_calls），但未返回工具调用，未执行本轮工具；请检查模型服务的工具调用兼容性。", "The model ended with tool calls (finish_reason=tool_calls) but returned none, so no tools were run this turn; check the service's tool call compatibility.").into());
             }
             Some("function_call") => {
-                return Err("模型返回了旧版 function_call，当前需要 tool_calls 格式，未执行本轮工具；请检查模型服务的工具调用兼容性。".into());
+                return Err(t!("模型返回了旧版 function_call，当前需要 tool_calls 格式，未执行本轮工具；请检查模型服务的工具调用兼容性。", "The model returned a legacy function_call but the tool_calls format is required, so no tools were run this turn; check the service's tool call compatibility.").into());
             }
             _ => {}
         }
@@ -138,11 +140,15 @@ impl Turn {
                 || call.arguments.len() > 1_114_112
                 || serde_json::from_str::<Value>(&call.arguments).is_err()
         }) {
-            return Err("模型返回的工具调用不完整或超过限制，未执行本轮工具".into());
+            return Err(t!("模型返回的工具调用不完整或超过限制，未执行本轮工具", "The model's tool calls were incomplete or over the limit, so no tools were run this turn").into());
         }
         let mut ids = std::collections::HashSet::new();
         if self.calls.iter().any(|call| !ids.insert(&call.id)) {
-            return Err("模型返回了重复的工具调用编号，未执行本轮工具".into());
+            return Err(t!(
+                "模型返回了重复的工具调用编号，未执行本轮工具",
+                "The model returned duplicate tool call IDs, so no tools were run this turn"
+            )
+            .into());
         }
         Ok(self)
     }

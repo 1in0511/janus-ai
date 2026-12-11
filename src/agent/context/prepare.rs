@@ -25,7 +25,11 @@ pub(in crate::agent) fn messages(
         if current.root != workspace.root
             || tools.is_some_and(|tools| tools.workspace().root != workspace.root)
         {
-            return Err("工作区位置已发生变化，请重新选择".into());
+            return Err(t!(
+                "工作区位置已发生变化，请重新选择",
+                "The workspace location has changed. Choose it again"
+            )
+            .into());
         }
         // Headings are only worth their tokens when something sits under them; an
         // empty "User preferences:" is pure framing noise in every model call.

@@ -39,7 +39,10 @@ pub(crate) fn response(service: &ModelService, api: Api, value: Value) -> Result
         "data"
     }]
     .as_array()
-    .ok_or("服务未返回有效的模型列表")?;
+    .ok_or(t!(
+        "服务未返回有效的模型列表",
+        "The service returned no valid model list"
+    ))?;
     let mut models = Vec::new();
     for item in list {
         if api == Api::Gemini
@@ -87,7 +90,10 @@ pub(crate) fn response(service: &ModelService, api: Api, value: Value) -> Result
             value["last_id"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .ok_or("模型列表缺少下一页游标")?,
+                .ok_or(t!(
+                    "模型列表缺少下一页游标",
+                    "The model list is missing the next page cursor"
+                ))?,
         ),
         Api::Gemini => value["nextPageToken"].as_str().filter(|s| !s.is_empty()),
         _ => None,

@@ -35,7 +35,11 @@ pub(crate) async fn test_connection(settings: &Settings) -> Result<()> {
     // need a small authenticated request when the user explicitly tests them.
     let mut probe = settings.clone();
     if probe.model.is_empty() {
-        probe.model = discovery.models.first().cloned().ok_or("请先选择模型")?;
+        probe.model = discovery
+            .models
+            .first()
+            .cloned()
+            .ok_or(t!("请先选择模型", "Select a model first"))?;
     }
     probe.max_output_tokens = Some(32);
     let model = probe.model.clone();
@@ -68,11 +72,17 @@ pub(crate) async fn test_connection(settings: &Settings) -> Result<()> {
         },
     )
     .await
-    .map_err(|_| "连接测试超时，请检查模型服务".to_owned())??;
+    .map_err(|_| {
+        t!(
+            "连接测试超时，请检查模型服务",
+            "The connection test timed out; check the model service"
+        )
+        .to_owned()
+    })??;
     value = codec.complete(value)?;
     if value.get("error").is_some_and(|error| !error.is_null()) {
         return Err(super::errors::error_detail(
-            service_message(&value).unwrap_or("连接测试失败"),
+            service_message(&value).unwrap_or(t!("连接测试失败", "The connection test failed")),
             &probe.api_key,
         ));
     }
@@ -81,7 +91,11 @@ pub(crate) async fn test_connection(settings: &Settings) -> Result<()> {
             .pointer("/choices/0/message")
             .is_some_and(Value::is_object);
     if !valid {
-        return Err("服务未返回有效的模型响应，无法确认连接成功".into());
+        return Err(t!(
+            "服务未返回有效的模型响应，无法确认连接成功",
+            "The service returned no valid model response, so the connection could not be confirmed"
+        )
+        .into());
     }
     Ok(())
 }

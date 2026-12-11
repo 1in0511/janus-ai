@@ -1,5 +1,8 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
+#[macro_use]
+mod i18n;
+
 mod agent;
 mod app;
 mod domain;
@@ -13,6 +16,7 @@ mod workspace;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    i18n::apply(domain::settings::Language::System);
     #[cfg(unix)]
     if let Some(code) = workspace::run_process_guard() {
         std::process::exit(code);
@@ -22,7 +26,7 @@ fn main() -> eframe::Result<()> {
     let Some(_instance) = platform::single_instance::acquire(&janus::paths::data_directory())
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?
     else {
-        eprintln!("Janus 已在运行。");
+        eprintln!("{}", t!("Janus 已在运行。", "Janus is already running."));
         return Ok(());
     };
     let smoke = std::env::args_os().skip(1).any(|arg| arg == "--smoke-ui");

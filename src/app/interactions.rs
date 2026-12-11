@@ -35,7 +35,10 @@ impl JanusApp {
         }
         let pending = self.questions.remove(&chat).unwrap();
         if pending.reply.send(answer).is_err() {
-            self.show_toast("这个提问已经结束", true);
+            self.show_toast(
+                t!("这个提问已经结束", "This question has already ended"),
+                true,
+            );
         }
         if self.state.selected == Some(chat) {
             self.focus_current_input();

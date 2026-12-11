@@ -24,7 +24,7 @@ pub(super) fn live(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.;
             ui.label(
-                RichText::new(format!("运行中 · {} s", elapsed_ms / 1000))
+                RichText::new(tf!("运行中 · {} s", "Running · {} s", elapsed_ms / 1000))
                     .size(theme::trace_body_font_size(ui.ctx()) - 1.)
                     .color(theme::palette(ui.ctx()).neutral(140)),
             );
@@ -55,16 +55,19 @@ pub(super) fn live(
             }
             if !visible {
                 ui.label(
-                    RichText::new("等待命令输出…")
+                    RichText::new(t!("等待命令输出…", "Waiting for command output…"))
                         .size(theme::trace_body_font_size(ui.ctx()) - 1.)
                         .color(theme::palette(ui.ctx()).neutral(140)),
                 );
             }
             if truncated {
                 ui.label(
-                    RichText::new("仅保留最近的命令输出")
-                        .size(theme::trace_body_font_size(ui.ctx()) - 1.)
-                        .color(theme::palette(ui.ctx()).neutral(140)),
+                    RichText::new(t!(
+                        "仅保留最近的命令输出",
+                        "Showing only the latest command output"
+                    ))
+                    .size(theme::trace_body_font_size(ui.ctx()) - 1.)
+                    .color(theme::palette(ui.ctx()).neutral(140)),
                 );
             }
         });

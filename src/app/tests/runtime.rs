@@ -9,7 +9,7 @@ fn live_desktop_submission() {
     let mut app = app();
     let settings = &mut app.state.settings;
     if std::env::var_os("JANUS_BENCH_READ_ONLY").is_some() {
-        settings.disabled_tool_groups = crate::agent::tools::catalog::GROUPS
+        settings.disabled_tool_groups = crate::agent::tools::catalog::groups()
             .iter()
             .filter(|(group, _)| *group != "workspace-browser")
             .map(|(group, _)| group.to_string())

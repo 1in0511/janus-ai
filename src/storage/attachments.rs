@@ -25,7 +25,7 @@ impl Repository {
 
     pub(crate) fn bind(&self, attachment: &mut Attachment) -> Result<(), String> {
         if attachment.id.len() != 48 || !attachment.id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("附件编号无效".into());
+            return Err(t!("附件编号无效", "The attachment ID is invalid").into());
         }
         attachment.path = Some(Arc::new(self.directory.join(&attachment.id)));
         Ok(())
@@ -35,26 +35,46 @@ impl Repository {
         let name = path
             .file_name()
             .and_then(|s| s.to_str())
-            .ok_or("无法读取文件名")?;
-        let file = fs::File::open(path).map_err(|_| format!("无法打开 {name}"))?;
-        if !file.metadata().map_err(|_| "无法读取文件信息")?.is_file() {
-            return Err("请选择文件，不能添加目录".into());
+            .ok_or(t!("无法读取文件名", "Could not read the file name"))?;
+        let file =
+            fs::File::open(path).map_err(|_| tf!("无法打开 {name}", "Could not open {name}"))?;
+        if !file
+            .metadata()
+            .map_err(|_| t!("无法读取文件信息", "Could not read the file info"))?
+            .is_file()
+        {
+            return Err(t!(
+                "请选择文件，不能添加目录",
+                "Choose a file; folders can't be added"
+            )
+            .into());
         }
         let mut bytes = Vec::new();
         file.take((MAX_FILE_BYTES + 1) as u64)
             .read_to_end(&mut bytes)
-            .map_err(|_| format!("无法读取 {name}"))?;
+            .map_err(|_| tf!("无法读取 {name}", "Could not read {name}"))?;
         self.add_bytes(name, &bytes)
     }
 
     pub(crate) fn add_bytes(&self, name: &str, bytes: &[u8]) -> Result<Attachment, String> {
         let media_type = validate(name, bytes)?;
-        fs::create_dir_all(&self.directory).map_err(|_| "无法创建附件目录")?;
+        fs::create_dir_all(&self.directory).map_err(|_| {
+            t!(
+                "无法创建附件目录",
+                "Could not create the attachments folder"
+            )
+        })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o700))
-                .map_err(|_| "无法设置附件目录权限")?;
+            fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o700)).map_err(
+                |_| {
+                    t!(
+                        "无法设置附件目录权限",
+                        "Could not set permissions on the attachments folder"
+                    )
+                },
+            )?;
         }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = format!(
@@ -74,10 +94,12 @@ impl Repository {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(&path).map_err(|_| "无法保存附件")?;
+        let mut file = options
+            .open(&path)
+            .map_err(|_| t!("无法保存附件", "Could not save the attachment"))?;
         if file.write_all(bytes).and_then(|_| file.sync_all()).is_err() {
             let _ = fs::remove_file(&path);
-            return Err("附件保存失败".into());
+            return Err(t!("附件保存失败", "Could not save the attachment").into());
         }
         Ok(Attachment {
             id,
@@ -92,7 +114,11 @@ impl Repository {
 
 pub(crate) fn check_count(existing: &[Attachment], added: &[Attachment]) -> Result<(), String> {
     if existing.len() + added.len() > MAX_ATTACHMENTS {
-        return Err("每条消息最多添加 8 个附件".into());
+        return Err(t!(
+            "每条消息最多添加 8 个附件",
+            "You can add up to 8 attachments per message"
+        )
+        .into());
     }
     if existing
         .iter()
@@ -102,7 +128,11 @@ pub(crate) fn check_count(existing: &[Attachment], added: &[Attachment]) -> Resu
         })
         > MAX_TOTAL_BYTES
     {
-        return Err("每条消息的附件总计不能超过 20 MB".into());
+        return Err(t!(
+            "每条消息的附件总计不能超过 20 MB",
+            "Attachments in one message can't exceed 20 MB in total"
+        )
+        .into());
     }
     Ok(())
 }
@@ -111,21 +141,39 @@ pub(crate) fn hydrate(attachment: &mut Attachment) -> Result<(), String> {
     let bytes = if let Some(bytes) = &attachment.data {
         bytes.to_vec()
     } else {
-        let path = attachment
-            .path
-            .as_ref()
-            .ok_or_else(|| format!("附件 {} 的本地文件不可用，请重新添加", attachment.name))?;
-        let file = fs::File::open(path.as_ref())
-            .map_err(|_| format!("附件 {} 已丢失，请重新添加", attachment.name))?;
+        let path = attachment.path.as_ref().ok_or_else(|| {
+            tf!(
+                "附件 {} 的本地文件不可用，请重新添加",
+                "The local file for attachment {} is unavailable. Add it again.",
+                attachment.name
+            )
+        })?;
+        let file = fs::File::open(path.as_ref()).map_err(|_| {
+            tf!(
+                "附件 {} 已丢失，请重新添加",
+                "Attachment {} is missing. Add it again.",
+                attachment.name
+            )
+        })?;
         let mut bytes = Vec::new();
         file.take((MAX_FILE_BYTES + 1) as u64)
             .read_to_end(&mut bytes)
-            .map_err(|_| format!("无法读取附件 {}", attachment.name))?;
+            .map_err(|_| {
+                tf!(
+                    "无法读取附件 {}",
+                    "Could not read attachment {}",
+                    attachment.name
+                )
+            })?;
         bytes
     };
     let kind = validate(&attachment.name, &bytes)?;
     if bytes.len() as u64 != attachment.byte_len || kind != attachment.media_type {
-        return Err(format!("附件 {} 内容已改变，请重新添加", attachment.name));
+        return Err(tf!(
+            "附件 {} 内容已改变，请重新添加",
+            "Attachment {} has changed. Add it again.",
+            attachment.name
+        ));
     }
     attachment.data = Some(bytes.into());
     Ok(())
@@ -133,24 +181,34 @@ pub(crate) fn hydrate(attachment: &mut Attachment) -> Result<(), String> {
 
 fn validate(name: &str, bytes: &[u8]) -> Result<&'static str, String> {
     if bytes.is_empty() {
-        return Err(format!("{name} 是空文件"));
+        return Err(tf!("{name} 是空文件", "{name} is empty"));
     }
     if bytes.len() > MAX_FILE_BYTES {
-        return Err(format!("{name} 超过 10 MB"));
+        return Err(tf!("{name} 超过 10 MB", "{name} exceeds 10 MB"));
     }
     if let Ok(format) = image::guess_format(bytes) {
         let media_type = match format {
             image::ImageFormat::Png => "image/png",
             image::ImageFormat::Jpeg => "image/jpeg",
             image::ImageFormat::WebP => "image/webp",
-            _ => return Err("图片目前支持 PNG、JPEG 和 WebP".into()),
+            _ => {
+                return Err(t!(
+                    "图片目前支持 PNG、JPEG 和 WebP",
+                    "Images must be PNG, JPEG or WebP"
+                )
+                .into());
+            }
         };
         // Reject decompression bombs without decoding their pixel buffer.
         let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
             .into_dimensions()
-            .map_err(|_| "图片文件损坏")?;
+            .map_err(|_| t!("图片文件损坏", "The image file is corrupted"))?;
         if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 40_000_000 {
-            return Err("图片尺寸过大，最多 4000 万像素".into());
+            return Err(t!(
+                "图片尺寸过大，最多 4000 万像素",
+                "The image is too large (40 megapixels at most)"
+            )
+            .into());
         }
         return Ok(media_type);
     }
@@ -158,17 +216,24 @@ fn validate(name: &str, bytes: &[u8]) -> Result<&'static str, String> {
         return Ok("application/pdf");
     }
     if name.to_ascii_lowercase().ends_with(".pdf") {
-        return Err("PDF 文件无效".into());
+        return Err(t!("PDF 文件无效", "The PDF file is invalid").into());
     }
     if bytes.len() > MAX_TEXT_BYTES {
-        return Err(format!("文本文件 {name} 不能超过 1 MB"));
+        return Err(tf!(
+            "文本文件 {name} 不能超过 1 MB",
+            "Text file {name} can't exceed 1 MB"
+        ));
     }
     if std::str::from_utf8(bytes).is_err()
         || bytes
             .iter()
             .any(|b| *b < 0x20 && !matches!(b, b'\n' | b'\r' | b'\t' | 0x0c))
     {
-        return Err("目前支持图片、PDF 以及 UTF-8 文本和代码文件".into());
+        return Err(t!(
+            "目前支持图片、PDF 以及 UTF-8 文本和代码文件",
+            "Images, PDFs, and UTF-8 text and code files are supported"
+        )
+        .into());
     }
     Ok("text/plain")
 }

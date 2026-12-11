@@ -17,7 +17,7 @@ pub(crate) fn show(ui: &mut egui::Ui, workspace: Option<&Path>) -> Option<Action
         .unwrap_or_else(|| {
             workspace
                 .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "选择工作区".into())
+                .unwrap_or_else(|| t!("选择工作区", "Select workspace").into())
         });
     let (uri, svg) = Icon::Folder.svg();
     let image = egui::Image::from_bytes(uri, svg)
@@ -44,13 +44,20 @@ pub(crate) fn show(ui: &mut egui::Ui, workspace: Option<&Path>) -> Option<Action
     }
     let tooltip = workspace
         .map(|path| path.display().to_string())
-        .unwrap_or_else(|| "选择文件夹以启用 Agent".into());
+        .unwrap_or_else(|| {
+            t!(
+                "选择文件夹以启用 Agent",
+                "Choose a folder to enable the agent"
+            )
+            .into()
+        });
     match atoms::context_menu(
         ui,
         &response,
         &[
-            MenuItem::new("更换工作区…", Icon::Folder),
-            MenuItem::new("移除工作区", Icon::Close).enabled(workspace.is_some()),
+            MenuItem::new(t!("更换工作区…", "Change workspace…"), Icon::Folder),
+            MenuItem::new(t!("移除工作区", "Remove workspace"), Icon::Close)
+                .enabled(workspace.is_some()),
         ],
     ) {
         Some(0) => action = Some(Action::Choose),
@@ -59,7 +66,14 @@ pub(crate) fn show(ui: &mut egui::Ui, workspace: Option<&Path>) -> Option<Action
     }
     response.tooltip(tooltip);
     if workspace.is_some()
-        && atoms::icon_button(ui, Icon::Close, "移除工作区", 24., false).clicked()
+        && atoms::icon_button(
+            ui,
+            Icon::Close,
+            t!("移除工作区", "Remove workspace"),
+            24.,
+            false,
+        )
+        .clicked()
     {
         action = Some(Action::Clear);
     }

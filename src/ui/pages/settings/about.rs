@@ -29,36 +29,48 @@ pub(super) fn show(ui: &mut egui::Ui, status: &UpdateStatus) -> bool {
                     .strong()
                     .size(theme::font_size(ui.ctx()) + 6.),
             );
-            ui.label(RichText::new(format!("版本 {}", env!("CARGO_PKG_VERSION"))).weak());
+            ui.label(RichText::new(tf!("版本 {}", "Version {}", env!("CARGO_PKG_VERSION"))).weak());
         });
     });
     ui.add_space(8.);
-    ui.label("工作区桌面 Agent。");
+    ui.label(t!(
+        "工作区桌面 Agent。",
+        "A desktop agent for your workspace."
+    ));
     ui.add_space(12.);
     let check = ui
         .horizontal(|ui| {
             let checking = matches!(status, UpdateStatus::Checking);
             let clicked = ui
-                .add_enabled(!checking, egui::Button::new("检查更新"))
+                .add_enabled(
+                    !checking,
+                    egui::Button::new(t!("检查更新", "Check for updates")),
+                )
                 .clicked();
             if checking {
                 ui.add(egui::Spinner::new().size(16.));
-                ui.weak("正在检查…");
+                ui.weak(t!("正在检查…", "Checking…"));
             } else if matches!(status, UpdateStatus::Available(_)) {
-                ui.hyperlink_to("下载新版本", format!("{REPOSITORY}/releases/latest"));
+                ui.hyperlink_to(
+                    t!("下载新版本", "Download the new version"),
+                    format!("{REPOSITORY}/releases/latest"),
+                );
             }
             clicked
         })
         .inner;
     match status {
         UpdateStatus::UpToDate => {
-            ui.weak("当前已是最新版本");
+            ui.weak(t!("当前已是最新版本", "You are on the latest version"));
         }
         UpdateStatus::Available(version) => {
-            ui.weak(format!("发现新版本 {version}"));
+            ui.weak(tf!(
+                "发现新版本 {version}",
+                "New version available: {version}"
+            ));
         }
         UpdateStatus::Unpublished => {
-            ui.weak("尚未发布正式版本");
+            ui.weak(t!("尚未发布正式版本", "No stable release yet"));
         }
         UpdateStatus::Failed(error) => {
             ui.colored_label(theme::palette(ui.ctx()).error_text(), error);
@@ -67,10 +79,18 @@ pub(super) fn show(ui: &mut egui::Ui, status: &UpdateStatus) -> bool {
     }
     ui.add_space(24.);
 
-    controls::section(ui, "项目", "");
+    controls::section(ui, t!("项目", "Project"), "");
     for (label, title, url) in [
-        ("源代码", "GitHub 仓库", REPOSITORY.to_owned()),
-        ("问题反馈", "提交 Issue", format!("{REPOSITORY}/issues")),
+        (
+            t!("源代码", "Source code"),
+            t!("GitHub 仓库", "GitHub repository"),
+            REPOSITORY.to_owned(),
+        ),
+        (
+            t!("问题反馈", "Feedback"),
+            t!("提交 Issue", "Open an issue"),
+            format!("{REPOSITORY}/issues"),
+        ),
     ] {
         control_row(ui, |ui, _| {
             ui.label(label);
@@ -79,17 +99,20 @@ pub(super) fn show(ui: &mut egui::Ui, status: &UpdateStatus) -> bool {
     }
     ui.add_space(24.);
 
-    controls::section(ui, "开源与致谢", "");
+    controls::section(ui, t!("开源与致谢", "Open source and credits"), "");
     control_row(ui, |ui, _| {
-        ui.label("开源许可");
+        ui.label(t!("开源许可", "License"));
         ui.hyperlink_to(
             env!("CARGO_PKG_LICENSE"),
             format!("{REPOSITORY}/blob/main/LICENSE"),
         );
     });
     control_row(ui, |ui, _| {
-        ui.label("第三方组件");
-        ui.hyperlink_to("版权与许可声明", format!("{REPOSITORY}/blob/main/NOTICE"));
+        ui.label(t!("第三方组件", "Third-party components"));
+        ui.hyperlink_to(
+            t!("版权与许可声明", "Copyright and license notices"),
+            format!("{REPOSITORY}/blob/main/NOTICE"),
+        );
     });
     ui.add_space(12.);
     if let Some(copyright) = NOTICE.lines().find(|line| line.starts_with("Copyright ")) {

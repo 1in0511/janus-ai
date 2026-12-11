@@ -186,14 +186,22 @@ impl JanusApp {
             }
             self.dirty = true;
             match self.save_state() {
-                Ok(()) => self.show_toast("设置已自动保存", false),
+                Ok(()) => {
+                    self.show_toast(t!("设置已自动保存", "Settings saved automatically"), false)
+                }
                 Err(error) => self.show_toast(error, true),
             }
             if discovery_changed {
                 self.refresh_models();
             }
         } else if workspace_changed && workspace_error.is_none() {
-            self.show_toast("工作区指令已自动保存", false);
+            self.show_toast(
+                t!(
+                    "工作区指令已自动保存",
+                    "Workspace instructions saved automatically"
+                ),
+                false,
+            );
         }
         if let Some(error) = workspace_error {
             self.show_toast(error, true);

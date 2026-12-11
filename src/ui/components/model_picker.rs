@@ -26,7 +26,7 @@ pub(crate) fn show(
     settings: &Settings,
 ) -> Action {
     let label = if list.selected.is_empty() {
-        "选择模型"
+        t!("选择模型", "Select model")
     } else {
         list.selected
     };
@@ -34,11 +34,11 @@ pub(crate) fn show(
     let models: Vec<_> = list.models.iter().map(String::as_str).collect();
     let selected = models.iter().position(|model| *model == list.selected);
     let status = if list.loading {
-        "加载中…"
+        t!("加载中…", "Loading…")
     } else if list.error.is_some() {
-        "加载失败"
+        t!("加载失败", "Failed to load")
     } else {
-        "暂无模型"
+        t!("暂无模型", "No models")
     };
     let profile = ReasoningProfile::for_service(settings);
     let mut reasoning = None;
@@ -62,7 +62,7 @@ pub(crate) fn show(
                     ui.add_space(10.);
                     let effort = profile.selected(settings);
                     ui.horizontal(|ui| {
-                        ui.weak("思考强度");
+                        ui.weak(t!("思考强度", "Thinking effort"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
                                 egui::RichText::new(profile.display_label(effort, settings))

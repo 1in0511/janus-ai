@@ -34,7 +34,11 @@ pub(crate) struct QuestionReply {
 impl QuestionPrompt {
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.questions.is_empty() || self.questions.len() > 4 {
-            return Err("每次需要提出 1 到 4 个问题".into());
+            return Err(t!(
+                "每次需要提出 1 到 4 个问题",
+                "Ask 1 to 4 questions at a time"
+            )
+            .into());
         }
         let mut ids = HashSet::new();
         for q in &self.questions {
@@ -49,7 +53,11 @@ impl QuestionPrompt {
                     .any(|s| s.trim().is_empty() || s.len() > 1000)
                 || q.options.iter().collect::<HashSet<_>>().len() != q.options.len()
             {
-                return Err("问题、选项或唯一 id 不符合要求".into());
+                return Err(t!(
+                    "问题、选项或唯一 id 不符合要求",
+                    "A question, option, or unique ID is invalid"
+                )
+                .into());
             }
         }
         Ok(())
@@ -60,15 +68,14 @@ impl QuestionPrompt {
             return Ok(());
         }
         if reply.answers.len() != self.questions.len() {
-            return Err("请回答所有问题".into());
+            return Err(t!("请回答所有问题", "Answer all the questions").into());
         }
         let mut ids = HashSet::new();
         for answer in &reply.answers {
-            let q = self
-                .questions
-                .iter()
-                .find(|q| q.id == answer.id)
-                .ok_or("回答对应的问题不存在")?;
+            let q = self.questions.iter().find(|q| q.id == answer.id).ok_or(t!(
+                "回答对应的问题不存在",
+                "The question for this answer doesn't exist"
+            ))?;
             if !ids.insert(&answer.id)
                 || (!q.multiple && answer.selected.len() > 1)
                 || answer.selected.iter().any(|s| !q.options.contains(s))
@@ -76,7 +83,11 @@ impl QuestionPrompt {
                 || answer.text.len() > 16000
                 || (answer.selected.is_empty() && answer.text.trim().is_empty())
             {
-                return Err("请选择选项或填写回答".into());
+                return Err(t!(
+                    "请选择选项或填写回答",
+                    "Choose an option or write an answer"
+                )
+                .into());
             }
         }
         Ok(())

@@ -45,7 +45,9 @@ async fn execute(
             .lock()
             .unwrap()
             .finish(TerminalStatus::Stopped, None, None);
-        let _ = ready.send(Err("终端启动已取消".into()));
+        let _ = ready.send(Err(
+            t!("终端启动已取消", "Terminal start was cancelled").into()
+        ));
         return Ok(());
     }
     let (mut child, group) = match prepared.spawn() {
@@ -61,8 +63,14 @@ async fn execute(
         group.terminate();
     }
     let mut stdin = child.stdin.take();
-    let mut stdout = child.stdout.take().ok_or("无法捕获终端输出")?;
-    let mut stderr = child.stderr.take().ok_or("无法捕获终端错误")?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or(t!("无法捕获终端输出", "Could not capture terminal output"))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or(t!("无法捕获终端错误", "Could not capture terminal errors"))?;
     state.lock().unwrap().view.status = TerminalStatus::Running;
     let _ = ready.send(Ok(()));
     notify();
@@ -78,17 +86,17 @@ async fn execute(
     while out_open || err_open || status.is_none() {
         tokio::select! {
             result=child.wait(), if status.is_none()=>{
-                status=Some(result.map_err(|e|format!("等待终端退出失败：{e}"))?);
+                status=Some(result.map_err(|e|tf!("等待终端退出失败：{e}", "Failed to wait for the terminal to exit: {e}"))?);
                 group.terminate();
                 drain_deadline=tokio::time::Instant::now()+Duration::from_millis(250);
             }
             result=stdout.read(&mut ob),if out_open=>{
-                let n=result.map_err(|_|"读取终端输出失败")?;out_open=n>0;
+                let n=result.map_err(|_|t!("读取终端输出失败", "Failed to read terminal output"))?;out_open=n>0;
                 state.lock().unwrap().append(&ob[..n],false);
                 dirty |= n>0;
             }
             result=stderr.read(&mut eb),if err_open=>{
-                let n=result.map_err(|_|"读取终端错误失败")?;err_open=n>0;
+                let n=result.map_err(|_|t!("读取终端错误失败", "Failed to read terminal errors"))?;err_open=n>0;
                 state.lock().unwrap().append(&eb[..n],true);
                 dirty |= n>0;
             }
@@ -100,10 +108,10 @@ async fn execute(
                         let result=if let Some(input)=&mut stdin {
                             match tokio::time::timeout(Duration::from_millis(500),input.write_all(text.as_bytes())).await {
                                 Ok(Ok(()))=>Ok(()),
-                                Ok(Err(_))=>Err("无法写入进程标准输入".into()),
-                                Err(_)=>Err("进程未读取标准输入，写入超时".into()),
+                                Ok(Err(_))=>Err(t!("无法写入进程标准输入", "Could not write to the process's standard input").into()),
+                                Err(_)=>Err(t!("进程未读取标准输入，写入超时", "The process did not read standard input, write timed out").into()),
                             }
-                        } else {Err("标准输入已经关闭".into())};
+                        } else {Err(t!("标准输入已经关闭", "Standard input is already closed").into())};
                         if close {stdin=None;}
                         let _=reply.send(result);
                     }
@@ -112,7 +120,7 @@ async fn execute(
                         stopped=true;
                         group.terminate();
                         stdin=None;
-                        if status.is_none(){status=Some(child.wait().await.map_err(|_|"无法回收终端进程")?);}
+                        if status.is_none(){status=Some(child.wait().await.map_err(|_|t!("无法回收终端进程", "Could not reap the terminal process"))?);}
                         drain_deadline=tokio::time::Instant::now()+Duration::from_millis(250);
                     }
                 }
@@ -129,7 +137,8 @@ async fn execute(
     } else {
         TerminalStatus::Failed
     };
-    let error = (!stopped && !status.success()).then(|| format!("终端退出：{}", status));
+    let error =
+        (!stopped && !status.success()).then(|| tf!("终端退出：{}", "Terminal exited: {}", status));
     state
         .lock()
         .unwrap()

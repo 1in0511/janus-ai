@@ -71,7 +71,7 @@ pub(crate) fn show(
                 egui::Vec2::splat(24.),
             ),
             Icon::ChevronLeft,
-            "上一个附件",
+            t!("上一个附件", "Previous attachment"),
             offset > 0.5,
         ) {
             offset = (offset - size.x - 6.).max(0.);
@@ -83,7 +83,7 @@ pub(crate) fn show(
                 egui::Vec2::splat(24.),
             ),
             Icon::ChevronRight,
-            "下一个附件",
+            t!("下一个附件", "Next attachment"),
             offset < max_offset - 0.5,
         ) {
             offset = (offset + size.x + 6.).min(max_offset);

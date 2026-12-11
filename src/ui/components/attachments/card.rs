@@ -82,7 +82,8 @@ pub(super) fn show(
                 .max_rect(close_rect)
                 .layout(egui::Layout::top_down(Align::Min)),
         );
-        return atoms::action_button(&mut close, Icon::Close, "移除附件").clicked();
+        return atoms::action_button(&mut close, Icon::Close, t!("移除附件", "Remove attachment"))
+            .clicked();
     }
     false
 }
@@ -147,7 +148,10 @@ fn preview(ui: &mut egui::Ui, attachment: &Attachment, rect: Rect) {
                         ui.make_persistent_id("preview-unavailable"),
                         egui::Sense::hover(),
                     )
-                    .tooltip("图片预览不可用，请检查文件是否完整");
+                    .tooltip(t!(
+                        "图片预览不可用，请检查文件是否完整",
+                        "Image preview unavailable. Check that the file is intact."
+                    ));
                 }
             }
         }

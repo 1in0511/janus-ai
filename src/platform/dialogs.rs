@@ -7,7 +7,7 @@ mod desktop {
     use std::path::{Path, PathBuf};
 
     pub(crate) fn choose_directory(current: Option<&Path>) -> Result<Option<PathBuf>, String> {
-        let mut dialog = FileDialog::new().set_title("选择工作区");
+        let mut dialog = FileDialog::new().set_title(t!("选择工作区", "Choose workspace"));
         if let Some(current) = current {
             dialog = dialog.set_directory(current);
         }
@@ -16,14 +16,14 @@ mod desktop {
 
     pub(crate) fn choose_attachments() -> Result<Vec<PathBuf>, String> {
         Ok(FileDialog::new()
-            .set_title("添加图片或文件")
+            .set_title(t!("添加图片或文件", "Add images or files"))
             .pick_files()
             .unwrap_or_default())
     }
 
     pub(crate) fn choose_export() -> Result<Option<PathBuf>, String> {
         Ok(FileDialog::new()
-            .set_title("导出对话")
+            .set_title(t!("导出对话", "Export chats"))
             .set_file_name("Janus-conversations.json")
             .add_filter("JSON", &["json"])
             .save_file())
@@ -31,7 +31,7 @@ mod desktop {
 
     pub(crate) fn choose_import() -> Result<Option<PathBuf>, String> {
         Ok(FileDialog::new()
-            .set_title("导入对话")
+            .set_title(t!("导入对话", "Import chats"))
             .add_filter("JSON", &["json"])
             .pick_file())
     }

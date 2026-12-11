@@ -70,9 +70,9 @@ pub(super) fn image(ui: &mut egui::Ui, node: &Node<'_>, style: InlineStyle<'_>) 
         }
     } else {
         let text = if alt.is_empty() {
-            "图片加载失败".into()
+            t!("图片加载失败", "Failed to load image").into()
         } else {
-            format!("图片：{alt}")
+            tf!("图片：{alt}", "Image: {alt}")
         };
         label(
             ui,
@@ -88,7 +88,7 @@ pub(super) fn image(ui: &mut egui::Ui, node: &Node<'_>, style: InlineStyle<'_>) 
 fn ask_to_load(ui: &mut egui::Ui, url: String, host: &str, style: InlineStyle<'_>) {
     let response = ui
         .add(egui::Button::new(
-            egui::RichText::new(format!("加载图片（{host}）")).weak(),
+            egui::RichText::new(tf!("加载图片（{host}）", "Load image ({host})")).weak(),
         ))
         .tooltip(&url);
     if response.clicked() {

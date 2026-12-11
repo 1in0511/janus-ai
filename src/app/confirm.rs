@@ -65,22 +65,26 @@ impl JanusApp {
                     return;
                 };
                 (
-                    "删除对话？".to_owned(),
-                    format!(
+                    t!("删除对话？", "Delete chat?").to_owned(),
+                    tf!(
                         "“{}”的全部消息和工具记录都会被永久删除，无法恢复。",
+                        "All messages and tool records in “{}” will be permanently deleted. This can't be undone.",
                         chat.title
                     ),
-                    "删除",
+                    t!("删除", "Delete"),
                 )
             }
             Pending::Restart { later, edited, .. } => (
                 if *edited {
-                    "提交修改并重新生成？".to_owned()
+                    t!("提交修改并重新生成？", "Submit the edit and regenerate?").to_owned()
                 } else {
-                    "重新生成这条回复？".to_owned()
+                    t!("重新生成这条回复？", "Regenerate this reply?").to_owned()
                 },
-                format!("这会永久删除此后的 {later} 轮对话及其工具记录，无法恢复。"),
-                "删除后续并继续",
+                tf!(
+                    "这会永久删除此后的 {later} 轮对话及其工具记录，无法恢复。",
+                    "This will permanently delete the {later} later turns and their tool records. This can't be undone."
+                ),
+                t!("删除后续并继续", "Delete later turns and continue"),
             ),
         };
         match confirm_dialog::show(context, &title, &body, confirm) {

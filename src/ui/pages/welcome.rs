@@ -10,9 +10,12 @@ pub(crate) fn show(ui: &mut egui::Ui, composer: impl FnOnce(&mut egui::Ui)) {
     ui.add_sized(
         [ui.available_width(), heading_height],
         egui::Label::new(
-            RichText::new("你好，今天想做些什么？")
-                .size(font_size)
-                .color(theme::palette(ui.ctx()).neutral(45)),
+            RichText::new(t!(
+                "你好，今天想做些什么？",
+                "Hello, what would you like to do today?"
+            ))
+            .size(font_size)
+            .color(theme::palette(ui.ctx()).neutral(45)),
         )
         .wrap()
         .halign(Align::Center),

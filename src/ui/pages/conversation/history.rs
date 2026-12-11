@@ -18,7 +18,10 @@ pub(super) fn start(ui: &mut egui::Ui, chat: &Chat) -> usize {
         start = 0;
     }
     if start > 0 {
-        let response = ui.small_button(format!("加载较早的消息（还有 {start} 条）"));
+        let response = ui.small_button(tf!(
+            "加载较早的消息（还有 {start} 条）",
+            "Load earlier messages ({start} more)"
+        ));
         if response.clicked() {
             start = start.saturating_sub(PAGE);
             ui.ctx().request_repaint();

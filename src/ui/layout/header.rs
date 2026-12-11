@@ -46,7 +46,14 @@ pub(crate) fn show(
                 } else {
                     12.
                 });
-                if atoms::icon_button(ui, Icon::Sidebar, "显示或隐藏侧栏", 34., false).clicked()
+                if atoms::icon_button(
+                    ui,
+                    Icon::Sidebar,
+                    t!("显示或隐藏侧栏", "Show or hide sidebar"),
+                    34.,
+                    false,
+                )
+                .clicked()
                 {
                     action = Some(Action::ToggleSidebar);
                     context.request_repaint();
@@ -56,9 +63,9 @@ pub(crate) fn show(
                         ui.multiply_opacity(1. - sidebar_openness);
                         ui.add_enabled_ui(!sidebar_open, |ui| {
                             let label = if cfg!(target_os = "macos") {
-                                "新建对话 ⌘N"
+                                t!("新建对话 ⌘N", "New chat ⌘N")
                             } else {
-                                "新建对话 Ctrl+N"
+                                t!("新建对话 Ctrl+N", "New chat Ctrl+N")
                             };
                             if atoms::icon_button(ui, Icon::New, label, 34., false).clicked() {
                                 action = Some(Action::NewChat);

@@ -15,7 +15,7 @@ pub(super) fn show(
         .iter()
         .position(|service| service.id == settings.id);
     let label = if settings.name.trim().is_empty() {
-        "未命名服务"
+        t!("未命名服务", "Unnamed service")
     } else {
         &settings.name
     };
@@ -27,7 +27,7 @@ pub(super) fn show(
                 .iter()
                 .map(|service| {
                     let label = if service.name.trim().is_empty() {
-                        "未命名服务"
+                        t!("未命名服务", "Unnamed service")
                     } else {
                         service.name.as_str()
                     };

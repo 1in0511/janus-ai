@@ -130,7 +130,11 @@ pub(crate) fn request(
                     .is_some_and(|p| p.iter().any(|p| p["type"] == "file"))
                     && !matches!(service.provider, Provider::OpenAi | Provider::OpenRouter)
                 {
-                    return Err("当前模型服务不支持直接读取 PDF".into());
+                    return Err(t!(
+                        "当前模型服务不支持直接读取 PDF",
+                        "The current model service cannot read PDFs directly"
+                    )
+                    .into());
                 }
                 let mut m = opaque
                     .first()
@@ -313,7 +317,13 @@ pub(crate) fn request(
                                     .1
                                     .to_owned(),
                             ),
-                            _ => return Err("Ollama 不支持直接读取 PDF".into()),
+                            _ => {
+                                return Err(t!(
+                                    "Ollama 不支持直接读取 PDF",
+                                    "Ollama cannot read PDFs directly"
+                                )
+                                .into());
+                            }
                         }
                     }
                 }
@@ -498,7 +508,11 @@ pub(crate) fn validate(service: &ModelService, api: Api, has_pdf: bool) -> Resul
             || api == Api::Chat
                 && !matches!(service.provider, Provider::OpenAi | Provider::OpenRouter))
     {
-        return Err("当前模型服务不支持直接读取 PDF".into());
+        return Err(t!(
+            "当前模型服务不支持直接读取 PDF",
+            "The current model service cannot read PDFs directly"
+        )
+        .into());
     }
     Ok(())
 }

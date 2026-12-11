@@ -34,6 +34,8 @@
 
 macOS、Windows、Linux 安装包见 [Releases](https://github.com/1in0511/janus-ai/releases/latest)。
 
+界面支持简体中文和英文，默认跟随系统语言，可在“设置 → 通用”中切换。
+
 从源码运行（需要 Rust 1.85+）：
 
 ```sh

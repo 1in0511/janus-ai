@@ -53,16 +53,23 @@ pub(super) async fn run(
     let timeout = args
         .get("timeout_ms")
         .map(|x| {
-            x.as_u64()
-                .filter(|x| (100..=600_000).contains(x))
-                .ok_or("timeout_ms 必须在 100 到 600000 之间")
+            x.as_u64().filter(|x| (100..=600_000).contains(x)).ok_or(t!(
+                "timeout_ms 必须在 100 到 600000 之间",
+                "timeout_ms must be between 100 and 600000"
+            ))
         })
         .transpose()?
         .unwrap_or(120_000);
     let mut prepared = prepare(workspace, args, false)?;
     let (mut child, group) = prepared.spawn()?;
-    let mut stdout = child.stdout.take().ok_or("无法捕获标准输出")?;
-    let mut stderr = child.stderr.take().ok_or("无法捕获标准错误")?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or(t!("无法捕获标准输出", "Could not capture standard output"))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or(t!("无法捕获标准错误", "Could not capture standard error"))?;
     let mut out = Vec::new();
     let mut err = Vec::new();
     let mut out_open = true;
@@ -82,11 +89,11 @@ pub(super) async fn run(
         tokio::select! {
             _=&mut deadline=>{timed_out=true;break;}
             result=child.wait(),if status.is_none()=>{
-                status=Some(result.map_err(|e|format!("无法等待命令结束：{e}"))?);
+                status=Some(result.map_err(|e|tf!("无法等待命令结束：{e}", "Could not wait for the command to end: {e}"))?);
                 group.terminate();
             }
-            result=stdout.read(&mut ob),if out_open=>{let n=result.map_err(|_|"读取命令输出失败")?;out_open=n>0;append(&mut out,&ob[..n],&mut truncated);dirty|=n>0;}
-            result=stderr.read(&mut eb),if err_open=>{let n=result.map_err(|_|"读取命令错误输出失败")?;err_open=n>0;append(&mut err,&eb[..n],&mut truncated);dirty|=n>0;}
+            result=stdout.read(&mut ob),if out_open=>{let n=result.map_err(|_|t!("读取命令输出失败", "Failed to read command output"))?;out_open=n>0;append(&mut out,&ob[..n],&mut truncated);dirty|=n>0;}
+            result=stderr.read(&mut eb),if err_open=>{let n=result.map_err(|_|t!("读取命令错误输出失败", "Failed to read command error output"))?;err_open=n>0;append(&mut err,&eb[..n],&mut truncated);dirty|=n>0;}
             _=updates.tick(),if dirty=>{
                 progress(&json!({"stdout":decode_output(&out),"stderr":decode_output(&err),"running":true,"truncated":truncated}).to_string());
                 dirty=false;
@@ -95,16 +102,24 @@ pub(super) async fn run(
     }
     drop(group);
     if status.is_none() {
-        status = Some(child.wait().await.map_err(|_| "无法回收命令进程")?);
+        status = Some(
+            child
+                .wait()
+                .await
+                .map_err(|_| t!("无法回收命令进程", "Could not reap the command process"))?,
+        );
     }
     let status = status.unwrap();
     let mut result = json!({"stdout":decode_output(&out),"stderr":decode_output(&err),"exit_code":status.code(),"timed_out":timed_out,"truncated":truncated,"elapsed_ms":started.elapsed().as_millis() as u64});
     if timed_out {
-        result["error"] = json!(format!("命令执行超过 {timeout} ms，已停止进程组"));
+        result["error"] = json!(tf!(
+            "命令执行超过 {timeout} ms，已停止进程组",
+            "Command ran longer than {timeout} ms and its process group was stopped"
+        ));
     } else if !status.success() {
         result["error"] = json!(match status.code() {
-            Some(c) => format!("命令退出码：{c}"),
-            None => "命令被信号终止".into(),
+            Some(c) => tf!("命令退出码：{c}", "Command exit code: {c}"),
+            None => t!("命令被信号终止", "Command was terminated by a signal").into(),
         });
     }
     Ok(result)

@@ -24,7 +24,10 @@ impl Decoder {
             self.error_transient = crate::inference::errors::transient(value);
             self.error = Some(
                 crate::inference::errors::service_message(value)
-                    .unwrap_or("模型协议返回错误")
+                    .unwrap_or(t!(
+                        "模型协议返回错误",
+                        "The model protocol returned an error"
+                    ))
                     .into(),
             );
             return Ok(vec![]);
@@ -42,7 +45,9 @@ impl Decoder {
         self.generated_bytes += bytes;
         if let Some(calls) = delta["tool_calls"].as_array() {
             for call in calls {
-                let index = call["index"].as_u64().ok_or("工具调用缺少序号")?;
+                let index = call["index"]
+                    .as_u64()
+                    .ok_or(t!("工具调用缺少序号", "The tool call is missing its index"))?;
                 let entry = self.tool_calls.entry(index).or_default();
                 let replace = call["replace"] == true;
                 for (key, target) in [

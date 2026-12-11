@@ -81,7 +81,7 @@ impl InlinePreview {
                     f64::from(region.rect.height()) * scale,
                 ),
             ));
-            let _: () = msg_send![&*content.web, setAccessibilityLabel: &*NSString::from_str(&format!("预览 · {}", request.title))];
+            let _: () = msg_send![&*content.web, setAccessibilityLabel: &*NSString::from_str(&tf!("预览 · {}", "Preview · {}", request.title))];
             if content.html != request.html {
                 // The same content policy as on Linux and Windows: the page reaches no
                 // network. (Navigation by script or link is not blocked here: that needs

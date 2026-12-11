@@ -73,7 +73,11 @@ impl JanusApp {
             let mut added = Vec::new();
             let result = (|| {
                 if existing.len() + inputs.len() > crate::domain::attachment::MAX_ATTACHMENTS {
-                    return Err("每条消息最多添加 8 个附件".into());
+                    return Err(t!(
+                        "每条消息最多添加 8 个附件",
+                        "You can add up to 8 attachments per message"
+                    )
+                    .into());
                 }
                 for input in inputs {
                     let attachment = match input {
@@ -81,19 +85,31 @@ impl JanusApp {
                         Input::Bytes(name, bytes) => repository.add_bytes(&name, &bytes)?,
                         Input::Clipboard(image) => {
                             if image.width.saturating_mul(image.height) > 40_000_000 {
-                                return Err("粘贴图片过大，最多 4000 万像素".into());
+                                return Err(t!(
+                                    "粘贴图片过大，最多 4000 万像素",
+                                    "The pasted image is too large (40 megapixels at most)"
+                                )
+                                .into());
                             }
                             let image = image::RgbaImage::from_raw(
                                 image.width as u32,
                                 image.height as u32,
                                 image.bytes.into_owned(),
                             )
-                            .ok_or("无法读取剪贴板图片")?;
+                            .ok_or(t!(
+                                "无法读取剪贴板图片",
+                                "Could not read the clipboard image"
+                            ))?;
                             let mut bytes = std::io::Cursor::new(Vec::new());
                             image
                                 .write_to(&mut bytes, image::ImageFormat::Png)
-                                .map_err(|_| "无法编码剪贴板图片")?;
-                            repository.add_bytes("粘贴的图片.png", bytes.get_ref())?
+                                .map_err(|_| {
+                                    t!("无法编码剪贴板图片", "Could not encode the clipboard image")
+                                })?;
+                            repository.add_bytes(
+                                t!("粘贴的图片.png", "Pasted image.png"),
+                                bytes.get_ref(),
+                            )?
                         }
                     };
                     added.push(attachment);

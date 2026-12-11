@@ -86,12 +86,18 @@ fn code_block(
                 egui::vec2(ui.available_width(), 24.),
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
-                    ui.push_id("copy-code", |ui| atoms::copy_button(ui, source, "复制代码"));
+                    ui.push_id("copy-code", |ui| {
+                        atoms::copy_button(ui, source, t!("复制代码", "Copy code"))
+                    });
                     if request.is_some()
                         && ui
                             .small_button(
-                                RichText::new(if showing_preview { "代码" } else { "预览" })
-                                    .size(code_font_size(ui.ctx())),
+                                RichText::new(if showing_preview {
+                                    t!("代码", "Code")
+                                } else {
+                                    t!("预览", "Preview")
+                                })
+                                .size(code_font_size(ui.ctx())),
                             )
                             .clicked()
                     {

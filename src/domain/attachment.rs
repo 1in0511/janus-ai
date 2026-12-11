@@ -113,7 +113,14 @@ impl Attachment {
             .and_then(|value| value.to_str())
             .filter(|value| !value.is_empty() && value.len() <= 8 && value.is_ascii())
             .map(str::to_ascii_uppercase)
-            .unwrap_or_else(|| if self.is_image() { "图片" } else { "文本" }.into())
+            .unwrap_or_else(|| {
+                if self.is_image() {
+                    t!("图片", "Image")
+                } else {
+                    t!("文本", "Text")
+                }
+                .into()
+            })
     }
     pub(crate) fn is_image(&self) -> bool {
         self.media_type.starts_with("image/")

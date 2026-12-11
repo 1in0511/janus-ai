@@ -17,17 +17,17 @@ struct State {
 
 fn label(step: &Step) -> String {
     if step.thinking_active() {
-        return "正在思考".into();
+        return t!("正在思考", "Thinking").into();
     }
     match step.status {
-        StepStatus::Failed => "思考中断".into(),
-        StepStatus::Stopped => "思考已停止".into(),
+        StepStatus::Failed => t!("思考中断", "Thinking interrupted").into(),
+        StepStatus::Stopped => t!("思考已停止", "Thinking stopped").into(),
         _ => {
             let elapsed = step.thinking_elapsed_ms();
             if elapsed < 1000 {
-                "思考完成".into()
+                t!("思考完成", "Thinking done").into()
             } else {
-                format!("思考了 {} 秒", elapsed / 1000)
+                tf!("思考了 {} 秒", "Thought for {} s", elapsed / 1000)
             }
         }
     }
@@ -80,7 +80,7 @@ pub(super) fn show(
                 ui.ctx().request_repaint();
             }
             if expanded {
-                atoms::copy_button(ui, text, "复制思考过程");
+                atoms::copy_button(ui, text, t!("复制思考过程", "Copy thinking"));
             }
         });
         let mut thinking_preview = None;

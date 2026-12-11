@@ -122,7 +122,7 @@ pub(crate) fn spawn_request(
                     result = &mut generate => result,
                 }
             }),
-            Err(_) => Err("无法启动请求线程".into()),
+            Err(_) => Err(t!("无法启动请求线程", "Could not start the request thread").into()),
         };
         emit(Event::Finished {
             chat,
@@ -146,6 +146,6 @@ pub(crate) fn run_request<T>(request: impl Future<Output = Result<T>>) -> Result
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|_| "无法启动请求线程".to_string())?
+        .map_err(|_| t!("无法启动请求线程", "Could not start the request thread").to_string())?
         .block_on(request)
 }

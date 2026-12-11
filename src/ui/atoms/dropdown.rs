@@ -46,7 +46,7 @@ impl<'a> Dropdown<'a> {
             width: 112. ..=220.,
             direction: egui::AboveOrBelow::Below,
             force_open: false,
-            empty: "暂无选项",
+            empty: t!("暂无选项", "No options"),
             error: None,
         }
     }

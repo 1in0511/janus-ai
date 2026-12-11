@@ -69,12 +69,20 @@ fn usable(executable: &Path) -> Result<bool, String> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
-        .map_err(|error| format!("无法启动 Bubblewrap：{error}"))?;
+        .map_err(|error| {
+            tf!(
+                "无法启动 Bubblewrap：{error}",
+                "Could not start Bubblewrap: {error}"
+            )
+        })?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
+        return Err(tf!(
             "Bubblewrap 无法创建命令沙箱：{}。Ubuntu 23.10 起系统默认限制非特权用户命名空间，\
              需要为 /usr/bin/bwrap 添加 AppArmor 配置，步骤见 README 的“工作区命令”一节",
+            "Bubblewrap could not create the command sandbox: {}. Since Ubuntu 23.10 unprivileged \
+             user namespaces are restricted by default; add an AppArmor profile for /usr/bin/bwrap, \
+             see the \"Workspace commands\" section of the README",
             detail.trim()
         ));
     }
@@ -87,14 +95,27 @@ impl Runtime {
             .into_iter()
             .map(PathBuf::from)
             .find(|path| path.is_file())
-            .ok_or("Linux 工作区命令需要安装 Bubblewrap（bwrap）")?;
+            .ok_or(t!(
+                "Linux 工作区命令需要安装 Bubblewrap（bwrap）",
+                "Linux workspace commands need Bubblewrap (bwrap) installed"
+            ))?;
         let disable_userns = usable(&executable)?;
         let directory = tempfile::Builder::new()
             .prefix("janus-command-")
             .tempdir()
-            .map_err(|_| "无法创建私有命令目录")?;
+            .map_err(|_| {
+                t!(
+                    "无法创建私有命令目录",
+                    "Could not create the private command directory"
+                )
+            })?;
         for child in ["guest", "guest/home", "guest/tmp", "guest/cache"] {
-            fs::create_dir(directory.path().join(child)).map_err(|_| "无法初始化命令环境")?;
+            fs::create_dir(directory.path().join(child)).map_err(|_| {
+                t!(
+                    "无法初始化命令环境",
+                    "Could not set up the command environment"
+                )
+            })?;
         }
         Ok(Self {
             directory,
@@ -125,10 +146,13 @@ impl Runtime {
             command.arg(DISABLE_USERNS);
         }
         let guest = Path::new("/janus-tmp");
-        let guest_cwd = Path::new("/workspace").join(
-            cwd.strip_prefix(&self.workspace)
-                .map_err(|_| "命令目录不在工作区内")?,
-        );
+        let guest_cwd =
+            Path::new("/workspace").join(cwd.strip_prefix(&self.workspace).map_err(|_| {
+                t!(
+                    "命令目录不在工作区内",
+                    "The command directory is outside the workspace"
+                )
+            })?);
         let mut path = vec![
             PathBuf::from("/usr/local/bin"),
             PathBuf::from("/usr/bin"),
@@ -166,7 +190,12 @@ impl Runtime {
             }
             path.insert(0, home.join(".cargo/bin"));
         }
-        let path = std::env::join_paths(path).map_err(|_| "无法初始化工作区 PATH")?;
+        let path = std::env::join_paths(path).map_err(|_| {
+            t!(
+                "无法初始化工作区 PATH",
+                "Could not set up the workspace PATH"
+            )
+        })?;
         variables.insert("PATH".into(), path);
         variables.extend(
             [

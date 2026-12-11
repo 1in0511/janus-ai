@@ -112,7 +112,7 @@ impl SessionTools {
             crate::workspace::knowledge::Knowledge::discover(&workspace)
         })
         .await
-        .map_err(|_| "技能发现任务中断")?;
+        .map_err(|_| t!("技能发现任务中断", "Skill discovery was interrupted"))?;
         *self.0.knowledge.lock().unwrap() = knowledge;
         Ok(())
     }
@@ -135,7 +135,14 @@ impl SessionTools {
     ) -> ToolResult {
         let mut closed = self.0.closed.subscribe();
         if *closed.borrow() {
-            return ToolResult::new(Err("工具会话已关闭，请重新开始任务".into()), Vec::new());
+            return ToolResult::new(
+                Err(t!(
+                    "工具会话已关闭，请重新开始任务",
+                    "The tool session is closed. Start the task again"
+                )
+                .into()),
+                Vec::new(),
+            );
         }
         if COMMAND_TOOLS.contains(&name) {
             self.0
@@ -155,7 +162,13 @@ impl SessionTools {
             }
         }
         if !self.allowed(name) {
-            return ToolResult::new(Err(format!("工作区工具不可用：{name}")), Vec::new());
+            return ToolResult::new(
+                Err(tf!(
+                    "工作区工具不可用：{name}",
+                    "Workspace tool unavailable: {name}"
+                )),
+                Vec::new(),
+            );
         }
         let args = match crate::workspace::tools::arguments(source) {
             Ok(args) => args,
@@ -171,7 +184,13 @@ impl SessionTools {
             return ToolResult::new(result, Vec::new());
         }
         let Some(tool) = catalog::get(name) else {
-            return ToolResult::new(Err(format!("未知的工作区工具：{name}")), Vec::new());
+            return ToolResult::new(
+                Err(tf!(
+                    "未知的工作区工具：{name}",
+                    "Unknown workspace tool: {name}"
+                )),
+                Vec::new(),
+            );
         };
         let checked = jsonschema::validator_for(&tool.parameters)
             .map_err(|e| e.to_string())
@@ -182,7 +201,7 @@ impl SessionTools {
             Ok(Some(report)) => return ToolResult::new(Ok(report), Vec::new()),
             Ok(None) => {}
         }
-        let mut result = tokio::select! {biased; _=closed.changed()=>ToolResult::new(Err("工具会话已关闭".into()),Vec::new()), result=self.execute_host(name,&args,interaction,progress)=>result};
+        let mut result = tokio::select! {biased; _=closed.changed()=>ToolResult::new(Err(t!("工具会话已关闭", "The tool session is closed").into()),Vec::new()), result=self.execute_host(name,&args,interaction,progress)=>result};
         if COMMAND_TOOLS.contains(&name) {
             let disabled = self.sweep_git();
             if !disabled.is_empty() {
@@ -204,7 +223,9 @@ impl SessionTools {
     fn scope(&self, name: &str, args: &Value) -> Result<Option<Value>, String> {
         let scoped;
         let args = if name == "create_skill" {
-            let name = args["name"].as_str().ok_or("缺少 Skill 名称")?;
+            let name = args["name"]
+                .as_str()
+                .ok_or(t!("缺少 Skill 名称", "Missing skill name"))?;
             crate::workspace::knowledge::Skill::validate_metadata(
                 name,
                 args["description"].as_str().unwrap_or(""),
@@ -229,7 +250,14 @@ impl SessionTools {
         progress: impl FnMut(&str),
     ) -> ToolResult {
         if *self.0.closed.borrow() {
-            return ToolResult::new(Err("工具会话已关闭，请重新开始任务".into()), Vec::new());
+            return ToolResult::new(
+                Err(t!(
+                    "工具会话已关闭，请重新开始任务",
+                    "The tool session is closed. Start the task again"
+                )
+                .into()),
+                Vec::new(),
+            );
         }
         if !matches!(
             name,
@@ -267,10 +295,13 @@ impl SessionTools {
     ) -> Result<Value, String> {
         match name {
             "ask_user" => {
-                let prompt: QuestionPrompt =
-                    serde_json::from_value(args).map_err(|e| format!("问题参数无效：{e}"))?;
+                let prompt: QuestionPrompt = serde_json::from_value(args)
+                    .map_err(|e| tf!("问题参数无效：{e}", "Invalid question arguments: {e}"))?;
                 prompt.validate()?;
-                let i = interaction.ok_or("当前调用没有可交互的用户界面")?;
+                let i = interaction.ok_or(t!(
+                    "当前调用没有可交互的用户界面",
+                    "This call has no interactive interface"
+                ))?;
                 let (reply, receiver) = oneshot::channel();
                 (i.emit)(Event::Question {
                     chat: i.chat,
@@ -279,7 +310,9 @@ impl SessionTools {
                     prompt: prompt.clone(),
                     reply,
                 });
-                let answer: QuestionReply = receiver.await.map_err(|_| "用户提问已取消")?;
+                let answer: QuestionReply = receiver
+                    .await
+                    .map_err(|_| t!("用户提问已取消", "The question was cancelled"))?;
                 prompt.validate_reply(&answer)?;
                 Ok(
                     json!({"questions":prompt.questions,"answers":answer.answers,"skipped":answer.skipped}),
@@ -316,7 +349,8 @@ async fn probe_shell(workspace: &Workspace) -> Result<(), String> {
             |_| {},
         )
         .await;
-    let response: Value = serde_json::from_str(&result.output).map_err(|_| "沙箱探测结果无效")?;
+    let response: Value = serde_json::from_str(&result.output)
+        .map_err(|_| t!("沙箱探测结果无效", "Invalid sandbox probe result"))?;
     let ready = response["exit_code"] == 0
         && response["stdout"] == "janus-shell-ready"
         && response.get("error").is_none();
@@ -331,9 +365,10 @@ async fn probe_shell(workspace: &Workspace) -> Result<(), String> {
         .filter_map(|key| response[key].as_str())
         .map(str::trim)
         .find(|s| !s.is_empty())
-        .unwrap_or("缺少启动确认");
-    Err(format!(
+        .unwrap_or(t!("缺少启动确认", "Missing startup confirmation"));
+    Err(tf!(
         "{backend} 沙箱不可用：{}。修复后重新打开工作区。",
+        "The {backend} sandbox is unavailable: {}. Fix it and reopen the workspace.",
         detail.chars().take(350).collect::<String>()
     ))
 }

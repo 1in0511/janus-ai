@@ -1,7 +1,7 @@
 use crate::inference::native::model::Api;
 use serde_json::{Value, json};
 fn error(value: &Value) -> Option<Value> {
-    value.get("error").filter(|e|!e.is_null()).cloned().or_else(||matches!(value["type"].as_str(),Some("response.failed"|"response.incomplete")).then(||json!({"message":value["response"]["error"]["message"].as_str().or_else(||value["response"]["incomplete_details"]["reason"].as_str()).unwrap_or("模型响应未完成")})))
+    value.get("error").filter(|e|!e.is_null()).cloned().or_else(||matches!(value["type"].as_str(),Some("response.failed"|"response.incomplete")).then(||json!({"message":value["response"]["error"]["message"].as_str().or_else(||value["response"]["incomplete_details"]["reason"].as_str()).unwrap_or(t!("模型响应未完成", "The model response is incomplete"))})))
 }
 fn usage(api: Api, value: &Value) -> Value {
     match api {
@@ -201,7 +201,10 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
                 .pointer("/promptFeedback/blockReason")
                 .and_then(Value::as_str)
             {
-                return Err(format!("Gemini 拒绝了请求：{r}"));
+                return Err(tf!(
+                    "Gemini 拒绝了请求：{r}",
+                    "Gemini rejected the request: {r}"
+                ));
             }
             let blocks = candidate["content"]["parts"]
                 .as_array()
@@ -289,8 +292,7 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
             .and_then(Value::as_str),
     ) {
         (Api::Gemini, Some(reason)) if !matches!(reason, "STOP" | "MAX_TOKENS") => {
-            response["error"] =
-                json!({"message":format!("Gemini 中断了输出（{reason}），未执行本轮工具")});
+            response["error"] = json!({"message":tf!("Gemini 中断了输出（{reason}），未执行本轮工具", "Gemini cut off the output ({reason}), so no tools were run this turn")});
         }
         _ => {}
     }
@@ -449,7 +451,11 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                     ),
                     Some("input_json_delta") => {
                         if state.pointer(&format!("/tools/{index}")).is_none() {
-                            return Err("工具参数缺少 content_block_start".into());
+                            return Err(t!(
+                                "工具参数缺少 content_block_start",
+                                "The tool arguments are missing content_block_start"
+                            )
+                            .into());
                         }
                         state["tools"][index.to_string()]["has_args"] = json!(true);
                         delta["tool_calls"] = json!([tool(
@@ -487,7 +493,10 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                 .pointer("/promptFeedback/blockReason")
                 .and_then(Value::as_str)
             {
-                return Err(format!("Gemini 拒绝了请求：{r}"));
+                return Err(tf!(
+                    "Gemini 拒绝了请求：{r}",
+                    "Gemini rejected the request: {r}"
+                ));
             }
             let candidate = &value["candidates"][0];
             let mut texts = String::new();
@@ -536,7 +545,10 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
             }
             if let Some(r) = candidate["finishReason"].as_str() {
                 if !matches!(r, "STOP" | "MAX_TOKENS") {
-                    failure = Some(format!("Gemini 中断了输出（{r}），未执行本轮工具"));
+                    failure = Some(tf!(
+                        "Gemini 中断了输出（{r}），未执行本轮工具",
+                        "Gemini cut off the output ({r}), so no tools were run this turn"
+                    ));
                 }
                 done = true;
                 finish = json!(reason(api, r));

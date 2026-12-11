@@ -31,7 +31,12 @@ fn source_menu(ui: &mut egui::Ui, rect: Rect, source: &str, id: egui::Id) {
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Image, ui.is_enabled(), source)
     });
-    if atoms::context_menu(ui, &response, &[MenuItem::new("复制公式", Icon::Copy)]) == Some(0) {
+    if atoms::context_menu(
+        ui,
+        &response,
+        &[MenuItem::new(t!("复制公式", "Copy formula"), Icon::Copy)],
+    ) == Some(0)
+    {
         ui.ctx().copy_text(source.to_owned());
     }
 }

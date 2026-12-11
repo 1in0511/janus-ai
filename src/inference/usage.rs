@@ -69,21 +69,21 @@ impl TokenUsage {
     pub(crate) fn summary(&self) -> Option<String> {
         let mut parts = Vec::new();
         if let Some(input) = self.input {
-            parts.push(format!("输入 {input} tokens"));
+            parts.push(tf!("输入 {input} tokens", "Input {input} tokens"));
         }
         if let Some(output) = self.output {
-            parts.push(format!("输出 {output} tokens"));
+            parts.push(tf!("输出 {output} tokens", "Output {output} tokens"));
         }
         if parts.is_empty() {
             if let Some(total) = self.total {
-                parts.push(format!("共 {total} tokens"));
+                parts.push(tf!("共 {total} tokens", "Total {total} tokens"));
             }
         }
         if let Some(reasoning) = self.reasoning.filter(|count| *count > 0) {
             let label = if self.output.is_some() && !self.reasoning_separate {
-                "其中推理"
+                t!("其中推理", "Of which thinking")
             } else {
-                "推理"
+                t!("推理", "Thinking")
             };
             parts.push(format!("{label} {reasoning} tokens"));
         }

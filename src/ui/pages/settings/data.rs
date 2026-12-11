@@ -13,17 +13,28 @@ pub(super) fn size(bytes: u64) -> String {
 
 pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
     let mut action = None;
-    controls::section(ui, "本地数据", "对话和设置以 SQLite 结构化存储。");
+    controls::section(
+        ui,
+        t!("本地数据", "Local data"),
+        t!(
+            "对话和设置以 SQLite 结构化存储。",
+            "Chats and settings are stored in SQLite."
+        ),
+    );
     if let Some(path) = &info.path {
         ui.add(egui::Label::new(RichText::new(path.display().to_string()).weak()).wrap());
     }
-    ui.label(format!(
+    ui.label(tf!(
         "{} 个对话 · 数据文件 {}",
+        "{} chats · data file {}",
         info.conversations,
         size(info.database_bytes)
     ));
     if ui
-        .add_enabled(info.path.is_some(), egui::Button::new("打开数据目录"))
+        .add_enabled(
+            info.path.is_some(),
+            egui::Button::new(t!("打开数据目录", "Open data folder")),
+        )
         .clicked()
     {
         action = Some(DataAction::OpenDirectory);
@@ -31,15 +42,18 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
     ui.add_space(24.);
     controls::section(
         ui,
-        "对话迁移",
-        "导出包含对话、执行记录和计划，不导出模型服务配置。导入会新增会话，不覆盖现有记录。",
+        t!("对话迁移", "Chat transfer"),
+        t!(
+            "导出包含对话、执行记录和计划，不导出模型服务配置。导入会新增会话，不覆盖现有记录。",
+            "Export includes chats, execution records and plans, but not model service settings. Import adds chats and does not overwrite existing ones."
+        ),
     );
     ui.add_enabled_ui(!info.busy, |ui| {
         ui.horizontal(|ui| {
-            if ui.button("导出所有对话").clicked() {
+            if ui.button(t!("导出所有对话", "Export all chats")).clicked() {
                 action = Some(DataAction::Export);
             }
-            if ui.button("导入对话").clicked() {
+            if ui.button(t!("导入对话", "Import chats")).clicked() {
                 action = Some(DataAction::Import);
             }
         });
@@ -47,13 +61,24 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
     if info.busy {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(RichText::new("正在处理…").weak());
+            ui.label(RichText::new(t!("正在处理…", "Working…")).weak());
         });
     }
     ui.add_space(24.);
-    controls::section(ui, "图片缓存", "缓存在内存中，清理后按需重新加载。");
-    ui.label(format!("当前占用 {}", size(info.image_bytes as u64)));
-    if ui.button("清理图片缓存").clicked() {
+    controls::section(
+        ui,
+        t!("图片缓存", "Image cache"),
+        t!(
+            "缓存在内存中，清理后按需重新加载。",
+            "Cached in memory. Images reload on demand after clearing."
+        ),
+    );
+    ui.label(tf!(
+        "当前占用 {}",
+        "Using {}",
+        size(info.image_bytes as u64)
+    ));
+    if ui.button(t!("清理图片缓存", "Clear image cache")).clicked() {
         action = Some(DataAction::ClearImages);
     }
     action

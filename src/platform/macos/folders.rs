@@ -3,7 +3,8 @@ use objc2_foundation::{MainThreadMarker, NSString, NSURL, ns_string};
 use std::path::{Path, PathBuf};
 
 pub fn choose_directory(current: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    choose_named_directory(current, ns_string!("选择工作区"), ns_string!("选择工作区"))
+    let title = NSString::from_str(t!("选择工作区", "Choose workspace"));
+    choose_named_directory(current, &title, &title)
 }
 
 fn choose_named_directory(
@@ -11,7 +12,10 @@ fn choose_named_directory(
     title: &NSString,
     prompt: &NSString,
 ) -> Result<Option<PathBuf>, String> {
-    let main = MainThreadMarker::new().ok_or("目录选择需要在主线程运行")?;
+    let main = MainThreadMarker::new().ok_or(t!(
+        "目录选择需要在主线程运行",
+        "The folder picker must run on the main thread"
+    ))?;
     // SAFETY: The panel and its URLs are retained locally and used only on the main thread.
     // The only value crossing this bridge is an owned filesystem path.
     unsafe {
@@ -32,17 +36,20 @@ fn choose_named_directory(
         let path = panel
             .URL()
             .and_then(|url| url.path())
-            .ok_or("无法读取所选目录")?;
+            .ok_or(t!("无法读取所选目录", "Could not read the chosen folder"))?;
         Ok(Some(PathBuf::from(path.to_string())))
     }
 }
 
 pub fn choose_export() -> Result<Option<PathBuf>, String> {
-    let main = MainThreadMarker::new().ok_or("文件选择需要在主线程运行")?;
+    let main = MainThreadMarker::new().ok_or(t!(
+        "文件选择需要在主线程运行",
+        "The file picker must run on the main thread"
+    ))?;
     // SAFETY: The save panel and returned URL are used only on the main thread.
     unsafe {
         let panel = NSSavePanel::savePanel(main);
-        panel.setTitle(Some(ns_string!("导出对话")));
+        panel.setTitle(Some(&*NSString::from_str(t!("导出对话", "Export chats"))));
         panel.setNameFieldStringValue(ns_string!("Janus-conversations.json"));
         panel.setCanCreateDirectories(true);
         if panel.runModal() != NSModalResponseOK {
@@ -51,41 +58,50 @@ pub fn choose_export() -> Result<Option<PathBuf>, String> {
         let path = panel
             .URL()
             .and_then(|url| url.path())
-            .ok_or("无法读取导出路径")?;
+            .ok_or(t!("无法读取导出路径", "Could not read the export path"))?;
         Ok(Some(PathBuf::from(path.to_string())))
     }
 }
 
 pub fn choose_import() -> Result<Option<PathBuf>, String> {
-    let main = MainThreadMarker::new().ok_or("文件选择需要在主线程运行")?;
+    let main = MainThreadMarker::new().ok_or(t!(
+        "文件选择需要在主线程运行",
+        "The file picker must run on the main thread"
+    ))?;
     // SAFETY: The open panel and returned URL are used only on the main thread.
     unsafe {
         let panel = NSOpenPanel::openPanel(main);
         panel.setCanChooseFiles(true);
         panel.setCanChooseDirectories(false);
         panel.setAllowsMultipleSelection(false);
-        panel.setTitle(Some(ns_string!("导入对话")));
+        panel.setTitle(Some(&*NSString::from_str(t!("导入对话", "Import chats"))));
         if panel.runModal() != NSModalResponseOK {
             return Ok(None);
         }
         let path = panel
             .URL()
             .and_then(|url| url.path())
-            .ok_or("无法读取导入路径")?;
+            .ok_or(t!("无法读取导入路径", "Could not read the import path"))?;
         Ok(Some(PathBuf::from(path.to_string())))
     }
 }
 
 pub fn choose_attachments() -> Result<Vec<PathBuf>, String> {
-    let main = MainThreadMarker::new().ok_or("文件选择需要在主线程运行")?;
+    let main = MainThreadMarker::new().ok_or(t!(
+        "文件选择需要在主线程运行",
+        "The file picker must run on the main thread"
+    ))?;
     // SAFETY: Panel and URLs stay on the main thread; only owned paths escape.
     unsafe {
         let panel = NSOpenPanel::openPanel(main);
         panel.setCanChooseFiles(true);
         panel.setCanChooseDirectories(false);
         panel.setAllowsMultipleSelection(true);
-        panel.setTitle(Some(ns_string!("添加图片或文件")));
-        panel.setPrompt(Some(ns_string!("添加")));
+        panel.setTitle(Some(&*NSString::from_str(t!(
+            "添加图片或文件",
+            "Add images or files"
+        ))));
+        panel.setPrompt(Some(&*NSString::from_str(t!("添加", "Add"))));
         if panel.runModal() != NSModalResponseOK {
             return Ok(Vec::new());
         }
@@ -95,7 +111,9 @@ pub fn choose_attachments() -> Result<Vec<PathBuf>, String> {
             .map(|url| {
                 url.path()
                     .map(|path| PathBuf::from(path.to_string()))
-                    .ok_or_else(|| "无法读取附件路径".into())
+                    .ok_or_else(|| {
+                        t!("无法读取附件路径", "Could not read the attachment path").into()
+                    })
             })
             .collect()
     }

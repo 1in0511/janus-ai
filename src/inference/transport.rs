@@ -5,7 +5,8 @@ use serde_json::Value;
 use std::time::Duration;
 
 pub(crate) fn endpoint(base: &str, path: &str) -> Result<Url> {
-    let url = Url::parse(base.trim()).map_err(|_| "请输入完整的 API 根地址".to_string())?;
+    let url = Url::parse(base.trim())
+        .map_err(|_| t!("请输入完整的 API 根地址", "Enter the full API base URL").to_string())?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -13,10 +14,14 @@ pub(crate) fn endpoint(base: &str, path: &str) -> Result<Url> {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err("API 地址需为 HTTP(S) 地址，不包含账号、查询参数或片段".into());
+        return Err(t!(
+            "API 地址需为 HTTP(S) 地址，不包含账号、查询参数或片段",
+            "The API URL must be an HTTP(S) URL without credentials, query or fragment"
+        )
+        .into());
     }
     Url::parse(&format!("{}/{}", base.trim().trim_end_matches('/'), path))
-        .map_err(|_| "API 地址不正确".into())
+        .map_err(|_| t!("API 地址不正确", "The API URL is not valid").into())
 }
 
 pub(super) fn authenticate(
@@ -29,14 +34,24 @@ pub(super) fn authenticate(
     for (name, value) in &auth.headers {
         validate_header(name)?;
         if value.len() > 8192 {
-            return Err("协议请求头过长".into());
+            return Err(t!(
+                "协议请求头过长",
+                "The protocol request headers are too long"
+            )
+            .into());
         }
         request = request.header(name, value);
     }
     if !settings.api_key.is_empty() {
         let mut value =
             reqwest::header::HeaderValue::from_str(&format!("{}{}", auth.prefix, settings.api_key))
-                .map_err(|_| "认证请求头的值无效".to_string())?;
+                .map_err(|_| {
+                    t!(
+                        "认证请求头的值无效",
+                        "The authentication header value is not valid"
+                    )
+                    .to_string()
+                })?;
         value.set_sensitive(true);
         request = request.header(&auth.header, value);
     }
@@ -45,7 +60,11 @@ pub(super) fn authenticate(
 
 pub(super) fn client(settings: &Settings) -> Result<Client> {
     if !settings.service_available(&settings.connection) {
-        return Err("提供商已停用或卸载，或连接地址无效".into());
+        return Err(t!(
+            "提供商已停用或卸载，或连接地址无效",
+            "The provider is disabled or uninstalled, or its connection URL is not valid"
+        )
+        .into());
     }
     client_for(settings, &settings.base_url)
 }
@@ -73,21 +92,35 @@ pub(crate) fn client_for(settings: &Settings, target: &str) -> Result<Client> {
                 settings.network.validate()?;
                 builder.no_proxy().proxy(
                     reqwest::Proxy::all(settings.network.proxy_url.trim())
-                        .map_err(|_| "代理地址无效")?,
+                        .map_err(|_| t!("代理地址无效", "The proxy URL is not valid"))?,
                 )
             }
         };
     }
-    builder.build().map_err(|_| "无法初始化网络客户端".into())
+    builder.build().map_err(|_| {
+        t!(
+            "无法初始化网络客户端",
+            "Could not set up the network client"
+        )
+        .into()
+    })
 }
 
 pub(super) fn connection_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
-        "请求超时，可以重试或检查模型服务。".into()
+        t!(
+            "请求超时，可以重试或检查模型服务。",
+            "The request timed out; retry or check the model service."
+        )
+        .into()
     } else if error.is_body() || error.is_decode() {
-        "与模型服务的连接中断，可以重试或检查网络和代理。".into()
+        t!("与模型服务的连接中断，可以重试或检查网络和代理。", "The connection to the model service was interrupted; retry or check the network and proxy.").into()
     } else {
-        "无法连接模型服务，请检查 API 地址、网络和代理。".into()
+        t!(
+            "无法连接模型服务，请检查 API 地址、网络和代理。",
+            "Could not connect to the model service; check the API URL, network and proxy."
+        )
+        .into()
     }
 }
 
@@ -112,7 +145,12 @@ pub(super) async fn send_chat_request(
         Ok::<_, String>((codec, wire))
     })
     .await
-    .map_err(|_| "模型协议执行线程中断")??;
+    .map_err(|_| {
+        t!(
+            "模型协议执行线程中断",
+            "The model protocol thread was interrupted"
+        )
+    })??;
     let response = send_wire(http, settings, &codec, wire).await?;
     Ok((response, codec))
 }
@@ -143,7 +181,12 @@ pub(super) async fn send_wire(
         send(request),
     )
     .await
-    .map_err(|_| super::recovery::Failure::transient("模型协议请求响应超时"))?
+    .map_err(|_| {
+        super::recovery::Failure::transient(t!(
+            "模型协议请求响应超时",
+            "The model protocol request timed out waiting for a response"
+        ))
+    })?
     .map_err(super::recovery::Failure::connection)?;
     if response.status().is_success() {
         codec.remember();
@@ -155,11 +198,17 @@ pub(super) async fn read_json(mut response: reqwest::Response) -> Result<Value> 
     let mut bytes = Vec::new();
     while let Some(chunk) = next_chunk(&mut response).await? {
         if bytes.len() + chunk.len() > 1_048_576 {
-            return Err("响应超过 1 MiB".into());
+            return Err(t!("响应超过 1 MiB", "The response is over 1 MiB").into());
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| "服务返回了无法解析的 JSON".into())
+    serde_json::from_slice(&bytes).map_err(|_| {
+        t!(
+            "服务返回了无法解析的 JSON",
+            "The service returned JSON that could not be parsed"
+        )
+        .into()
+    })
 }
 
 pub(super) async fn next_chunk(
@@ -173,8 +222,8 @@ pub(super) async fn next_chunk(
 }
 
 pub(super) fn validate_header(key: &str) -> Result<()> {
-    let name =
-        reqwest::header::HeaderName::from_bytes(key.as_bytes()).map_err(|_| "请求头名称无效")?;
+    let name = reqwest::header::HeaderName::from_bytes(key.as_bytes())
+        .map_err(|_| t!("请求头名称无效", "The request header name is not valid"))?;
     if [
         "host",
         "content-length",
@@ -184,7 +233,11 @@ pub(super) fn validate_header(key: &str) -> Result<()> {
     ]
     .contains(&name.as_str())
     {
-        return Err("模型协议不能覆盖传输控制或 Cookie 请求头".into());
+        return Err(t!(
+            "模型协议不能覆盖传输控制或 Cookie 请求头",
+            "The model protocol cannot override transport control or Cookie headers"
+        )
+        .into());
     }
     Ok(())
 }

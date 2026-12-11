@@ -65,7 +65,7 @@ pub(super) fn error_detail(message: &str, key: &str) -> String {
     let message = if key.is_empty() {
         message.to_owned()
     } else {
-        message.replace(key, "[密钥已隐藏]")
+        message.replace(key, t!("[密钥已隐藏]", "[API key hidden]"))
     };
     let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = message.chars();
@@ -79,14 +79,30 @@ pub(super) fn error_detail(message: &str, key: &str) -> String {
 pub(super) async fn http_error(mut response: reqwest::Response, key: &str) -> String {
     let status = response.status();
     let hint = match status.as_u16() {
-        401 | 403 => "认证失败或没有访问权限",
-        404 => "接口或模型不存在",
-        400 | 422 => "服务拒绝了请求参数",
-        429 => "请求受限或额度不足",
-        500..=599 => "模型服务或上游处理失败",
-        _ => "请求未成功",
+        401 | 403 => t!(
+            "认证失败或没有访问权限",
+            "Authentication failed or access is denied"
+        ),
+        404 => t!("接口或模型不存在", "The endpoint or model does not exist"),
+        400 | 422 => t!(
+            "服务拒绝了请求参数",
+            "The service rejected the request parameters"
+        ),
+        429 => t!(
+            "请求受限或额度不足",
+            "The request was rate limited or the quota is used up"
+        ),
+        500..=599 => t!(
+            "模型服务或上游处理失败",
+            "The model service or upstream failed"
+        ),
+        _ => t!("请求未成功", "The request did not succeed"),
     };
-    let mut message = format!("模型服务返回 HTTP {}：{hint}", status.as_u16());
+    let mut message = tf!(
+        "模型服务返回 HTTP {}：{hint}",
+        "The model service returned HTTP {}: {hint}",
+        status.as_u16()
+    );
     let mut bytes = Vec::new();
     let _ = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while let Ok(Some(chunk)) = response.chunk().await {
@@ -128,11 +144,16 @@ fn redact(value: &Value, key: &str) -> Value {
         return value.clone();
     }
     match value {
-        Value::String(s) => Value::String(s.replace(key, "[密钥已隐藏]")),
+        Value::String(s) => Value::String(s.replace(key, t!("[密钥已隐藏]", "[API key hidden]"))),
         Value::Array(a) => Value::Array(a.iter().map(|v| redact(v, key)).collect()),
         Value::Object(o) => Value::Object(
             o.iter()
-                .map(|(k, v)| (k.replace(key, "[密钥已隐藏]"), redact(v, key)))
+                .map(|(k, v)| {
+                    (
+                        k.replace(key, t!("[密钥已隐藏]", "[API key hidden]")),
+                        redact(v, key),
+                    )
+                })
                 .collect(),
         ),
         _ => value.clone(),

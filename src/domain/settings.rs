@@ -5,7 +5,7 @@ mod reasoning;
 mod routing;
 
 pub(crate) use network::{NetworkSettings, ProxyMode, ProxyScope};
-pub(crate) use preferences::{Expansion, Preferences, SendShortcut};
+pub(crate) use preferences::{Expansion, Language, Preferences, SendShortcut};
 pub(crate) use provider::Provider;
 pub(crate) use reasoning::{
     ReasoningBudget, ReasoningControl, ReasoningEffort, ReasoningKind, ReasoningProfile,
@@ -53,7 +53,7 @@ impl Default for ModelService {
     fn default() -> Self {
         Self {
             id: 1,
-            name: "默认服务".into(),
+            name: t!("默认服务", "Default service").into(),
             base_url: String::new(),
             model: String::new(),
             known_models: Vec::new(),
@@ -162,7 +162,7 @@ impl Settings {
             .saturating_add(1);
         let next = ModelService {
             id,
-            name: format!("服务 {id}"),
+            name: tf!("服务 {id}", "Service {id}"),
             ..Default::default()
         };
         self.other_services

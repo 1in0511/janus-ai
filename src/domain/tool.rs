@@ -115,6 +115,6 @@ impl ToolBehavior {
                 })
             })
             .map(|rule| render(&rule.text, value))
-            .unwrap_or_else(|| "执行完成".into())
+            .unwrap_or_else(|| t!("执行完成", "Done").into())
     }
 }

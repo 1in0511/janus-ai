@@ -19,12 +19,16 @@ pub struct Runtime {
 impl Runtime {
     pub fn new(workspace: &Workspace) -> Result<Self, String> {
         if !Path::new("/usr/bin/sandbox-exec").is_file() {
-            return Err("系统缺少 sandbox-exec，未启动未隔离的命令".into());
+            return Err(t!(
+                "系统缺少 sandbox-exec，未启动未隔离的命令",
+                "sandbox-exec is missing, so the command was not run unsandboxed"
+            )
+            .into());
         }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let base = std::env::temp_dir()
             .canonicalize()
-            .map_err(|_| "临时目录不可用")?;
+            .map_err(|_| t!("临时目录不可用", "The temporary directory is unavailable"))?;
         let directory = base.join(format!(
             "janus-command-{}-{}",
             std::process::id(),
@@ -36,10 +40,20 @@ impl Runtime {
             fs::DirBuilder::new()
                 .mode(0o700)
                 .create(&directory)
-                .map_err(|_| "无法创建私有命令目录")?;
+                .map_err(|_| {
+                    t!(
+                        "无法创建私有命令目录",
+                        "Could not create the private command directory"
+                    )
+                })?;
         }
         #[cfg(not(unix))]
-        fs::create_dir(&directory).map_err(|_| "无法创建私有命令目录")?;
+        fs::create_dir(&directory).map_err(|_| {
+            t!(
+                "无法创建私有命令目录",
+                "Could not create the private command directory"
+            )
+        })?;
         let kept = super::kept_directories(workspace)?;
         let [home, cache] = kept
             .clone()
@@ -55,7 +69,12 @@ impl Runtime {
             developer: None,
         };
         for child in ["home", "tmp", "cache"] {
-            fs::create_dir(runtime.directory.join(child)).map_err(|_| "无法初始化命令环境")?;
+            fs::create_dir(runtime.directory.join(child)).map_err(|_| {
+                t!(
+                    "无法初始化命令环境",
+                    "Could not set up the command environment"
+                )
+            })?;
         }
         let mut read = vec![
             PathBuf::from("/usr"),
@@ -103,7 +122,8 @@ impl Runtime {
                     paths.push(path);
                 }
             }
-            runtime.path = std::env::join_paths(paths).map_err(|_| "PATH 包含无效路径")?;
+            runtime.path = std::env::join_paths(paths)
+                .map_err(|_| t!("PATH 包含无效路径", "PATH contains an invalid path"))?;
         }
         let mut write = vec![workspace.root.clone(), runtime.directory.clone()];
         write.extend(kept.into_iter().flatten());

@@ -16,13 +16,20 @@ pub(super) fn show(
     status: &ConnectionStatus,
     action: &mut Action,
 ) {
-    controls::section(ui, "模型连接", "保存多个服务，模型在对话中选择。");
+    controls::section(
+        ui,
+        t!("模型连接", "Model connections"),
+        t!(
+            "保存多个服务，模型在对话中选择。",
+            "Save several services and pick the model in each chat."
+        ),
+    );
     let mut selected = draft.id;
     ui.horizontal(|ui| {
         if let Some(service) = selector::show(ui, draft, "settings-service", 160.) {
             selected = service;
         }
-        if ui.button("添加服务").clicked() {
+        if ui.button(t!("添加服务", "Add service")).clicked() {
             draft.add_service();
             selected = draft.id;
             action.edited = true;
@@ -35,9 +42,9 @@ pub(super) fn show(
             .data(|data| data.get_temp::<f64>(armed_id))
             .is_some_and(|at| now - at < 3.);
         let label = if armed {
-            "确认移除"
+            t!("确认移除", "Confirm removal")
         } else {
-            "移除服务"
+            t!("移除服务", "Remove service")
         };
         let button = if armed {
             // Repaint so the button turns back once the few seconds are up.
@@ -64,7 +71,7 @@ pub(super) fn show(
     let previous_provider = draft.provider;
     action.edited |= controls::choice_with(
         ui,
-        "服务厂商",
+        t!("服务厂商", "Provider"),
         &mut draft.provider,
         &Provider::ALL.map(|provider| (provider, provider.label())),
         |ui, provider, label| atoms::BrandOption::provider(ui.ctx(), label, provider),
@@ -75,21 +82,30 @@ pub(super) fn show(
         draft.connection.clear_models();
         draft.protocol = ApiProtocol::Auto;
         if draft.name == "默认服务"
+            || draft.name == "Default service"
             || draft.name.starts_with("服务 ")
+            || draft.name.starts_with("Service ")
             || draft.name == previous_provider.label()
         {
             draft.name = draft.provider.label().into();
         }
     }
     ui.label(
-        RichText::new("选择厂商会填入官方地址并清空旧密钥；地址可改为区域端点或代理。").weak(),
+        RichText::new(t!("选择厂商会填入官方地址并清空旧密钥；地址可改为区域端点或代理。", "Choosing a provider fills in its official URL and clears the old API key. The URL can be changed to a regional endpoint or proxy.")).weak(),
     );
     if !draft.enabled {
-        action.edited |= ui.checkbox(&mut draft.enabled, "启用此服务").changed();
+        action.edited |= ui
+            .checkbox(&mut draft.enabled, t!("启用此服务", "Enable this service"))
+            .changed();
     }
-    ui.label("服务名称");
-    action.edited |= atoms::text_input(ui, &mut draft.name, "例如：本地 / DeepSeek", false);
-    ui.label("API 根地址");
+    ui.label(t!("服务名称", "Service name"));
+    action.edited |= atoms::text_input(
+        ui,
+        &mut draft.name,
+        t!("例如：本地 / DeepSeek", "E.g. Local / DeepSeek"),
+        false,
+    );
+    ui.label(t!("API 根地址", "API base URL"));
     // Empty until set; the hint shows the provider's official address.
     let hint = match draft.provider.base_url() {
         "" => "https://api.example.com/v1",
@@ -97,14 +113,19 @@ pub(super) fn show(
     };
     action.edited |= atoms::text_input(ui, &mut draft.base_url, hint, false);
     ui.label("API Key");
-    action.edited |= atoms::text_input(ui, &mut draft.api_key, "输入 API Key", true);
-    ui.label(RichText::new("密钥保存在本机配置中，本地免密服务可留空。").weak());
+    action.edited |= atoms::text_input(
+        ui,
+        &mut draft.api_key,
+        t!("输入 API Key", "Enter API key"),
+        true,
+    );
+    ui.label(RichText::new(t!("密钥保存在本机配置中，本地免密服务可留空。", "The API key is stored in local settings. Leave it empty for local services without one.")).weak());
     ui.add_space(8.);
     ui.horizontal(|ui| {
         if ui
             .add_enabled(
                 *status != ConnectionStatus::Testing && draft.connection.configured(),
-                egui::Button::new("测试连接"),
+                egui::Button::new(t!("测试连接", "Test connection")),
             )
             .clicked()
         {
@@ -114,12 +135,12 @@ pub(super) fn show(
             match status {
                 ConnectionStatus::Testing => {
                     ui.spinner();
-                    ui.label(RichText::new("正在测试…").weak());
+                    ui.label(RichText::new(t!("正在测试…", "Testing…")).weak());
                 }
                 ConnectionStatus::Connected(elapsed) => {
                     ui.colored_label(
                         theme::palette(ui.ctx()).success_text(),
-                        format!("连接成功 · {} ms", elapsed.as_millis()),
+                        tf!("连接成功 · {} ms", "Connected · {} ms", elapsed.as_millis()),
                     );
                 }
                 _ => {}
@@ -132,26 +153,26 @@ pub(super) fn show(
         }
     }
     ui.add_space(16.);
-    egui::CollapsingHeader::new("网络代理").show(ui, |ui| {
+    egui::CollapsingHeader::new(t!("网络代理", "Network proxy")).show(ui, |ui| {
         action.edited |= controls::choice(
             ui,
-            "代理方式",
+            t!("代理方式", "Proxy mode"),
             &mut draft.network.mode,
             &[
-                (ProxyMode::Auto, "自动"),
-                (ProxyMode::Direct, "直连"),
-                (ProxyMode::Custom, "自定义"),
+                (ProxyMode::Auto, t!("自动", "Auto")),
+                (ProxyMode::Direct, t!("直连", "Direct")),
+                (ProxyMode::Custom, t!("自定义", "Custom")),
             ],
         );
-        ui.label(RichText::new("自动读取代理环境变量。本地模型地址始终直连。").weak());
+        ui.label(RichText::new(t!("自动读取代理环境变量。本地模型地址始终直连。", "Reads proxy environment variables automatically. Local model URLs always connect directly.")).weak());
         action.edited |= controls::choice(
             ui,
-            "作用范围",
+            t!("作用范围", "Applies to"),
             &mut draft.network.scope,
             &[
-                (ProxyScope::Model, "模型请求"),
-                (ProxyScope::Tools, "工具进程"),
-                (ProxyScope::Both, "模型与工具"),
+                (ProxyScope::Model, t!("模型请求", "Model requests")),
+                (ProxyScope::Tools, t!("工具进程", "Tool processes")),
+                (ProxyScope::Both, t!("模型与工具", "Models and tools")),
             ],
         );
         if draft.network.mode == ProxyMode::Custom {
@@ -165,88 +186,88 @@ pub(super) fn show(
                 ui.colored_label(theme::palette(ui.ctx()).error_text(), error);
             }
         }
-        ui.label(RichText::new("工具代理对后续任务中的新进程生效。").weak());
+        ui.label(RichText::new(t!("工具代理对后续任务中的新进程生效。", "The tool proxy applies to new processes in later tasks.")).weak());
     });
-    egui::CollapsingHeader::new("高级连接").show(ui, |ui| {
-        action.edited |= ui.checkbox(&mut draft.enabled, "启用此服务").changed();
+    egui::CollapsingHeader::new(t!("高级连接", "Advanced connection")).show(ui, |ui| {
+        action.edited |= ui.checkbox(&mut draft.enabled, t!("启用此服务", "Enable this service")).changed();
         // Any preset can be pointed at a compatible gateway; the protocol says what it
         // speaks when that differs from the provider's own.
         action.edited |= controls::choice(
             ui,
-            "API 协议",
+            t!("API 协议", "API protocol"),
             &mut draft.protocol,
             &[
-                (ApiProtocol::Auto, "自动"),
+                (ApiProtocol::Auto, t!("自动", "Auto")),
                 (ApiProtocol::ChatCompletions, "Chat Completions"),
                 (ApiProtocol::Responses, "Responses"),
                 (ApiProtocol::Anthropic, "Claude Messages"),
                 (ApiProtocol::Gemini, "Gemini generateContent"),
-                (ApiProtocol::Ollama, "Ollama 原生"),
+                (ApiProtocol::Ollama, t!("Ollama 原生", "Ollama native")),
             ],
         );
 
         action.edited |= controls::choice(
-            ui, "上下文窗口", &mut draft.auto_context_window,
-            &[(true, "自动识别"), (false, "手动设置")],
+            ui, t!("上下文窗口", "Context window"), &mut draft.auto_context_window,
+            &[(true, t!("自动识别", "Detect automatically")), (false, t!("手动设置", "Set manually"))],
         );
         if let Some(context) = draft.detected_context() {
             let source = match context.source {
-                crate::domain::model::ContextSource::Service => "模型服务",
+                crate::domain::model::ContextSource::Service => t!("模型服务", "Model services"),
                 crate::domain::model::ContextSource::ModelsDev => "Models.dev",
-                crate::domain::model::ContextSource::ModelsDevAlias => "Models.dev（别名估算）",
+                crate::domain::model::ContextSource::ModelsDevAlias => t!("Models.dev（别名估算）", "Models.dev (alias estimate)"),
             };
-            ui.label(RichText::new(format!("当前模型：{} tokens · {source}", context.window)).weak());
+            ui.label(RichText::new(tf!("当前模型：{} tokens · {source}", "Current model: {} tokens · {source}", context.window)).weak());
         }
-        let window_label = if draft.auto_context_window { "备用窗口 token" } else { "上下文窗口 token" };
+        let window_label = if draft.auto_context_window { t!("备用窗口 token", "Fallback window tokens") } else { t!("上下文窗口 token", "Context window tokens") };
         action.edited |= controls::number(
             ui,
             window_label,
             egui::DragValue::new(&mut draft.context_window_tokens).range(4096..=2_097_152),
         );
         ui.label(
-            RichText::new("自动识别优先使用服务提供的限制，再从 Models.dev 补齐；未知模型使用备用窗口。代理有限制时可切换手动设置。")
+            RichText::new(t!("自动识别优先使用服务提供的限制，再从 Models.dev 补齐；未知模型使用备用窗口。代理有限制时可切换手动设置。", "Detection prefers the limit reported by the service, then fills gaps from Models.dev; unknown models use the fallback window. Switch to manual if a proxy imposes a limit."))
                 .weak(),
         );
         let mut tokens = draft.max_output_tokens.unwrap_or(0);
         if controls::number(
             ui,
-            "输出 token 上限",
+            t!("输出 token 上限", "Output token limit"),
             egui::DragValue::new(&mut tokens).range(0..=262_144),
         ) {
             draft.max_output_tokens = (tokens > 0).then_some(tokens);
             action.edited = true;
         }
         ui.label(
-            RichText::new("0 使用服务默认值；Claude Messages 默认 8192。超时不限制工具循环轮数。")
+            RichText::new(t!("0 使用服务默认值；Claude Messages 默认 8192。超时不限制工具循环轮数。", "0 uses the service default; Claude Messages defaults to 8192. Timeouts do not limit tool-loop rounds."))
                 .weak(),
         );
         action.edited |= controls::seconds(
             ui,
-            "建立连接超时",
+            t!("建立连接超时", "Connect timeout"),
             &mut draft.requests.connect_seconds,
             1..=120,
         );
         action.edited |= controls::seconds(
             ui,
-            "等待响应超时",
+            t!("等待响应超时", "Response timeout"),
             &mut draft.requests.response_seconds,
             1..=600,
         );
         action.edited |= controls::seconds(
             ui,
-            "生成无进展超时",
+            t!("生成无进展超时", "Stalled generation timeout"),
             &mut draft.requests.idle_seconds,
             1..=1800,
         );
         action.edited |= controls::seconds(
             ui,
-            "单轮生成最长等待",
+            t!("单轮生成最长等待", "Max wait per generation"),
             &mut draft.requests.total_seconds,
             draft.requests.idle_seconds..=7200,
         );
         ui.label(
             RichText::new(
-                "正文、思考和工具参数都算生成进展；心跳不算。最长等待不限制工具循环轮数。",
+                t!("正文、思考和工具参数都算生成进展；心跳不算。最长等待不限制工具循环轮数。", "Text, thinking and tool arguments count as progress; heartbeats do not. The max wait does not limit tool-loop rounds."),
             )
             .weak(),
         );

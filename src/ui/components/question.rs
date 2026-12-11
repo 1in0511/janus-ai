@@ -51,7 +51,7 @@ pub(crate) fn show(context: &egui::Context, id: egui::Id, form: &mut QuestionFor
     sheet.show(context, id, |ui, max_height| {
         ui.spacing_mut().item_spacing.y = 0.;
         let start = ui.cursor().top();
-        ui.label(egui::RichText::new("需要你的回答").strong());
+        ui.label(egui::RichText::new(t!("需要你的回答", "Your answer is needed")).strong());
         ui.add_space(16.);
         let header_height = ui.cursor().top() - start;
         scroll::show(
@@ -103,9 +103,12 @@ fn fields(ui: &mut egui::Ui, prompt: &QuestionPrompt, answers: &mut [Answer]) {
                         TextEdit::multiline(&mut answer.text)
                             .id_salt("answer")
                             .hint_text(if question.options.is_empty() {
-                                "填写回答"
+                                t!("填写回答", "Write an answer")
                             } else {
-                                "补充说明或填写自己的回答"
+                                t!(
+                                    "补充说明或填写自己的回答",
+                                    "Add details or write your own answer"
+                                )
                             })
                             .frame(false)
                             .char_limit(16000)
@@ -129,13 +132,13 @@ fn footer(ui: &mut egui::Ui, prompt: &QuestionPrompt, answers: &[Answer]) -> Act
         if ui
             .add_enabled(
                 valid,
-                egui::Button::new("提交回答").min_size(egui::vec2(0., 36.)),
+                egui::Button::new(t!("提交回答", "Submit answer")).min_size(egui::vec2(0., 36.)),
             )
             .clicked()
         {
             action = Action::Submit;
         }
-        if ui.button("跳过问题").clicked() {
+        if ui.button(t!("跳过问题", "Skip question")).clicked() {
             action = Action::Skip;
         }
     });

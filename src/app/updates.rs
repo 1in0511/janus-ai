@@ -31,7 +31,13 @@ impl State {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .map_err(|_| "无法启动更新检查，请重试".to_string())?;
+                    .map_err(|_| {
+                        t!(
+                            "无法启动更新检查，请重试",
+                            "Could not start the update check. Try again."
+                        )
+                        .to_string()
+                    })?;
                 runtime.block_on(async { fetch(&client(&settings)?, LATEST_RELEASE).await })
             })();
             let _ = send.send(result);
@@ -46,7 +52,11 @@ impl State {
         let result = match receiver.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("更新检查中断，请重试".into()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(t!(
+                "更新检查中断，请重试",
+                "The update check was interrupted. Try again."
+            )
+            .into()),
         };
         self.pending = None;
         self.status = result.unwrap_or_else(UpdateStatus::Failed);
@@ -64,12 +74,19 @@ fn client(settings: &NetworkSettings) -> Result<Client, String> {
         ProxyMode::Direct => builder.no_proxy(),
         ProxyMode::Custom => {
             settings.validate()?;
-            builder
-                .no_proxy()
-                .proxy(reqwest::Proxy::all(settings.proxy_url.trim()).map_err(|_| "代理地址无效")?)
+            builder.no_proxy().proxy(
+                reqwest::Proxy::all(settings.proxy_url.trim())
+                    .map_err(|_| t!("代理地址无效", "The proxy address is invalid"))?,
+            )
         }
     };
-    builder.build().map_err(|_| "无法初始化更新检查连接".into())
+    builder.build().map_err(|_| {
+        t!(
+            "无法初始化更新检查连接",
+            "Could not set up the update check connection"
+        )
+        .into()
+    })
 }
 
 #[derive(Deserialize)]
@@ -88,34 +105,55 @@ async fn fetch(client: &Client, endpoint: &str) -> Result<UpdateStatus, String> 
         .await
         .map_err(|error| {
             if error.is_timeout() {
-                "检查更新超时，请重试或检查网络设置".to_string()
+                t!(
+                    "检查更新超时，请重试或检查网络设置",
+                    "The update check timed out. Try again or check your network settings."
+                )
+                .to_string()
             } else {
-                "无法连接 GitHub，请检查网络设置后重试".to_string()
+                t!(
+                    "无法连接 GitHub，请检查网络设置后重试",
+                    "Could not connect to GitHub. Check your network settings and try again."
+                )
+                .to_string()
             }
         })?;
     match response.status() {
         StatusCode::NOT_FOUND => return Ok(UpdateStatus::Unpublished),
         StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS => {
-            return Err("GitHub 暂时拒绝请求或已达到访问频率限制，请稍后重试".into());
+            return Err(t!(
+                "GitHub 暂时拒绝请求或已达到访问频率限制，请稍后重试",
+                "GitHub refused the request or the rate limit was reached. Try again later."
+            )
+            .into());
         }
         status if !status.is_success() => {
-            return Err(format!(
+            return Err(tf!(
                 "检查更新失败（HTTP {}），请稍后重试",
+                "The update check failed (HTTP {}). Try again later.",
                 status.as_u16()
             ));
         }
         _ => {}
     }
-    let release: Release = response
-        .json()
-        .await
-        .map_err(|_| "无法读取 GitHub 版本信息，请稍后重试".to_string())?;
+    let release: Release = response.json().await.map_err(|_| {
+        t!(
+            "无法读取 GitHub 版本信息，请稍后重试",
+            "Could not read the version info from GitHub. Try again later."
+        )
+        .to_string()
+    })?;
     if release.draft || release.prerelease {
         return Ok(UpdateStatus::Unpublished);
     }
     let tag = release.tag_name.trim();
-    let latest = Version::parse(tag.strip_prefix('v').unwrap_or(tag))
-        .map_err(|_| "无法识别发布版本号，请前往 GitHub 查看".to_string())?;
+    let latest = Version::parse(tag.strip_prefix('v').unwrap_or(tag)).map_err(|_| {
+        t!(
+            "无法识别发布版本号，请前往 GitHub 查看",
+            "Could not recognize the release version. Check GitHub."
+        )
+        .to_string()
+    })?;
     let current = Version::parse(env!("CARGO_PKG_VERSION"))
         .expect("Cargo package version must be valid SemVer");
     if latest.cmp_precedence(&current).is_gt() {

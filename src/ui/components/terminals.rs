@@ -23,23 +23,33 @@ pub(crate) fn show(
             let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
             ui.horizontal(|ui| {
                 let status = if session.status == TerminalStatus::Starting {
-                    "启动中"
+                    t!("启动中", "Starting")
                 } else {
-                    "运行中"
+                    t!("运行中", "Running")
                 };
-                let label = format!("终端 · {} · {status}", session.session_id);
+                let label = tf!(
+                    "终端 · {} · {status}",
+                    "Terminal · {} · {status}",
+                    session.session_id
+                );
                 if atoms::tag(ui, &label, open).clicked() {
                     open = !open;
                     ui.data_mut(|d| d.insert_temp(open_id, open));
                 }
-                if atoms::icon_button(ui, Icon::Stop, "停止进程", 24., false).clicked() {
+                if atoms::icon_button(ui, Icon::Stop, t!("停止进程", "Stop process"), 24., false)
+                    .clicked()
+                {
                     stop = Some(session.session_id.clone());
                 }
             });
             if open {
                 ui.indent("terminal-output", |ui| {
                     ui.add(egui::Label::new(&session.command).wrap());
-                    ui.weak(format!("工作目录：{}", session.working_directory));
+                    ui.weak(tf!(
+                        "工作目录：{}",
+                        "Working directory: {}",
+                        session.working_directory
+                    ));
                     if !session.stdout.is_empty() {
                         content::code(ui, &session.stdout, "text", None, preview);
                     }
@@ -48,7 +58,10 @@ pub(crate) fn show(
                         content::code(ui, &session.stderr, "text", None, preview);
                     }
                     if session.truncated {
-                        ui.weak("仅保留最近 64 KiB 输出");
+                        ui.weak(t!(
+                            "仅保留最近 64 KiB 输出",
+                            "Showing only the latest 64 KiB of output"
+                        ));
                     }
                 });
             }

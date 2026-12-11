@@ -39,7 +39,7 @@ pub(in crate::agent) fn estimate_tokens(text: &str) -> usize {
 pub(super) fn validate_packet(settings: &Settings, body: &Value) -> Result<usize, String> {
     let size = request_size(body);
     if size.bytes > MAX_REQUEST_BYTES || size.tokens > input_limit(settings) {
-        return Err("本次请求超出模型的上下文上限，请减少材料或选择更大上下文的模型。".into());
+        return Err(t!("本次请求超出模型的上下文上限，请减少材料或选择更大上下文的模型。", "This request exceeds the model's context limit. Reduce the material or choose a model with a larger context.").into());
     }
     Ok(size.tokens)
 }

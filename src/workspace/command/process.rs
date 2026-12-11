@@ -20,16 +20,29 @@ pub(super) fn prepare(
 ) -> Result<Prepared, String> {
     let source = string(args, "command")?;
     if source.trim().is_empty() || source.len() > 65_536 || source.contains('\0') {
-        return Err("命令为空、过长或包含 NUL".into());
+        return Err(t!(
+            "命令为空、过长或包含 NUL",
+            "Command is empty, too long, or contains NUL"
+        )
+        .into());
     }
     let directory = args
         .get("working_directory")
-        .map(|v| v.as_str().ok_or("working_directory 必须为字符串"))
+        .map(|v| {
+            v.as_str().ok_or(t!(
+                "working_directory 必须为字符串",
+                "working_directory must be a string"
+            ))
+        })
         .transpose()?
         .unwrap_or(".");
     let cwd = workspace.resolve(directory, false)?;
     if !cwd.is_dir() {
-        return Err("命令工作目录必须是文件夹".into());
+        return Err(t!(
+            "命令工作目录必须是文件夹",
+            "The command's working directory must be a folder"
+        )
+        .into());
     }
     let sandbox = sandbox::Runtime::new(workspace)?;
     let environment: sandbox::Environment =
@@ -70,10 +83,12 @@ impl Prepared {
         #[cfg(target_os = "windows")]
         let job = sandbox::Job::new()?;
         #[allow(unused_mut)]
-        let mut child = self
-            .command
-            .spawn()
-            .map_err(|error| format!("无法启动工作区进程：{error}"))?;
+        let mut child = self.command.spawn().map_err(|error| {
+            tf!(
+                "无法启动工作区进程：{error}",
+                "Could not start the workspace process: {error}"
+            )
+        })?;
         #[cfg(target_os = "windows")]
         if let Err(error) = job.attach(&child) {
             let _ = child.start_kill();
@@ -81,7 +96,10 @@ impl Prepared {
         }
         let group = ProcessGroup {
             #[cfg(unix)]
-            pid: child.id().ok_or("无法读取子进程 ID")?,
+            pid: child.id().ok_or(t!(
+                "无法读取子进程 ID",
+                "Could not read the child process ID"
+            ))?,
             #[cfg(target_os = "windows")]
             job,
         };

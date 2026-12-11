@@ -116,7 +116,13 @@ impl TerminalManager {
             .unwrap()
             .get(id)
             .cloned()
-            .ok_or_else(|| "此对话中没有这个终端会话".into())
+            .ok_or_else(|| {
+                t!(
+                    "此对话中没有这个终端会话",
+                    "This chat has no such terminal session"
+                )
+                .into()
+            })
     }
 
     pub(crate) async fn execute(
@@ -126,7 +132,11 @@ impl TerminalManager {
         notify: Notify,
     ) -> Result<Value, String> {
         if self.0.closed.load(Ordering::Acquire) {
-            return Err("终端会话已关闭，请重新开始任务".into());
+            return Err(t!(
+                "终端会话已关闭，请重新开始任务",
+                "The terminal session is closed. Start the task again"
+            )
+            .into());
         }
         if name == "start_process" {
             return self.start(args, notify).await;
@@ -140,15 +150,21 @@ impl TerminalManager {
             "read_process_output" => {
                 let cursor = args
                     .get("cursor")
-                    .map(|v| v.as_u64().ok_or("cursor 必须为非负整数"))
+                    .map(|v| {
+                        v.as_u64().ok_or(t!(
+                            "cursor 必须为非负整数",
+                            "cursor must be a non-negative integer"
+                        ))
+                    })
                     .transpose()?
                     .unwrap_or(0);
                 let wait = args
                     .get("wait_ms")
                     .map(|v| {
-                        v.as_u64()
-                            .filter(|v| *v <= 10000)
-                            .ok_or("wait_ms 必须在 0 到 10000 之间")
+                        v.as_u64().filter(|v| *v <= 10000).ok_or(t!(
+                            "wait_ms 必须在 0 到 10000 之间",
+                            "wait_ms must be between 0 and 10000"
+                        ))
                     })
                     .transpose()?
                     .unwrap_or(0);
@@ -156,7 +172,11 @@ impl TerminalManager {
                 loop {
                     let view = session.state.lock().unwrap().snapshot(cursor);
                     if cursor > view.cursor {
-                        return Err("cursor 超出当前输出范围".into());
+                        return Err(t!(
+                            "cursor 超出当前输出范围",
+                            "cursor is beyond the current output"
+                        )
+                        .into());
                     }
                     if view.cursor > cursor
                         || !view.status.active()
@@ -169,20 +189,34 @@ impl TerminalManager {
             }
             "send_process_input" => {
                 if !session.state.lock().unwrap().view.status.active() {
-                    return Err("终端进程已经结束".into());
+                    return Err(
+                        t!("终端进程已经结束", "The terminal process has already ended").into(),
+                    );
                 }
                 let text = args
                     .get("input")
-                    .map(|v| v.as_str().ok_or("input 必须为字符串"))
+                    .map(|v| {
+                        v.as_str()
+                            .ok_or(t!("input 必须为字符串", "input must be a string"))
+                    })
                     .transpose()?
                     .unwrap_or("");
                 let close = args
                     .get("close_stdin")
-                    .map(|v| v.as_bool().ok_or("close_stdin 必须为布尔值"))
+                    .map(|v| {
+                        v.as_bool().ok_or(t!(
+                            "close_stdin 必须为布尔值",
+                            "close_stdin must be a boolean"
+                        ))
+                    })
                     .transpose()?
                     .unwrap_or(false);
                 if text.len() > 16384 || (text.is_empty() && !close) {
-                    return Err("请输入不超过 16 KiB 的文本，或关闭标准输入".into());
+                    return Err(t!(
+                        "请输入不超过 16 KiB 的文本，或关闭标准输入",
+                        "Enter at most 16 KiB of text, or close standard input"
+                    )
+                    .into());
                 }
                 let (reply, receiver) = oneshot::channel();
                 session
@@ -192,8 +226,10 @@ impl TerminalManager {
                         close,
                         reply,
                     })
-                    .map_err(|_| "进程输入已经关闭")?;
-                receiver.await.map_err(|_| "进程已经结束")??;
+                    .map_err(|_| t!("进程输入已经关闭", "The process's input is already closed"))?;
+                receiver
+                    .await
+                    .map_err(|_| t!("进程已经结束", "The process has already ended"))??;
                 Ok(
                     json!({"session_id":string(args,"session_id")?,"sent_bytes":text.len(),"stdin_closed":close}),
                 )
@@ -207,9 +243,13 @@ impl TerminalManager {
                     }
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
-                Err("已发送停止信号，正在等待进程退出".into())
+                Err(t!(
+                    "已发送停止信号，正在等待进程退出",
+                    "Stop signal sent, waiting for the process to exit"
+                )
+                .into())
             }
-            _ => Err("未知的终端工具".into()),
+            _ => Err(t!("未知的终端工具", "Unknown terminal tool").into()),
         }
     }
 
@@ -237,7 +277,7 @@ impl TerminalManager {
         {
             let mut sessions = self.0.sessions.lock().unwrap();
             if self.0.closed.load(Ordering::Acquire) {
-                return Err("终端会话已关闭".into());
+                return Err(t!("终端会话已关闭", "The terminal session is closed").into());
             }
             if sessions
                 .values()
@@ -245,7 +285,7 @@ impl TerminalManager {
                 .count()
                 >= 8
             {
-                return Err("此对话最多保留 8 个运行中的终端，请先停止不需要的进程".into());
+                return Err(t!("此对话最多保留 8 个运行中的终端，请先停止不需要的进程", "This chat can keep at most 8 running terminals. Stop the ones you do not need first").into());
             }
             if sessions.len() >= 32 {
                 let oldest = sessions
@@ -269,7 +309,10 @@ impl TerminalManager {
                         Ok(runtime) => runtime
                             .block_on(worker::run(prepared, state, pid, control, notify, ready)),
                         Err(error) => {
-                            let error = format!("无法启动终端线程：{error}");
+                            let error = tf!(
+                                "无法启动终端线程：{error}",
+                                "Could not start the terminal thread: {error}"
+                            );
                             state.lock().unwrap().finish(
                                 TerminalStatus::Failed,
                                 None,
@@ -280,7 +323,12 @@ impl TerminalManager {
                         }
                     }
                 })
-                .map_err(|e| format!("无法启动终端线程：{e}"));
+                .map_err(|e| {
+                    tf!(
+                        "无法启动终端线程：{e}",
+                        "Could not start the terminal thread: {e}"
+                    )
+                });
             match worker {
                 Ok(worker) => *session.worker.lock().unwrap() = Some(worker),
                 Err(error) => {
@@ -289,7 +337,9 @@ impl TerminalManager {
                 }
             }
         }
-        receiver.await.map_err(|_| "终端启动被中断")??;
+        receiver
+            .await
+            .map_err(|_| t!("终端启动被中断", "Terminal start was interrupted"))??;
         let view = session.state.lock().unwrap().snapshot(0);
         Ok(json!(view))
     }

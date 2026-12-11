@@ -27,7 +27,7 @@ fn raw_dsml_is_an_agent_protocol_error_and_never_executes_as_a_command() {
             &body,
         )]);
         settings.model = "raw-dsml-fixture".into();
-        settings.disabled_tool_groups = crate::agent::tools::catalog::GROUPS
+        settings.disabled_tool_groups = crate::agent::tools::catalog::groups()
             .iter()
             .map(|(g, _)| g.to_string())
             .collect();

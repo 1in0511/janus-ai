@@ -21,20 +21,36 @@ impl Workspace {
         };
         let workspace = Self::open(path)?;
         if workspace.root != path {
-            return Err("工作区位置已发生变化，请重新选择".into());
+            return Err(t!(
+                "工作区位置已发生变化，请重新选择",
+                "The workspace location has changed; select it again"
+            )
+            .into());
         }
         Ok(Some(workspace))
     }
 
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
         if !path.is_absolute() {
-            return Err("请选择完整的工作区目录".into());
+            return Err(t!(
+                "请选择完整的工作区目录",
+                "Select a complete workspace directory"
+            )
+            .into());
         }
-        let root = path
-            .canonicalize()
-            .map_err(|_| "工作区目录不存在或无法访问，请重新选择".to_string())?;
+        let root = path.canonicalize().map_err(|_| {
+            t!(
+                "工作区目录不存在或无法访问，请重新选择",
+                "The workspace directory does not exist or cannot be accessed; select it again"
+            )
+            .to_string()
+        })?;
         if !root.is_dir() || fs::read_dir(&root).is_err() {
-            return Err("工作区必须是可访问的文件夹".into());
+            return Err(t!(
+                "工作区必须是可访问的文件夹",
+                "The workspace must be an accessible folder"
+            )
+            .into());
         }
         Ok(Self {
             root,
@@ -66,8 +82,13 @@ impl Workspace {
     /// swapped for a symlink to somewhere else between a check and the use leads to an
     /// error, never outside. A symlink that stays inside the workspace works as before.
     pub(super) fn dir(&self) -> Result<Dir, String> {
-        Dir::open_ambient_dir(&self.root, ambient_authority())
-            .map_err(|_| "工作区目录无法访问".to_string())
+        Dir::open_ambient_dir(&self.root, ambient_authority()).map_err(|_| {
+            t!(
+                "工作区目录无法访问",
+                "The workspace directory cannot be accessed"
+            )
+            .to_string()
+        })
     }
 
     /// `relative` with its symlinks resolved inside the workspace, relative to its root
@@ -83,16 +104,29 @@ impl Workspace {
         let resolved = match self.canonical(dir, &path) {
             Ok(resolved) => resolved,
             Err(error) if allow_new && error.kind() == io::ErrorKind::NotFound => {
-                let name = path.file_name().ok_or("无效的文件名")?;
+                let name = path
+                    .file_name()
+                    .ok_or(t!("无效的文件名", "Invalid file name"))?;
                 let parent = path.parent().unwrap_or(Path::new(""));
                 self.canonical(dir, parent)
-                    .map_err(|error| denied(&error, "新文件的父目录必须已存在"))?
+                    .map_err(|error| {
+                        denied(
+                            &error,
+                            t!(
+                                "新文件的父目录必须已存在",
+                                "The parent directory of a new file must already exist"
+                            ),
+                        )
+                    })?
                     .join(name)
             }
             Err(error) => {
                 return Err(denied(
                     &error,
-                    "路径不存在或无法访问；新文件的父目录必须已存在",
+                    t!(
+                        "路径不存在或无法访问；新文件的父目录必须已存在",
+                        "The path does not exist or cannot be accessed; the parent directory of a new file must already exist"
+                    ),
                 ));
             }
         };
@@ -127,13 +161,20 @@ impl Workspace {
         allow_new: bool,
     ) -> Result<PathBuf, String> {
         let path = clean(validate_relative(relative)?);
-        let name = path.file_name().ok_or("不能修改或删除工作区根目录")?;
+        let name = path.file_name().ok_or(t!(
+            "不能修改或删除工作区根目录",
+            "Cannot modify or delete the workspace root directory"
+        ))?;
         let parent = path.parent().unwrap_or(Path::new(""));
         let entry = self
             .locate(dir, &parent.to_string_lossy(), allow_new)?
             .join(name);
         if !allow_new && dir.symlink_metadata(&entry).is_err() {
-            return Err("路径不存在或无法访问".into());
+            return Err(t!(
+                "路径不存在或无法访问",
+                "The path does not exist or cannot be accessed"
+            )
+            .into());
         }
         Ok(entry)
     }
@@ -145,7 +186,11 @@ impl Workspace {
         let mut existing = path.as_path();
         let mut missing = Vec::new();
         while !existing.as_os_str().is_empty() && dir.symlink_metadata(existing).is_err() {
-            missing.push(existing.file_name().ok_or("无效的目录路径")?);
+            missing.push(
+                existing
+                    .file_name()
+                    .ok_or(t!("无效的目录路径", "Invalid directory path"))?,
+            );
             existing = existing.parent().unwrap_or(Path::new(""));
         }
         let mut resolved = self.locate(dir, &existing.to_string_lossy(), false)?;
@@ -162,12 +207,12 @@ impl Workspace {
                 let mut ancestor = path.as_path();
                 let mut missing = Vec::new();
                 while !ancestor.try_exists().unwrap_or(false) {
-                    missing.push(ancestor.file_name().ok_or("无效的文件名")?.to_owned());
-                    ancestor = ancestor.parent().ok_or("无效的文件路径")?;
+                    missing.push(ancestor.file_name().ok_or(t!("无效的文件名", "Invalid file name"))?.to_owned());
+                    ancestor = ancestor.parent().ok_or(t!("无效的文件路径", "Invalid file path"))?;
                     if fs::symlink_metadata(ancestor).is_ok_and(|entry| is_link(&entry))
                         && !ancestor.exists()
                     {
-                        return Err("路径包含无法访问的符号链接".into());
+                        return Err(t!("路径包含无法访问的符号链接", "The path contains a symbolic link that cannot be accessed").into());
                     }
                 }
                 ancestor.canonicalize().map(|mut parent| {
@@ -179,9 +224,13 @@ impl Workspace {
             }
             Err(error) => Err(error),
         }
-        .map_err(|_| "路径不存在或无法访问；新文件的父目录必须已存在".to_string())?;
+        .map_err(|_| t!("路径不存在或无法访问；新文件的父目录必须已存在", "The path does not exist or cannot be accessed; the parent directory of a new file must already exist").to_string())?;
         if !resolved.starts_with(&self.root) {
-            return Err("拒绝访问工作区以外的路径".into());
+            return Err(t!(
+                "拒绝访问工作区以外的路径",
+                "Access denied to paths outside the workspace"
+            )
+            .into());
         }
         Ok(resolved)
     }
@@ -205,7 +254,11 @@ pub(super) fn writable(path: &Path) -> Result<(), String> {
         .components()
         .any(|part| matches!(part, Component::Normal(name) if git(name)))
     {
-        return Err("不能用文件工具修改 .git 目录".into());
+        return Err(t!(
+            "不能用文件工具修改 .git 目录",
+            "The file tools cannot modify the .git directory"
+        )
+        .into());
     }
     Ok(())
 }
@@ -230,7 +283,11 @@ pub(super) fn here(path: &Path) -> &Path {
 /// says so, anything else gets `fallback`.
 pub(super) fn denied(error: &io::Error, fallback: &str) -> String {
     if error.to_string().contains("outside of the filesystem") {
-        "拒绝访问工作区以外的路径".into()
+        t!(
+            "拒绝访问工作区以外的路径",
+            "Access denied to paths outside the workspace"
+        )
+        .into()
     } else {
         fallback.into()
     }
@@ -247,14 +304,26 @@ fn validate_relative(raw: &str) -> Result<&Path, String> {
     for part in path.components() {
         match part {
             Component::Prefix(_) | Component::RootDir => {
-                return Err("工具路径必须相对于工作区".into());
+                return Err(t!(
+                    "工具路径必须相对于工作区",
+                    "Tool paths must be relative to the workspace"
+                )
+                .into());
             }
             Component::ParentDir => {
-                return Err("拒绝访问工作区以外的路径（不允许 ..）".into());
+                return Err(t!(
+                    "拒绝访问工作区以外的路径（不允许 ..）",
+                    "Access denied to paths outside the workspace (.. is not allowed)"
+                )
+                .into());
             }
             #[cfg(windows)]
             Component::Normal(name) if !valid_windows_name(&name.to_string_lossy()) => {
-                return Err("Windows 文件名包含保留名称或字符".into());
+                return Err(t!(
+                    "Windows 文件名包含保留名称或字符",
+                    "The Windows file name contains a reserved name or character"
+                )
+                .into());
             }
             _ => {}
         }

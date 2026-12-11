@@ -15,7 +15,7 @@ pub(super) fn describe(step: &Step) -> Row {
     if step.kind == StepKind::Model {
         return Row {
             icon: Icon::Sparkle,
-            label: "模型响应".into(),
+            label: t!("模型响应", "Model response").into(),
             chip: step.detail.clone(),
             mono: false,
         };

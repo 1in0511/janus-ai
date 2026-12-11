@@ -153,7 +153,10 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                     } else if busy
                                         && !traces.iter().any(|trace| !trace.steps.is_empty())
                                     {
-                                        ui.label(RichText::new("正在启动请求…").weak());
+                                        ui.label(
+                                            RichText::new(t!("正在启动请求…", "Starting request…"))
+                                                .weak(),
+                                        );
                                     }
                                     ui.add_space(24.);
                                 });
@@ -165,7 +168,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                             ui.label(
                                 RichText::new(error).color(theme::palette(ui.ctx()).error_text()),
                             );
-                            if ui.button("重试").clicked() {
+                            if ui.button(t!("重试", "Retry")).clicked() {
                                 retry = true;
                             }
                             ui.add_space(20.);

@@ -24,7 +24,7 @@ pub(super) fn show(
     let mut open = ui.data_mut(|data| *data.get_temp_mut_or_insert_with(id, || details.open));
     let title = tree::text(&details.summary);
     let title = if title.trim().is_empty() {
-        "详细信息"
+        t!("详细信息", "Details")
     } else {
         title.trim()
     };

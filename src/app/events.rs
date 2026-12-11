@@ -10,7 +10,7 @@ impl JanusApp {
                 Event::DataExported { result } => {
                     self.data_busy = false;
                     match result {
-                        Ok(()) => self.show_toast("对话已导出", false),
+                        Ok(()) => self.show_toast(t!("对话已导出", "Chats exported"), false),
                         Err(error) => self.show_toast(error, true),
                     }
                 }

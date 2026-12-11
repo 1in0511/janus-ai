@@ -88,15 +88,15 @@ pub(crate) fn show(
         )
         .show(context, |ui| {
             centered(ui, theme::SETTINGS_WIDTH, |ui| {
-                ui.label(RichText::new("设置").strong());
+                ui.label(RichText::new(t!("设置", "Settings")).strong());
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
                     for (value, label) in [
-                        (Tab::Services, "模型服务"),
-                        (Tab::General, "通用"),
-                        (Tab::Workspace, "工作区与工具"),
-                        (Tab::Data, "数据"),
-                        (Tab::About, "关于"),
+                        (Tab::Services, t!("模型服务", "Model services")),
+                        (Tab::General, t!("通用", "General")),
+                        (Tab::Workspace, t!("工作区与工具", "Workspace and tools")),
+                        (Tab::Data, t!("数据", "Data")),
+                        (Tab::About, t!("关于", "About")),
                     ] {
                         ui.selectable_value(&mut tab, value, label);
                     }

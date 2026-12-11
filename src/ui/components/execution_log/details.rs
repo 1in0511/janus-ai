@@ -50,7 +50,7 @@ fn output(
             }
         }
         if value.get("truncated").and_then(Value::as_bool) == Some(true) {
-            ui.weak("输出过长，已截断显示");
+            ui.weak(t!("输出过长，已截断显示", "Output too long; truncated."));
         }
         if let Some(error) = value.get("error").and_then(Value::as_str) {
             log_text(ui, error, true);
@@ -114,7 +114,10 @@ pub(super) fn show(ui: &mut egui::Ui, step: &Step, preview: &mut Option<content:
             } else if let Some(command) = arguments.get("command").and_then(Value::as_str) {
                 if let Some(directory) = arguments.get("working_directory").and_then(Value::as_str)
                 {
-                    ui.weak(format!("工作目录：{directory}"));
+                    ui.weak(tf!(
+                        "工作目录：{directory}",
+                        "Working directory: {directory}"
+                    ));
                 }
                 log_text(ui, command, false);
             } else if !step.arguments.is_empty() {

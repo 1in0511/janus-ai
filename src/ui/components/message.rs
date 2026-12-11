@@ -109,7 +109,7 @@ pub(crate) fn user_with_attachments(
     });
     ui.add_space(5.);
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if atoms::action_button(ui, Icon::Edit, "编辑消息").clicked() {
+        if atoms::action_button(ui, Icon::Edit, t!("编辑消息", "Edit message")).clicked() {
             edit = true;
         }
     });
@@ -168,7 +168,8 @@ pub(crate) fn assistant_actions(ui: &mut egui::Ui, text: &str, busy: bool, opaci
         ui.horizontal(|ui| {
             ui.push_id("copy", |ui| atoms::copy_action(ui, text));
             ui.add_enabled_ui(!busy, |ui| {
-                if atoms::action_button(ui, Icon::Retry, "重新生成").clicked() {
+                if atoms::action_button(ui, Icon::Retry, t!("重新生成", "Regenerate")).clicked()
+                {
                     action = Action::Retry;
                 }
             });

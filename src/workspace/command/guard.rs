@@ -36,7 +36,8 @@ pub(super) struct Lifetime {
 
 impl Lifetime {
     pub fn new(directory: &Path) -> Result<Self, String> {
-        let executable = std::env::current_exe().map_err(|_| "无法定位进程守护程序")?;
+        let executable = std::env::current_exe()
+            .map_err(|_| t!("无法定位进程守护程序", "Could not locate the process guard"))?;
         let mut command = Command::new(executable);
         command
             .arg0("janus-process-guard")
@@ -55,10 +56,16 @@ impl Lifetime {
                 "--ignored",
             ])
             .env("JANUS_GUARD_FIXTURE_DIRECTORY", directory);
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("无法启动进程守护：{e}"))?;
-        let input = child.stdin.take().ok_or("无法连接进程守护")?;
+        let mut child = command.spawn().map_err(|e| {
+            tf!(
+                "无法启动进程守护：{e}",
+                "Could not start the process guard: {e}"
+            )
+        })?;
+        let input = child.stdin.take().ok_or(t!(
+            "无法连接进程守护",
+            "Could not connect to the process guard"
+        ))?;
         Ok(Self {
             child,
             input: Some(input),

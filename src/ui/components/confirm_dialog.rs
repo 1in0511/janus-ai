@@ -24,7 +24,7 @@ pub(crate) fn show(context: &egui::Context, title: &str, body: &str, confirm: &s
                 if ui.button(RichText::new(confirm).color(danger)).clicked() {
                     action = Action::Confirm;
                 }
-                if ui.button("取消").clicked() {
+                if ui.button(t!("取消", "Cancel")).clicked() {
                     action = Action::Close;
                 }
             });

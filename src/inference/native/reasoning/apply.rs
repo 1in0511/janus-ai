@@ -107,7 +107,7 @@ pub(crate) fn validate(settings: &Settings) -> Result<(), String> {
                 .is_some_and(|tokens| tokens < 2048)
         {
             return Err(
-                "此模型开启思考需要至少 2048 个输出 token，请调高输出上限或关闭思考".into(),
+                t!("此模型开启思考需要至少 2048 个输出 token，请调高输出上限或关闭思考", "Turning on thinking for this model needs at least 2048 output tokens; raise the output limit or turn thinking off").into(),
             );
         }
     }

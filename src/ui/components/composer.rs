@@ -69,7 +69,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                 action.remove_attachment = ui.push_id(("draft-attachments", props.chat), |ui| {
                     super::attachments::show(ui, props.attachments, true)
                 }).inner;
-                if props.attaching { ui.horizontal(|ui| { ui.spinner(); ui.weak("正在添加附件…"); }); }
+                if props.attaching { ui.horizontal(|ui| { ui.spinner(); ui.weak(t!("正在添加附件…", "Adding attachments…")); }); }
                 let edit = crate::ui::layout::scroll::show(
                     ui,
                     ("composer-text", props.chat),
@@ -80,7 +80,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                         ui.add(
                             TextEdit::multiline(props.text)
                                 .id(edit_id)
-                                .hint_text("发送消息")
+                                .hint_text(t!("发送消息", "Send message"))
                                 .frame(false)
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(2)
@@ -106,7 +106,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                 ui.add_space(4.);
                 ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 36.), Layout::left_to_right(Align::Center), |ui| {
                     ui.add_enabled_ui(!props.attaching, |ui| {
-                        action.attach = atoms::circle_button(ui, Icon::Attach, "添加图片或文件", 32.).clicked();
+                        action.attach = atoms::circle_button(ui, Icon::Attach, t!("添加图片或文件", "Add images or files"), 32.).clicked();
                     });
                     ui.add_enabled_ui(!props.busy, |ui| {
                         action.workspace = workspace_picker::show(ui, props.workspace);
@@ -114,11 +114,11 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if props.busy && props.text.trim().is_empty() && props.attachments.is_empty() {
                             action.stop =
-                                atoms::icon_button(ui, Icon::Stop, "停止生成", 36., true).clicked();
+                                atoms::icon_button(ui, Icon::Stop, t!("停止生成", "Stop generating"), 36., true).clicked();
                         } else {
                             ui.add_enabled_ui(!props.attaching && (!props.text.trim().is_empty() || !props.attachments.is_empty()), |ui| {
                                 action.send |=
-                                    atoms::icon_button(ui, Icon::Send, if props.busy { "打断并发送" } else { "发送消息" }, 36., true)
+                                    atoms::icon_button(ui, Icon::Send, if props.busy { t!("打断并发送", "Interrupt and send") } else { t!("发送消息", "Send message") }, 36., true)
                                         .clicked();
                             });
                         }
@@ -144,9 +144,12 @@ fn usage_label(
 ) {
     use crate::domain::context::UsageSource;
     let how = match source {
-        UsageSource::Reported => "模型服务报告",
-        UsageSource::Calibrated => "按上次报告校准的估算",
-        UsageSource::Estimated => "估算",
+        UsageSource::Reported => t!("模型服务报告", "reported by the model service"),
+        UsageSource::Calibrated => t!(
+            "按上次报告校准的估算",
+            "estimated, calibrated to the last report"
+        ),
+        UsageSource::Estimated => t!("估算", "estimated"),
     };
     let share = tokens as f64 / f64::from(window.max(1));
     let palette = theme::palette(ui.ctx());
@@ -161,8 +164,9 @@ fn usage_label(
     } else {
         text.weak()
     };
-    ui.label(text).on_hover_text(format!(
+    ui.label(text).on_hover_text(tf!(
         "上下文：上次模型调用输入 {tokens} tokens（{how}），占模型上限的 {:.0}%。",
+        "Context: the last model call took {tokens} tokens as input ({how}), {:.0}% of the model limit.",
         share * 100.
     ));
 }

@@ -3,7 +3,7 @@ use eframe::egui;
 use std::time::{Duration, Instant};
 
 pub(crate) fn copy_action(ui: &mut egui::Ui, text: &str) {
-    copy_button(ui, text, "复制回复");
+    copy_button(ui, text, t!("复制回复", "Copy reply"));
 }
 
 pub(crate) fn copy_button(ui: &mut egui::Ui, text: &str, label: &str) {
@@ -14,7 +14,11 @@ pub(crate) fn copy_button(ui: &mut egui::Ui, text: &str, label: &str) {
         .unwrap_or_default();
     let copied = !remaining.is_zero();
     let icon = if copied { Icon::Check } else { Icon::Copy };
-    let label = if copied { "已复制" } else { label };
+    let label = if copied {
+        t!("已复制", "Copied")
+    } else {
+        label
+    };
     let response = action_button(ui, icon, label);
     if response.clicked() {
         ui.ctx().copy_text(text.to_owned());

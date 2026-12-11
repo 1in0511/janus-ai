@@ -56,7 +56,7 @@ impl JanusApp {
     pub(super) fn data_action(&mut self, context: &egui::Context, action: DataAction) {
         if matches!(action, DataAction::ClearImages) {
             context.forget_all_images();
-            self.show_toast("图片缓存已清理", false);
+            self.show_toast(t!("图片缓存已清理", "Image cache cleared"), false);
             return;
         }
         if matches!(action, DataAction::OpenDirectory) {
@@ -67,7 +67,8 @@ impl JanusApp {
                 .and_then(|s| s.path.parent())
             {
                 let result = (|| {
-                    std::fs::create_dir_all(directory).map_err(|_| "无法创建数据目录")?;
+                    std::fs::create_dir_all(directory)
+                        .map_err(|_| t!("无法创建数据目录", "Could not create the data folder"))?;
                     #[cfg(target_os = "macos")]
                     let program = "/usr/bin/open";
                     #[cfg(target_os = "windows")]
@@ -77,7 +78,7 @@ impl JanusApp {
                     let mut child = std::process::Command::new(program)
                         .arg(directory)
                         .spawn()
-                        .map_err(|_| "无法打开数据目录")?;
+                        .map_err(|_| t!("无法打开数据目录", "Could not open the data folder"))?;
                     std::thread::spawn(move || {
                         let _ = child.wait();
                     });
@@ -141,7 +142,10 @@ impl JanusApp {
             // Imported text is history, never a live command or terminal session.
             chat.finish_steps(
                 crate::domain::execution::StepStatus::Stopped,
-                "从备份导入，执行已停止",
+                t!(
+                    "从备份导入，执行已停止",
+                    "Imported from a backup; execution stopped"
+                ),
             );
             for trace in &mut chat.traces {
                 self.next_request += 1;
@@ -155,7 +159,10 @@ impl JanusApp {
             self.dirty = true;
         }
         match self.save_state() {
-            Ok(()) => self.show_toast(format!("已导入 {count} 个对话"), false),
+            Ok(()) => self.show_toast(
+                tf!("已导入 {count} 个对话", "Imported {count} chats"),
+                false,
+            ),
             Err(error) => self.show_toast(error, true),
         }
     }

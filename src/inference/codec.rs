@@ -90,7 +90,11 @@ impl Codec {
     pub(super) fn event(&mut self, value: Value) -> Result<Event> {
         let result: Event = decode(native::decode::event(self.api, value, &mut self.state)?)?;
         if result.events.len() > 64 || result.opaque_patches.len() > 256 {
-            return Err("模型协议单帧事件过多".into());
+            return Err(t!(
+                "模型协议单帧事件过多",
+                "The model protocol sent too many events in one frame"
+            )
+            .into());
         }
         if result.opaque.is_some() {
             self.opaque.clone_from(&result.opaque);
@@ -100,7 +104,9 @@ impl Codec {
                 .opaque_bytes
                 .saturating_add(patch.path.len() + patch.value.to_string().len());
             if self.opaque_bytes > 16_777_216 {
-                return Err("协议历史超过 16 MiB".into());
+                return Err(
+                    t!("协议历史超过 16 MiB", "The protocol history is over 16 MiB").into(),
+                );
             }
             apply_patch(self.opaque.get_or_insert_with(|| json!({})), patch)?;
         }
@@ -149,19 +155,27 @@ impl Codec {
 }
 fn apply_patch(root: &mut Value, patch: &crate::inference::wire_types::OpaquePatch) -> Result<()> {
     if patch.path.len() > 1024 || !patch.path.starts_with('/') {
-        return Err("无效协议历史路径".into());
+        return Err(t!("无效协议历史路径", "The protocol history path is not valid").into());
     }
     let segments = patch.path[1..]
         .split('/')
         .map(|s| s.replace("~1", "/").replace("~0", "~"))
         .collect::<Vec<_>>();
     if segments.len() > 8 || segments.iter().any(|s| s.is_empty() || s.len() > 256) {
-        return Err("协议历史路径超过限制".into());
+        return Err(t!(
+            "协议历史路径超过限制",
+            "The protocol history path is over the limit"
+        )
+        .into());
     }
     let mut node = root;
     for key in &segments[..segments.len() - 1] {
         if !node.is_object() {
-            return Err("协议历史结构无效".into());
+            return Err(t!(
+                "协议历史结构无效",
+                "The protocol history structure is not valid"
+            )
+            .into());
         }
         node = node
             .as_object_mut()
@@ -170,13 +184,25 @@ fn apply_patch(root: &mut Value, patch: &crate::inference::wire_types::OpaquePat
             .or_insert_with(|| json!({}));
     }
     let key = segments.last().unwrap();
-    let object = node.as_object_mut().ok_or("协议历史结构无效")?;
+    let object = node.as_object_mut().ok_or(t!(
+        "协议历史结构无效",
+        "The protocol history structure is not valid"
+    ))?;
     if patch.append {
-        let suffix = patch.value.as_str().ok_or("协议历史增量必须是文本")?;
+        let suffix = patch.value.as_str().ok_or(t!(
+            "协议历史增量必须是文本",
+            "The protocol history delta must be text"
+        ))?;
         let value = object.entry(key).or_insert_with(|| json!(""));
-        let mut text = value.as_str().ok_or("协议历史增量类型无效")?.to_owned();
+        let mut text = value
+            .as_str()
+            .ok_or(t!(
+                "协议历史增量类型无效",
+                "The protocol history delta type is not valid"
+            ))?
+            .to_owned();
         if text.len() + suffix.len() > 4_194_304 {
-            return Err("协议历史超过限制".into());
+            return Err(t!("协议历史超过限制", "The protocol history is over the limit").into());
         }
         text.push_str(suffix);
         *value = json!(text);
@@ -195,12 +221,25 @@ pub(super) fn endpoint(settings: &Settings, path: &str) -> Result<reqwest::Url> 
         || path.contains('#')
         || reqwest::Url::parse(path).is_ok()
     {
-        return Err("模型协议请求必须使用同源相对路径".into());
+        return Err(t!(
+            "模型协议请求必须使用同源相对路径",
+            "Model protocol requests must use a same-origin relative path"
+        )
+        .into());
     }
     let base = transport::endpoint(&settings.base_url, "")?;
-    let url = base.join(path).map_err(|_| "模型协议请求路径无效")?;
+    let url = base.join(path).map_err(|_| {
+        t!(
+            "模型协议请求路径无效",
+            "The model protocol request path is not valid"
+        )
+    })?;
     if url.origin() != base.origin() || !url.username().is_empty() || url.password().is_some() {
-        return Err("模型协议不能改变认证请求的来源".into());
+        return Err(t!(
+            "模型协议不能改变认证请求的来源",
+            "The model protocol cannot change the origin of authenticated requests"
+        )
+        .into());
     }
     Ok(url)
 }
@@ -235,5 +274,10 @@ pub(super) fn catalog_policy(settings: &Settings) -> (bool, Option<String>) {
 }
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
-    serde_json::from_value(value).map_err(|e| format!("模型协议返回格式无效：{e}"))
+    serde_json::from_value(value).map_err(|e| {
+        tf!(
+            "模型协议返回格式无效：{e}",
+            "The model protocol returned an invalid format: {e}"
+        )
+    })
 }

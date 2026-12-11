@@ -70,7 +70,11 @@ impl Knowledge {
             if boundary
                 .is_some_and(|root| !path.canonicalize().is_ok_and(|path| path.starts_with(root)))
             {
-                self.warn(format!("{}: 技能路径越过允许范围", path.display()));
+                self.warn(tf!(
+                    "{}: 技能路径越过允许范围",
+                    "{}: The skill path is outside the allowed scope",
+                    path.display()
+                ));
                 continue;
             }
             match Skill::read(&path) {
@@ -86,7 +90,7 @@ impl Knowledge {
                                 + skill.description.len()
                                 > 65_536)
                     {
-                        self.warn("技能元数据超过 256 项或 64 KiB 预算，部分技能未加载".into());
+                        self.warn(t!("技能元数据超过 256 项或 64 KiB 预算，部分技能未加载", "The skill metadata exceeds 256 entries or the 64 KiB budget; some skills were not loaded").into());
                         break;
                     }
                     self.skills.insert(skill.id.clone(), skill);
@@ -120,12 +124,21 @@ impl Knowledge {
         if ["load_skill", "load_project_instructions"].contains(&name)
             && !self.definitions().iter().any(|d| d["name"] == name)
         {
-            return Some(Err("工具未安装或已停用".into()));
+            return Some(Err(t!(
+                "工具未安装或已停用",
+                "The tool is not installed or is disabled"
+            )
+            .into()));
         }
         match name {
             "load_skill" => Some((|| {
-                let name = args["name"].as_str().ok_or("缺少技能名称")?;
-                let skill = self.skills.get(name).ok_or("技能未安装或已停用")?;
+                let name = args["name"]
+                    .as_str()
+                    .ok_or(t!("缺少技能名称", "Missing skill name"))?;
+                let skill = self.skills.get(name).ok_or(t!(
+                    "技能未安装或已停用",
+                    "The skill is not installed or is disabled"
+                ))?;
                 skill.load(args.get("path").and_then(Value::as_str))
             })()),
             "load_project_instructions" => Some(

@@ -115,8 +115,8 @@ impl ReasoningProfile {
             .get(&effort)
             .map(|c| c.label.clone())
             .unwrap_or_else(|| match effort {
-                ReasoningEffort::Off => "关闭".into(),
-                ReasoningEffort::On => "开启".into(),
+                ReasoningEffort::Off => t!("关闭", "Off").into(),
+                ReasoningEffort::On => t!("开启", "On").into(),
                 _ => self.value_label(effort, service),
             })
     }

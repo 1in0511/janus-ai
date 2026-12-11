@@ -6,7 +6,7 @@ impl JanusApp {
         if let Some(store) = &self.store {
             if let Err(error) = store.poll() {
                 self.dirty = true;
-                self.show_toast(format!("保存失败：{error}"), true);
+                self.show_toast(tf!("保存失败：{error}", "Could not save: {error}"), true);
             }
         }
         if self.dirty && self.last_save.elapsed() >= std::time::Duration::from_secs(1) {
@@ -39,7 +39,11 @@ impl JanusApp {
                 self.dirty = true;
                 match self.save_state() {
                     Ok(()) => self.show_toast(
-                        format!("原数据已移到 {}，之后的修改会正常保存", backup.display()),
+                        tf!(
+                            "原数据已移到 {}，之后的修改会正常保存",
+                            "The old data was moved to {}. Later changes will be saved normally.",
+                            backup.display()
+                        ),
                         false,
                     ),
                     Err(error) => self.show_toast(error, true),
@@ -47,7 +51,13 @@ impl JanusApp {
             }
             Err(error) => {
                 self.unreadable = Some(store);
-                self.show_toast(format!("无法移走原数据：{error}"), true);
+                self.show_toast(
+                    tf!(
+                        "无法移走原数据：{error}",
+                        "Could not move the old data: {error}"
+                    ),
+                    true,
+                );
             }
         }
     }
@@ -57,11 +67,15 @@ impl JanusApp {
             self.last_save = Instant::now();
             let Some(store) = &self.store else {
                 self.dirty = false;
-                return Err("本地存储不可用，本次修改仅在当前会话生效".into());
+                return Err(t!(
+                    "本地存储不可用，本次修改仅在当前会话生效",
+                    "Local storage is unavailable. This change applies only to the current session."
+                )
+                .into());
             };
             store
                 .save(&self.state)
-                .map_err(|error| format!("保存失败：{error}"))?;
+                .map_err(|error| tf!("保存失败：{error}", "Could not save: {error}"))?;
             self.dirty = false;
         }
         Ok(())

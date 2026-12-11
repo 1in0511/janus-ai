@@ -49,7 +49,7 @@ pub(crate) fn parameters(
             ui.add_space(4.);
         }
         if object.get("skipped").and_then(serde_json::Value::as_bool) == Some(true) {
-            ui.weak("用户已跳过问题");
+            ui.weak(t!("用户已跳过问题", "The user skipped the question"));
         }
         return;
     }
@@ -66,7 +66,10 @@ pub(crate) fn parameters(
             .get("working_directory")
             .and_then(serde_json::Value::as_str)
         {
-            ui.weak(format!("工作目录：{directory}"));
+            ui.weak(tf!(
+                "工作目录：{directory}",
+                "Working directory: {directory}"
+            ));
         }
         code(ui, command, "sh", None, preview);
         return;
@@ -83,7 +86,7 @@ pub(crate) fn parameters(
             }
         }
         if object.get("truncated").and_then(serde_json::Value::as_bool) == Some(true) {
-            ui.weak("输出过长，已截断显示");
+            ui.weak(t!("输出过长，已截断显示", "Output too long; truncated."));
         }
         if let Some(error) = object.get("error").and_then(serde_json::Value::as_str) {
             ui.colored_label(crate::ui::theme::palette(ui.ctx()).error_text(), error);

@@ -25,7 +25,11 @@ pub(super) fn skill(
             .symlink_metadata(&level)
             .map_or(true, |m| super::super::paths::is_entry_link(&m))
         {
-            return Err("技能目录不能经由符号链接".into());
+            return Err(t!(
+                "技能目录不能经由符号链接",
+                "The skill directory cannot go through a symbolic link"
+            )
+            .into());
         }
     }
     let relative = format!("{directory}/SKILL.md");
@@ -33,7 +37,10 @@ pub(super) fn skill(
     let staged = super::files::stage(&dir, target, &content)?;
     super::transfer::rename_exclusive(&dir, &staged, target).map_err(|error| {
         let _ = dir.remove_file(&staged);
-        format!("无法新建 Skill {name}：{error}")
+        tf!(
+            "无法新建 Skill {name}：{error}",
+            "Cannot create the skill {name}: {error}"
+        )
     })?;
     changes.push(FileChange {
         path: relative.clone(),
@@ -50,7 +57,11 @@ fn skill_document(name: &str, args: &Value) -> Result<String, String> {
     let quoted = serde_json::to_string(description).map_err(|e| e.to_string())?;
     let content = format!("---\nname: \"{name}\"\ndescription: {quoted}\n---\n\n{body}\n");
     if body.is_empty() || content.len() > 65_536 {
-        return Err("请提供非空的技能指令，完整文件最多 64 KiB".into());
+        return Err(t!(
+            "请提供非空的技能指令，完整文件最多 64 KiB",
+            "Provide non-empty skill instructions; the complete file is at most 64 KiB"
+        )
+        .into());
     }
     Ok(content)
 }

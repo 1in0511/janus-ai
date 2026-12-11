@@ -23,19 +23,24 @@ impl JanusApp {
                 SavedState::default(),
                 None,
                 Some(store),
-                Some(format!(
-                    "历史记录读取失败，本次暂停保存以保护原文件：{error}"
+                Some(tf!(
+                    "历史记录读取失败，本次暂停保存以保护原文件：{error}",
+                    "Could not read the history. Saving is paused to protect the original file: {error}"
                 )),
             ),
         };
         state.settings.normalize();
+        crate::i18n::apply(state.settings.preferences.language);
         if state.settings.chat_model.is_empty() {
             state.settings.chat_model = state.settings.model.clone();
         }
         for chat in &mut state.chats {
             chat.finish_steps(
                 crate::domain::execution::StepStatus::Stopped,
-                "上次执行因应用关闭而中断",
+                t!(
+                    "上次执行因应用关闭而中断",
+                    "Interrupted when the app was closed"
+                ),
             );
             if chat
                 .messages

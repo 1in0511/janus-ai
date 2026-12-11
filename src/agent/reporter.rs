@@ -53,9 +53,9 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
         let mut step = Step::new(
             id.clone(),
             StepKind::Model,
-            format!("第 {round} 轮 · 模型决策"),
+            tf!("第 {round} 轮 · 模型决策", "Round {round} · model decision"),
         );
-        step.detail = "等待模型服务响应".into();
+        step.detail = t!("等待模型服务响应", "Waiting for the model service").into();
         (self.emit)(step.clone().into());
         self.steps.insert(id, step);
     }
@@ -63,12 +63,13 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
     pub(crate) fn progress(&mut self, progress: TurnProgress) {
         if let TurnProgress::Reasoning(update) = progress {
             if let Some(step) = self.steps.get_mut(&self.model_id) {
-                let title = format!("第 {} 轮 · 思考过程", self.round);
-                if step.title != title || (step.thinking_active() && step.detail != "模型正在推理")
+                let title = tf!("第 {} 轮 · 思考过程", "Round {} · thinking", self.round);
+                if step.title != title
+                    || (step.thinking_active() && !is_thinking_detail(&step.detail))
                 {
                     step.title = title;
                     if step.thinking_active() {
-                        step.detail = "模型正在推理".into();
+                        step.detail = t!("模型正在推理", "Model is thinking").into();
                     }
                     (self.emit)(step.clone().into());
                 }
@@ -83,7 +84,11 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
             if let Some(step) = self.steps.get_mut(&self.model_id) {
                 if step.thinking_active() {
                     step.finish_thinking();
-                    step.detail = "思考完成，等待模型继续输出".into();
+                    step.detail = t!(
+                        "思考完成，等待模型继续输出",
+                        "Thinking done, waiting for the model to continue"
+                    )
+                    .into();
                 }
                 (self.emit)(step.clone().into());
             }
@@ -102,14 +107,15 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
             return;
         }
         if let TurnProgress::Retrying { attempt, delay } = progress {
-            self.model_detail(&format!(
+            self.model_detail(&tf!(
                 "连接暂时不可用，{:.1} 秒后重试（第 {attempt} 次）",
+                "Connection unavailable, retrying in {:.1} s (attempt {attempt})",
                 delay.as_secs_f32()
             ));
             return;
         }
         if let TurnProgress::ToolPreparing(call) = progress {
-            self.model_detail("模型正在生成工具调用");
+            self.model_detail(t!("模型正在生成工具调用", "Model is preparing a tool call"));
             let id = self.tool_id(&call);
             let step = self
                 .steps
@@ -121,27 +127,41 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
                     .unwrap_or_default()
                     .display(&call.name, &call.arguments),
             );
-            step.detail = "模型正在生成参数".into();
+            step.detail = t!("模型正在生成参数", "The model is generating parameters").into();
             step.arguments = call.arguments;
             (self.emit)(step.clone().into());
         } else {
             self.model_detail(match progress {
                 TurnProgress::Requesting => {
                     if self.round > 1 {
-                        "正在回传工具结果，等待模型继续决策"
+                        t!(
+                            "正在回传工具结果，等待模型继续决策",
+                            "Sending tool results, waiting for the model to decide"
+                        )
                     } else {
-                        "正在请求模型"
+                        t!("正在请求模型", "Requesting the model")
                     }
                 }
                 TurnProgress::Connected => {
                     if self.round > 1 {
-                        "工具结果已提交，等待模型继续输出"
+                        t!(
+                            "工具结果已提交，等待模型继续输出",
+                            "Tool results sent, waiting for the model to continue"
+                        )
                     } else {
-                        "服务已连接，等待模型输出"
+                        t!(
+                            "服务已连接，等待模型输出",
+                            "Service connected, waiting for the model"
+                        )
                     }
                 }
-                TurnProgress::Receiving => "模型已响应，正在生成",
-                TurnProgress::Heartbeat => "服务心跳正常，等待模型继续输出",
+                TurnProgress::Receiving => {
+                    t!("模型已响应，正在生成", "Model responded, generating")
+                }
+                TurnProgress::Heartbeat => t!(
+                    "服务心跳正常，等待模型继续输出",
+                    "Service is alive, waiting for the model to continue"
+                ),
                 TurnProgress::Reasoning(_) => unreachable!(),
                 TurnProgress::ReasoningFinished => unreachable!(),
                 TurnProgress::ToolPreparing(_) => unreachable!(),
@@ -161,17 +181,30 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
                 !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
             });
             if preview && step.status == StepStatus::Running {
-                step.finish(StepStatus::Failed, "连接中断，本次调用未执行");
+                step.finish(
+                    StepStatus::Failed,
+                    t!(
+                        "连接中断，本次调用未执行",
+                        "Connection lost, this call did not run"
+                    ),
+                );
                 (self.emit)(step.clone().into());
             }
         }
         if let Some(step) = self.steps.get_mut(&self.model_id) {
-            step.finish(StepStatus::Failed, "连接中断，已重新发起本轮");
+            step.finish(
+                StepStatus::Failed,
+                t!(
+                    "连接中断，已重新发起本轮",
+                    "Connection lost, restarted this round"
+                ),
+            );
             (self.emit)(step.clone().into());
         }
         self.model_started(self.round);
-        self.model_detail(&format!(
+        self.model_detail(&tf!(
             "连接中断，{:.1} 秒后重新发起本轮（第 {attempt} 次）",
+            "Connection lost, restarting this round in {:.1} s (attempt {attempt})",
             delay.as_secs_f32()
         ));
     }
@@ -208,16 +241,20 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
             match result {
                 Ok(turn) => {
                     let mut detail = if turn.calls.is_empty() {
-                        "模型已完成回复".into()
+                        t!("模型已完成回复", "Model finished replying").into()
                     } else {
-                        format!("模型决定调用 {} 个工具", turn.calls.len())
+                        tf!(
+                            "模型决定调用 {} 个工具",
+                            "Model chose to call {} tools",
+                            turn.calls.len()
+                        )
                     };
                     if let Some(usage) = turn.usage.summary() {
                         detail.push_str(" · ");
                         detail.push_str(&usage);
                     }
                     if let Some(reason) = &turn.finish_reason {
-                        detail.push_str(" · 结束原因：");
+                        detail.push_str(t!(" · 结束原因：", " · finish reason: "));
                         detail.extend(reason.chars().take(80));
                     }
                     step.finish(StepStatus::Completed, detail);
@@ -248,7 +285,7 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
                 .unwrap_or_default()
                 .display(&call.name, &call.arguments),
         );
-        step.detail = "执行中".into();
+        step.detail = t!("执行中", "Running").into();
         step.arguments = call.arguments.clone();
         (self.emit)(step.clone().into());
     }
@@ -284,7 +321,7 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
             step.detail = super::tools::catalog::behavior(&call.name)
                 .map(|b| b.progress)
                 .filter(|p| !p.is_empty())
-                .unwrap_or_else(|| "正在接收工具输出".into());
+                .unwrap_or_else(|| t!("正在接收工具输出", "Receiving tool output").into());
             (self.emit)(step.clone().into());
         }
     }
@@ -292,7 +329,7 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
     pub(crate) fn tool_waiting(&mut self, call: &ToolCall) {
         let id = self.tool_id(call);
         if let Some(step) = self.steps.get_mut(&id) {
-            step.detail = "等待你的回答".into();
+            step.detail = t!("等待你的回答", "Waiting for your answer").into();
             (self.emit)(step.clone().into());
         }
     }
@@ -306,9 +343,14 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
     }
 }
 
+/// The detail shown while the model thinks, as saved in either language.
+fn is_thinking_detail(detail: &str) -> bool {
+    detail == "模型正在推理" || detail == "Model is thinking"
+}
+
 fn tool_title(call: &ToolCall) -> String {
     if call.name.is_empty() {
-        return "准备工具调用".into();
+        return t!("准备工具调用", "Preparing tool call").into();
     }
     let display = super::tools::catalog::behavior(&call.name)
         .unwrap_or_default()

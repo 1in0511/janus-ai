@@ -198,7 +198,7 @@ pub(super) fn split(prepared: &[Message], transcript: &[Message]) -> Result<Fram
         .iter()
         .rfind(|m| m.role == Role::User)
         .cloned()
-        .ok_or("缺少用户目标")?;
+        .ok_or(t!("缺少用户目标", "Missing user goal"))?;
     let last = transcript
         .iter()
         .rposition(|m| m.role == Role::User)
@@ -876,7 +876,7 @@ pub(super) async fn run(
             let estimate = super::super::context::validate_packet(settings, body)?;
             if (estimate as f64 / scale) as usize > input_limit(settings) {
                 return Err(
-                    "本次请求超出模型的上下文上限，请减少材料或选择更大上下文的模型。".to_owned(),
+                    t!("本次请求超出模型的上下文上限，请减少材料或选择更大上下文的模型。", "This request exceeds the model's context limit. Reduce the material or choose a model with a larger context.").to_owned(),
                 );
             }
             Ok(estimate)
@@ -1016,8 +1016,9 @@ pub(super) async fn run(
             exchanges,
         ));
     }
-    Err(format!(
-        "已达到单次请求的 {MAX_ROUNDS} 轮模型调用上限，任务未完成"
+    Err(tf!(
+        "已达到单次请求的 {MAX_ROUNDS} 轮模型调用上限，任务未完成",
+        "Reached the limit of {MAX_ROUNDS} model rounds for one request; the task is not finished"
     ))
 }
 

@@ -31,15 +31,23 @@ impl NetworkSettings {
         if self.mode != ProxyMode::Custom {
             return Ok(());
         }
-        let url = reqwest::Url::parse(self.proxy_url.trim())
-            .map_err(|_| "请输入完整的 HTTP(S) 代理地址")?;
+        let url = reqwest::Url::parse(self.proxy_url.trim()).map_err(|_| {
+            t!(
+                "请输入完整的 HTTP(S) 代理地址",
+                "Enter a full HTTP(S) proxy address"
+            )
+        })?;
         if !matches!(url.scheme(), "http" | "https")
             || url.host_str().is_none()
             || url.query().is_some()
             || url.fragment().is_some()
             || !matches!(url.path(), "" | "/")
         {
-            return Err("代理地址需为 HTTP(S) 地址，不包含路径、查询参数或片段".into());
+            return Err(t!(
+                "代理地址需为 HTTP(S) 地址，不包含路径、查询参数或片段",
+                "The proxy address must be an HTTP(S) address without a path, query, or fragment"
+            )
+            .into());
         }
         Ok(())
     }

@@ -63,13 +63,20 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
             )?)?
         };
         if page.models.len() > 4096 {
-            return Err("模型协议返回过多模型".into());
+            return Err(t!(
+                "模型协议返回过多模型",
+                "The model protocol returned too many models"
+            )
+            .into());
         }
         for model in page.models {
             let id = model["id"]
                 .as_str()
                 .filter(|id| !id.is_empty() && id.len() <= 256)
-                .ok_or("模型协议返回无效模型 ID")?;
+                .ok_or(t!(
+                    "模型协议返回无效模型 ID",
+                    "The model protocol returned an invalid model ID"
+                ))?;
             models.push(id.to_owned());
             if let Some(profile) = crate::inference::models::reasoning_profile(&model) {
                 reasoning.insert(id.to_owned(), profile);
@@ -81,7 +88,11 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
         cursor = page.cursor.filter(|s| !s.is_empty());
         if let Some(cursor) = &cursor {
             if cursor.len() > 4096 || !seen.insert(cursor.clone()) {
-                return Err("模型协议分页游标无效或重复".into());
+                return Err(t!(
+                    "模型协议分页游标无效或重复",
+                    "The model protocol page cursor is not valid or repeats"
+                )
+                .into());
             }
         } else {
             models.sort();
@@ -94,7 +105,7 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
             });
         }
     }
-    Err("模型列表分页过多".into())
+    Err(t!("模型列表分页过多", "The model list has too many pages").into())
 }
 
 fn parse_fallback(page: Page) -> Result<Discovery> {

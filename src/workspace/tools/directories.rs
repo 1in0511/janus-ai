@@ -15,22 +15,38 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
             .symlink_metadata(&path)
             .is_ok_and(|m| m.is_dir() && !is_entry_link(&m))
         {
-            return Err("只能删除普通目录".into());
+            return Err(t!(
+                "只能删除普通目录",
+                "Only regular directories can be deleted"
+            )
+            .into());
         }
         if flag(args, "recursive") {
             dir.remove_dir_all(&path)
         } else {
             dir.remove_dir(&path)
         }
-        .map_err(|error| format!("删除目录失败：{error}"))?;
+        .map_err(|error| {
+            tf!(
+                "删除目录失败：{error}",
+                "Failed to delete the directory: {error}"
+            )
+        })?;
         return Ok(json!({"path":relative,"deleted":true}));
     }
     if name == "create_directory" {
         // Every missing level is created inside the workspace.
         let path = workspace.locate_tree(&dir, relative)?;
         writable(&path)?;
-        dir.create_dir_all(&path)
-            .map_err(|error| denied(&error, &format!("创建目录失败：{error}")))?;
+        dir.create_dir_all(&path).map_err(|error| {
+            denied(
+                &error,
+                &tf!(
+                    "创建目录失败：{error}",
+                    "Failed to create the directory: {error}"
+                ),
+            )
+        })?;
         return Ok(json!({"path":relative,"created":true}));
     }
     let mut all = Vec::new();
@@ -42,13 +58,22 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     let path = workspace.locate(&dir, relative, false)?;
     for entry in dir
         .read_dir(&path)
-        .map_err(|error| denied(&error, "无法读取目录"))?
+        .map_err(|error| denied(&error, t!("无法读取目录", "Cannot read the directory")))?
     {
         if all.len() >= 100_000 {
-            return Err("目录项目过多，请使用命令工具".into());
+            return Err(t!(
+                "目录项目过多，请使用命令工具",
+                "Too many directory entries; use the command tool"
+            )
+            .into());
         }
-        let entry = entry.map_err(|_| "无法读取目录项")?;
-        let kind = entry.file_type().map_err(|_| "无法读取目录项类型")?;
+        let entry = entry.map_err(|_| t!("无法读取目录项", "Cannot read a directory entry"))?;
+        let kind = entry.file_type().map_err(|_| {
+            t!(
+                "无法读取目录项类型",
+                "Cannot read the type of a directory entry"
+            )
+        })?;
         all.push(json!({"name":entry.file_name().to_string_lossy(),"type":if kind.is_symlink() {"symlink"} else if kind.is_dir() {"directory"} else {"file"}}));
     }
     all.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));

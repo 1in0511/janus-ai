@@ -59,10 +59,16 @@ pub(crate) fn show(
             }
             let ui = &mut content;
             ui.spacing_mut().item_spacing.y = BUTTON_GAP;
-            if atoms::nav_button(ui, Icon::New, "新对话", false).clicked() {
+            if atoms::nav_button(ui, Icon::New, t!("新对话", "New chat"), false).clicked() {
                 action = Some(Action::NewChat);
             }
-            if atoms::nav_button(ui, Icon::Settings, "设置", state.page == Page::Settings).clicked()
+            if atoms::nav_button(
+                ui,
+                Icon::Settings,
+                t!("设置", "Settings"),
+                state.page == Page::Settings,
+            )
+            .clicked()
             {
                 action = Some(Action::Settings);
             }
@@ -80,11 +86,11 @@ pub(crate) fn show(
                     let id = chat.id;
                     let title = &chat.title;
                     let group = if now().saturating_sub(chat.updated_at) < 86_400 {
-                        "今天"
+                        t!("今天", "Today")
                     } else if now().saturating_sub(chat.updated_at) < 604_800 {
-                        "最近一周"
+                        t!("最近一周", "Last 7 days")
                     } else {
-                        "更早"
+                        t!("更早", "Earlier")
                     };
                     if group != previous_group {
                         ui.add_space(10.);
@@ -114,8 +120,8 @@ pub(crate) fn show(
                         ui,
                         &response,
                         &[
-                            MenuItem::new("重命名", Icon::Edit),
-                            MenuItem::new("删除对话", Icon::Trash).destructive(),
+                            MenuItem::new(t!("重命名", "Rename"), Icon::Edit),
+                            MenuItem::new(t!("删除对话", "Delete chat"), Icon::Trash).destructive(),
                         ],
                     ) {
                         Some(0) => action = Some(Action::Rename(id, title.clone())),

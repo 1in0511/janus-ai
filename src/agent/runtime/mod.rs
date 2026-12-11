@@ -69,7 +69,11 @@ impl Session<'_> {
             };
             let turn = context.turn(self.settings, &mut report).await?;
             if !turn.calls.is_empty() {
-                return Err("未选择工作区，不能调用本地工具".into());
+                return Err(t!(
+                    "未选择工作区，不能调用本地工具",
+                    "No workspace selected, so local tools cannot be used"
+                )
+                .into());
             }
             Ok(())
         };

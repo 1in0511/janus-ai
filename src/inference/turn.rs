@@ -92,7 +92,11 @@ async fn recover(
         for attempt in 0..tries {
             let remaining = limits.total.saturating_sub(started.elapsed());
             if remaining.is_zero() {
-                return Err("模型请求恢复已达到总时限".into());
+                return Err(t!(
+                    "模型请求恢复已达到总时限",
+                    "Model request recovery hit the total time limit"
+                )
+                .into());
             }
             let result = tokio::time::timeout(
                 remaining,
@@ -120,7 +124,10 @@ async fn recover(
             )
             .await;
             let result = result.unwrap_or_else(|_| {
-                Err(super::recovery::Failure::transient("模型请求已达到总时限"))
+                Err(super::recovery::Failure::transient(t!(
+                    "模型请求已达到总时限",
+                    "The model request hit the total time limit"
+                )))
             });
             match result {
                 Ok(mut turn) => {
@@ -172,7 +179,10 @@ async fn recover(
     if first == last {
         Err(last)
     } else {
-        Err(format!("{first}（自动恢复未成功：{last}）"))
+        Err(tf!(
+            "{first}（自动恢复未成功：{last}）",
+            "{first} (automatic recovery failed: {last})"
+        ))
     }
 }
 
@@ -185,7 +195,11 @@ async fn attempt_turn(
 ) -> super::recovery::Result<Turn> {
     let make_body = || super::protocol::for_route(make_body(), settings);
     if settings.model.trim().is_empty() {
-        return Err("请先在对话输入框中选择模型".into());
+        return Err(t!(
+            "请先在对话输入框中选择模型",
+            "Select a model in the chat input first"
+        )
+        .into());
     }
     let http = client(settings)?;
     progress(TurnProgress::Requesting);
@@ -226,8 +240,8 @@ async fn attempt_turn(
         let value = tokio::time::timeout(limits.total, read_json(response))
             .await
             .map_err(|_| {
-                format!(
-                    "等待模型完整响应超过 {} 秒，请检查模型服务状态。",
+                tf!(
+                    "等待模型完整响应超过 {} 秒，请检查模型服务状态。", "Waiting for the full model response took over {} seconds; check the model service.",
                     limits.total.as_secs()
                 )
             })??;
@@ -239,10 +253,14 @@ async fn attempt_turn(
             delta(text.clone());
         }
         if value.get("error").is_some_and(|error| !error.is_null()) {
-            let detail = service_message(&value).unwrap_or("服务未说明错误原因");
+            let detail = service_message(&value).unwrap_or(t!(
+                "服务未说明错误原因",
+                "The service gave no reason for the error"
+            ));
             return Err(super::recovery::Failure {
-                message: format!(
+                message: tf!(
                     "模型服务返回错误：{}",
+                    "The model service returned an error: {}",
                     error_detail(detail, &settings.api_key)
                 ),
                 retryable: super::errors::transient(&value),
@@ -254,7 +272,11 @@ async fn attempt_turn(
             return Err(stream_failure(&decoder, &error, &settings.api_key));
         }
         if !decoder.done {
-            return Err("模型响应缺少完成标记，未执行本轮工具".into());
+            return Err(t!(
+                "模型响应缺少完成标记，未执行本轮工具",
+                "The model response has no completion marker, so no tools were run this turn"
+            )
+            .into());
         }
         let turn = decoder.into_turn(text).validate()?;
         if !turn.thinking.is_empty() {
@@ -270,7 +292,7 @@ async fn attempt_turn(
             progress(TurnProgress::ToolPreparing(call.clone()));
         }
         if !has_text && turn.calls.is_empty() {
-            return Err("模型未返回文本回复".into());
+            return Err(t!("模型未返回文本回复", "The model returned no text reply").into());
         }
         return Ok(turn);
     }
@@ -294,7 +316,11 @@ async fn attempt_turn(
         };
         total += chunk.len();
         if total > 4_194_304 {
-            return Err("本轮回复超过 4 MiB，请缩小任务后重试。".into());
+            return Err(t!(
+                "本轮回复超过 4 MiB，请缩小任务后重试。",
+                "This reply is over 4 MiB; narrow the task and retry."
+            )
+            .into());
         }
         let had_answer = received;
         for text in decoder
@@ -384,13 +410,14 @@ async fn attempt_turn(
         }
     }
     if !decoder.done {
-        return Err(super::recovery::Failure::transient(
+        return Err(super::recovery::Failure::transient(t!(
             "模型连接提前结束，已保留收到的内容，可点击重试。",
-        ));
+            "The model connection ended early; the received content is kept, and you can click retry."
+        )));
     }
     let turn = decoder.into_turn(answer).validate()?;
     if !received && turn.calls.is_empty() {
-        return Err("模型未返回文本回复".into());
+        return Err(t!("模型未返回文本回复", "The model returned no text reply").into());
     }
     for call in &turn.calls {
         progress(TurnProgress::ToolPreparing(call.clone()));

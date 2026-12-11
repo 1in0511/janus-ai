@@ -70,3 +70,193 @@ fn long_conversation_switch_benchmark() {
     chat_frame(&mut app, &context, vec![]);
     eprintln!("400 messages: cold={cold:?}, switch={:?}", start.elapsed());
 }
+
+/// Text that overlaps other text, runs past the window or is cut off at the side of
+/// its area, which is how a longer translation breaks a layout drawn for the other
+/// language. Text cut off at the top or bottom is a scroll area's and is fine.
+fn crowded_text(output: &egui::FullOutput, size: egui::Vec2) -> Vec<String> {
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size).expand(0.5);
+    let mut problems = Vec::new();
+    let mut texts: Vec<(egui::Rect, &str)> = Vec::new();
+    for clipped in &output.shapes {
+        let egui::Shape::Text(text) = &clipped.shape else {
+            continue;
+        };
+        let label = text.galley.job.text.as_str();
+        let whole = text.galley.rect.translate(text.pos.to_vec2());
+        let shown = whole.intersect(clipped.clip_rect);
+        if label.trim().is_empty() || !shown.is_positive() {
+            continue;
+        }
+        if whole.min.x < clipped.clip_rect.min.x - 0.5
+            || whole.max.x > clipped.clip_rect.max.x + 0.5
+        {
+            problems.push(format!("{label:?} is cut off at {whole:?}"));
+        }
+        if !window.contains_rect(shown) {
+            problems.push(format!("{label:?} runs past the window at {shown:?}"));
+        }
+        texts.push((shown, label));
+    }
+    for (index, (rect, text)) in texts.iter().enumerate() {
+        for (other, other_text) in &texts[index + 1..] {
+            let overlap = rect.intersect(*other);
+            if overlap.is_positive() && overlap.area() > 4. {
+                problems.push(format!("{text:?} overlaps {other_text:?}"));
+            }
+        }
+    }
+    problems
+}
+
+fn settings_frame(
+    app: &mut JanusApp,
+    context: &egui::Context,
+    events: Vec<egui::Event>,
+    size: egui::Vec2,
+) -> egui::FullOutput {
+    context.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            time: Some(context.input(|input| input.time) + 1. / 60.),
+            ..Default::default()
+        },
+        |context| {
+            app.header(context, 1.);
+            app.sidebar(context, 1.);
+            app.settings_page(context);
+        },
+    )
+}
+
+fn click_text(output: &egui::FullOutput, label: &str) -> Vec<egui::Event> {
+    let pos = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == label => {
+                Some(text.pos + text.galley.size() / 2.)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing {label}"));
+    let press = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    vec![egui::Event::PointerMoved(pos), press(true), press(false)]
+}
+
+#[test]
+fn every_page_fits_the_narrowest_window_in_chinese_and_english() {
+    // As narrow as the window goes, and tall enough that no page needs to scroll.
+    let size = egui::vec2(900., 3000.);
+    for english in [false, true] {
+        crate::i18n::english_on_this_thread(english);
+        let mut app = app();
+        app.state.chats[0].draft.clear();
+        app.state.chats.push(Chat::new(2));
+        app.state.chats[1].title = "An earlier chat with a long title about refactoring".into();
+        let context = egui::Context::default();
+        egui_extras::install_image_loaders(&context);
+        #[cfg(target_os = "macos")]
+        crate::platform::macos::apply_system_fonts(&context).unwrap();
+        theme::apply(&context);
+        // A running request with finished tool steps and part of a reply.
+        app.state.chats[0].begin("Refactor the parser and run the tests".into());
+        app.state.chats[0].start_trace(7);
+        let (cancel, _cancelled) = oneshot::channel();
+        app.active.insert(1, Active::reply(7, cancel));
+        for (id, tool, arguments) in [
+            ("read", "read_file", r#"{"path":"src/parser.rs"}"#),
+            (
+                "edit",
+                "edit_file",
+                r#"{"path":"src/parser.rs","old_text":"a","new_text":"b"}"#,
+            ),
+            ("test", "run_command", r#"{"command":"cargo test"}"#),
+        ] {
+            let behavior = crate::agent::tools::catalog::behavior(tool).unwrap();
+            let mut step = crate::domain::execution::Step::new(
+                id.into(),
+                crate::domain::execution::StepKind::Tool,
+                behavior.label.clone(),
+            );
+            step.arguments = arguments.into();
+            step.display = Some(behavior.display(tool, &step.arguments));
+            step.finish(
+                crate::domain::execution::StepStatus::Completed,
+                t!("完成", "Done"),
+            );
+            (app.emit)(Event::Step {
+                chat: 1,
+                request: 7,
+                step: step.into(),
+            });
+        }
+        (app.emit)(Event::Delta {
+            chat: 1,
+            request: 7,
+            text: "The parser now reads each token once.".into(),
+        });
+        app.events();
+        let mut problems = Vec::new();
+        let mut output = chat_frame_at_size(&mut app, &context, Vec::new(), size);
+        for _ in 0..2 {
+            output = chat_frame_at_size(&mut app, &context, Vec::new(), size);
+        }
+        let shown: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "The parser now reads each token once.",
+            t!("读取文件", "Read file"),
+        ] {
+            assert!(
+                shown.iter().any(|text| text.contains(expected)),
+                "{expected:?} is not drawn: {shown:?}"
+            );
+        }
+        problems.extend(
+            crowded_text(&output, size)
+                .into_iter()
+                .map(|p| format!("chat: {p}")),
+        );
+
+        app.open_settings();
+        let mut output = settings_frame(&mut app, &context, Vec::new(), size);
+        for _ in 0..2 {
+            output = settings_frame(&mut app, &context, Vec::new(), size);
+        }
+        for tab in [
+            t!("模型服务", "Model services"),
+            t!("通用", "General"),
+            t!("工作区与工具", "Workspace and tools"),
+            t!("数据", "Data"),
+            t!("关于", "About"),
+        ] {
+            output = settings_frame(&mut app, &context, click_text(&output, tab), size);
+            for _ in 0..2 {
+                output = settings_frame(&mut app, &context, Vec::new(), size);
+            }
+            problems.extend(
+                crowded_text(&output, size)
+                    .into_iter()
+                    .map(|p| format!("settings {tab}: {p}")),
+            );
+        }
+        assert!(
+            problems.is_empty(),
+            "english: {english}\n{}",
+            problems.join("\n")
+        );
+    }
+}

@@ -17,9 +17,20 @@ pub(crate) enum Expansion {
     Collapsed,
 }
 
+/// The interface language; the system's by default.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Language {
+    #[default]
+    System,
+    Chinese,
+    English,
+}
+
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Preferences {
+    pub language: Language,
     pub font_size: f32,
     pub code_font_size: f32,
     pub line_spacing: f32,
@@ -32,6 +43,7 @@ pub(crate) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            language: Language::System,
             font_size: 15.,
             code_font_size: 13.,
             line_spacing: 1.65,

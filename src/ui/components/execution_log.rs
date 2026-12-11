@@ -25,11 +25,14 @@ fn summary(steps: &[Step]) -> String {
         .iter()
         .filter(|step| step.status == StepStatus::Failed)
         .count();
-    let mut label = format!("{tools} 次工具调用，{models} 次模型响应");
+    let mut label = tf!(
+        "{tools} 次工具调用，{models} 次模型响应",
+        "{tools} tool calls, {models} model responses"
+    );
     if failed > 0 {
-        label.push_str(&format!(" · {failed} 项失败"));
+        label.push_str(&tf!(" · {failed} 项失败", " · {failed} failed"));
     } else if steps.iter().any(|step| step.status == StepStatus::Running) {
-        label.push_str(" · 执行中");
+        label.push_str(t!(" · 执行中", " · running"));
     }
     label
 }
@@ -67,8 +70,9 @@ fn show_step(ui: &mut egui::Ui, step: &Step, preview: &mut Option<content::Previ
             )
         })
         .inner
-        .tooltip(format!(
+        .tooltip(tf!(
             "{}\n{}\n耗时 {:.1} s",
+            "{}\n{}\nTook {:.1} s",
             step.title,
             step.detail,
             step.elapsed_ms() as f64 / 1000.
@@ -94,7 +98,11 @@ fn show_step(ui: &mut egui::Ui, step: &Step, preview: &mut Option<content::Previ
             let output: serde_json::Value = serde_json::from_str(&step.output).unwrap_or_default();
             // Persistent processes are shown in the live terminals section, where
             // snapshots keep updating even after start_process returns.
-            if output.get("session_id").is_none() && step.detail != "模型正在生成参数" {
+            if output.get("session_id").is_none()
+                // Saved chats keep the detail in the language it was written in.
+                && !["模型正在生成参数", "The model is generating parameters"]
+                    .contains(&step.detail.as_str())
+            {
                 super::command_output::live(
                     ui,
                     output

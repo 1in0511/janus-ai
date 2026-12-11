@@ -77,7 +77,7 @@ impl Chat {
         Self {
             revisions: revisions::Revisions::default(),
             id,
-            title: "新对话".into(),
+            title: t!("新对话", "New chat").into(),
             messages: vec![],
             commands: BTreeMap::new(),
             updated_at: now(),
@@ -114,7 +114,7 @@ impl Chat {
                     .as_ref()
                     .map(|command| command.name.clone())
                     .or_else(|| self.draft_attachments.first().map(|a| a.name.clone()))
-                    .unwrap_or_else(|| "新对话".into())
+                    .unwrap_or_else(|| t!("新对话", "New chat").into())
             } else {
                 content.chars().take(26).collect()
             };
@@ -184,7 +184,9 @@ impl Chat {
             } else {
                 crate::domain::execution::StepStatus::Stopped
             },
-            error.as_deref().unwrap_or("执行已停止"),
+            error
+                .as_deref()
+                .unwrap_or(t!("执行已停止", "Execution stopped")),
         );
         if self
             .messages

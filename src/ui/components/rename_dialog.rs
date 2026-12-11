@@ -9,14 +9,14 @@ pub(crate) enum Action {
 pub(crate) fn show(context: &egui::Context, title: &mut String) -> Action {
     let mut open = true;
     let mut save = false;
-    egui::Window::new("重命名对话")
+    egui::Window::new(t!("重命名对话", "Rename chat"))
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .open(&mut open)
         .show(context, |ui| {
             let response = ui.add(TextEdit::singleline(title).desired_width(300.));
-            save = ui.button("保存").clicked()
+            save = ui.button(t!("保存", "Save")).clicked()
                 || (response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
         });
 

@@ -34,6 +34,8 @@
 
 macOS・Windows・Linux 向けのインストーラーは [Releases](https://github.com/1in0511/janus-ai/releases/latest) にあります。
 
+インターフェースは英語と簡体字中国語に対応し、システムの言語に従います（それ以外の言語では英語）。「設定 → 一般」で切り替えられます。
+
 ソースから実行（Rust 1.85 以上）：
 
 ```sh

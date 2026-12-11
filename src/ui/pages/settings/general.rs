@@ -1,20 +1,80 @@
 use super::controls;
-use crate::domain::{Settings, settings::SendShortcut};
+use crate::domain::{
+    Settings,
+    settings::{Language, SendShortcut},
+};
 use crate::ui::atoms;
 use eframe::egui;
 
 pub(super) fn show(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
     let mut changed = false;
     let p = &mut settings.preferences;
-    controls::section(ui, "阅读", "使用系统字体，调整后即时预览。");
-    changed |= atoms::slider(ui, "全局字号", &mut p.font_size, 12. ..=22., 1.).changed();
-    changed |= atoms::slider(ui, "代码字号", &mut p.code_font_size, 10. ..=22., 1.).changed();
-    changed |= atoms::slider(ui, "正文行间距", &mut p.line_spacing, 1.2..=2., 0.05).changed();
+    controls::section(
+        ui,
+        t!("界面语言 · Language", "Language · 界面语言"),
+        t!(
+            "默认跟随系统语言。",
+            "Follows the system language by default."
+        ),
+    );
+    if controls::choice(
+        ui,
+        t!("语言", "Language"),
+        &mut p.language,
+        &[
+            (Language::System, t!("跟随系统", "System")),
+            (Language::Chinese, "简体中文"),
+            (Language::English, "English"),
+        ],
+    ) {
+        crate::i18n::apply(p.language);
+        changed = true;
+    }
     ui.add_space(24.);
-    controls::section(ui, "输入", "保留 Shift + Enter 换行。");
+    controls::section(
+        ui,
+        t!("阅读", "Reading"),
+        t!(
+            "使用系统字体，调整后即时预览。",
+            "Uses system fonts. Changes preview instantly."
+        ),
+    );
+    changed |= atoms::slider(
+        ui,
+        t!("全局字号", "Font size"),
+        &mut p.font_size,
+        12. ..=22.,
+        1.,
+    )
+    .changed();
+    changed |= atoms::slider(
+        ui,
+        t!("代码字号", "Code font size"),
+        &mut p.code_font_size,
+        10. ..=22.,
+        1.,
+    )
+    .changed();
+    changed |= atoms::slider(
+        ui,
+        t!("正文行间距", "Line spacing"),
+        &mut p.line_spacing,
+        1.2..=2.,
+        0.05,
+    )
+    .changed();
+    ui.add_space(24.);
+    controls::section(
+        ui,
+        t!("输入", "Input"),
+        t!(
+            "保留 Shift + Enter 换行。",
+            "Shift + Enter inserts a new line."
+        ),
+    );
     changed |= controls::choice(
         ui,
-        "发送快捷键",
+        t!("发送快捷键", "Send shortcut"),
         &mut p.send_shortcut,
         &[
             (SendShortcut::Enter, "Enter"),
@@ -30,7 +90,7 @@ pub(super) fn show(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
     );
     changed |= atoms::slider(
         ui,
-        "输入框最大高度",
+        t!("输入框最大高度", "Max input height"),
         &mut p.input_max_height,
         80. ..=360.,
         10.,

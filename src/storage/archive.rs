@@ -37,7 +37,11 @@ pub(crate) fn export(path: &Path, mut chats: Vec<Chat>) -> Result<(), String> {
         let bytes = attachment.data.as_deref().unwrap();
         asset_bytes += bytes.len();
         if asset_bytes > 40 * 1024 * 1024 {
-            return Err("附件过多，导出内容超过 64 MiB".into());
+            return Err(t!(
+                "附件过多，导出内容超过 64 MiB",
+                "Too many attachments: the export exceeds 64 MiB"
+            )
+            .into());
         }
         assets.insert(attachment.id.clone(), STANDARD.encode(bytes));
     }
@@ -46,9 +50,9 @@ pub(crate) fn export(path: &Path, mut chats: Vec<Chat>) -> Result<(), String> {
         chats,
         assets,
     })
-    .map_err(|_| "无法序列化对话")?;
+    .map_err(|_| t!("无法序列化对话", "Could not serialize the chats"))?;
     if data.len() as u64 > MAX_BYTES {
-        return Err("导出内容超过 64 MiB".into());
+        return Err(t!("导出内容超过 64 MiB", "The export exceeds 64 MiB").into());
     }
     // Stage beside the destination before replacing it, preserving an existing
     // export if serialization or writing fails.
@@ -67,12 +71,17 @@ pub(crate) fn export(path: &Path, mut chats: Vec<Chat>) -> Result<(), String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(&temporary).map_err(|_| "无法写入导出位置")?;
+    let mut file = options
+        .open(&temporary)
+        .map_err(|_| t!("无法写入导出位置", "Could not write to the export location"))?;
     let result = (|| {
-        file.write_all(&data).map_err(|_| "导出写入失败")?;
-        file.sync_all().map_err(|_| "导出同步失败")?;
+        file.write_all(&data)
+            .map_err(|_| t!("导出写入失败", "Could not write the export"))?;
+        file.sync_all()
+            .map_err(|_| t!("导出同步失败", "Could not sync the export"))?;
         drop(file);
-        fs::rename(&temporary, path).map_err(|_| "无法保存导出文件")?;
+        fs::rename(&temporary, path)
+            .map_err(|_| t!("无法保存导出文件", "Could not save the export file"))?;
         Ok(())
     })();
     if result.is_err() {
@@ -82,21 +91,34 @@ pub(crate) fn export(path: &Path, mut chats: Vec<Chat>) -> Result<(), String> {
 }
 
 pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, String> {
-    let file = fs::File::open(path).map_err(|_| "无法打开对话文件")?;
+    let file =
+        fs::File::open(path).map_err(|_| t!("无法打开对话文件", "Could not open the chat file"))?;
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "无法读取对话文件")?;
+        .map_err(|_| t!("无法读取对话文件", "Could not read the chat file"))?;
     if bytes.len() as u64 > MAX_BYTES {
-        return Err("对话文件不能超过 64 MiB".into());
+        return Err(t!(
+            "对话文件不能超过 64 MiB",
+            "The chat file can't exceed 64 MiB"
+        )
+        .into());
     }
-    let mut archive: Archive =
-        serde_json::from_slice(&bytes).map_err(|_| "不是有效的 Janus 对话文件")?;
+    let mut archive: Archive = serde_json::from_slice(&bytes)
+        .map_err(|_| t!("不是有效的 Janus 对话文件", "Not a valid Janus chat file"))?;
     if archive.version != VERSION {
-        return Err("暂不支持此版本的对话文件".into());
+        return Err(t!(
+            "暂不支持此版本的对话文件",
+            "This version of the chat file isn't supported"
+        )
+        .into());
     }
     if archive.chats.len() > 10_000 {
-        return Err("一次最多导入 10000 个对话".into());
+        return Err(t!(
+            "一次最多导入 10000 个对话",
+            "You can import up to 10000 chats at once"
+        )
+        .into());
     }
     let repository = crate::storage::attachments::Repository::new(database);
     let mut imported = BTreeMap::new();
@@ -111,14 +133,26 @@ pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, Str
             *attachment = crate::domain::attachment::Attachment::clone(owned);
             continue;
         }
-        let encoded = archive
-            .assets
-            .get(&attachment.id)
-            .ok_or_else(|| format!("备份缺少附件 {}", attachment.name))?;
-        let bytes = STANDARD.decode(encoded).map_err(|_| "备份附件编码无效")?;
+        let encoded = archive.assets.get(&attachment.id).ok_or_else(|| {
+            tf!(
+                "备份缺少附件 {}",
+                "The backup is missing attachment {}",
+                attachment.name
+            )
+        })?;
+        let bytes = STANDARD.decode(encoded).map_err(|_| {
+            t!(
+                "备份附件编码无效",
+                "The backup attachment encoding is invalid"
+            )
+        })?;
         let owned = repository.add_bytes(&attachment.name, &bytes)?;
         if owned.byte_len != attachment.byte_len || owned.media_type != attachment.media_type {
-            return Err("备份附件信息与内容不一致".into());
+            return Err(t!(
+                "备份附件信息与内容不一致",
+                "The backup attachment info doesn't match its content"
+            )
+            .into());
         }
         imported.insert(attachment.id.clone(), owned.clone());
         *attachment = owned;

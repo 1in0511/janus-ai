@@ -81,7 +81,9 @@ pub(crate) fn seconds(
     number(
         ui,
         label,
-        egui::DragValue::new(value).range(range).suffix(" 秒"),
+        egui::DragValue::new(value)
+            .range(range)
+            .suffix(t!(" 秒", " s")),
     )
 }
 

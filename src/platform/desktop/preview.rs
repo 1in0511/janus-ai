@@ -178,7 +178,7 @@ pub(crate) fn fallback(ui: &mut egui::Ui, source: &str, html: &str, svg: bool) {
             text.push_str(content);
             text.push('\n');
         }
-        ui.weak("HTML 静态预览");
+        ui.weak(t!("HTML 静态预览", "Static HTML preview"));
         ui.add(egui::Label::new(text).wrap());
     }
 }

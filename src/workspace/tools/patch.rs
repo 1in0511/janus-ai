@@ -15,7 +15,10 @@ pub(super) fn execute(
         .get("edits")
         .and_then(Value::as_array)
         .filter(|e| !e.is_empty() && e.len() <= 64)
-        .ok_or("edits 必须包含 1 到 64 项文本修改")?;
+        .ok_or(t!(
+            "edits 必须包含 1 到 64 项文本修改",
+            "edits must contain 1 to 64 text edits"
+        ))?;
     let dir = workspace.dir()?;
     let mut plan: Vec<(PathBuf, FileChange)> = Vec::new();
     for edit in edits {
@@ -39,7 +42,11 @@ pub(super) fn execute(
     }
     for (path, change) in &plan {
         if files::read_text(&dir, path)?.as_str() != change.before.as_deref().unwrap_or("") {
-            return Err("文件在准备补丁时发生变化，请重新读取".into());
+            return Err(t!(
+                "文件在准备补丁时发生变化，请重新读取",
+                "The file changed while the patch was being prepared; read it again"
+            )
+            .into());
         }
     }
     for (path, change) in plan {

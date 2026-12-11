@@ -69,12 +69,16 @@ fn open(path: &Path, create: bool) -> io::Result<Connection> {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(error)?;
     if version > VERSION {
-        return Err(io::Error::other(format!(
-            "数据由更新版本的 Janus 创建（数据版本 {version}），请升级 Janus 后再打开"
+        return Err(io::Error::other(tf!(
+            "数据由更新版本的 Janus 创建（数据版本 {version}），请升级 Janus 后再打开",
+            "The data was created by a newer version of Janus (data version {version}). Upgrade Janus to open it."
         )));
     }
     if !(version == VERSION || create && version == 0) {
-        return Err(io::Error::other(format!("无法识别的数据版本 {version}")));
+        return Err(io::Error::other(tf!(
+            "无法识别的数据版本 {version}",
+            "Unrecognized data version {version}"
+        )));
     }
     Ok(connection)
 }
