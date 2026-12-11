@@ -11,6 +11,12 @@ use eframe::egui::{self, Align, Frame, Layout, RichText, ScrollArea};
 
 const BUTTON_GAP: f32 = 4.;
 
+/// Focuses the chat search, opening the sidebar first.
+pub(crate) const SEARCH_SHORTCUT: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::K);
+/// Set in temporary data to focus the search field on its next frame.
+pub(crate) const FOCUS_SEARCH: &str = "focus-chat-search";
+
 pub(crate) struct SidebarState<'a> {
     pub chats: &'a [Chat],
     pub selected: Option<u64>,
@@ -85,14 +91,28 @@ pub(crate) fn show(
                 .corner_radius(theme::palette(ui.ctx()).radius)
                 .inner_margin(egui::Margin::symmetric(10, 7))
                 .show(ui, |ui| {
-                    let field = ui.add(
-                        egui::TextEdit::singleline(state.search)
-                            .id_salt("chat-search")
-                            .hint_text(t!("搜索对话", "Search chats"))
-                            .frame(false)
-                            .desired_width(f32::INFINITY),
-                    );
-                    *state.search_focus = field.has_focus().then_some(field.id);
+                    // One row high: a right-to-left layout would otherwise take all the
+                    // height left and push the chats out of view.
+                    let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+                    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+                        if state.search.is_empty() {
+                            ui.weak(ui.ctx().format_shortcut(&SEARCH_SHORTCUT));
+                        }
+                        let field = ui.add(
+                            egui::TextEdit::singleline(state.search)
+                                .id_salt("chat-search")
+                                .hint_text(t!("搜索对话", "Search chats"))
+                                .frame(false)
+                                .desired_width(ui.available_width()),
+                        );
+                        if ui.ctx().data_mut(|data| {
+                            data.remove_temp::<bool>(egui::Id::new(FOCUS_SEARCH))
+                                .is_some()
+                        }) {
+                            field.request_focus();
+                        }
+                        *state.search_focus = field.has_focus().then_some(field.id);
+                    });
                 });
             ui.add_space(8.);
             let mut chats: Vec<_> = state

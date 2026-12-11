@@ -266,3 +266,49 @@ fn crash_reports_from_an_earlier_run_are_pointed_out_until_dismissed() {
     let output = frame(&mut app, vec![]);
     assert!(!shows(&output));
 }
+
+#[test]
+fn the_search_shortcut_opens_the_sidebar_and_focuses_the_search() {
+    let mut app = app();
+    app.state.sidebar_open = false;
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                time: Some(context.input(|input| input.time) + 1. / 60.),
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    frame(&mut app, vec![]);
+    let shortcut = crate::ui::layout::sidebar::SEARCH_SHORTCUT;
+    frame(
+        &mut app,
+        vec![egui::Event::Key {
+            key: shortcut.logical_key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: shortcut.modifiers,
+        }],
+    );
+    assert!(app.state.sidebar_open);
+    let mut output = frame(&mut app, vec![]);
+    for _ in 0..20 {
+        output = frame(&mut app, vec![]);
+    }
+    assert!(app.search_focus.is_some(), "the search field has focus");
+    let label = context.format_shortcut(&shortcut);
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.job.text == label)));
+    // Typing goes into the search.
+    frame(&mut app, vec![egui::Event::Text("plan".into())]);
+    assert_eq!(app.search, "plan");
+}

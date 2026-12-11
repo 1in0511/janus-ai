@@ -111,6 +111,21 @@ impl JanusApp {
         if !blocked && context.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
             self.open_settings();
         }
+        if !blocked
+            && context
+                .input_mut(|i| i.consume_shortcut(&crate::ui::layout::sidebar::SEARCH_SHORTCUT))
+        {
+            if !self.state.sidebar_open {
+                self.state.sidebar_open = true;
+                self.dirty = true;
+            }
+            context.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::new(crate::ui::layout::sidebar::FOCUS_SEARCH),
+                    true,
+                )
+            });
+        }
         if question_open {
             // The question sheet stays until it is answered or skipped.
             context.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
