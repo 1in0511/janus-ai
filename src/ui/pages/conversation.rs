@@ -38,6 +38,8 @@ pub(crate) enum Action {
     StopProcess(String),
     /// Put back the files the reply at this position changed.
     UndoChanges(usize),
+    /// Copy the chat up to the reply at this position into a new chat.
+    Branch(usize),
 }
 
 /// Marks the message the find bar is on, from `top` to the cursor, and scrolls to it.
@@ -105,6 +107,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
     let mut edit_message = None;
     let mut restart = None;
     let mut undo = None;
+    let mut branch = None;
     let mut submit_edit = false;
     let mut cancel_edit = false;
     let mut stop_process = None;
@@ -194,6 +197,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                                     restart = previous_user(chat, position)
                                                 }
                                                 message::Action::Undo => undo = Some(position),
+                                                message::Action::Branch => branch = Some(position),
                                                 message::Action::None => {}
                                             },
                                         );
@@ -247,6 +251,8 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
         Action::Restart(position, content)
     } else if let Some(position) = undo.filter(|_| !busy) {
         Action::UndoChanges(position)
+    } else if let Some(position) = branch.filter(|_| !busy) {
+        Action::Branch(position)
     } else {
         Action::None
     }

@@ -501,3 +501,79 @@ fn a_pinned_chat_stays_above_newer_ones_until_unpinned() {
     frame(&mut app, click(&output, "取消置顶"));
     assert!(!pinned(&app));
 }
+
+#[test]
+fn continuing_from_a_reply_opens_a_copy_and_keeps_the_original() {
+    let mut app = app();
+    {
+        let chat = &mut app.state.chats[0];
+        chat.begin("Draft the plan".into());
+        chat.title = "Plan".into();
+        chat.messages[1].content = "Here is the plan.".into();
+        chat.finish(None);
+        chat.begin("Make it shorter".into());
+        chat.messages[3].content = "Short plan.".into();
+        chat.finish(None);
+    }
+    let context = egui::Context::default();
+    theme::apply(&context);
+    context.enable_accesskit();
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let output = frame(&mut app, vec![]);
+    // The first reply's button: the topmost of them.
+    let branch = output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.label() == Some("在新对话中从这里继续"))
+        .filter_map(|(_, node)| node.bounds())
+        .min_by(|a, b| a.y0.total_cmp(&b.y0))
+        .map(|b| egui::pos2(((b.x0 + b.x1) / 2.) as f32, ((b.y0 + b.y1) / 2.) as f32))
+        .expect("a branch button");
+    frame(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(branch),
+            egui::Event::PointerButton {
+                pos: branch,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: branch,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let selected = app.state.selected.unwrap();
+    assert_ne!(selected, 1);
+    let copy = app.state.chats.iter().find(|c| c.id == selected).unwrap();
+    assert_eq!(copy.title, "Plan（分支）");
+    assert_eq!(
+        copy.messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>(),
+        ["Draft the plan", "Here is the plan."]
+    );
+    assert_eq!(app.state.chats[0].messages.len(), 4, "the original is kept");
+    assert!(app.dirty && app.focus_input);
+}

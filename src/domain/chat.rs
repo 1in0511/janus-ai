@@ -296,6 +296,32 @@ impl Chat {
         }
     }
 
+    /// A new chat `id` holding this one up to and including the message at `position`,
+    /// with its tool records, so the conversation can go another way from there.
+    pub(crate) fn branch(&self, id: u64, position: usize) -> Option<Chat> {
+        let count = position + 1;
+        if count > self.messages.len() {
+            return None;
+        }
+        let title = &self.title;
+        let mut chat = Chat::new(id);
+        chat.title = tf!("{title}（分支）", "{title} (branch)");
+        chat.messages = self.messages[..count].to_vec();
+        chat.commands = self
+            .commands
+            .range(..count)
+            .map(|(index, command)| (*index, command.clone()))
+            .collect();
+        chat.traces = self
+            .traces
+            .iter()
+            .filter(|trace| trace.message < count)
+            .cloned()
+            .collect();
+        chat.workspace.clone_from(&self.workspace);
+        Some(chat)
+    }
+
     pub(crate) fn restart_from(&mut self, position: usize, content: &str) -> Option<()> {
         let message = self.messages.get(position)?;
         let content = content.trim();

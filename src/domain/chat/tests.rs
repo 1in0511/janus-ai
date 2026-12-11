@@ -335,3 +335,56 @@ fn a_chat_reads_as_markdown_with_who_wrote_each_message() {
     chat.title = " ..  ".into();
     assert_eq!(chat.markdown_file_name(), "Janus.md");
 }
+
+#[test]
+fn a_branch_keeps_the_chat_up_to_a_reply_and_leaves_the_original_alone() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    let mut chat = Chat::new(1);
+    chat.workspace = Some(std::env::temp_dir());
+    chat.begin("第一问".into());
+    chat.title = "Plan".into();
+    chat.start_trace(1);
+    let mut step = Step::new("tool:1".into(), StepKind::Tool, "读取".into());
+    step.finish(StepStatus::Completed, "完成");
+    chat.update_step(1, step);
+    chat.messages[1].content = "第一答".into();
+    chat.finish(None);
+    chat.begin("第二问".into());
+    chat.start_trace(2);
+    chat.messages[3].content = "第二答".into();
+    chat.finish(None);
+    chat.draft = "草稿".into();
+    let before = serde_json::to_value(&chat).unwrap();
+
+    let branch = chat.branch(9, 1).unwrap();
+    assert_eq!(branch.id, 9);
+    assert_eq!(branch.title, "Plan（分支）");
+    assert_eq!(
+        branch
+            .messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>(),
+        ["第一问", "第一答"]
+    );
+    assert_eq!(
+        branch.traces.len(),
+        1,
+        "the first reply's tool record comes along"
+    );
+    assert_eq!(branch.traces[0].steps[0].id, "tool:1");
+    assert_eq!(branch.workspace, chat.workspace);
+    assert!(branch.draft.is_empty() && !branch.pinned);
+    // The next request continues from the copied history.
+    let mut branch = branch;
+    let context = branch.begin("另一条路".into());
+    assert_eq!(
+        context
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>(),
+        [SYSTEM, "第一问", "第一答", "另一条路"]
+    );
+    assert_eq!(serde_json::to_value(&chat).unwrap(), before);
+    assert!(chat.branch(9, 4).is_none());
+}

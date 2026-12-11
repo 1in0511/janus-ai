@@ -18,6 +18,8 @@ pub(crate) enum Action {
     #[default]
     None,
     Retry,
+    /// Continue from this reply in a new chat, leaving this one as it is.
+    Branch,
     Undo,
 }
 
@@ -188,6 +190,15 @@ pub(crate) fn assistant_actions(
                 if atoms::action_button(ui, Icon::Retry, t!("重新生成", "Regenerate")).clicked()
                 {
                     action = Action::Retry;
+                }
+                if atoms::action_button(
+                    ui,
+                    Icon::Branch,
+                    t!("在新对话中从这里继续", "Continue from here in a new chat"),
+                )
+                .clicked()
+                {
+                    action = Action::Branch;
                 }
                 if undoable
                     && atoms::action_button(ui, Icon::Undo, t!("撤销文件改动", "Undo file changes"))

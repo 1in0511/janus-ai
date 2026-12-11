@@ -176,6 +176,7 @@ fn live_reply_has_a_caret_then_enables_copy_and_retry() {
     let (done, _) = h.frame(false, false, vec![]);
     assert!(!done.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.rect.size() == egui::vec2(2., 12.))));
     assert_eq!(h.click(1, false, false).1, Action::Retry);
+    assert_eq!(h.click(2, false, false).1, Action::Branch);
     let mut old = serde_json::to_value(&h.message).unwrap();
     old["feedback"] = serde_json::json!("positive");
     let restored = serde_json::from_value::<Message>(old).unwrap();

@@ -27,6 +27,26 @@ impl JanusApp {
         self.dirty = true;
     }
 
+    /// Opens a new chat holding the chat `id` up to the reply at `position`, so the
+    /// conversation can go another way without losing what came after.
+    pub(super) fn branch_chat(&mut self, id: u64, position: usize) {
+        let Some(branch) = self
+            .state
+            .chats
+            .iter()
+            .find(|chat| chat.id == id)
+            .and_then(|chat| chat.branch(self.next_chat, position))
+        else {
+            return;
+        };
+        self.next_chat += 1;
+        let id = branch.id;
+        self.state.chats.push(branch);
+        self.select_chat(id);
+        self.focus_input = true;
+        self.dirty = true;
+    }
+
     pub(super) fn focus_current_input(&mut self) {
         self.focus_input = true;
         if let Some(edit) = self
