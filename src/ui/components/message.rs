@@ -18,6 +18,7 @@ pub(crate) enum Action {
     #[default]
     None,
     Retry,
+    Undo,
 }
 
 #[derive(Clone, Default)]
@@ -153,7 +154,13 @@ pub(crate) fn assistant_text(
     opacity
 }
 
-pub(crate) fn assistant_actions(ui: &mut egui::Ui, text: &str, busy: bool, opacity: f32) -> Action {
+pub(crate) fn assistant_actions(
+    ui: &mut egui::Ui,
+    text: &str,
+    busy: bool,
+    undoable: bool,
+    opacity: f32,
+) -> Action {
     if opacity < 1. {
         ui.ctx().request_repaint_after(Duration::from_millis(16));
     }
@@ -171,6 +178,12 @@ pub(crate) fn assistant_actions(ui: &mut egui::Ui, text: &str, busy: bool, opaci
                 if atoms::action_button(ui, Icon::Retry, t!("重新生成", "Regenerate")).clicked()
                 {
                     action = Action::Retry;
+                }
+                if undoable
+                    && atoms::action_button(ui, Icon::Undo, t!("撤销文件改动", "Undo file changes"))
+                        .clicked()
+                {
+                    action = Action::Undo;
                 }
             });
         });

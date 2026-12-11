@@ -190,3 +190,99 @@ fn the_confirmation_dialog_names_what_will_be_lost_and_its_button_confirms() {
     frame(&mut app, vec![]);
     assert!(app.state.chats.iter().all(|chat| chat.id != 1));
 }
+
+#[test]
+fn undoing_a_reply_puts_its_files_back_once_confirmed_and_tells_the_next_request() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    let mut app = app();
+    let root = crate::workspace::fixture();
+    std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+    app.state.chats[0].set_workspace(Some(root.clone()));
+    app.state.chats[0].begin("Rename main".into());
+    app.state.chats[0].start_trace(7);
+    let workspace = Workspace::open(&root).unwrap();
+    let result = workspace.execute(
+        "edit_file",
+        r#"{"path":"main.rs","old_text":"main","new_text":"start"}"#,
+    );
+    let mut step = Step::new("tool:1:0".into(), StepKind::Tool, "编辑文件".into());
+    step.output = result.output;
+    step.change = result.change;
+    step.finish(StepStatus::Completed, "完成");
+    app.state.chats[0].update_step(7, step);
+    app.state.chats[0].messages.last_mut().unwrap().content = "Renamed it.".into();
+    let reply = app.state.chats[0].messages.len() - 1;
+    assert!(app.state.chats[0].can_undo(reply));
+
+    // The reply offers the undo; clicking it asks first.
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    theme::apply(&context);
+    let undo_button = |output: &egui::FullOutput| {
+        output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label() == Some("撤销文件改动"))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+    };
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, vec![]);
+    let bounds = undo_button(&output).expect("a reply that changed files offers undo");
+    let pos = egui::pos2(
+        ((bounds.x0 + bounds.x1) / 2.) as f32,
+        ((bounds.y0 + bounds.y1) / 2.) as f32,
+    );
+    let press = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    chat_frame(
+        &mut app,
+        &context,
+        vec![egui::Event::PointerMoved(pos), press(true), press(false)],
+    );
+    assert!(matches!(app.confirm, Some(Pending::Undo { files: 1, .. })));
+    let edited = std::fs::read_to_string(root.join("main.rs")).unwrap();
+    assert_eq!(
+        edited, "fn start() {}\n",
+        "nothing changes before confirming"
+    );
+    app.confirm_pending();
+    assert_eq!(
+        std::fs::read_to_string(root.join("main.rs")).unwrap(),
+        "fn main() {}\n"
+    );
+    let chat = &app.state.chats[0];
+    assert!(!chat.can_undo(reply), "a reply is undone once");
+    assert_eq!(chat.undone_files(reply), Some(vec!["main.rs"]));
+    assert!(app.dirty);
+    let output = chat_frame(&mut app, &context, vec![]);
+    assert!(
+        undo_button(&output).is_none(),
+        "an undone reply offers no undo"
+    );
+
+    app.state.chats[0].begin("Now add a test".into());
+    let context = app.state.chats[0].context();
+    let earlier = context
+        .iter()
+        .find(|message| message.content.starts_with("Renamed it."))
+        .unwrap();
+    assert!(
+        earlier
+            .content
+            .ends_with("These files are back as they were before it: main.rs.]"),
+        "{}",
+        earlier.content
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

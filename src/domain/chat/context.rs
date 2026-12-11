@@ -44,6 +44,7 @@ impl Chat {
             .flat_map(|trace| &trace.steps)
             .filter(|step| step.kind == StepKind::Tool && !step.output.is_empty())
             .filter(|step| !recalls.contains(&step.id))
+            .filter(|step| !step.id.starts_with(super::undo::UNDO_STEP))
             .collect();
         if steps.is_empty() {
             return None;
@@ -174,6 +175,13 @@ impl Chat {
                     } else if stopped || self.failed(index) {
                         let mark = if stopped { STOPPED_REPLY } else { FAILED_REPLY };
                         message.content = format!("{}\n\n{mark}", message.content.trim_end());
+                    }
+                    if let Some(files) = self.undone_files(index).filter(|f| !f.is_empty()) {
+                        message.content = format!(
+                            "{}\n\n[The user then undid the file changes of this request. These files are back as they were before it: {}.]",
+                            message.content.trim_end(),
+                            files.join(", ")
+                        );
                     }
                 }
                 // The tool results behind an earlier reply ride along so the tool loop can

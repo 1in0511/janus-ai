@@ -28,6 +28,7 @@ pub(crate) enum Icon {
     Edit,
     Trash,
     Retry,
+    Undo,
     Folder,
     Close,
     Terminal,
@@ -154,6 +155,12 @@ impl Icon {
                 "bytes://icons/edit.svg",
                 icon_svg!(
                     r#"<path d="m15.75 4.25 4 4M4 20l4.5-1 11-11a2.83 2.83 0 0 0-4-4l-11 11Z"/>"#
+                ),
+            ),
+            Self::Undo => (
+                "bytes://icons/undo.svg",
+                icon_svg!(
+                    r#"<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"#
                 ),
             ),
             Self::Retry => (

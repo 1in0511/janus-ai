@@ -14,6 +14,12 @@ pub(super) enum Pending {
         later: usize,
         edited: bool,
     },
+    /// Put back the files the reply at `position` changed.
+    Undo {
+        chat: u64,
+        position: usize,
+        files: usize,
+    },
 }
 
 impl JanusApp {
@@ -55,6 +61,74 @@ impl JanusApp {
         }
     }
 
+    pub(super) fn request_undo(&mut self, chat: u64, position: usize) {
+        let Some(found) = self.state.chats.iter().find(|found| found.id == chat) else {
+            return;
+        };
+        if self.active.contains_key(&chat) || !found.can_undo(position) {
+            return;
+        }
+        let mut files: Vec<String> = found
+            .file_changes(position)
+            .into_iter()
+            .map(|change| change.path)
+            .collect();
+        files.sort();
+        files.dedup();
+        self.confirm = Some(Pending::Undo {
+            chat,
+            position,
+            files: files.len(),
+        });
+    }
+
+    /// Puts back the files the reply at `position` changed, skipping any changed since.
+    fn undo_changes(&mut self, chat: u64, position: usize) {
+        if self.active.contains_key(&chat) {
+            return;
+        }
+        let Some(index) = self.state.chats.iter().position(|found| found.id == chat) else {
+            return;
+        };
+        let workspace = match crate::workspace::Workspace::restore(
+            self.state.chats[index].workspace.as_deref(),
+        ) {
+            Ok(Some(workspace)) => workspace,
+            Ok(None) => return,
+            Err(error) => {
+                self.show_toast(error, true);
+                return;
+            }
+        };
+        let changes = self.state.chats[index].file_changes(position);
+        match workspace.undo(&changes) {
+            Ok(undone) => {
+                let mut restored: Vec<&str> = undone
+                    .changes
+                    .iter()
+                    .map(|change| change.path.as_str())
+                    .collect();
+                restored.sort_unstable();
+                restored.dedup();
+                let message = if undone.skipped.is_empty() {
+                    tf!("已还原 {} 个文件", "Restored {} files", restored.len())
+                } else {
+                    tf!(
+                        "已还原 {} 个文件；{} 个之后又被修改过或无法还原，已保留原样",
+                        "Restored {} files; {} were changed since or could not be restored and were left as they are",
+                        restored.len(),
+                        undone.skipped.len()
+                    )
+                };
+                let failed = restored.is_empty();
+                self.state.chats[index].record_undo(position, undone.changes, undone.skipped);
+                self.dirty = true;
+                self.show_toast(message, failed);
+            }
+            Err(error) => self.show_toast(error, true),
+        }
+    }
+
     pub(super) fn confirm_window(&mut self, context: &egui::Context) {
         let Some(pending) = self.confirm.take() else {
             return;
@@ -86,6 +160,18 @@ impl JanusApp {
                 ),
                 t!("删除后续并继续", "Delete later turns and continue"),
             ),
+            Pending::Undo { files, .. } => (
+                t!(
+                    "撤销这条回复的文件改动？",
+                    "Undo this reply's file changes?"
+                )
+                .to_owned(),
+                tf!(
+                    "它改动过的 {files} 个文件会恢复到改动前的内容；之后又被修改过的文件会保留原样。",
+                    "The {files} files it changed go back to what they held before. Files changed since are left as they are."
+                ),
+                t!("撤销改动", "Undo changes"),
+            ),
         };
         match confirm_dialog::show(context, &title, &body, confirm) {
             confirm_dialog::Action::Confirm => self.confirmed(pending),
@@ -107,6 +193,7 @@ impl JanusApp {
                     self.restart_message(position, &content);
                 }
             }
+            Pending::Undo { chat, position, .. } => self.undo_changes(chat, position),
         }
     }
 }

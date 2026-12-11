@@ -97,6 +97,7 @@ fn frame(
                                 traces: &chat.traces.iter().collect::<Vec<_>>(),
                                 streaming,
                                 busy: streaming,
+                                undoable: false,
                             },
                             &mut None,
                         )

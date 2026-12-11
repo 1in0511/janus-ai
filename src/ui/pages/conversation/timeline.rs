@@ -58,6 +58,8 @@ pub(super) struct Reply<'a> {
     pub traces: &'a [&'a Trace],
     pub streaming: bool,
     pub busy: bool,
+    /// The reply changed files that can still be put back.
+    pub undoable: bool,
 }
 
 pub(super) fn show(
@@ -70,6 +72,7 @@ pub(super) fn show(
         traces,
         streaming,
         busy,
+        undoable,
     } = reply;
     let receiving = traces
         .last()
@@ -107,7 +110,7 @@ pub(super) fn show(
     }
     if !streaming && !message.content.trim().is_empty() {
         ui.push_id("reply-actions", |ui| {
-            message::assistant_actions(ui, &message.content, busy, opacity)
+            message::assistant_actions(ui, &message.content, busy, undoable, opacity)
         })
         .inner
     } else {

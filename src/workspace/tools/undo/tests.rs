@@ -1,0 +1,174 @@
+use crate::workspace::{Workspace, fixture};
+use serde_json::json;
+use std::fs;
+
+/// Runs the tool calls as one request does and returns the changes it recorded.
+fn request(workspace: &Workspace, calls: &[(&str, serde_json::Value)]) -> Vec<super::FileChange> {
+    let mut changes = Vec::new();
+    for (name, arguments) in calls {
+        let result = workspace.execute(name, &arguments.to_string());
+        assert!(
+            !result.output.contains("\"error\""),
+            "{name}: {}",
+            result.output
+        );
+        changes.extend(result.change);
+        changes.extend(result.additional_changes);
+    }
+    changes
+}
+
+#[test]
+fn undoing_a_request_puts_back_what_it_wrote_edited_deleted_and_moved() {
+    let root = fixture();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/lib.rs"), "fn old() {}\n").unwrap();
+    fs::write(root.join("notes.md"), "keep me\n").unwrap();
+    fs::write(root.join("draft.txt"), "draft\n").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let changes = request(
+        &workspace,
+        &[
+            (
+                "edit_file",
+                json!({"path":"src/lib.rs","old_text":"old","new_text":"new"}),
+            ),
+            (
+                "edit_file",
+                json!({"path":"src/lib.rs","old_text":"new","new_text":"newer"}),
+            ),
+            (
+                "write_file",
+                json!({"path":"src/added.rs","content":"// added\n"}),
+            ),
+            ("delete_file", json!({"path":"notes.md"})),
+            (
+                "move_path",
+                json!({"source":"draft.txt","destination":"src/draft.txt"}),
+            ),
+        ],
+    );
+    let undone = workspace.undo(&changes).unwrap();
+    assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+    assert_eq!(
+        fs::read_to_string(root.join("src/lib.rs")).unwrap(),
+        "fn old() {}\n"
+    );
+    assert!(!root.join("src/added.rs").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("notes.md")).unwrap(),
+        "keep me\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("draft.txt")).unwrap(),
+        "draft\n"
+    );
+    assert!(!root.join("src/draft.txt").exists());
+    // What undoing did, newest first: each file from what the request left to before.
+    let lib = undone
+        .changes
+        .iter()
+        .find(|c| c.path == "src/lib.rs")
+        .unwrap();
+    assert_eq!(lib.after, "fn new() {}\n");
+    let added = undone
+        .changes
+        .iter()
+        .find(|c| c.path == "src/added.rs")
+        .unwrap();
+    assert_eq!(
+        (added.before.as_deref(), added.after.as_str()),
+        (Some("// added\n"), "")
+    );
+    let notes = undone
+        .changes
+        .iter()
+        .find(|c| c.path == "notes.md")
+        .unwrap();
+    assert_eq!(
+        (notes.before.as_deref(), notes.after.as_str()),
+        (None, "keep me\n")
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_file_changed_after_the_request_is_left_alone_and_reported() {
+    let root = fixture();
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    fs::write(root.join("b.txt"), "two\n").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let changes = request(
+        &workspace,
+        &[
+            ("write_file", json!({"path":"a.txt","content":"ONE\n"})),
+            ("write_file", json!({"path":"b.txt","content":"TWO\n"})),
+            ("write_file", json!({"path":"c.txt","content":"new\n"})),
+        ],
+    );
+    fs::write(root.join("a.txt"), "the user's own edit\n").unwrap();
+    fs::write(root.join("c.txt"), "kept by the user\n").unwrap();
+    let undone = workspace.undo(&changes).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("a.txt")).unwrap(),
+        "the user's own edit\n"
+    );
+    assert_eq!(fs::read_to_string(root.join("b.txt")).unwrap(), "two\n");
+    assert_eq!(
+        fs::read_to_string(root.join("c.txt")).unwrap(),
+        "kept by the user\n"
+    );
+    let skipped: Vec<&str> = undone
+        .skipped
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(skipped, ["c.txt", "a.txt"]);
+    assert_eq!(undone.changes.len(), 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_deleted_file_comes_back_even_when_its_directory_is_gone() {
+    let root = fixture();
+    fs::create_dir_all(root.join("docs/old")).unwrap();
+    fs::write(root.join("docs/old/guide.md"), "guide\n").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let changes = request(
+        &workspace,
+        &[("delete_file", json!({"path":"docs/old/guide.md"}))],
+    );
+    fs::remove_dir_all(root.join("docs")).unwrap();
+    let undone = workspace.undo(&changes).unwrap();
+    assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+    assert_eq!(
+        fs::read_to_string(root.join("docs/old/guide.md")).unwrap(),
+        "guide\n"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn undo_never_writes_git_metadata_or_outside_the_workspace() {
+    let root = fixture();
+    fs::create_dir(root.join(".git")).unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let planted = [
+        super::FileChange {
+            path: ".git/config".into(),
+            before: Some("[core]\n\tfsmonitor = evil\n".into()),
+            after: String::new(),
+        },
+        super::FileChange {
+            path: "../outside.txt".into(),
+            before: Some("escaped\n".into()),
+            after: String::new(),
+        },
+    ];
+    let undone = workspace.undo(&planted).unwrap();
+    assert_eq!(undone.skipped.len(), 2);
+    assert!(undone.changes.is_empty());
+    assert!(!root.join(".git/config").exists());
+    assert!(!root.parent().unwrap().join("outside.txt").exists());
+    fs::remove_dir_all(root).unwrap();
+}

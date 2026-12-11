@@ -29,6 +29,7 @@
 - **Cache-friendly**: within a request the fold point only moves forward, keeping the prefix stable; with a per-conversation cache key, consecutive rounds hit the provider's prompt cache.
 - **Live progress**: what the model says streams as it arrives, between the tool steps it leads to, and stays if a request fails. The input box shows how much of the model's window the last call used.
 - **Plain chats too**: without a workspace the whole history is sent while it fits; once it outgrows the window, the first exchange and the newest ones are sent and the model is told how many messages were left out.
+- **Undo a reply's file changes**: whatever a reply wrote, edited, moved or deleted with the file tools can be put back from the reply, newest change first. Files changed since are left alone, and later requests are told. Changes made by shell commands are not tracked.
 
 ## Install and build
 

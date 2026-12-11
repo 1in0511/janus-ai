@@ -32,6 +32,8 @@ pub(crate) enum Action {
     SubmitEdit,
     Restart(usize, String),
     StopProcess(String),
+    /// Put back the files the reply at this position changed.
+    UndoChanges(usize),
 }
 
 fn previous_user(chat: &Chat, end: usize) -> Option<(usize, String)> {
@@ -66,6 +68,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
     let mut retry = false;
     let mut edit_message = None;
     let mut restart = None;
+    let mut undo = None;
     let mut submit_edit = false;
     let mut cancel_edit = false;
     let mut stop_process = None;
@@ -141,12 +144,14 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                                     streaming: busy
                                                         && position + 1 == chat.messages.len(),
                                                     busy,
+                                                    undoable: chat.can_undo(position),
                                                 },
                                                 props.preview,
                                             ) {
                                                 message::Action::Retry => {
                                                     restart = previous_user(chat, position)
                                                 }
+                                                message::Action::Undo => undo = Some(position),
                                                 message::Action::None => {}
                                             },
                                         );
@@ -195,6 +200,8 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
         Action::Edit(position)
     } else if let Some((position, content)) = restart {
         Action::Restart(position, content)
+    } else if let Some(position) = undo.filter(|_| !busy) {
+        Action::UndoChanges(position)
     } else {
         Action::None
     }

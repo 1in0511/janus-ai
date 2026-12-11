@@ -253,6 +253,7 @@ impl JanusApp {
             conversation::Action::Restart(position, content) => {
                 self.request_restart(position, content, false)
             }
+            conversation::Action::UndoChanges(position) => self.request_undo(id, position),
         }
         ui.ctx().request_repaint();
     }

@@ -4,6 +4,7 @@ mod files;
 mod patch;
 mod search;
 mod transfer;
+mod undo;
 
 use super::Workspace;
 use crate::domain::changes::FileChange;
