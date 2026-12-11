@@ -577,3 +577,54 @@ fn continuing_from_a_reply_opens_a_copy_and_keeps_the_original() {
     assert_eq!(app.state.chats[0].messages.len(), 4, "the original is kept");
     assert!(app.dirty && app.focus_input);
 }
+
+#[test]
+fn command_and_a_digit_open_the_chat_listed_in_that_place() {
+    let mut app = app();
+    app.state.chats[0].draft.clear();
+    let now = crate::domain::now();
+    for (id, title, updated_at, pinned) in [
+        (2, "Newest", now, false),
+        (3, "Older", now - 100, false),
+        (4, "Pinned long ago", 1_000, true),
+    ] {
+        let mut chat = Chat::new(id);
+        chat.title = title.into();
+        chat.messages.push(Message::text(Role::User, title));
+        chat.updated_at = updated_at;
+        chat.pinned = pinned;
+        app.state.chats.push(chat);
+    }
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let press = |app: &mut JanusApp, key: egui::Key| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }],
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    // The empty chat 1 is not listed; the pinned chat comes first.
+    press(&mut app, egui::Key::Num1);
+    assert_eq!(app.state.selected, Some(4));
+    press(&mut app, egui::Key::Num3);
+    assert_eq!(app.state.selected, Some(3));
+    press(&mut app, egui::Key::Num9);
+    assert_eq!(
+        app.state.selected,
+        Some(3),
+        "no ninth chat: nothing changes"
+    );
+}

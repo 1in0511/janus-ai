@@ -22,6 +22,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Option to keep workspace commands off the network.
 - Crash reports saved locally, with a way to open them or report the problem on the next start.
 - The window opens at the size it was left.
+- Cmd+1 … Cmd+9 (Ctrl on Windows and Linux) open the chats in the order the sidebar lists them.
 - Keyboard shortcuts listed under Settings → About.
 - A first start without a model service points to adding one.
 

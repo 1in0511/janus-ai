@@ -147,6 +147,17 @@ fn shortcuts(ui: &mut egui::Ui) {
             format(Modifiers::COMMAND, Key::K),
         ),
         (
+            t!(
+                "打开侧边栏中的第 1–9 个对话",
+                "Open the 1st–9th chat in the sidebar"
+            ),
+            format!(
+                "{} … {}",
+                format(Modifiers::COMMAND, Key::Num1),
+                format(Modifiers::COMMAND, Key::Num9)
+            ),
+        ),
+        (
             t!("在对话中查找", "Find in chat"),
             format(Modifiers::COMMAND, Key::F),
         ),

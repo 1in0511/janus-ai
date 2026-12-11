@@ -53,6 +53,21 @@ pub(crate) enum Action {
     Delete(u64),
 }
 
+/// The chats the sidebar lists, in its order: the search matches while there is a
+/// search, otherwise every chat with something in it; pinned ones first, each part
+/// newest first.
+pub(crate) fn listed<'a>(chats: &'a [Chat], matches: Option<&[u64]>) -> Vec<&'a Chat> {
+    let mut listed: Vec<_> = chats
+        .iter()
+        .filter(|c| match matches {
+            Some(matches) => matches.contains(&c.id),
+            None => !c.messages.is_empty() || c.workspace.is_some() || !c.draft.is_empty(),
+        })
+        .collect();
+    listed.sort_by_key(|chat| (!chat.pinned, std::cmp::Reverse(chat.updated_at)));
+    listed
+}
+
 pub(crate) fn show(
     context: &egui::Context,
     openness: f32,
@@ -128,14 +143,7 @@ pub(crate) fn show(
                     });
                 });
             ui.add_space(8.);
-            let mut chats: Vec<_> = state
-                .chats
-                .iter()
-                .filter(|c| match state.matches {
-                    Some(matches) => matches.contains(&c.id),
-                    None => !c.messages.is_empty() || c.workspace.is_some() || !c.draft.is_empty(),
-                })
-                .collect();
+            let chats = listed(state.chats, state.matches);
             if chats.is_empty() && state.matches.is_some() {
                 ui.add_space(10.);
                 ui.label(
@@ -144,8 +152,6 @@ pub(crate) fn show(
                         .weak(),
                 );
             }
-            // Pinned chats first, each part newest first.
-            chats.sort_by_key(|chat| (!chat.pinned, std::cmp::Reverse(chat.updated_at)));
 
             scroll::show(ui, "chat-history", ScrollArea::vertical(), |ui| {
                 let mut previous_group = "";

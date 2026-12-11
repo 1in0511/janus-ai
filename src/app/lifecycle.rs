@@ -129,6 +129,32 @@ impl JanusApp {
         if !blocked && context.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
             self.open_settings();
         }
+        if !blocked {
+            // Cmd+1 … Cmd+9 open the chats in the order the sidebar lists them.
+            const DIGITS: [Key; 9] = [
+                Key::Num1,
+                Key::Num2,
+                Key::Num3,
+                Key::Num4,
+                Key::Num5,
+                Key::Num6,
+                Key::Num7,
+                Key::Num8,
+                Key::Num9,
+            ];
+            if let Some(place) = DIGITS
+                .iter()
+                .position(|key| context.input_mut(|i| i.consume_key(Modifiers::COMMAND, *key)))
+            {
+                let matches = self.search_matches();
+                let id = crate::ui::layout::sidebar::listed(&self.state.chats, matches.as_deref())
+                    .get(place)
+                    .map(|chat| chat.id);
+                if let Some(id) = id {
+                    self.select_chat(id);
+                }
+            }
+        }
         if !blocked
             && self.page == Page::Chat
             && context.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F))

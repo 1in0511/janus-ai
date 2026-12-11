@@ -70,7 +70,7 @@ impl JanusApp {
     }
 
     /// The chats whose title or messages hold the search text; none while it is empty.
-    fn search_matches(&mut self) -> Option<std::rc::Rc<[u64]>> {
+    pub(super) fn search_matches(&mut self) -> Option<std::rc::Rc<[u64]>> {
         use std::hash::{Hash, Hasher};
         let query = self.search.trim();
         if query.is_empty() {
