@@ -1,7 +1,13 @@
 use crate::ui::theme;
 use eframe::egui::{self, Align, RichText};
 
-pub(crate) fn show(ui: &mut egui::Ui, composer: impl FnOnce(&mut egui::Ui)) {
+/// The empty chat: a greeting above the composer and, until a model service can be
+/// used, a way to add one. Returns whether that was clicked.
+pub(crate) fn show(
+    ui: &mut egui::Ui,
+    needs_service: bool,
+    composer: impl FnOnce(&mut egui::Ui),
+) -> bool {
     let font_size = theme::font_size(ui.ctx()) + 9.;
     let heading_height = font_size * 1.5;
     let gap = 24.;
@@ -22,4 +28,20 @@ pub(crate) fn show(ui: &mut egui::Ui, composer: impl FnOnce(&mut egui::Ui)) {
     );
     ui.add_space(gap);
     composer(ui);
+    let mut add_service = false;
+    if needs_service {
+        ui.add_space(16.);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(t!(
+                    "开始前先添加一个模型服务：填写 API 地址和密钥，或连接本机的 Ollama。",
+                    "Add a model service to start: enter its API URL and key, or connect a local Ollama."
+                ))
+                .weak(),
+            );
+            ui.add_space(6.);
+            add_service = ui.button(t!("添加模型服务", "Add model service")).clicked();
+        });
+    }
+    add_service
 }

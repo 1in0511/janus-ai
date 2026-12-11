@@ -165,6 +165,27 @@ fn every_page_fits_the_narrowest_window_in_chinese_and_english() {
         #[cfg(target_os = "macos")]
         crate::platform::macos::apply_system_fonts(&context).unwrap();
         theme::apply(&context);
+        let mut problems = Vec::new();
+        // The first start: an empty chat and no service yet.
+        let mut first = super::app();
+        first.state.settings.base_url.clear();
+        first.state.chats[0].draft.clear();
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(context.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |context| first.draw(context),
+            ));
+        }
+        problems.extend(
+            crowded_text(&output.unwrap(), size)
+                .into_iter()
+                .map(|p| format!("welcome: {p}")),
+        );
+
         // A running request with finished tool steps and part of a reply.
         app.state.chats[0].begin("Refactor the parser and run the tests".into());
         app.state.chats[0].start_trace(7);
@@ -203,7 +224,6 @@ fn every_page_fits_the_narrowest_window_in_chinese_and_english() {
             text: "The parser now reads each token once.".into(),
         });
         app.events();
-        let mut problems = Vec::new();
         let mut output = chat_frame_at_size(&mut app, &context, Vec::new(), size);
         for _ in 0..2 {
             output = chat_frame_at_size(&mut app, &context, Vec::new(), size);
@@ -259,4 +279,50 @@ fn every_page_fits_the_narrowest_window_in_chinese_and_english() {
             problems.join("\n")
         );
     }
+}
+
+#[test]
+fn a_first_start_without_a_service_points_to_adding_one() {
+    let mut app = app();
+    app.state.settings.base_url.clear();
+    app.state.chats[0].draft.clear();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                time: Some(context.input(|input| input.time) + 1. / 60.),
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    frame(&mut app, Vec::new());
+    let output = frame(&mut app, Vec::new());
+    let events = click_text(&output, "添加模型服务");
+    frame(&mut app, events);
+    assert!(
+        app.page == Page::Settings,
+        "the welcome page leads to settings"
+    );
+
+    // Sending without a service also leads there, and nothing is sent.
+    app.page = Page::Chat;
+    app.start("Hello".into());
+    assert!(app.page == Page::Settings);
+    assert!(app.state.chats[0].messages.is_empty());
+    assert!(app.toast.is_some());
+
+    // Once a service can be used, the welcome page no longer asks.
+    app.state.settings.base_url = "https://api.example.com/v1".into();
+    app.page = Page::Chat;
+    frame(&mut app, Vec::new());
+    let output = frame(&mut app, Vec::new());
+    assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.job.text == "添加模型服务")));
 }

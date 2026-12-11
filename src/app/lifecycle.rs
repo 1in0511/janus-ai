@@ -57,6 +57,26 @@ impl eframe::App for JanusApp {
     }
 
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        self.draw(context);
+    }
+
+    fn on_exit(&mut self, #[cfg(not(target_os = "windows"))] _gl: Option<&eframe::glow::Context>) {
+        self.questions.clear();
+        for tools in self.tool_sessions.values() {
+            tools.shutdown();
+        }
+        self.save_settings();
+        for (_, job) in self.active.drain() {
+            let _ = job.cancel.send(());
+        }
+        self.dirty = true;
+        let _ = self.save_state();
+    }
+}
+
+impl JanusApp {
+    /// One frame of the whole window.
+    pub(super) fn draw(&mut self, context: &egui::Context) {
         #[cfg(target_os = "macos")]
         if let Some(resize) = &self.resize_repaint {
             resize.repaint(context);
@@ -155,7 +175,13 @@ impl eframe::App for JanusApp {
                 )
                 .show(context, |ui| {
                     if empty {
-                        welcome::show(ui, |ui| self.composer(ui));
+                        let settings = &self.state.settings;
+                        let needs_service = !settings
+                            .services()
+                            .any(|service| settings.service_available(service));
+                        if welcome::show(ui, needs_service, |ui| self.composer(ui)) {
+                            self.open_settings();
+                        }
                     } else {
                         self.conversation(ui);
                     }
@@ -181,18 +207,5 @@ impl eframe::App for JanusApp {
         if self.dirty {
             context.request_repaint_after(Duration::from_secs(1));
         }
-    }
-
-    fn on_exit(&mut self, #[cfg(not(target_os = "windows"))] _gl: Option<&eframe::glow::Context>) {
-        self.questions.clear();
-        for tools in self.tool_sessions.values() {
-            tools.shutdown();
-        }
-        self.save_settings();
-        for (_, job) in self.active.drain() {
-            let _ = job.cancel.send(());
-        }
-        self.dirty = true;
-        let _ = self.save_state();
     }
 }

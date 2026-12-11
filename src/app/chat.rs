@@ -33,21 +33,23 @@ impl JanusApp {
                 return false;
             }
         }
-        if self.state.settings.selected_model().trim().is_empty() {
-            self.model_menu_requested = true;
+        let settings = &self.state.settings;
+        if !settings
+            .services()
+            .any(|service| settings.service_available(service))
+        {
+            self.open_settings();
+            self.show_toast(
+                t!(
+                    "先添加一个模型服务，填好 API 地址和密钥后就能开始对话。",
+                    "Add a model service with its API URL and key, then you can start chatting."
+                ),
+                false,
+            );
             return false;
         }
-        if self.next_route().is_none() {
-            if self
-                .state
-                .settings
-                .services()
-                .any(|service| self.state.settings.service_available(service))
-            {
-                self.model_menu_requested = true;
-            } else {
-                self.open_settings();
-            }
+        if settings.selected_model().trim().is_empty() || self.next_route().is_none() {
+            self.model_menu_requested = true;
             return false;
         }
         true
