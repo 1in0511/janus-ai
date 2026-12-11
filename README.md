@@ -31,6 +31,7 @@
 - **Plain chats too**: without a workspace the whole history is sent while it fits; once it outgrows the window, the first exchange and the newest ones are sent and the model is told how many messages were left out.
 - **Undo a reply's file changes**: whatever a reply wrote, edited, moved or deleted with the file tools can be put back from the reply, newest change first. Files changed since are left alone, and later requests are told. Changes made by shell commands are not tracked.
 - **MCP tools**: workspace chats can use the tools of local or remote MCP servers, set up with the same `mcpServers` JSON other clients document.
+- **Reads web pages**: workspace chats can fetch a page as readable text, with headings, lists, code and links kept and menus and scripts left out; long pages are read in parts.
 
 ## Install and build
 

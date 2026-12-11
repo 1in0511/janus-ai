@@ -5,6 +5,7 @@ mod patch;
 mod search;
 mod transfer;
 mod undo;
+mod web;
 
 use super::Workspace;
 use crate::domain::changes::FileChange;
@@ -100,6 +101,12 @@ impl Workspace {
         if name == "run_command" {
             let result = match arguments(source) {
                 Ok(args) => super::command::run(self, &args, progress).await,
+                Err(error) => Err(error),
+            };
+            ToolResult::new(result, Vec::new())
+        } else if name == "fetch_url" {
+            let result = match arguments(source) {
+                Ok(args) => web::fetch(&self.network, &args).await,
                 Err(error) => Err(error),
             };
             ToolResult::new(result, Vec::new())

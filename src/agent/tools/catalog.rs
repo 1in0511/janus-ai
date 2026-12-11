@@ -67,13 +67,14 @@ pub(crate) fn behavior(name: &str) -> Option<ToolBehavior> {
 }
 
 /// The tool groups a user can turn off, with their names in the interface language.
-pub(crate) fn groups() -> [(&'static str, &'static str); 8] {
+pub(crate) fn groups() -> [(&'static str, &'static str); 9] {
     [
         ("workspace-browser", t!("读取与搜索", "Read and search")),
         ("file-editor", t!("文件编辑", "File editing")),
         ("file-organizer", t!("文件整理", "File organizing")),
         ("file-delete", t!("文件删除", "File deletion")),
         ("terminal", t!("终端", "Terminal")),
+        ("web", t!("读取网页", "Fetch web pages")),
         ("ask-user", t!("询问用户", "Ask user")),
         ("authoring", t!("管理技能", "Manage skills")),
         ("mcp", t!("MCP 服务器工具", "MCP server tools")),
