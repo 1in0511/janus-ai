@@ -13,14 +13,15 @@ pub(super) fn execute(
         .and_then(Value::as_array)
         .filter(|e| !e.is_empty() && e.len() <= 64)
         .ok_or("edits 必须包含 1 到 64 项文本修改")?;
+    let dir = workspace.dir()?;
     let mut plan: Vec<(PathBuf, FileChange)> = Vec::new();
     for edit in edits {
         let relative = string(edit, "path")?;
-        let path = workspace.resolve(relative, false)?;
+        let path = workspace.locate(&dir, relative, false)?;
         if let Some((_, change)) = plan.iter_mut().find(|(p, _)| *p == path) {
             change.after = files::edited(&change.after, edit)?;
         } else {
-            let before = files::read_text(&path)?;
+            let before = files::read_text(&dir, &path)?;
             let after = files::edited(&before, edit)?;
             plan.push((
                 path,
@@ -33,12 +34,12 @@ pub(super) fn execute(
         }
     }
     for (path, change) in &plan {
-        if files::read_text(path)?.as_str() != change.before.as_deref().unwrap_or("") {
+        if files::read_text(&dir, path)?.as_str() != change.before.as_deref().unwrap_or("") {
             return Err("文件在准备补丁时发生变化，请重新读取".into());
         }
     }
     for (path, change) in plan {
-        files::replace(&path, &change.after)?;
+        files::replace(&dir, &path, &change.after)?;
         changes.push(change);
     }
     Ok(json!({"patched_files":changes.len(),"edits":edits.len()}))

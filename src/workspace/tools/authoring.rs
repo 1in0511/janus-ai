@@ -4,7 +4,7 @@ use crate::{
     workspace::{Workspace, knowledge::Skill},
 };
 use serde_json::{Value, json};
-use std::{fs, io::Write};
+use std::path::Path;
 
 pub(super) fn skill(
     workspace: &Workspace,
@@ -14,19 +14,27 @@ pub(super) fn skill(
     let name = string(args, "name")?;
     let content = skill_document(name, args)?;
     let directory = format!(".janus/skills/{name}");
-    let path = workspace.resolve(&directory, true)?;
-    if path != workspace.root.join(&directory) {
-        return Err("技能目录不能经由符号链接".into());
+    let dir = workspace.dir()?;
+    let path = super::super::paths::checked(&directory)?;
+    dir.create_dir_all(&path).map_err(|e| e.to_string())?;
+    // The skill directory is never reached through a link, even one inside the workspace.
+    let mut level = std::path::PathBuf::new();
+    for part in path.components() {
+        level.push(part);
+        if dir
+            .symlink_metadata(&level)
+            .map_or(true, |m| super::super::paths::is_entry_link(&m))
+        {
+            return Err("技能目录不能经由符号链接".into());
+        }
     }
-    fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    let mut staged = tempfile::NamedTempFile::new_in(&path).map_err(|e| e.to_string())?;
-    staged
-        .write_all(content.as_bytes())
-        .map_err(|e| e.to_string())?;
     let relative = format!("{directory}/SKILL.md");
-    staged
-        .persist_noclobber(path.join("SKILL.md"))
-        .map_err(|e| format!("无法新建 Skill {name}：{}", e.error))?;
+    let target = Path::new(&relative);
+    let staged = super::files::stage(&dir, target, &content)?;
+    super::transfer::rename_exclusive(&dir, &staged, target).map_err(|error| {
+        let _ = dir.remove_file(&staged);
+        format!("无法新建 Skill {name}：{error}")
+    })?;
     changes.push(FileChange {
         path: relative.clone(),
         before: None,

@@ -1,5 +1,6 @@
+use cap_std::{ambient_authority, fs::Dir};
 use std::{
-    fs,
+    fs, io,
     path::{Component, Path, PathBuf},
 };
 
@@ -55,6 +56,83 @@ impl Workspace {
         )
     }
 
+    /// The workspace as an open directory. File tools resolve and use every path through
+    /// it, so the path is confined to the workspace at the moment of use: a directory
+    /// swapped for a symlink to somewhere else between a check and the use leads to an
+    /// error, never outside. A symlink that stays inside the workspace works as before.
+    pub(super) fn dir(&self) -> Result<Dir, String> {
+        Dir::open_ambient_dir(&self.root, ambient_authority())
+            .map_err(|_| "工作区目录无法访问".to_string())
+    }
+
+    /// `relative` with its symlinks resolved inside the workspace, relative to its root
+    /// (`.` for the root itself). A path that does not exist yet is allowed with
+    /// `allow_new` when its parent does; the parent is resolved and the name appended.
+    pub(super) fn locate(
+        &self,
+        dir: &Dir,
+        relative: &str,
+        allow_new: bool,
+    ) -> Result<PathBuf, String> {
+        let path = clean(validate_relative(relative)?);
+        let resolved = match self.canonical(dir, &path) {
+            Ok(resolved) => resolved,
+            Err(error) if allow_new && error.kind() == io::ErrorKind::NotFound => {
+                let name = path.file_name().ok_or("无效的文件名")?;
+                let parent = path.parent().unwrap_or(Path::new(""));
+                self.canonical(dir, parent)
+                    .map_err(|error| denied(&error, "新文件的父目录必须已存在"))?
+                    .join(name)
+            }
+            Err(error) => {
+                return Err(denied(
+                    &error,
+                    "路径不存在或无法访问；新文件的父目录必须已存在",
+                ));
+            }
+        };
+        Ok(here(&resolved).to_path_buf())
+    }
+
+    /// `path` with its links resolved, relative to the root. The directory handle refuses
+    /// absolute link targets, even ones inside the workspace; for those the real path is
+    /// looked up by name and kept only if it lies inside. Either way the result is a
+    /// plain relative path that the caller uses through the handle, which stays confined
+    /// whatever changes in between.
+    fn canonical(&self, dir: &Dir, path: &Path) -> io::Result<PathBuf> {
+        dir.canonicalize(here(path)).or_else(|error| {
+            if !error.to_string().contains("outside of the filesystem") {
+                return Err(error);
+            }
+            self.root
+                .join(path)
+                .canonicalize()
+                .ok()
+                .and_then(|real| real.strip_prefix(&self.root).ok().map(Path::to_path_buf))
+                .ok_or(error)
+        })
+    }
+
+    /// An entry itself, for operations that unlink or rename a symlink rather than its
+    /// destination: the parent resolved inside the workspace, the last name kept as is.
+    pub(super) fn locate_entry(
+        &self,
+        dir: &Dir,
+        relative: &str,
+        allow_new: bool,
+    ) -> Result<PathBuf, String> {
+        let path = clean(validate_relative(relative)?);
+        let name = path.file_name().ok_or("不能修改或删除工作区根目录")?;
+        let parent = path.parent().unwrap_or(Path::new(""));
+        let entry = self
+            .locate(dir, &parent.to_string_lossy(), allow_new)?
+            .join(name);
+        if !allow_new && dir.symlink_metadata(&entry).is_err() {
+            return Err("路径不存在或无法访问".into());
+        }
+        Ok(entry)
+    }
+
     pub(super) fn resolve(&self, relative: &str, allow_new: bool) -> Result<PathBuf, String> {
         let relative = validate_relative(relative)?;
         let path = self.root.join(relative);
@@ -87,23 +165,43 @@ impl Workspace {
         }
         Ok(resolved)
     }
+}
 
-    // Entry operations unlink/rename a symlink itself, never its destination.
-    pub(super) fn entry(&self, relative: &str, allow_new: bool) -> Result<PathBuf, String> {
-        let raw = validate_relative(relative)?;
-        let normalized: PathBuf = raw
-            .components()
-            .filter(|c| !matches!(c, Component::CurDir))
-            .collect();
-        let name = normalized.file_name().ok_or("不能修改或删除工作区根目录")?;
-        let parent = normalized.parent().unwrap_or(Path::new(""));
-        let parent = self.resolve(&parent.to_string_lossy(), allow_new)?;
-        let path = parent.join(name);
-        if !allow_new && fs::symlink_metadata(&path).is_err() {
-            return Err("路径不存在或无法访问".into());
-        }
-        Ok(path)
+/// A tool path checked for form (relative, no `..`) and without `.` parts, unresolved.
+pub(super) fn checked(raw: &str) -> Result<PathBuf, String> {
+    Ok(here(&clean(validate_relative(raw)?)).to_path_buf())
+}
+
+/// A relative path without `.` parts; empty for the root.
+fn clean(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .collect()
+}
+
+/// The root as `.`, which every directory call accepts.
+pub(super) fn here(path: &Path) -> &Path {
+    if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
     }
+}
+
+/// The error for a failed workspace operation: a path that led outside the workspace
+/// says so, anything else gets `fallback`.
+pub(super) fn denied(error: &io::Error, fallback: &str) -> String {
+    if error.to_string().contains("outside of the filesystem") {
+        "拒绝访问工作区以外的路径".into()
+    } else {
+        fallback.into()
+    }
+}
+
+/// Whether a workspace entry is a symlink (or, on Windows, another reparse point that
+/// `file_type` reports as one).
+pub(super) fn is_entry_link(metadata: &cap_std::fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
 }
 
 fn validate_relative(raw: &str) -> Result<&Path, String> {

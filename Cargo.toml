@@ -35,6 +35,7 @@ httpdate = "1"
 dirs = "6"
 tempfile = "3"
 raw-window-handle = "0.6.2"
+cap-std = "4.0.3"
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 eframe = { version = "0.31.1", default-features = false, features = ["glow", "x11", "wayland"] }

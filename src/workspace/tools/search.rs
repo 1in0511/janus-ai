@@ -1,12 +1,23 @@
 use super::{MAX_FILE_BYTES, MAX_OUTPUT_BYTES, flag, string};
-use crate::workspace::{Workspace, paths::is_link};
+use crate::workspace::{Workspace, paths::is_entry_link};
 use glob::{MatchOptions, Pattern};
 use regex::RegexBuilder;
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf};
+use std::path::{Path, PathBuf};
+
+/// A walked path as the model writes it: relative, `/`-separated, without `./`.
+fn shown(path: &Path) -> String {
+    path.components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .replace('\\', "/")
+}
 
 pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result<Value, String> {
-    let root = workspace.resolve(
+    let dir = workspace.dir()?;
+    let root = workspace.locate(
+        &dir,
         args.get("path").and_then(Value::as_str).unwrap_or("."),
         false,
     )?;
@@ -45,10 +56,10 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     } else {
         None
     };
-    let search_root = if root.is_dir() {
+    let search_root = if dir.is_dir(&root) {
         root.clone()
     } else {
-        root.parent().unwrap_or(&workspace.root).to_path_buf()
+        root.parent().unwrap_or(Path::new("")).to_path_buf()
     };
     let mut stack: Vec<(PathBuf, usize)> = vec![(root, 0)];
     let mut matches = Vec::new();
@@ -62,20 +73,20 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
             truncated = true;
             break;
         }
-        let metadata = match fs::symlink_metadata(&path) {
+        let metadata = match dir.symlink_metadata(&path) {
             Ok(m) => m,
             Err(_) => {
                 skipped += 1;
                 continue;
             }
         };
-        if is_link(&metadata) {
+        if is_entry_link(&metadata) {
             skipped += 1;
             continue;
         }
         if metadata.is_dir() {
             let mut entries = Vec::new();
-            for entry in fs::read_dir(&path).map_err(|_| "无法搜索目录")? {
+            for entry in dir.read_dir(&path).map_err(|_| "无法搜索目录")? {
                 if entries.len() + visited > 20_000 {
                     truncated = true;
                     break;
@@ -89,7 +100,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                 {
                     continue;
                 }
-                entries.push(entry.path());
+                entries.push(path.join(entry.file_name()));
             }
             entries.sort();
             stack.extend(entries.into_iter().rev().map(|p| (p, depth + 1)));
@@ -98,21 +109,16 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
         if !metadata.is_file() {
             continue;
         }
-        let relative = path
-            .strip_prefix(&workspace.root)
-            .map_err(|_| "搜索路径超出工作区")?
-            .to_string_lossy()
-            .replace('\\', "/");
+        let relative = shown(&path);
         let options = MatchOptions {
             case_sensitive: true,
             require_literal_separator: true,
             require_literal_leading_dot: false,
         };
-        let search_relative = path
-            .strip_prefix(&search_root)
-            .map_err(|_| "搜索路径超出范围")?
-            .to_string_lossy()
-            .replace('\\', "/");
+        let search_relative = shown(
+            path.strip_prefix(&search_root)
+                .map_err(|_| "搜索路径超出范围")?,
+        );
         if !glob.matches_with(&search_relative, options)
             && !glob.matches_with(
                 path.file_name()
@@ -129,8 +135,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                 skipped += 1;
                 continue;
             }
-            let safe = workspace.resolve(&relative, false)?;
-            let text = match super::files::read_text(&safe) {
+            let text = match super::files::read_text(&dir, &path) {
                 Ok(t) => t,
                 Err(_) => {
                     skipped += 1;

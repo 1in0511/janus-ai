@@ -1,9 +1,16 @@
 use super::{MAX_FILE_BYTES, files::read_text, string};
-use crate::{domain::changes::FileChange, workspace::Workspace};
+use crate::{
+    domain::changes::FileChange,
+    workspace::{
+        Workspace,
+        paths::{denied, here, is_entry_link},
+    },
+};
+use cap_std::fs::{Dir, OpenOptions};
 use serde_json::{Value, json};
 use std::{
-    fs,
-    io::{Read, Write},
+    io::{self, Read, Write},
+    path::Path,
 };
 
 pub(super) fn execute(
@@ -14,21 +21,25 @@ pub(super) fn execute(
 ) -> Result<Value, String> {
     let source = string(args, "source")?;
     let destination = string(args, "destination")?;
-    let from = workspace.entry(source, false)?;
-    let to = workspace.entry(destination, true)?;
-    if fs::symlink_metadata(&to).is_ok() {
+    let dir = workspace.dir()?;
+    let from = workspace.locate_entry(&dir, source, false)?;
+    let to = workspace.locate_entry(&dir, destination, true)?;
+    if dir.symlink_metadata(&to).is_ok() {
         return Err("目标已存在，不会覆盖".into());
     }
-    if !to.parent().is_some_and(|p| p.is_dir()) {
+    if !dir.is_dir(here(to.parent().unwrap_or(Path::new("")))) {
         return Err("目标父目录不存在，请先创建".into());
     }
     if to.starts_with(&from) {
         return Err("目标不能位于源目录内部".into());
     }
-    let metadata = fs::symlink_metadata(&from).map_err(|_| "无法读取源文件")?;
-    let before = metadata.is_file().then(|| read_text(&from).ok()).flatten();
+    let metadata = dir.symlink_metadata(&from).map_err(|_| "无法读取源文件")?;
+    let before = metadata
+        .is_file()
+        .then(|| read_text(&dir, &from).ok())
+        .flatten();
     if name == "move_path" {
-        rename_exclusive(&from, &to).map_err(|error| format!("移动失败：{error}"))?;
+        rename_exclusive(&dir, &from, &to).map_err(|error| format!("移动失败：{error}"))?;
         if let Some(text) = before {
             changes.push(FileChange {
                 path: source.into(),
@@ -43,34 +54,35 @@ pub(super) fn execute(
         }
         return Ok(json!({"source":source,"destination":destination,"moved":true}));
     }
-    if !metadata.is_file() || crate::workspace::paths::is_link(&metadata) {
+    if !metadata.is_file() || is_entry_link(&metadata) {
         return Err("copy_file 只复制普通文件；目录请使用命令工具".into());
     }
     if metadata.len() > 64 * MAX_FILE_BYTES as u64 {
         return Err("复制文件超过 64 MiB，请使用命令工具".into());
     }
-    let mut input = fs::File::open(&from)
-        .map_err(|_| "无法读取源文件")?
+    let mut input = dir
+        .open(&from)
+        .map_err(|error| denied(&error, "无法读取源文件"))?
         .take(64 * MAX_FILE_BYTES as u64 + 1);
-    let mut output = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&to)
-        .map_err(|_| "无法创建目标文件")?;
+    let mut output = dir
+        .open_with(&to, OpenOptions::new().write(true).create_new(true))
+        .map_err(|error| denied(&error, "无法创建目标文件"))?;
     let result = (|| {
-        let copied = std::io::copy(&mut input, &mut output).map_err(|_| "复制失败")?;
+        let copied = io::copy(&mut input, &mut output).map_err(|_| "复制失败")?;
         output.flush().map_err(|_| "复制失败")?;
         if copied > 64 * MAX_FILE_BYTES as u64 {
             return Err("源文件在复制时增大，请重试");
         }
-        fs::set_permissions(&to, metadata.permissions()).map_err(|_| "无法保留文件权限")?;
+        output
+            .set_permissions(metadata.permissions())
+            .map_err(|_| "无法保留文件权限")?;
         Ok(copied)
     })();
     drop(output);
     let copied = match result {
         Ok(copied) => copied,
         Err(error) => {
-            let _ = fs::remove_file(&to);
+            let _ = dir.remove_file(&to);
             return Err(error.into());
         }
     };
@@ -84,50 +96,55 @@ pub(super) fn execute(
     Ok(json!({"source":source,"destination":destination,"copied_bytes":copied}))
 }
 
-fn rename_exclusive(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+/// Rename `from` to `to` inside the workspace, failing if `to` already exists. Each
+/// parent is opened as a directory inside the workspace first, so the rename itself only
+/// looks up the two last names.
+pub(super) fn rename_exclusive(dir: &Dir, from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        use std::{ffi::CString, os::unix::ffi::OsStrExt};
-        let from = CString::new(from.as_os_str().as_bytes())?;
-        let to = CString::new(to.as_os_str().as_bytes())?;
-        // SAFETY: Both C strings are valid and live for the entire system call.
+        use std::{ffi::CString, os::fd::AsRawFd, os::unix::ffi::OsStrExt};
+        let parent = |path: &Path| dir.open_dir(here(path.parent().unwrap_or(Path::new(""))));
+        let name = |path: &Path| {
+            CString::new(path.file_name().unwrap_or_default().as_bytes())
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+        };
+        let (from_dir, to_dir) = (parent(from)?, parent(to)?);
+        let (from_name, to_name) = (name(from)?, name(to)?);
+        // SAFETY: Both directory handles are open and both C strings are valid for the
+        // entire system call.
         #[cfg(target_os = "macos")]
-        let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+        let result = unsafe {
+            libc::renameatx_np(
+                from_dir.as_raw_fd(),
+                from_name.as_ptr(),
+                to_dir.as_raw_fd(),
+                to_name.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        };
         #[cfg(target_os = "linux")]
         let result = unsafe {
             libc::renameat2(
-                libc::AT_FDCWD,
-                from.as_ptr(),
-                libc::AT_FDCWD,
-                to.as_ptr(),
+                from_dir.as_raw_fd(),
+                from_name.as_ptr(),
+                to_dir.as_raw_fd(),
+                to_name.as_ptr(),
                 libc::RENAME_NOREPLACE,
             )
         };
         if result == 0 {
             Ok(())
         } else {
-            Err(std::io::Error::last_os_error())
+            Err(io::Error::last_os_error())
         }
     }
-    #[cfg(windows)]
+    // Elsewhere the existence check and the rename are two steps; both stay inside the
+    // workspace.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-        let from: Vec<_> = from.as_os_str().encode_wide().chain([0]).collect();
-        let to: Vec<_> = to.as_os_str().encode_wide().chain([0]).collect();
-        // SAFETY: Both paths are NUL-terminated and live for the call.
-        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
+        if dir.symlink_metadata(to).is_ok() {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    {
-        let _ = (from, to);
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "此平台尚不支持无覆盖移动",
-        ))
+        dir.rename(from, dir, to)
     }
 }

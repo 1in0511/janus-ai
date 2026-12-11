@@ -126,26 +126,22 @@ fn swap_fixture() -> (PathBuf, PathBuf) {
 }
 
 #[test]
-#[ignore = "demonstrates bug: the workspace checks a path and later re-opens it by name \
-            (canonicalize, then open), so a directory swapped for a symlink in between \
-            sends the tool outside the workspace"]
 fn a_checked_path_cannot_be_redirected_outside_by_a_later_swap() {
-    // Deterministic form of the race: the check (`resolve`) runs, the swap happens,
-    // then the checked path is used exactly as the file tools use it.
+    // Deterministic form of the race: the path is located, the swap happens, then the
+    // located path is used exactly as the file tools use it, through the workspace
+    // handle.
     let (root, outside) = swap_fixture();
     let workspace = Workspace::open(&root).unwrap();
-    let checked = workspace.resolve("sub/file.txt", false).unwrap();
-    assert!(checked.starts_with(&workspace.root));
+    let dir = workspace.dir().unwrap();
+    let checked = workspace.locate(&dir, "sub/file.txt", false).unwrap();
     swap(&root.join("sub"), &root.join("spare"));
-    let used = fs::read_to_string(&checked).unwrap();
+    let used = dir.read_to_string(&checked);
     fs::remove_dir_all(&root).unwrap();
     fs::remove_dir_all(&outside).unwrap();
-    assert_ne!(used, "outside-secret", "the checked path now reads outside");
+    assert!(used.is_err(), "the checked path now reads {used:?}");
 }
 
 #[test]
-#[ignore = "demonstrates bug (race, probabilistic): read_file and write_file can be sent \
-            outside the workspace by a directory swapped for a symlink while they run"]
 fn concurrent_symlink_swaps_never_let_file_tools_escape() {
     let (root, outside) = swap_fixture();
     let workspace = Workspace::open(&root).unwrap();

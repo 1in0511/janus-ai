@@ -1,21 +1,24 @@
 use super::{MAX_FILE_BYTES, MAX_OUTPUT_BYTES, flag, string};
 use crate::{
     domain::changes::FileChange,
-    workspace::{Workspace, paths::is_link},
+    workspace::{
+        Workspace,
+        paths::{denied, is_entry_link},
+    },
 };
+use cap_std::fs::{Dir, OpenOptions};
 use serde_json::{Value, json};
 use std::{
-    fs,
-    io::Read,
+    io::{Read, Write},
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
 
-pub(super) fn read_text(path: &Path) -> Result<String, String> {
-    if !fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
-        return Err("只能读取普通文本文件".into());
-    }
-    let file = fs::File::open(path).map_err(|_| "无法打开文件")?;
+/// A regular UTF-8 text file in the workspace, at most 1 MiB.
+pub(super) fn read_text(dir: &Dir, path: &Path) -> Result<String, String> {
+    let file = dir
+        .open(path)
+        .map_err(|error| denied(&error, "无法打开文件"))?;
     if !file.metadata().map_err(|_| "无法读取文件信息")?.is_file() {
         return Err("只能读取普通文本文件".into());
     }
@@ -32,37 +35,53 @@ pub(super) fn read_text(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "文件不是 UTF-8 文本".into())
 }
 
-pub(super) fn replace(path: &Path, content: &str) -> Result<(), String> {
-    use std::io::Write;
+/// A name for a temporary file next to `path`.
+pub(super) fn staging(path: &Path) -> Result<std::path::PathBuf, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    if content.len() > MAX_FILE_BYTES {
-        return Err("单次写入不能超过 1 MiB".into());
-    }
     let parent = path.parent().ok_or("无效的文件路径")?;
-    let temporary = parent.join(format!(
+    Ok(parent.join(format!(
         ".janus-write-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .map_err(|_| "无法创建临时文件")?;
+    )))
+}
+
+/// Write `content` to a new temporary file next to `path`, keeping `path`'s permissions
+/// if it exists. The caller moves it into place.
+pub(super) fn stage(dir: &Dir, path: &Path, content: &str) -> Result<std::path::PathBuf, String> {
+    if content.len() > MAX_FILE_BYTES {
+        return Err("单次写入不能超过 1 MiB".into());
+    }
+    let temporary = staging(path)?;
+    let mut file = dir
+        .open_with(&temporary, OpenOptions::new().write(true).create_new(true))
+        .map_err(|error| denied(&error, "无法创建临时文件"))?;
     let result = (|| {
-        if let Ok(metadata) = fs::metadata(path) {
-            fs::set_permissions(&temporary, metadata.permissions())
+        if let Ok(metadata) = dir.metadata(path) {
+            file.set_permissions(metadata.permissions())
                 .map_err(|_| "无法保留文件权限")?;
         }
         file.write_all(content.as_bytes())
             .map_err(|_| "无法写入文件")?;
-        drop(file);
-        fs::rename(&temporary, path).map_err(|_| "无法替换文件")
+        Ok(())
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
+    drop(file);
+    match result {
+        Ok(()) => Ok(temporary),
+        Err(error) => {
+            let _ = dir.remove_file(&temporary);
+            Err(error)
+        }
     }
-    result.map_err(str::to_owned)
+}
+
+/// Replace `path` with `content` atomically.
+pub(super) fn replace(dir: &Dir, path: &Path, content: &str) -> Result<(), String> {
+    let temporary = stage(dir, path, content)?;
+    dir.rename(&temporary, dir, path).map_err(|error| {
+        let _ = dir.remove_file(&temporary);
+        denied(&error, "无法替换文件")
+    })
 }
 
 pub(super) fn edited(before: &str, args: &Value) -> Result<String, String> {
@@ -98,28 +117,27 @@ pub(super) fn execute(
     changes: &mut Vec<FileChange>,
 ) -> Result<Value, String> {
     let relative = string(args, "path")?;
+    let dir = workspace.dir()?;
     if name == "delete_file" {
-        let path = workspace.entry(relative, false)?;
-        let metadata = fs::symlink_metadata(&path).map_err(|_| "无法读取文件信息")?;
-        let link = is_link(&metadata);
+        let path = workspace.locate_entry(&dir, relative, false)?;
+        let metadata = dir
+            .symlink_metadata(&path)
+            .map_err(|_| "无法读取文件信息")?;
+        let link = is_entry_link(&metadata);
         if !metadata.is_file() && !link {
             return Err("请使用 delete_directory 删除目录".into());
         }
-        let before = (!link).then(|| read_text(&path).ok()).flatten();
-        #[cfg(windows)]
-        let directory_link = {
-            use std::os::windows::fs::MetadataExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
-            link && metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0
-        };
-        #[cfg(not(windows))]
-        let directory_link = false;
-        if directory_link {
-            fs::remove_dir(&path)
-        } else {
-            fs::remove_file(&path)
-        }
-        .map_err(|_| "无法删除文件")?;
+        let before = (!link).then(|| read_text(&dir, &path).ok()).flatten();
+        // A Windows directory symlink is removed as a directory.
+        dir.remove_file(&path)
+            .or_else(|error| {
+                if link {
+                    dir.remove_dir(&path)
+                } else {
+                    Err(error)
+                }
+            })
+            .map_err(|_| "无法删除文件")?;
         if let Some(before) = before {
             changes.push(FileChange {
                 path: relative.into(),
@@ -129,12 +147,15 @@ pub(super) fn execute(
         }
         return Ok(json!({"path":relative,"deleted":true}));
     }
-    let path = workspace.resolve(relative, name == "write_file")?;
-    if path == workspace.root || (path.exists() && !path.is_file()) {
-        return Err("只能操作普通文件".into());
-    }
+    let path = workspace.locate(&dir, relative, name == "write_file")?;
+    let exists = match dir.metadata(&path) {
+        Ok(metadata) if !metadata.is_file() => return Err("只能操作普通文件".into()),
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(denied(&error, "无法读取文件信息")),
+    };
     if name == "read_file" {
-        let text = read_text(&path)?;
+        let text = read_text(&dir, &path)?;
         let start = args
             .get("start_line")
             .and_then(Value::as_u64)
@@ -165,7 +186,7 @@ pub(super) fn execute(
         }
         return Ok(page);
     }
-    let before = path.exists().then(|| read_text(&path).ok());
+    let before = exists.then(|| read_text(&dir, &path).ok());
     let after = if name == "edit_file" {
         edited(
             before
@@ -177,10 +198,11 @@ pub(super) fn execute(
     } else {
         string(args, "content")?.to_owned()
     };
-    if !path.parent().is_some_and(Path::is_dir) {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    if !dir.is_dir(crate::workspace::paths::here(parent)) {
         return Err("父目录不存在，请先使用 create_directory".into());
     }
-    replace(&path, &after)?;
+    replace(&dir, &path, &after)?;
     let before = match before {
         None => Some(None),
         Some(Some(text)) => Some(Some(text)),
