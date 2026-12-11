@@ -34,7 +34,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A reply cut off at the model's output limit offers Continue beside Retry, going on from where it stopped; this includes the Responses API's `max_output_tokens` stop.
 - After a chat's first reply, the model that wrote it suggests a short title for the sidebar, asked once with as little thinking as the model allows; a chat you renamed keeps your title, and editing the first message asks again.
 - The model menu has a search field once it lists more than eight models; Enter picks the first match.
-- Each reply shows how many tokens its model calls used and, when models.dev lists the model's price, about what they cost; hovering shows input, cached input and output.
+- Each reply shows how many tokens its model calls used and, when models.dev lists the model's price, about what they cost (or, for OpenRouter and similar gateways, at the prices they list); hovering shows input, cached input and output.
 
 ### Changed
 

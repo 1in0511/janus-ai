@@ -83,7 +83,19 @@ pub(crate) fn response(service: &ModelService, api: Api, value: Value) -> Result
         connection.model = name.into();
         let profile =
             reasoning::discovery::profile(item, api).or_else(|| reasoning::profile(&connection));
-        models.push(json!({"id":name,"context_length":window,"max_input_tokens":input,"janus_reasoning_profile":profile.map(|p|reasoning::present(p,&connection))}));
+        // OpenRouter and gateways like it list prices in dollars per token, as text.
+        let per_million = |key: &str| {
+            item.pointer(&format!("/pricing/{key}"))
+                .and_then(|value| {
+                    value
+                        .as_str()
+                        .and_then(|text| text.parse::<f64>().ok())
+                        .or(value.as_f64())
+                })
+                .map(|rate| rate * 1e6)
+        };
+        let price = json!({"input":per_million("prompt"),"output":per_million("completion"),"cache_read":per_million("input_cache_read")});
+        models.push(json!({"id":name,"context_length":window,"max_input_tokens":input,"janus_price":price,"janus_reasoning_profile":profile.map(|p|reasoning::present(p,&connection))}));
     }
     let cursor = match api {
         Api::Anthropic if value["has_more"] == true => Some(

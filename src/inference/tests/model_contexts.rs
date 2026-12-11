@@ -138,7 +138,7 @@ fn service_capabilities_override_catalog_levels_after_background_enrichment() {
 fn dated_aliases_fill_recent_cache_misses_while_native_limits_and_model_ids_stay_intact() {
     let (mut settings, server) = service(
         "200 OK",
-        r#"{"data":[{"id":"deepseek-v4.1-flash-1017"},{"id":"gpt-5.4-high","context_length":64000}]}"#,
+        r#"{"data":[{"id":"deepseek-v4.1-flash-1017"},{"id":"gpt-5.4-high","context_length":64000,"pricing":{"prompt":"0.00000125","completion":"0.00001","input_cache_read":"0.000000125"}}]}"#,
         1,
     );
     settings.provider = crate::domain::settings::Provider::DeepSeek;
@@ -171,6 +171,10 @@ fn dated_aliases_fill_recent_cache_misses_while_native_limits_and_model_ids_stay
             Ok(Event::ModelContexts { contexts, .. }) => {
                 assert_eq!(contexts["gpt-5.4-high"].window, 64000);
                 assert_eq!(contexts["gpt-5.4-high"].source, ContextSource::Service);
+                // A gateway's own per-token prices become prices per million tokens.
+                let price = contexts["gpt-5.4-high"].price.unwrap();
+                assert!((price.input - 1.25).abs() < 1e-9 && (price.output - 10.).abs() < 1e-9);
+                assert!((price.cache_read.unwrap() - 0.125).abs() < 1e-9);
                 if let Some(context) = contexts.get("deepseek-v4.1-flash-1017") {
                     assert_eq!(context.window, 1000000);
                     assert_eq!(context.source, ContextSource::ModelsDevAlias);

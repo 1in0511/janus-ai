@@ -107,7 +107,9 @@ async fn discover(settings: &Settings) -> Result<Discovery> {
 pub(super) fn native_context(model: &Value) -> Option<ModelContext> {
     let input = model["max_input_tokens"].as_u64();
     let window = model["context_length"].as_u64()?;
-    ModelContext::new(window, input, ContextSource::Service)
+    let mut context = ModelContext::new(window, input, ContextSource::Service)?;
+    context.price = crate::domain::model::Price::from_catalog(&model["janus_price"]);
+    Some(context)
 }
 
 pub(super) fn reasoning_profile(
