@@ -19,6 +19,8 @@ pub(crate) struct Composer<'a> {
     pub models: model_picker::ModelList<'a>,
     pub force_model_menu: bool,
     pub settings: &'a crate::domain::Settings,
+    /// Input tokens of this chat's latest model call, for the model shown.
+    pub usage: Option<(u64, crate::domain::context::UsageSource)>,
 }
 
 #[derive(Default)]
@@ -122,6 +124,9 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                         }
 
                         action.model = model_picker::show(ui, props.models, props.force_model_menu, props.settings);
+                        if let Some(usage) = props.usage {
+                            usage_label(ui, usage, props.settings.context_window());
+                        }
                     });
                 });
             });
@@ -129,6 +134,51 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
 
     action.send &= !props.attaching;
     action
+}
+
+/// How much of the model's window the latest call used, e.g. `12.3K / 200K`.
+fn usage_label(
+    ui: &mut egui::Ui,
+    (tokens, source): (u64, crate::domain::context::UsageSource),
+    window: u32,
+) {
+    use crate::domain::context::UsageSource;
+    let how = match source {
+        UsageSource::Reported => "模型服务报告",
+        UsageSource::Calibrated => "按上次报告校准的估算",
+        UsageSource::Estimated => "估算",
+    };
+    let share = tokens as f64 / f64::from(window.max(1));
+    let palette = theme::palette(ui.ctx());
+    let text = egui::RichText::new(format!(
+        "{} / {}",
+        compact_tokens(tokens),
+        compact_tokens(u64::from(window))
+    ))
+    .small();
+    let text = if share >= 0.9 {
+        text.color(palette.error_text())
+    } else {
+        text.weak()
+    };
+    ui.label(text).on_hover_text(format!(
+        "上下文：上次模型调用输入 {tokens} tokens（{how}），占模型上限的 {:.0}%。",
+        share * 100.
+    ));
+}
+
+fn compact_tokens(tokens: u64) -> String {
+    match tokens {
+        0..1_000 => tokens.to_string(),
+        1_000..1_000_000 => trim_zero(format!("{:.1}", tokens as f64 / 1e3)) + "K",
+        _ => trim_zero(format!("{:.1}", tokens as f64 / 1e6)) + "M",
+    }
+}
+
+fn trim_zero(number: String) -> String {
+    number
+        .strip_suffix(".0")
+        .map_or(number.clone(), str::to_owned)
 }
 
 #[cfg(test)]

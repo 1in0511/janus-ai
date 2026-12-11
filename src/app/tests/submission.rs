@@ -117,17 +117,11 @@ fn sending_during_generation_cancels_the_old_reply_and_immediately_submits_the_d
             messages.last().unwrap()["content"],
             "Replacement instruction"
         );
-        assert!(
-            !messages
-                .iter()
-                .any(|message| message["content"] == "Partial answer")
-        );
-        // The model is told the earlier reply was interrupted.
+        // What the interrupted reply said stays, and the model is told it was stopped.
         assert!(
             messages.iter().any(|message| message["role"] == "assistant"
                 && message["content"]
-                    .as_str()
-                    .is_some_and(|c| c.contains("stopped this reply"))),
+                    == "Partial answer\n\n[The user stopped this reply before it finished.]"),
             "{body}"
         );
         let deadline = Instant::now() + Duration::from_secs(5);

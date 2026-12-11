@@ -436,6 +436,62 @@ fn fold_all(rounds: &[Round]) -> Folding {
 }
 
 /// The messages for the next model call, rebuilt from scratch.
+/// The index of earlier requests, oldest first, within `budget`. When not all fit, the
+/// first requests keep up to a quarter of it, since a conversation's rules and setup
+/// are usually stated at its start, and the newest fill the rest; the ones between are
+/// one line saying how to reach them. A request repeated word for word points at its
+/// first occurrence instead of being listed again.
+fn index_lines(prior: &[Prior], budget: usize) -> Vec<String> {
+    let mut first: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (i, prior) in prior.iter().enumerate() {
+        first.entry(prior.request.trim()).or_insert(i);
+    }
+    let line = |i: usize| {
+        let prior = &prior[i];
+        let mut outcome = if prior.reply.trim().is_empty() {
+            "no reply".to_owned()
+        } else {
+            format!("replied {} chars", prior.reply.chars().count())
+        };
+        if !prior.tools.is_empty() {
+            outcome.push_str(&format!(", {} tool results", prior.tools.len()));
+        }
+        let text = match first.get(prior.request.trim()) {
+            Some(&earlier) if earlier < i => format!("same request as request:{earlier}"),
+            _ => shorten(&prior.request, PRIOR_CHARS),
+        };
+        format!("[request:{i}] {text} ({outcome})")
+    };
+    let lines: Vec<String> = (0..prior.len()).map(line).collect();
+    let cost = |line: &String| weight(line) + 1;
+    if lines.iter().map(cost).sum::<usize>() <= budget {
+        return lines;
+    }
+    // The oldest, then the newest; at least one of each.
+    let mut used = 0;
+    let mut head = 0;
+    while head < lines.len() && (head == 0 || used + cost(&lines[head]) <= budget / 4) {
+        used += cost(&lines[head]);
+        head += 1;
+    }
+    let mut tail = lines.len();
+    while tail > head && (tail == lines.len() || used + cost(&lines[tail - 1]) <= budget) {
+        used += cost(&lines[tail - 1]);
+        tail -= 1;
+    }
+    let mut index: Vec<String> = lines[..head].to_vec();
+    if tail > head {
+        index.push(format!(
+            "[request:{head}] to [request:{}]: {} requests, not listed. Recall with a query to \
+             search them, or recall one of these references.",
+            tail - 1,
+            tail - head
+        ));
+    }
+    index.extend_from_slice(&lines[tail..]);
+    index
+}
+
 pub(super) fn render(frame: &Frame, rounds: &[Round], folding: Folding) -> Vec<Message> {
     let Folding { folded, terse } = folding;
     let mut messages = frame.base.clone();
@@ -456,48 +512,7 @@ pub(super) fn render(frame: &Frame, rounds: &[Round], folding: Folding) -> Vec<M
     }
     let recent = frame.prior.len().saturating_sub(RECENT_REQUESTS);
     if recent > 0 {
-        // Newest first until the byte budget is spent; a request repeated word for word
-        // points at its first occurrence instead of being listed again.
-        let mut first: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-        for (i, prior) in frame.prior[..recent].iter().enumerate() {
-            first.entry(prior.request.trim()).or_insert(i);
-        }
-        let mut lines: Vec<String> = Vec::new();
-        let mut used = 0;
-        let mut listed = recent;
-        for i in (0..recent).rev() {
-            let prior = &frame.prior[i];
-            let mut outcome = if prior.reply.trim().is_empty() {
-                "no reply".to_owned()
-            } else {
-                format!("replied {} chars", prior.reply.chars().count())
-            };
-            if !prior.tools.is_empty() {
-                outcome.push_str(&format!(", {} tool results", prior.tools.len()));
-            }
-            let text = match first.get(prior.request.trim()) {
-                Some(&earlier) if earlier < i => format!("same request as request:{earlier}"),
-                _ => shorten(&prior.request, PRIOR_CHARS),
-            };
-            let line = format!("[request:{i}] {text} ({outcome})");
-            if used + weight(&line) > frame.index_bytes && !lines.is_empty() {
-                break;
-            }
-            used += weight(&line) + 1;
-            lines.push(line);
-            listed = i;
-        }
-        lines.reverse();
-        if listed > 0 {
-            lines.insert(
-                0,
-                format!(
-                    "[request:0] to [request:{}]: {listed} older requests, not listed. Recall with a \
-                     query to search them, or recall one of these references.",
-                    listed - 1
-                ),
-            );
-        }
+        let lines = index_lines(&frame.prior[..recent], frame.index_bytes);
         messages.push(Message::text(
             Role::User,
             format!(

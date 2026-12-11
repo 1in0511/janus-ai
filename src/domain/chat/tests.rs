@@ -247,3 +247,47 @@ fn retracting_an_answer_truncates_it_and_pulls_its_steps_back_to_the_new_end() {
     chat.retract_answer(100);
     assert_eq!(chat.messages.last().unwrap().content, "kept 中");
 }
+
+#[test]
+fn workspace_context_keeps_files_only_requests_and_what_unfinished_replies_said() {
+    use crate::domain::{
+        attachment::Attachment,
+        execution::{Step, StepKind, StepStatus},
+    };
+    let mut chat = Chat::new(1);
+    chat.set_workspace(Some(std::env::temp_dir()));
+    chat.draft_attachments.push(Attachment {
+        id: "a".into(),
+        name: "spec.pdf".into(),
+        media_type: "application/pdf".into(),
+        byte_len: 1,
+        path: None,
+        data: None,
+    });
+    chat.begin(String::new());
+    chat.append_answer("The spec asks for two endpoints.");
+    // A request whose last model call failed after it had shown its progress.
+    chat.begin("build them".into());
+    chat.start_trace(2);
+    chat.append_answer("Created the first endpoint.");
+    let mut model = Step::new("model:2".into(), StepKind::Model, "Model".into());
+    model.finish(StepStatus::Failed, "连接中断");
+    chat.update_step(2, model);
+    chat.begin("continue".into());
+    let contents: Vec<String> = chat
+        .context()
+        .into_iter()
+        .skip(1)
+        .map(|m| m.content)
+        .collect();
+    assert_eq!(
+        contents,
+        [
+            "[Sent files: spec.pdf]",
+            "The spec asks for two endpoints.",
+            "build them",
+            "Created the first endpoint.\n\n[This request ended with an error before it finished.]",
+            "continue",
+        ]
+    );
+}

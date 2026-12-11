@@ -571,9 +571,10 @@ fn the_latest_requests_arrive_in_full_and_older_ones_as_an_index() {
 
 #[test]
 fn no_earlier_request_is_dropped_however_long_the_conversation() {
-    // Forty long earlier requests overflow the index budget: the oldest are summarized
-    // in one line, but the first, holding a rule given once, is still found by search
-    // and by reference.
+    // Forty long earlier requests overflow the index budget: the first ones, where a
+    // conversation's rules are usually given, and the newest are listed, the ones
+    // between summarized in one line, and every one is still found by search and by
+    // reference.
     let filler = "x".repeat(1100);
     let mut transcript = Vec::new();
     for i in 0..40 {
@@ -597,10 +598,14 @@ fn no_earlier_request_is_dropped_however_long_the_conversation() {
     let (result, sent) = drive(script, transcript, &[]);
     assert_eq!(result.unwrap(), "ORD-7xxx");
     let first = sent[0].to_string();
-    // The index is bounded: old requests are summarized in one line, not listed.
-    assert!(first.contains("older requests, not listed"), "{first}");
-    assert!(!first.contains("RULE_SENTINEL"), "{first}");
+    // The index is bounded: the middle is summarized in one line, not listed.
+    assert!(first.contains("requests, not listed"), "{first}");
+    assert!(first.contains("[request:0] RULE_SENTINEL"), "{first}");
     assert!(first.contains("routine request 37"), "{first}");
+    let listed = (0..38)
+        .filter(|i| first.contains(&format!("[request:{i}] ")))
+        .count();
+    assert!((5..38).contains(&listed), "{listed}");
     assert!(first.len() < 80_000, "{}", first.len());
     let found: Value = serde_json::from_str(&tool_results(&sent[1]).pop().unwrap()).unwrap();
     assert_eq!(found["total_matches"], 1, "{found}");

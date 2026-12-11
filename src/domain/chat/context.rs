@@ -5,11 +5,13 @@ use crate::domain::{
     transcript::{RecordedCall, RecordedTurn, Replay},
 };
 
-/// Stands in for an interrupted reply in the tool loop's conversation.
+/// Marks an interrupted reply in the tool loop's conversation, after what it had said.
 const STOPPED_REPLY: &str = "[The user stopped this reply before it finished.]";
 /// Stands in for a request that ended without a reply (it failed), so the tool results
 /// it did produce stay listed with it.
 const UNFINISHED_REPLY: &str = "[This request ended with an error before a reply.]";
+/// Marks a reply cut short by an error, after what it had said.
+const FAILED_REPLY: &str = "[This request ended with an error before it finished.]";
 
 impl Chat {
     /// The tool calls and their full results behind the reply at `position`.
@@ -85,6 +87,16 @@ impl Chat {
         })
     }
 
+    /// The reply at `position` ended with an error: its last model call never completed.
+    fn failed(&self, position: usize) -> bool {
+        self.traces
+            .iter()
+            .filter(|trace| trace.message == position)
+            .flat_map(|trace| &trace.steps)
+            .rfind(|step| step.kind == StepKind::Model)
+            .is_some_and(|step| step.status == StepStatus::Failed)
+    }
+
     fn stopped(&self, position: usize) -> bool {
         self.traces
             .iter()
@@ -107,16 +119,21 @@ impl Chat {
             // turns: those belong to the request that made them.
             let last = self.messages.iter().rposition(|m| m.role == Role::User);
             for (index, message) in self.messages.iter().enumerate() {
-                // The tool loop delivers its reply text only at the end, so a request that
-                // was stopped or failed leaves an empty reply. Its tool results still
-                // happened and must stay reachable, or a later request repeats them.
+                // A request that failed before saying anything leaves an empty reply. Its
+                // tool results still happened and must stay reachable, or a later request
+                // repeats them.
                 let replay = if message.role == Role::Assistant {
                     self.tool_results(index)
                 } else {
                     None
                 };
+                // A request of attachments alone still pairs with its reply.
+                let sent_files = message.role == Role::User && !message.attachments.is_empty();
                 if message.role == Role::System
-                    || (message.content.is_empty() && Some(index) != last && replay.is_none())
+                    || (message.content.is_empty()
+                        && Some(index) != last
+                        && replay.is_none()
+                        && !sent_files)
                 {
                     continue;
                 }
@@ -134,12 +151,30 @@ impl Chat {
                 if let Some(command) = self.commands.get(&index) {
                     message.content = command.expand(&message.content);
                 }
-                // A reply the user interrupted is not an answer to build on: the model
-                // learns that it was stopped, not what it had half written.
-                if message.role == Role::Assistant && self.stopped(index) {
-                    message.content = STOPPED_REPLY.into();
-                } else if message.role == Role::Assistant && message.content.is_empty() {
-                    message.content = UNFINISHED_REPLY.into();
+                if sent_files && message.content.trim().is_empty() && Some(index) != last {
+                    let names: Vec<&str> = self.messages[index]
+                        .attachments
+                        .iter()
+                        .map(|attachment| attachment.name.as_str())
+                        .collect();
+                    message.content = format!("[Sent files: {}]", names.join(", "));
+                }
+                // A reply that was interrupted or failed keeps what it said, the progress
+                // notes beside its tool calls included, marked so the model does not take
+                // it for a finished answer.
+                if message.role == Role::Assistant {
+                    let stopped = self.stopped(index);
+                    if message.content.trim().is_empty() {
+                        message.content = if stopped {
+                            STOPPED_REPLY
+                        } else {
+                            UNFINISHED_REPLY
+                        }
+                        .into();
+                    } else if stopped || self.failed(index) {
+                        let mark = if stopped { STOPPED_REPLY } else { FAILED_REPLY };
+                        message.content = format!("{}\n\n{mark}", message.content.trim_end());
+                    }
                 }
                 // The tool results behind an earlier reply ride along so the tool loop can
                 // offer them to `recall`; they are never sent to the model as a replayed turn.

@@ -52,6 +52,86 @@ fn frame(settings: &Settings, messages: &[Message]) -> Result<(Value, usize), St
     Ok((body, estimate))
 }
 
+/// A chat without a workspace sends its whole history while it fits the model's window.
+/// Once it outgrows it, the first exchange, where a conversation's setup is usually
+/// given, and the newest exchanges that fit are sent, and the system message says how
+/// many messages between them were left out. Nothing is deleted from the chat. A history
+/// that cannot fit even so is returned whole, for the size check to report.
+pub(super) fn fit(settings: &Settings, messages: Vec<Message>) -> Vec<Message> {
+    use crate::domain::Role;
+    if frame(settings, &messages).is_ok() {
+        return messages;
+    }
+    let system = messages
+        .iter()
+        .take_while(|m| m.role == Role::System)
+        .count();
+    let starts: Vec<usize> = (system..messages.len())
+        .filter(|&i| messages[i].role == Role::User)
+        .collect();
+    let Some(&current) = starts.last() else {
+        return messages;
+    };
+    let second = starts.get(1).copied().unwrap_or(current);
+    let build = |head: bool, tail: usize| {
+        let kept = if head { second } else { system };
+        let mut out: Vec<Message> = messages[..system].to_vec();
+        let note = format!(
+            "[{} earlier messages of this conversation are not included: it has grown longer \
+             than the model's context window.]",
+            tail - kept
+        );
+        match out.first_mut() {
+            Some(first) => {
+                first.content.push_str("\n\n");
+                first.content.push_str(&note);
+            }
+            None => out.push(Message::text(Role::System, note)),
+        }
+        if head {
+            out.extend_from_slice(&messages[system..second]);
+        }
+        out.extend_from_slice(&messages[tail..]);
+        out
+    };
+    for head in [true, false] {
+        // Later starts send fewer messages, so the earliest start that fits is found by
+        // bisection.
+        let options: Vec<usize> = starts
+            .iter()
+            .copied()
+            .filter(|&start| {
+                if head {
+                    start >= second
+                } else {
+                    start > system
+                }
+            })
+            .collect();
+        let fits = |index: usize| frame(settings, &build(head, options[index])).is_ok();
+        let Some(last) = options.len().checked_sub(1) else {
+            continue;
+        };
+        if !fits(last) {
+            continue;
+        }
+        let (mut low, mut high) = (0, last);
+        while low < high {
+            let middle = (low + high) / 2;
+            if fits(middle) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        crate::trace::event(
+            || serde_json::json!({"event":"history_fitted","kept_head":head,"from":options[low]}),
+        );
+        return build(head, options[low]);
+    }
+    messages
+}
+
 pub(super) struct Context<'a> {
     messages: Vec<Message>,
     interaction: Option<&'a Interaction>,

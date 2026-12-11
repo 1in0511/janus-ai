@@ -61,6 +61,7 @@ impl Session<'_> {
                 )
                 .await;
             }
+            let messages = super::context::fit(self.settings, messages);
             let mut context = super::context::Context::new(messages, self.interaction);
             let mut report = |event: super::context::ModelEvent<'_>| match event {
                 ModelEvent::Text(text) => reply(Reply::Text(text)),

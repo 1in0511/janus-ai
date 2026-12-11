@@ -82,3 +82,50 @@ fn the_workspace_frame_carries_no_redundant_framing_and_no_empty_headings() {
     assert!(system.content.contains("run the formatter first"));
     assert!(!system.content.contains("User preferences:"));
 }
+
+#[test]
+fn a_plain_history_longer_than_the_window_keeps_its_first_and_newest_exchanges() {
+    use crate::domain::{Message, Role, Settings};
+    let settings = Settings {
+        connection: crate::domain::settings::ModelService {
+            context_window_tokens: 4096,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let filler = "word ".repeat(300);
+    let mut messages = vec![Message::text(Role::System, "be brief")];
+    messages.push(Message::text(Role::User, "RULE: answer in French"));
+    messages.push(Message::text(Role::Assistant, "D'accord"));
+    for i in 0..30 {
+        messages.push(Message::text(Role::User, format!("question {i} {filler}")));
+        messages.push(Message::text(
+            Role::Assistant,
+            format!("answer {i} {filler}"),
+        ));
+    }
+    messages.push(Message::text(Role::User, "CURRENT"));
+    // A history that fits is sent whole and unchanged.
+    let short = messages[..3].to_vec();
+    assert_eq!(fit(&settings, short.clone()).len(), short.len());
+
+    let fitted = fit(&settings, messages.clone());
+    assert!(frame(&settings, &fitted).is_ok());
+    assert!(frame(&settings, &messages).is_err());
+    assert_eq!(fitted[1].content, "RULE: answer in French");
+    assert_eq!(fitted[2].content, "D'accord");
+    assert_eq!(fitted.last().unwrap().content, "CURRENT");
+    // The newest exchanges come right before the current request, whole and in order.
+    let n = fitted.len();
+    assert!(fitted[n - 2].content.starts_with("answer 29"));
+    assert!(fitted[n - 3].content.starts_with("question 29"));
+    assert_eq!(fitted[3].role, Role::User);
+    let omitted = messages.len() - fitted.len();
+    assert!(
+        fitted[0]
+            .content
+            .ends_with(&format!("[{omitted} earlier messages of this conversation are not included: it has grown longer than the model's context window.]")),
+        "{}",
+        fitted[0].content
+    );
+}

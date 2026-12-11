@@ -106,6 +106,11 @@ impl JanusApp {
         let id = chat.id;
         let busy = self.active.contains_key(&id);
         let question_open = self.questions.contains_key(&id);
+        let usage = chat
+            .context_usage
+            .as_ref()
+            .filter(|usage| usage.matches(&settings))
+            .map(|usage| (usage.tokens, usage.source));
         let action = ui
             .add_enabled_ui(!question_open, |ui| {
                 composer::show(
@@ -127,6 +132,7 @@ impl JanusApp {
                         },
                         force_model_menu: std::mem::take(&mut self.model_menu_requested),
                         settings: &settings,
+                        usage,
                     },
                 )
             })

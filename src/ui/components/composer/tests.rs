@@ -8,6 +8,17 @@ fn frame(
     focus: &mut bool,
     events: Vec<egui::Event>,
 ) -> (Action, f32, egui::FullOutput) {
+    frame_with_usage(context, settings, text, focus, events, None)
+}
+
+fn frame_with_usage(
+    context: &egui::Context,
+    settings: &Settings,
+    text: &mut String,
+    focus: &mut bool,
+    events: Vec<egui::Event>,
+    usage: Option<(u64, crate::domain::context::UsageSource)>,
+) -> (Action, f32, egui::FullOutput) {
     let mut result = (Action::default(), 0.);
     let output = context.run(
         egui::RawInput {
@@ -41,6 +52,7 @@ fn frame(
                         },
                         force_model_menu: false,
                         settings,
+                        usage,
                     },
                 );
                 result.1 = ui.cursor().min.y - top;
@@ -116,4 +128,42 @@ fn send_shortcuts_preserve_newlines_and_input_height_is_bounded() {
             "input grew beyond configured viewport: {height}"
         );
     }
+}
+
+#[test]
+fn the_context_meter_shows_the_latest_call_against_the_window() {
+    assert_eq!(compact_tokens(850), "850");
+    assert_eq!(compact_tokens(12_345), "12.3K");
+    assert_eq!(compact_tokens(200_000), "200K");
+    assert_eq!(compact_tokens(1_000_000), "1M");
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let settings = Settings {
+        connection: crate::domain::settings::ModelService {
+            context_window_tokens: 200_000,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let texts = |output: &egui::FullOutput| -> Vec<String> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+    let (mut text, mut focus) = (String::new(), false);
+    let usage = Some((12_345, crate::domain::context::UsageSource::Reported));
+    let (_, _, output) =
+        frame_with_usage(&context, &settings, &mut text, &mut focus, vec![], usage);
+    assert!(
+        texts(&output).iter().any(|t| t == "12.3K / 200K"),
+        "{:?}",
+        texts(&output)
+    );
+    let (_, _, output) = frame(&context, &settings, &mut text, &mut focus, vec![]);
+    assert!(!texts(&output).iter().any(|t| t.contains(" / ")));
 }
