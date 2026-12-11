@@ -53,6 +53,26 @@ During development, point `JANUS_DATA_DIR` at a separate directory so your every
 JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 ```
 
+## Workspace commands
+
+Commands the model runs are sandboxed. They read the system and common toolchains, and write only to the workspace and to a home and cache of their own. Each workspace keeps that home and cache in the user cache directory, so installed tools and downloaded packages are still there for the next command. `.git/config` and `.git/hooks` stay read-only. The network is not restricted.
+
+- macOS: works out of the box (`sandbox-exec`).
+- Windows: needs WSL2 with Bubblewrap installed in the default distribution; commands see the workspace at `/workspace`.
+- Linux: needs Bubblewrap (`sudo apt install bubblewrap`); commands see the workspace at `/workspace`. Ubuntu 23.10 and later restrict unprivileged user namespaces through AppArmor, which Bubblewrap needs; allow them for `bwrap` alone:
+
+```sh
+sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
 ## Data location
 
 Conversations, settings and API keys are stored locally in `state.sqlite3` (keys in plain text); attachments live in `attachments/` next to it:
@@ -60,6 +80,8 @@ Conversations, settings and API keys are stored locally in `state.sqlite3` (keys
 - macOS: `~/Library/Application Support/Janus`
 - Windows: `%LOCALAPPDATA%\Janus`
 - Linux: `$XDG_DATA_HOME/janus`
+
+Command homes and caches are kept apart, in `sandbox/` under `~/Library/Caches/Janus`, `%LOCALAPPDATA%\Janus` or `$XDG_CACHE_HOME/janus`, and can be deleted at any time.
 
 ## License
 

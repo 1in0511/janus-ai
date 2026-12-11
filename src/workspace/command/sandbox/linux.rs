@@ -1,9 +1,11 @@
-use super::{BUBBLEWRAP_OPTIONS, Environment};
+use super::{BUBBLEWRAP_OPTIONS, DISABLE_USERNS, Environment};
 use crate::workspace::Workspace;
 use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
+    process::Stdio,
+    sync::OnceLock,
 };
 
 const SYSTEM: &[&str] = &[
@@ -37,7 +39,46 @@ pub struct Runtime {
     directory: tempfile::TempDir,
     workspace: PathBuf,
     executable: PathBuf,
+    disable_userns: bool,
+    kept: Option<[PathBuf; 2]>,
     home: Option<PathBuf>,
+}
+
+/// Whether the installed Bubblewrap takes `--disable-userns`, kept once it has been seen
+/// to start a sandbox. A failure is not kept, so a fix takes effect without a restart.
+fn usable(executable: &Path) -> Result<bool, String> {
+    static DISABLE_USERNS_SUPPORTED: OnceLock<bool> = OnceLock::new();
+    if let Some(supported) = DISABLE_USERNS_SUPPORTED.get() {
+        return Ok(*supported);
+    }
+    let supported = std::process::Command::new(executable)
+        .arg("--help")
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|help| String::from_utf8_lossy(&help.stdout).contains(DISABLE_USERNS));
+    let mut probe = std::process::Command::new(executable);
+    probe.env_clear().arg("--unshare-user");
+    if supported {
+        probe.arg(DISABLE_USERNS);
+    }
+    let output = probe
+        .args(["--ro-bind", "/", "/", "--", "/bin/sh", "-c", ":"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("无法启动 Bubblewrap：{error}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "Bubblewrap 无法创建命令沙箱：{}。Ubuntu 23.10 起系统默认限制非特权用户命名空间，\
+             需要为 /usr/bin/bwrap 添加 AppArmor 配置，步骤见 README 的“工作区命令”一节",
+            detail.trim()
+        ));
+    }
+    Ok(*DISABLE_USERNS_SUPPORTED.get_or_init(|| supported))
 }
 
 impl Runtime {
@@ -47,6 +88,7 @@ impl Runtime {
             .map(PathBuf::from)
             .find(|path| path.is_file())
             .ok_or("Linux 工作区命令需要安装 Bubblewrap（bwrap）")?;
+        let disable_userns = usable(&executable)?;
         let directory = tempfile::Builder::new()
             .prefix("janus-command-")
             .tempdir()
@@ -58,6 +100,8 @@ impl Runtime {
             directory,
             workspace: workspace.root.clone(),
             executable,
+            disable_userns,
+            kept: super::kept_directories(workspace)?,
             home: janus::paths::home_directory(),
         })
     }
@@ -77,6 +121,9 @@ impl Runtime {
             .env_clear()
             .current_dir("/")
             .args(BUBBLEWRAP_OPTIONS.split_ascii_whitespace());
+        if self.disable_userns {
+            command.arg(DISABLE_USERNS);
+        }
         let guest = Path::new("/janus-tmp");
         let guest_cwd = Path::new("/workspace").join(
             cwd.strip_prefix(&self.workspace)
@@ -142,6 +189,15 @@ impl Runtime {
             .arg("--bind")
             .arg(&self.workspace)
             .arg("/workspace");
+        if let Some([home, cache]) = &self.kept {
+            command
+                .arg("--bind")
+                .arg(home)
+                .arg(guest.join("home"))
+                .arg("--bind")
+                .arg(cache)
+                .arg(guest.join("cache"));
+        }
         // Git metadata stays read-only; `.git` itself becomes a mount point, which cannot
         // be renamed away and replaced.
         for (mount, path) in super::git_mounts(&self.workspace) {

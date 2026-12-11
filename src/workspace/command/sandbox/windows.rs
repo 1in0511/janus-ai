@@ -1,4 +1,4 @@
-use super::{BUBBLEWRAP_OPTIONS, Environment};
+use super::{BUBBLEWRAP_OPTIONS, DISABLE_USERNS, Environment};
 use crate::workspace::Workspace;
 use std::{
     fs,
@@ -21,6 +21,7 @@ pub(crate) struct Runtime {
     directory: tempfile::TempDir,
     workspace: PathBuf,
     executable: PathBuf,
+    kept: Option<[PathBuf; 2]>,
 }
 
 impl Runtime {
@@ -45,12 +46,19 @@ impl Runtime {
         for child in ["guest", "guest/home", "guest/tmp", "guest/cache"] {
             fs::create_dir(directory.path().join(child)).map_err(|_| "无法初始化命令环境")?;
         }
+        let kept = super::kept_directories(workspace)?;
+        if let Some(kept) = &kept {
+            for path in kept {
+                windows_path(path)?;
+            }
+        }
         let lease = Lease::new(directory.path().join("lease"))?;
         Ok(Self {
             _lease: lease,
             directory,
             workspace: workspace.root.clone(),
             executable,
+            kept,
         })
     }
 
@@ -83,13 +91,21 @@ impl Runtime {
             .collect::<Result<Vec<_>, _>>()?;
         // All user arguments are shell-quoted in the wrapper. The requested
         // command is stored separately and is only read inside Bubblewrap.
+        let [home, cache] = match &self.kept {
+            Some([home, cache]) => [windows_path(home)?, windows_path(cache)?],
+            None => ["", ""],
+        };
         let mut runner = format!(
-            "workspace_windows={}\nworkdir={}\nguards={}\n",
+            "workspace_windows={}\nworkdir={}\nguards={}\nhome_windows={}\ncache_windows={}\n",
             quote(workspace),
             quote(&guest_cwd),
-            quote(&guards.join("\n"))
+            quote(&guards.join("\n")),
+            quote(home),
+            quote(cache)
         );
-        runner.push_str(&format!("set -- {BUBBLEWRAP_OPTIONS}\n"));
+        runner.push_str(&format!(
+            "set -- {BUBBLEWRAP_OPTIONS}\ndisable_userns={DISABLE_USERNS}\n"
+        ));
         for (key, value) in env {
             let key = key.to_str().ok_or("环境变量名不是 UTF-8")?;
             let value = value.to_str().ok_or("环境变量值不是 UTF-8")?;

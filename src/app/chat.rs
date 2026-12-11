@@ -80,6 +80,10 @@ impl JanusApp {
         }
         .map(|mut workspace| {
             workspace.network = self.state.settings.network.clone();
+            workspace.guest = self
+                .store
+                .as_ref()
+                .map(|store| store.sandbox_directory(&workspace.root));
             workspace
         });
         self.next_request += 1;

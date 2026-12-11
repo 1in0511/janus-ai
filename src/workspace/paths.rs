@@ -8,6 +8,10 @@ use std::{
 pub(crate) struct Workspace {
     pub root: PathBuf,
     pub network: crate::domain::settings::NetworkSettings,
+    /// Where commands keep their home and caches from one command to the next, so that
+    /// installed tools and downloaded packages stay; without it every command starts
+    /// with an empty home.
+    pub guest: Option<PathBuf>,
 }
 
 impl Workspace {
@@ -35,6 +39,7 @@ impl Workspace {
         Ok(Self {
             root,
             network: Default::default(),
+            guest: None,
         })
     }
 

@@ -227,3 +227,18 @@ fn loaded_rows_track_streaming_edits_during_background_saves_and_trace_replaceme
     assert_state(&database::load(&store.path).unwrap(), &state);
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn each_workspace_keeps_its_command_home_beside_a_separate_data_directory() {
+    let store = store();
+    let base = store.path.parent().unwrap().join("sandbox");
+    let first = store.sandbox_directory(Path::new("/projects/网站 app"));
+    let again = store.sandbox_directory(Path::new("/projects/网站 app"));
+    let other = store.sandbox_directory(Path::new("/elsewhere/网站 app"));
+    assert_eq!(first, again);
+    assert_ne!(first, other);
+    assert_eq!(first.parent(), Some(base.as_path()));
+    let name = first.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("网站app-"), "{name}");
+    assert_eq!(name.len(), "网站app-".len() + 16);
+}

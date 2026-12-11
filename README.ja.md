@@ -53,6 +53,26 @@ python3 script/package_desktop.py
 JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 ```
 
+## ワークスペースのコマンド
+
+モデルが実行するコマンドはサンドボックス内で動きます。システムと一般的なツールチェーンを読めますが、書き込めるのはワークスペースと、コマンド専用のホーム・キャッシュだけです。ホームとキャッシュはワークスペースごとにユーザーのキャッシュディレクトリに保存されるので、インストールしたツールやダウンロードした依存関係は次のコマンドでも使えます。`.git/config` と `.git/hooks` は読み取り専用です。ネットワークは制限されません。
+
+- macOS：標準の `sandbox-exec` を使うため、追加のインストールは不要です。
+- Windows：WSL2 と、既定のディストリビューションへの Bubblewrap のインストールが必要です。コマンドからはワークスペースが `/workspace` に見えます。
+- Linux：Bubblewrap が必要です（`sudo apt install bubblewrap`）。コマンドからはワークスペースが `/workspace` に見えます。Ubuntu 23.10 以降は AppArmor で非特権ユーザー名前空間が制限されており、Bubblewrap はこれを必要とします。`bwrap` だけに許可するには：
+
+```sh
+sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
 ## データの保存場所
 
 会話、設定、API キーはローカルの `state.sqlite3` に保存されます（キーは平文）。添付ファイルは同じディレクトリの `attachments/` にあります：
@@ -60,6 +80,8 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 - macOS：`~/Library/Application Support/Janus`
 - Windows：`%LOCALAPPDATA%\Janus`
 - Linux：`$XDG_DATA_HOME/janus`
+
+コマンドのホームとキャッシュは別に、`~/Library/Caches/Janus`、`%LOCALAPPDATA%\Janus` または `$XDG_CACHE_HOME/janus` の `sandbox/` に保存され、いつでも削除できます。
 
 ## ライセンス
 

@@ -40,6 +40,21 @@ impl Store {
         janus::paths::data_directory().join("state.sqlite3")
     }
 
+    /// Where commands in `workspace` keep their home and caches from one command to the
+    /// next: under the user cache directory for the everyday data, and beside any other
+    /// data, so that a separate data directory keeps its own.
+    pub(crate) fn sandbox_directory(&self, workspace: &Path) -> PathBuf {
+        let base = if self.path == Self::default_path() {
+            janus::paths::cache_directory()
+        } else {
+            self.path
+                .parent()
+                .map_or_else(janus::paths::cache_directory, Path::to_path_buf)
+        };
+        base.join("sandbox")
+            .join(janus::paths::workspace_key(workspace))
+    }
+
     pub(crate) fn load(&self) -> io::Result<SavedState> {
         self.wait()?;
         if !self.path.try_exists()? {

@@ -53,6 +53,26 @@ python3 script/package_desktop.py
 JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 ```
 
+## 工作区命令
+
+模型运行的命令在沙箱里执行：可以读取系统和常用工具链，只能写工作区和命令自己的主目录、缓存目录。每个工作区的主目录和缓存保存在用户缓存目录中，装好的工具和下载过的依赖下一条命令还能用。`.git/config` 和 `.git/hooks` 只读。网络不受限制。
+
+- macOS：系统自带（`sandbox-exec`），无需安装。
+- Windows：需要 WSL2，并在默认发行版中安装 Bubblewrap；命令里工作区位于 `/workspace`。
+- Linux：需要 Bubblewrap（`sudo apt install bubblewrap`）；命令里工作区位于 `/workspace`。Ubuntu 23.10 起系统用 AppArmor 限制非特权用户命名空间，而 Bubblewrap 需要它；可以只为 `bwrap` 放开：
+
+```sh
+sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
 ## 数据位置
 
 对话、设置和 API 密钥保存在本机的 `state.sqlite3`（密钥为明文），附件在同目录的 `attachments/` 下：
@@ -60,6 +80,8 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 - macOS：`~/Library/Application Support/Janus`
 - Windows：`%LOCALAPPDATA%\Janus`
 - Linux：`$XDG_DATA_HOME/janus`
+
+命令的主目录和缓存单独保存在 `~/Library/Caches/Janus`、`%LOCALAPPDATA%\Janus` 或 `$XDG_CACHE_HOME/janus` 下的 `sandbox/` 中，可以随时删除。
 
 ## 许可
 

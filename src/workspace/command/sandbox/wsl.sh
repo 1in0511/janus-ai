@@ -9,6 +9,10 @@ if [ ! -x /usr/bin/bwrap ]; then
   echo 'Install Bubblewrap (/usr/bin/bwrap) in the WSL2 distribution.' >&2
   exit 126
 fi
+# Bubblewrap before 0.8 refuses to start when given an option it does not know.
+if /usr/bin/bwrap --help 2>/dev/null | grep -q -e "$disable_userns"; then
+  set -- "$@" "$disable_userns"
+fi
 
 base=$PWD
 workspace=$(wslpath -a "$workspace_windows")
@@ -23,6 +27,11 @@ set -- "$@" --bind "$workspace" /workspace --bind "$base/guest" /janus-tmp \
   --setenv XDG_CACHE_HOME /janus-tmp/cache --setenv CARGO_HOME /janus-tmp/home/.cargo \
   --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv LANG C.UTF-8 \
   --setenv TERM dumb --setenv PYTHONUNBUFFERED 1 --setenv GIT_TERMINAL_PROMPT 0
+# The workspace's own home and cache, kept from one command to the next.
+if [ -n "$home_windows" ]; then
+  set -- "$@" --bind "$(wslpath -a "$home_windows")" /janus-tmp/home \
+    --bind "$(wslpath -a "$cache_windows")" /janus-tmp/cache
+fi
 # Git metadata stays read-only; `.git` itself becomes a mount point, which cannot be
 # renamed away and replaced. Each line of $guards is a mount and a workspace path.
 while IFS= read -r guard; do

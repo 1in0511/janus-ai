@@ -24,8 +24,38 @@ pub(super) use windows::Runtime;
 
 pub(super) type Environment = BTreeMap<OsString, OsString>;
 
+/// The home and cache directories `workspace` keeps from one command to the next, so
+/// that what a command installs or downloads there is still there for the next one, or
+/// `None` when every command starts with empty ones. They are created on first use.
+fn kept_directories(
+    workspace: &crate::workspace::Workspace,
+) -> Result<Option<[PathBuf; 2]>, String> {
+    let Some(guest) = &workspace.guest else {
+        return Ok(None);
+    };
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let mut kept = [guest.join("home"), guest.join("cache")];
+    for directory in &mut kept {
+        builder
+            .create(&*directory)
+            .and_then(|()| directory.canonicalize())
+            .map(|path| *directory = path)
+            .map_err(|_| "无法创建命令的主目录")?;
+    }
+    Ok(Some(kept))
+}
+
 #[cfg(not(target_os = "macos"))]
-const BUBBLEWRAP_OPTIONS: &str = "--unshare-user --unshare-pid --unshare-ipc --unshare-uts --disable-userns --die-with-parent --new-session --cap-drop ALL --clearenv --proc /proc --dev /dev --tmpfs /tmp";
+const BUBBLEWRAP_OPTIONS: &str = "--unshare-user --unshare-pid --unshare-ipc --unshare-uts --die-with-parent --new-session --cap-drop ALL --clearenv --proc /proc --dev /dev --tmpfs /tmp";
+/// Keeps a command from making user namespaces of its own, where it would hold
+/// capabilities and reach more of the kernel. Bubblewrap gained it in 0.8, and older
+/// ones (Ubuntu 22.04 ships 0.6) refuse to start when given it, so it is passed only
+/// where the installed Bubblewrap lists it.
+#[cfg(not(target_os = "macos"))]
+const DISABLE_USERNS: &str = "--disable-userns";
 
 /// Directories between `.git/modules` and the deepest submodule repository looked at.
 const MAX_MODULE_DEPTH: usize = 8;

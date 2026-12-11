@@ -184,6 +184,36 @@ fn sandbox_denies_outside_reads_writes_and_symlink_escapes() {
 }
 
 #[test]
+fn a_workspace_that_keeps_its_home_finds_it_again_in_the_next_command() {
+    let root = fixture();
+    let kept = fixture();
+    let mut workspace = Workspace::open(&root).unwrap();
+    workspace.guest = Some(kept.join("guest"));
+    let first = command(
+        &workspace,
+        json!({"command":"mkdir -p \"$XDG_CACHE_HOME/tool\" && printf installed > \"$HOME/.tool\" && printf cached > \"$XDG_CACHE_HOME/tool/data\""}),
+    );
+    assert_eq!(first["exit_code"], 0, "{first}");
+    let second = command(
+        &workspace,
+        json!({"command":"cat \"$HOME/.tool\" \"$XDG_CACHE_HOME/tool/data\" && test \"$CARGO_HOME\" = \"$HOME/.cargo\""}),
+    );
+    assert_eq!(second["exit_code"], 0, "{second}");
+    assert_eq!(second["stdout"], "installedcached");
+    assert_eq!(
+        fs::read_to_string(kept.join("guest/home/.tool")).unwrap(),
+        "installed"
+    );
+    // A workspace without a kept home still starts every command with an empty one.
+    let fresh = Workspace::open(&root).unwrap();
+    let third = command(&fresh, json!({"command":"test ! -e \"$HOME/.tool\""}));
+    assert_eq!(third["exit_code"], 0, "{third}");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(kept).unwrap();
+}
+
+#[test]
 fn commands_receive_only_the_configured_proxy_environment() {
     let root = fixture();
     let mut workspace = Workspace::open(&root).unwrap();

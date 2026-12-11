@@ -9,6 +9,8 @@ use std::{
 
 pub struct Runtime {
     directory: PathBuf,
+    home: PathBuf,
+    cache: PathBuf,
     profile: String,
     path: OsString,
     rustup: Option<PathBuf>,
@@ -38,8 +40,14 @@ impl Runtime {
         }
         #[cfg(not(unix))]
         fs::create_dir(&directory).map_err(|_| "无法创建私有命令目录")?;
+        let kept = super::kept_directories(workspace)?;
+        let [home, cache] = kept
+            .clone()
+            .unwrap_or_else(|| [directory.join("home"), directory.join("cache")]);
         let mut runtime = Self {
             directory,
+            home,
+            cache,
             profile: String::new(),
             path: std::env::var_os("PATH")
                 .unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".into()),
@@ -97,17 +105,20 @@ impl Runtime {
             }
             runtime.path = std::env::join_paths(paths).map_err(|_| "PATH 包含无效路径")?;
         }
-        read.push(workspace.root.clone());
-        read.push(runtime.directory.clone());
-        let filters = read
-            .iter()
-            .map(|p| format!("(subpath {})", quote(p)))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let mut write = vec![workspace.root.clone(), runtime.directory.clone()];
+        write.extend(kept.into_iter().flatten());
+        read.extend(write.iter().cloned());
+        let subpaths = |paths: &[PathBuf]| {
+            paths
+                .iter()
+                .map(|p| format!("(subpath {})", quote(p)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         runtime.profile = format!(
-            "(version 1) (deny default) (allow process*) (allow sysctl-read) (allow mach-lookup) (allow file-read-metadata) (allow file-read* (literal \"/\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/random\") (literal \"/dev/urandom\") (subpath \"/dev/fd\") {filters}) (allow file-read* file-write* (subpath {}) (subpath {})) (allow file-write* (literal \"/dev/null\") (literal \"/dev/dtracehelper\")) (allow network-outbound (remote tcp) (remote udp))",
-            quote(&workspace.root),
-            quote(&runtime.directory)
+            "(version 1) (deny default) (allow process*) (allow sysctl-read) (allow mach-lookup) (allow file-read-metadata) (allow file-read* (literal \"/\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/random\") (literal \"/dev/urandom\") (subpath \"/dev/fd\") {}) (allow file-read* file-write* {}) (allow file-write* (literal \"/dev/null\") (literal \"/dev/dtracehelper\")) (allow network-outbound (remote tcp) (remote udp))",
+            subpaths(&read),
+            subpaths(&write)
         );
         if runtime.developer.is_some() {
             runtime.profile.push_str(
@@ -161,12 +172,9 @@ impl Runtime {
     fn environment(&self) -> Vec<(OsString, OsString)> {
         let mut vars = vec![
             ("PATH".into(), self.path.clone()),
-            ("HOME".into(), self.directory.join("home").into_os_string()),
+            ("HOME".into(), self.home.clone().into_os_string()),
             ("TMPDIR".into(), self.directory.join("tmp").into_os_string()),
-            (
-                "XDG_CACHE_HOME".into(),
-                self.directory.join("cache").into_os_string(),
-            ),
+            ("XDG_CACHE_HOME".into(), self.cache.clone().into_os_string()),
             ("LANG".into(), "en_US.UTF-8".into()),
             ("LC_ALL".into(), "en_US.UTF-8".into()),
             ("TERM".into(), "dumb".into()),
@@ -174,7 +182,7 @@ impl Runtime {
             ("GIT_TERMINAL_PROMPT".into(), "0".into()),
             (
                 "CARGO_HOME".into(),
-                self.directory.join("home/.cargo").into_os_string(),
+                self.home.join(".cargo").into_os_string(),
             ),
         ];
         if let Some(rustup) = &self.rustup {
@@ -184,7 +192,7 @@ impl Runtime {
             vars.push(("DEVELOPER_DIR".into(), developer.clone().into_os_string()));
             vars.push((
                 "xcrun_db".into(),
-                self.directory.join("cache/xcrun_db").into_os_string(),
+                self.cache.join("xcrun_db").into_os_string(),
             ));
         }
         vars
