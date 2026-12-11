@@ -203,6 +203,16 @@ impl Settings {
             ..Default::default()
         }
     }
+    /// Gives services still named by default the default name in the interface
+    /// language, after it changed.
+    pub(crate) fn localize_default_names(&mut self) {
+        for service in std::iter::once(&mut self.connection).chain(&mut self.other_services) {
+            if ["默认服务", "Default service"].contains(&service.name.as_str()) {
+                service.name = t!("默认服务", "Default service").into();
+            }
+        }
+    }
+
     pub(crate) fn normalize(&mut self) {
         for service in std::iter::once(&mut self.connection).chain(&mut self.other_services) {
             service.base_url = service.base_url.trim().trim_end_matches('/').to_owned();

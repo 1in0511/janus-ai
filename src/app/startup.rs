@@ -31,6 +31,7 @@ impl JanusApp {
         };
         state.settings.normalize();
         crate::i18n::apply(state.settings.preferences.language);
+        state.settings.localize_default_names();
         if state.settings.chat_model.is_empty() {
             state.settings.chat_model = state.settings.model.clone();
         }

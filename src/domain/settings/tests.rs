@@ -113,3 +113,20 @@ fn openai_is_the_default_and_needs_an_address() {
     // A new service is not configured until an address is given.
     assert!(!ModelService::default().configured());
 }
+
+#[test]
+fn services_named_by_default_follow_the_interface_language() {
+    let mut settings = Settings::default();
+    settings.connection.name = "默认服务".into();
+    settings.other_services.push(ModelService {
+        name: "My gateway".into(),
+        ..Default::default()
+    });
+    crate::i18n::english_on_this_thread(true);
+    settings.localize_default_names();
+    crate::i18n::english_on_this_thread(false);
+    assert_eq!(settings.connection.name, "Default service");
+    assert_eq!(settings.other_services[0].name, "My gateway");
+    settings.localize_default_names();
+    assert_eq!(settings.connection.name, "默认服务");
+}

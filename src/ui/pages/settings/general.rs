@@ -8,6 +8,7 @@ use eframe::egui;
 
 pub(super) fn show(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
     let mut changed = false;
+    let mut language_changed = false;
     let p = &mut settings.preferences;
     controls::section(
         ui,
@@ -28,6 +29,7 @@ pub(super) fn show(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
         ],
     ) {
         crate::i18n::apply(p.language);
+        language_changed = true;
         changed = true;
     }
     ui.add_space(24.);
@@ -115,5 +117,8 @@ pub(super) fn show(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
         10.,
     )
     .changed();
+    if language_changed {
+        settings.localize_default_names();
+    }
     changed
 }
