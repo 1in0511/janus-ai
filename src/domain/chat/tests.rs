@@ -388,3 +388,22 @@ fn a_branch_keeps_the_chat_up_to_a_reply_and_leaves_the_original_alone() {
     assert_eq!(serde_json::to_value(&chat).unwrap(), before);
     assert!(chat.branch(9, 4).is_none());
 }
+
+#[test]
+fn a_title_taken_from_a_message_folds_its_line_breaks_and_spaces() {
+    let mut chat = Chat::new(1);
+    chat.begin("  Fix   the\nlogin\tbug\n\nplease, it fails on every second try".into());
+    assert_eq!(chat.title, "Fix the login bug please,");
+    let mut long = Chat::new(2);
+    long.begin("abcdefghijklmnopqrstuvwxyz0123".into());
+    assert_eq!(long.title, "abcdefghijklmnopqrstuvwxyz");
+    chat.finish(None);
+    // Editing the first message gives it a title from the new text.
+    chat.restart_from(0, "Short\nquestion").unwrap();
+    assert_eq!(chat.title, "Short question");
+    // A title the user chose stays.
+    chat.title = "My title".into();
+    chat.finish(None);
+    chat.restart_from(0, "Another one").unwrap();
+    assert_eq!(chat.title, "My title");
+}

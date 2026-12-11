@@ -39,6 +39,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A chat titled from a multi-line first message no longer carries its line breaks or runs of spaces.
 - Remote images in replies load only when clicked; links open only for web and mail addresses.
 - Commands and file tools can no longer change `.git` configuration or hooks, and git settings planted by commands are disabled.
 - An unreadable database can be set aside from the notice bar instead of silently stopping saves.

@@ -66,6 +66,23 @@ pub(crate) struct Chat {
     pub error: Option<String>,
 }
 
+/// The title a chat takes from its first message: its first 26 characters, with line
+/// breaks and runs of spaces folded into single spaces.
+fn title_of(content: &str) -> String {
+    let mut title = String::new();
+    for word in content.split_whitespace() {
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+        if title.chars().count() >= 26 {
+            break;
+        }
+    }
+    let title: String = title.chars().take(26).collect();
+    title.trim_end().to_owned()
+}
+
 impl Chat {
     pub(crate) fn revision(&self) -> u64 {
         self.revisions.version
@@ -129,7 +146,7 @@ impl Chat {
                     .or_else(|| self.draft_attachments.first().map(|a| a.name.clone()))
                     .unwrap_or_else(|| t!("新对话", "New chat").into())
             } else {
-                content.chars().take(26).collect()
+                title_of(&content)
             };
         }
         self.error = None;
@@ -331,7 +348,9 @@ impl Chat {
         {
             return None;
         }
+        // Titles made before whitespace was folded count as made from the message too.
         let custom_title = (position == 0
+            && self.title != title_of(&message.content)
             && self.title != message.content.chars().take(26).collect::<String>())
         .then(|| self.title.clone());
         let original_attachments = message.attachments.clone();
