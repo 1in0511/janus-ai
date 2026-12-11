@@ -8,6 +8,15 @@ use crate::{
 };
 use janus::core::{Cancellation, ModelEvent};
 
+/// What a request adds to the reply being written.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reply {
+    Text(String),
+    /// Takes back the last this many bytes: what an abandoned attempt at a round said
+    /// before the round was asked again, or a reply refused after it was shown.
+    Retract(usize),
+}
+
 pub(super) struct Session<'a> {
     pub messages: &'a [crate::domain::Message],
     pub settings: &'a Settings,
@@ -19,7 +28,7 @@ pub(super) struct Session<'a> {
 impl Session<'_> {
     pub(super) async fn run(
         self,
-        mut delta: impl FnMut(String),
+        mut reply: impl FnMut(Reply),
         steps: impl FnMut(StepUpdate),
         cancel: &Cancellation,
     ) -> Result<(), String> {
@@ -48,13 +57,13 @@ impl Session<'_> {
                     tools,
                     self.interaction,
                     &mut reporter,
-                    &mut delta,
+                    &mut reply,
                 )
                 .await;
             }
             let mut context = super::context::Context::new(messages, self.interaction);
             let mut report = |event: super::context::ModelEvent<'_>| match event {
-                ModelEvent::Text(text) => delta(text),
+                ModelEvent::Text(text) => reply(Reply::Text(text)),
                 event => reporter.model_event(1, event),
             };
             let turn = context.turn(self.settings, &mut report).await?;

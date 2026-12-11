@@ -77,6 +77,20 @@ impl JanusApp {
                         self.dirty = true;
                     }
                 }
+                Event::Retract {
+                    chat,
+                    request,
+                    bytes,
+                } if self
+                    .active
+                    .get(&chat)
+                    .is_some_and(|job| job.request == request) =>
+                {
+                    if let Some(chat) = self.state.chats.iter_mut().find(|c| c.id == chat) {
+                        chat.retract_answer(bytes);
+                        self.dirty = true;
+                    }
+                }
                 Event::ContextUsage {
                     chat,
                     request,

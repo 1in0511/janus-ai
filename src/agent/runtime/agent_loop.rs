@@ -15,6 +15,7 @@
 //! Nothing is lost: a folded result, a clipped middle or an earlier request is one
 //! `recall` away. This is the only runtime for a request with a workspace.
 
+use super::Reply;
 use crate::{
     agent::{
         SessionTools,
@@ -802,7 +803,7 @@ pub(super) async fn run(
     tools: &SessionTools,
     interaction: Option<&Interaction>,
     reporter: &mut Reporter<impl FnMut(StepUpdate)>,
-    delta: &mut impl FnMut(String),
+    reply: &mut impl FnMut(Reply),
 ) -> Result<(), String> {
     let mut frame = split(prepared, transcript)?;
     let mut definitions = tools.definitions();
@@ -883,20 +884,45 @@ pub(super) async fn run(
                    "budget":budget,"scale":scale,"frame_bytes":body.to_string().len()})
         });
         reporter.model_started(round);
+        // Text is shown as it arrives. A round asked again after its stream broke takes
+        // back what the abandoned attempt said first, so nothing is shown twice.
         let streamed = std::cell::RefCell::new(String::new());
-        let result = inference::request_round(
+        let shown = std::cell::RefCell::new(&mut *reply);
+        let mut result = inference::request_round(
             settings,
             || body.clone(),
-            |text| streamed.borrow_mut().push_str(&text),
+            |text| {
+                streamed.borrow_mut().push_str(&text);
+                (shown.borrow_mut())(Reply::Text(text));
+            },
             |progress| {
                 if matches!(progress, inference::TurnProgress::Restarting { .. }) {
-                    streamed.borrow_mut().clear();
+                    let abandoned = std::mem::take(&mut *streamed.borrow_mut());
+                    if !abandoned.is_empty() {
+                        (shown.borrow_mut())(Reply::Retract(abandoned.len()));
+                    }
                 }
                 reporter.progress(progress)
             },
         )
         .await;
         let streamed = streamed.into_inner();
+        if let Ok(turn) = &mut result {
+            // Some providers report the text only at the end, or differently from what
+            // they streamed; what is shown becomes exactly the round's text.
+            if turn.text.is_empty() {
+                turn.text.clone_from(&streamed);
+            } else if let Some(rest) = turn.text.strip_prefix(streamed.as_str()) {
+                if !rest.is_empty() {
+                    reply(Reply::Text(rest.to_owned()));
+                }
+            } else {
+                if !streamed.is_empty() {
+                    reply(Reply::Retract(streamed.len()));
+                }
+                reply(Reply::Text(turn.text.clone()));
+            }
+        }
         reporter.model_finished(result.as_ref().map_err(String::as_str));
         let mut turn = result?;
         if let Some(actual) = turn.usage.input_tokens().filter(|&n| n > 0) {
@@ -917,24 +943,23 @@ pub(super) async fn run(
                 usage: super::super::context::turn_usage(settings, &turn, estimate, false),
             });
         }
-        let text = if turn.text.is_empty() {
-            streamed
-        } else {
-            std::mem::take(&mut turn.text)
-        };
         if turn.calls.is_empty() {
-            turn.text = text;
-            turn.validate_tool_text()?;
-            delta(turn.text);
+            if let Err(error) = turn.validate_tool_text() {
+                // Tool markup printed as prose is not a reply; it leaves nothing behind.
+                if !turn.text.is_empty() {
+                    reply(Reply::Retract(turn.text.len()));
+                }
+                return Err(error);
+            }
             return Ok(());
         }
+        let text = std::mem::take(&mut turn.text);
         if last {
             // The wrap-up round still asked for tools. Its calls are not run; whatever
-            // it said is the reply.
+            // it said, already shown, is the reply.
             if text.trim().is_empty() {
                 break;
             }
-            delta(text);
             return Ok(());
         }
         // Parallel calls of one round share its room.
@@ -962,6 +987,11 @@ pub(super) async fn run(
             exchanges.push(Exchange::new(calls + exchanges.len(), call, output, share));
         }
         calls += exchanges.len();
+        // What the next round says starts a paragraph of its own; the break comes before
+        // its model step, so its text still starts exactly where that step is placed.
+        if !text.trim().is_empty() {
+            reply(Reply::Text("\n\n".into()));
+        }
         rounds.push(Round::new(
             rounds.len(),
             turn.origin.take(),

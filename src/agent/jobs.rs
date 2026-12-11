@@ -1,4 +1,7 @@
-use super::{Emit, Event, runtime::Session};
+use super::{
+    Emit, Event,
+    runtime::{Reply, Session},
+};
 use crate::domain::Message;
 use crate::domain::Settings;
 use std::{future::Future, thread, time::Instant};
@@ -71,11 +74,18 @@ pub(crate) fn spawn_request(
             Ok(runtime) => runtime.block_on(async {
                 let cancellation = janus::core::Cancellation::default();
                 let generate = async {
-                    let delta = |text| {
-                        emit(Event::Delta {
-                            chat,
-                            request,
-                            text,
+                    let reply = |reply| {
+                        emit(match reply {
+                            Reply::Text(text) => Event::Delta {
+                                chat,
+                                request,
+                                text,
+                            },
+                            Reply::Retract(bytes) => Event::Retract {
+                                chat,
+                                request,
+                                bytes,
+                            },
                         })
                     };
                     let steps = |step| {
@@ -97,7 +107,7 @@ pub(crate) fn spawn_request(
                         tools: tools.as_ref(),
                         interaction: Some(&interaction),
                     }
-                    .run(delta, steps, &cancellation)
+                    .run(reply, steps, &cancellation)
                     .await
                 };
                 let generate = crate::trace::TASK.scope((chat, request), generate);

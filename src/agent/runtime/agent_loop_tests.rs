@@ -81,7 +81,12 @@ fn drive_model(
             &tools,
             None,
             &mut reporter,
-            &mut |text| out = text,
+            // The last round's text: what earlier rounds said ends at the paragraph
+            // break the loop writes after them.
+            &mut |reply| match reply {
+                super::Reply::Text(text) if text == "\n\n" => out.clear(),
+                reply => crate::agent::session_fixture::apply(&mut out, reply),
+            },
         )
         .await
         .map(|()| out)

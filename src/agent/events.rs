@@ -33,6 +33,13 @@ pub(crate) enum Event {
         request: u64,
         text: String,
     },
+    /// Takes back the last `bytes` of the reply: an abandoned attempt at a round that is
+    /// being asked again, or a reply refused after it was shown.
+    Retract {
+        chat: u64,
+        request: u64,
+        bytes: usize,
+    },
     ContextUsage {
         chat: u64,
         request: u64,

@@ -90,3 +90,38 @@ fn reply_caret_follows_text_events_instead_of_the_whole_agent_run() {
         assert!(!has_reply_caret(&chat_frame(&mut app, &context, vec![])));
     }
 }
+
+#[test]
+fn a_retracted_attempt_leaves_the_reply_and_ignores_other_requests() {
+    let mut app = app();
+    app.state.chats[0].begin("Synthetic task".into());
+    app.state.chats[0].start_trace(7);
+    let (cancel, _cancelled) = oneshot::channel();
+    app.active.insert(1, Active::reply(7, cancel));
+    for (request, event) in [
+        (7, Some("plan\n\n")),
+        (7, Some("half a")),
+        (7, None),
+        (6, None),
+        (7, Some("done")),
+    ] {
+        (app.emit)(match event {
+            Some(text) => Event::Delta {
+                chat: 1,
+                request,
+                text: text.into(),
+            },
+            None => Event::Retract {
+                chat: 1,
+                request,
+                bytes: "half a".len(),
+            },
+        });
+    }
+    app.events();
+    // The retraction of a request no longer running is ignored.
+    assert_eq!(
+        app.state.chats[0].messages.last().unwrap().content,
+        "plan\n\ndone"
+    );
+}

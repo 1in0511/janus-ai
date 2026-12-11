@@ -212,6 +212,46 @@ fn a_tool_round_cut_off_mid_response_is_requested_again_without_running_its_prev
 }
 
 #[test]
+fn a_workspace_reply_streams_each_round_and_a_restart_takes_back_what_it_showed() {
+    // The first attempt streams half a sentence and the connection ends; the round is
+    // asked again, says its plan with a call, and the next round answers.
+    let cut = "data: {\"choices\":[{\"delta\":{\"content\":\"half a pl\"}}]}\n\n";
+    let plan = json!({"choices":[{"message":{"content":"the plan",
+        "tool_calls":[{"id":"c1","type":"function","function":{"name":"write_file",
+            "arguments":"{\"path\":\"once.txt\",\"content\":\"one\"}"}}]},
+        "finish_reason":"tool_calls"}]})
+    .to_string();
+    let done = super::agent_tools::text_turn(false, "written");
+    let (mut settings, server) = scripted_service(vec![
+        ("200 OK", "text/event-stream", cut),
+        ("200 OK", "application/json", &plan),
+        ("200 OK", "application/json", &done),
+    ]);
+    settings.model = "stream-fixture".into();
+    let root = crate::workspace::fixture();
+    let mut answer = String::new();
+    run_request(crate::agent::run(
+        &settings,
+        &[Message {
+            replay: None,
+            attachments: vec![],
+            role: Role::User,
+            content: "Write once".into(),
+            reasoning_content: None,
+        }],
+        &crate::workspace::Workspace::open(&root).unwrap(),
+        |text| answer.push_str(&text),
+        |_| {},
+    ))
+    .unwrap();
+    // What each round said is part of the reply, a paragraph apiece, and the abandoned
+    // attempt left nothing behind.
+    assert_eq!(answer, "the plan\n\nwritten");
+    assert_eq!(server.join().unwrap().len(), 3);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_single_service_keeps_trying_through_a_longer_outage_then_gives_up() {
     let busy = (
         "503 Unavailable",

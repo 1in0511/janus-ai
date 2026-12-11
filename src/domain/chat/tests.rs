@@ -219,3 +219,31 @@ fn earlier_recall_pages_are_not_carried_into_later_requests() {
     let replay = reply.replay.as_ref().expect("tool results ride along");
     assert_eq!(replay.results, ["Ticket T-1055 opened by Kofi Halvorsen"]);
 }
+
+#[test]
+fn retracting_an_answer_truncates_it_and_pulls_its_steps_back_to_the_new_end() {
+    use crate::domain::execution::{Step, StepKind, StepUpdate};
+    let mut chat = Chat::new(1);
+    chat.begin("go".into());
+    chat.start_trace(1);
+    chat.append_answer("kept ");
+    let step = |id: &str| {
+        StepUpdate::Snapshot(Box::new(Step::new(
+            id.into(),
+            StepKind::Model,
+            String::new(),
+        )))
+    };
+    chat.apply_step(1, step("model:1"));
+    chat.append_answer("abandoned 中文");
+    chat.apply_step(1, step("tool:1:0"));
+    chat.retract_answer("abandoned 中文".len());
+    assert_eq!(chat.messages.last().unwrap().content, "kept ");
+    let offsets: Vec<_> = chat.traces[0].steps.iter().map(|s| s.text_offset).collect();
+    assert_eq!(offsets, [Some(5), Some(5)]);
+    // A count that would split a character, or reach past the reply, changes nothing.
+    chat.append_answer("中");
+    chat.retract_answer(1);
+    chat.retract_answer(100);
+    assert_eq!(chat.messages.last().unwrap().content, "kept 中");
+}

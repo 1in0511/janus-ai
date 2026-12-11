@@ -97,7 +97,8 @@ fn gemini_filters_thought_text_and_rejects_blocked_or_truncated_tool_turns() {
             ))
             .unwrap_err();
             assert!(!error.is_empty());
-            assert!(answer.is_empty());
+            // Thought text never shows; what was streamed before the refusal stays.
+            assert!(answer.is_empty() || answer == "部分回答", "{answer}");
             assert!(!root.join("native.txt").exists());
             assert_eq!(server.join().unwrap().len(), 1);
             fs::remove_dir_all(root).unwrap();

@@ -149,6 +149,33 @@ impl Chat {
         }
     }
 
+    /// Takes back the last `bytes` of the reply being written. Steps placed inside the
+    /// removed text move to its new end, ahead of whatever is written next.
+    pub(crate) fn retract_answer(&mut self, bytes: usize) {
+        let Some(position) = self.messages.len().checked_sub(1) else {
+            return;
+        };
+        let message = &mut self.messages[position];
+        let Some(end) = message.content.len().checked_sub(bytes).filter(|&end| {
+            message.role == Role::Assistant && message.content.is_char_boundary(end)
+        }) else {
+            return;
+        };
+        message.content.truncate(end);
+        self.revisions.message(position);
+        for (index, trace) in self.traces.iter_mut().enumerate() {
+            if trace.message != position {
+                continue;
+            }
+            for (step_index, step) in trace.steps.iter_mut().enumerate() {
+                if step.text_offset.is_some_and(|offset| offset > end) {
+                    step.text_offset = Some(end);
+                    self.revisions.step(index, step_index);
+                }
+            }
+        }
+    }
+
     pub(crate) fn finish(&mut self, error: Option<String>) {
         self.touch();
         self.finish_steps(

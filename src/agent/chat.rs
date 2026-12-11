@@ -1,12 +1,13 @@
-use super::runtime::Session;
+use super::runtime::{Reply, Session};
 use crate::domain::{Message, Settings, execution::StepUpdate};
 
 pub(crate) async fn stream_chat(
     settings: &Settings,
     messages: &[Message],
-    delta: impl FnMut(String),
+    mut delta: impl FnMut(String),
     steps: impl FnMut(StepUpdate),
 ) -> Result<(), String> {
+    // Without a workspace nothing is asked again once shown, so nothing is retracted.
     Session {
         settings,
         messages,
@@ -14,6 +15,14 @@ pub(crate) async fn stream_chat(
         tools: None,
         interaction: None,
     }
-    .run(delta, steps, &janus::core::Cancellation::default())
+    .run(
+        |reply| {
+            if let Reply::Text(text) = reply {
+                delta(text);
+            }
+        },
+        steps,
+        &janus::core::Cancellation::default(),
+    )
     .await
 }
