@@ -28,6 +28,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A new chat without a workspace says what choosing one adds.
 - A button over the conversation takes you back to the newest message after scrolling up.
 - Each reply names the model that wrote it, beside its copy and regenerate buttons.
+- A reply cut off at the model's output limit offers Continue beside Retry, going on from where it stopped.
 
 ### Changed
 

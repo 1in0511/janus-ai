@@ -40,6 +40,8 @@ pub(crate) enum Action {
     UndoChanges(usize),
     /// Copy the chat up to the reply at this position into a new chat.
     Branch(usize),
+    /// Ask the model to go on from a reply that hit its output limit.
+    Continue,
 }
 
 /// Far above the newest message, a round button over the bottom of the view takes the
@@ -140,6 +142,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
         history::reveal(ui, chat, target.position);
     }
     let mut retry = false;
+    let mut resume = false;
     let mut edit_message = None;
     let mut restart = None;
     let mut undo = None;
@@ -258,9 +261,18 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                             ui.label(
                                 RichText::new(error).color(theme::palette(ui.ctx()).error_text()),
                             );
-                            if ui.button(t!("重试", "Retry")).clicked() {
-                                retry = true;
-                            }
+                            ui.horizontal(|ui| {
+                                // Retrying a reply cut off at the output limit would stop
+                                // at the same place, so going on from it comes first.
+                                if error.contains("finish_reason=length")
+                                    && ui.button(t!("继续", "Continue")).clicked()
+                                {
+                                    resume = true;
+                                }
+                                if ui.button(t!("重试", "Retry")).clicked() {
+                                    retry = true;
+                                }
+                            });
                             ui.add_space(20.);
                         }
                         if busy {
@@ -290,6 +302,8 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
         Action::UndoChanges(position)
     } else if let Some(position) = branch.filter(|_| !busy) {
         Action::Branch(position)
+    } else if resume && !busy {
+        Action::Continue
     } else {
         Action::None
     }

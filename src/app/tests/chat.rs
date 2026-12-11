@@ -247,3 +247,65 @@ fn context_meter_ignores_cancelled_requests_and_tracks_the_active_chat() {
     app.state.chats[0].set_workspace(Some(std::env::temp_dir()));
     assert!(app.state.chats[0].context_usage.is_none());
 }
+
+#[test]
+fn a_reply_cut_off_at_the_output_limit_can_go_on_and_keeps_the_draft() {
+    let mut app = app();
+    // Nothing listens here: the continued request fails at once and is stopped below.
+    app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
+    let chat = &mut app.state.chats[0];
+    chat.begin("write the guide".into());
+    chat.append_answer("Step one: install");
+    chat.finish(Some(
+        "模型输出达到长度限制（finish_reason=length），本轮未完成".into(),
+    ));
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let button = |output: &egui::FullOutput, label: &str| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == label => {
+                Some(text.pos + text.galley.size() / 2.)
+            }
+            _ => None,
+        })
+    };
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, vec![]);
+    let resume = button(&output, "继续").expect("a continue button");
+    assert!(button(&output, "重试").is_some_and(|retry| retry.x > resume.x));
+    let click = |pressed| egui::Event::PointerButton {
+        pos: resume,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    chat_frame(
+        &mut app,
+        &context,
+        vec![egui::Event::PointerMoved(resume), click(true), click(false)],
+    );
+    assert!(app.active.contains_key(&1));
+    let chat = &app.state.chats[0];
+    let contents: Vec<_> = chat.messages.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(
+        contents,
+        ["write the guide", "Step one: install", "继续", ""]
+    );
+    assert_eq!(chat.draft, "保留的对话草稿");
+    assert!(chat.error.is_none());
+    app.stop(1);
+
+    // Other failures only offer to retry.
+    app.state.chats[0].finish(Some("连接中断".into()));
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, vec![]);
+    assert!(button(&output, "重试").is_some());
+    let shown = |label: &str| {
+        output
+            .shapes
+            .iter()
+            .filter(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == label))
+            .count()
+    };
+    assert_eq!(shown("继续"), 1, "only the message sent, no button");
+}

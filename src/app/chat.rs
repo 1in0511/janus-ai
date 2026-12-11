@@ -26,6 +26,24 @@ impl JanusApp {
         self.start_request(id);
     }
 
+    /// Asks the model to go on from a reply that stopped at its output limit. The
+    /// draft being written, and its attachments, stay where they are.
+    pub(super) fn continue_reply(&mut self) {
+        let Some(index) = self.current_index() else {
+            return;
+        };
+        let id = self.state.chats[index].id;
+        if self.active.contains_key(&id) || !self.request_ready() {
+            return;
+        }
+        let chat = &mut self.state.chats[index];
+        let attachments = std::mem::take(&mut chat.draft_attachments);
+        chat.begin_command(t!("继续", "Continue").into(), None);
+        chat.draft_attachments = attachments;
+        self.editing = None;
+        self.start_request(id);
+    }
+
     pub(super) fn request_ready(&mut self) -> bool {
         if let Some(index) = self.current_index() {
             if let Err(error) = Workspace::restore(self.state.chats[index].workspace.as_deref()) {

@@ -391,6 +391,7 @@ impl JanusApp {
             conversation::Action::Branch(position) => {
                 self.branch_chat(id, position);
             }
+            conversation::Action::Continue => self.continue_reply(),
         }
         ui.ctx().request_repaint();
     }
