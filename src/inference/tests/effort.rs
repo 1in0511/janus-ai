@@ -228,7 +228,7 @@ fn a_claude_thinking_budget_leaves_the_reply_its_own_room() {
     assert_eq!(body["thinking"]["budget_tokens"], 8192);
     assert_eq!(body["max_tokens"], 8192 + 8192);
     // A limit the user set is kept, and the budget fits inside it.
-    let mut limited = settings.clone();
+    let mut limited = settings;
     limited.max_output_tokens = Some(6000);
     let body = request_body(&limited, &[], Api::Anthropic);
     assert_eq!(body["max_tokens"], 6000);
