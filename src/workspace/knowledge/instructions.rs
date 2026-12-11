@@ -1,5 +1,6 @@
 use crate::workspace::Workspace;
-use std::{fs, path::Path};
+use cap_std::{ambient_authority, fs::Dir};
+use std::{io::Read, path::Path};
 
 impl Workspace {
     pub(crate) fn project_instructions(&self, path: &str) -> Result<String, String> {
@@ -30,46 +31,57 @@ impl Workspace {
     }
 }
 fn append(directory: &Path, text: &mut String) -> Result<(), String> {
-    let path = ["AGENTS.override.md", "AGENTS.md"]
-        .into_iter()
-        .map(|name| directory.join(name))
-        .find(|p| p.is_file());
-    let Some(path) = path else {
+    // Open the files through the directory so a link swapped in after a check
+    // cannot lead outside it: cap-std refuses any path that escapes the directory.
+    let Ok(dir) = Dir::open_ambient_dir(directory, ambient_authority()) else {
         return Ok(());
     };
-    let canonical = path
-        .canonicalize()
-        .map_err(|_| t!("无法解析 AGENTS.md", "Cannot resolve AGENTS.md"))?;
-    let parent = directory.canonicalize().map_err(|_| {
-        t!(
-            "指令目录不存在",
-            "The instructions directory does not exist"
-        )
-    })?;
-    if !canonical.starts_with(&parent) {
-        return Err(t!(
-            "AGENTS.md 符号链接越过其作用域",
-            "The AGENTS.md symbolic link escapes its scope"
-        )
-        .into());
+    let unreadable = || -> String { t!("无法读取 AGENTS.md", "Cannot read AGENTS.md").into() };
+    for name in ["AGENTS.override.md", "AGENTS.md"] {
+        let file = match dir.open(name) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) if dir.symlink_metadata(name).is_ok_and(|m| m.is_symlink()) => {
+                return Err(t!(
+                    "AGENTS.md 符号链接越过其作用域",
+                    "The AGENTS.md symbolic link escapes its scope"
+                )
+                .into());
+            }
+            Err(_) => return Err(unreadable()),
+        };
+        let metadata = file.metadata().map_err(|_| unreadable())?;
+        if !metadata.is_file() {
+            continue;
+        }
+        if metadata.len() > LIMIT || text.len() as u64 + metadata.len() > BUDGET {
+            return Err(too_large());
+        }
+        let mut content = String::new();
+        file.take(LIMIT + 1)
+            .read_to_string(&mut content)
+            .map_err(|_| t!("AGENTS.md 不是有效 UTF-8", "AGENTS.md is not valid UTF-8"))?;
+        if content.len() as u64 > LIMIT || (text.len() + content.len()) as u64 > BUDGET {
+            return Err(too_large());
+        }
+        text.push_str(&format!(
+            "\nInstructions from {} (scope: {} and its descendants):\n{}\n",
+            directory.join(name).display(),
+            directory.display(),
+            content
+        ));
+        return Ok(());
     }
-    let size = fs::metadata(&canonical)
-        .map_err(|_| t!("无法读取 AGENTS.md", "Cannot read AGENTS.md"))?
-        .len();
-    if size > 65_536 || text.len() as u64 + size > 131_072 {
-        return Err(t!(
-            "项目指令超过 128 KiB 总预算或 64 KiB 单文件限制",
-            "The project instructions exceed the 128 KiB total budget or the 64 KiB per-file limit"
-        )
-        .into());
-    }
-    let content = fs::read_to_string(&canonical)
-        .map_err(|_| t!("AGENTS.md 不是有效 UTF-8", "AGENTS.md is not valid UTF-8"))?;
-    text.push_str(&format!(
-        "\nInstructions from {} (scope: {} and its descendants):\n{}\n",
-        path.display(),
-        directory.display(),
-        content
-    ));
     Ok(())
+}
+
+const LIMIT: u64 = 65_536;
+const BUDGET: u64 = 131_072;
+
+fn too_large() -> String {
+    t!(
+        "项目指令超过 128 KiB 总预算或 64 KiB 单文件限制",
+        "The project instructions exceed the 128 KiB total budget or the 64 KiB per-file limit"
+    )
+    .into()
 }

@@ -161,3 +161,28 @@ fn project_skill_links_cannot_read_external_metadata_or_bodies() {
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(outside).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn agents_instructions_follow_links_inside_their_scope_and_refuse_links_out_of_it() {
+    let root = crate::workspace::fixture();
+    let outside = crate::workspace::fixture();
+    fs::write(outside.join("rules.md"), "OUTSIDE SECRET").unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join("docs/rules.md"), "SHARED RULE").unwrap();
+    std::os::unix::fs::symlink("docs/rules.md", root.join("AGENTS.md")).unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    assert!(
+        workspace
+            .project_instructions(".")
+            .unwrap()
+            .contains("SHARED RULE")
+    );
+    fs::create_dir(root.join("src")).unwrap();
+    std::os::unix::fs::symlink(outside.join("rules.md"), root.join("src/AGENTS.md")).unwrap();
+    let error = workspace.project_instructions("src").unwrap_err();
+    assert!(error.contains("AGENTS.md"), "{error}");
+    assert!(!error.contains("OUTSIDE SECRET"));
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outside).unwrap();
+}

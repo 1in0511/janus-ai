@@ -1,7 +1,8 @@
+use cap_std::{ambient_authority, fs::Dir};
 use serde_json::{Value, json};
 use std::{
-    fs,
-    path::{Path, PathBuf},
+    io::Read as _,
+    path::{Component, Path, PathBuf},
 };
 use yaml_rust::YamlLoader;
 
@@ -18,17 +19,17 @@ impl Skill {
             .ok_or(t!("技能目录无效", "Invalid skill directory"))?
             .canonicalize()
             .map_err(|_| t!("无法读取技能目录", "Cannot read the skill directory"))?;
-        let file = path
-            .canonicalize()
-            .map_err(|_| t!("无法读取 SKILL.md", "Cannot read SKILL.md"))?;
-        if !file.starts_with(&root) {
-            return Err(t!(
-                "SKILL.md 不能越过技能目录",
-                "SKILL.md cannot escape the skill directory"
-            )
-            .into());
-        }
-        let text = read(path, 65_536)?;
+        let text = read(&root, Path::new("SKILL.md"), 65_536).map_err(|error| {
+            if error == Read::Escapes {
+                t!(
+                    "SKILL.md 不能越过技能目录",
+                    "SKILL.md cannot escape the skill directory"
+                )
+                .into()
+            } else {
+                error.message()
+            }
+        })?;
         let front = text
             .strip_prefix("---\n")
             .or_else(|| text.strip_prefix("---\r\n"))
@@ -115,36 +116,78 @@ impl Skill {
             )
             .into());
         }
-        let path = self
-            .root
-            .join(resource)
-            .canonicalize()
-            .map_err(|_| t!("技能资源不存在", "The skill resource does not exist"))?;
-        if !path.starts_with(&self.root) {
-            return Err(t!(
-                "技能资源不能越过技能目录",
-                "A skill resource cannot escape the skill directory"
-            )
-            .into());
-        }
+        let content =
+            read(&self.root, Path::new(resource), 262_144).map_err(|error| match error {
+                Read::Missing => t!("技能资源不存在", "The skill resource does not exist").into(),
+                Read::Escapes => t!(
+                    "技能资源不能越过技能目录",
+                    "A skill resource cannot escape the skill directory"
+                )
+                .into(),
+                error => error.message(),
+            })?;
         Ok(
-            json!({"skill":self.id,"directory":self.root,"path":resource,"content":read(&path,262_144)?,"executed":false}),
+            json!({"skill":self.id,"directory":self.root,"path":resource,"content":content,"executed":false}),
         )
     }
 }
-fn read(path: &Path, limit: u64) -> Result<String, String> {
-    let meta = fs::metadata(path).map_err(|_| t!("无法读取文件", "Cannot read the file"))?;
-    if !meta.is_file() || meta.len() > limit {
-        return Err(tf!(
-            "文件不是普通文件或超过 {limit} 字节",
-            "The file is not a regular file or exceeds {limit} bytes"
-        ));
+
+#[derive(PartialEq)]
+enum Read {
+    Missing,
+    Escapes,
+    Unreadable,
+    TooLarge(u64),
+    NotText,
+}
+impl Read {
+    fn message(&self) -> String {
+        match self {
+            Read::TooLarge(limit) => tf!(
+                "文件不是普通文件或超过 {limit} 字节",
+                "The file is not a regular file or exceeds {limit} bytes"
+            ),
+            Read::NotText => t!(
+                "文件不是有效 UTF-8 文本",
+                "The file is not valid UTF-8 text"
+            )
+            .into(),
+            _ => t!("无法读取文件", "Cannot read the file").into(),
+        }
     }
-    fs::read_to_string(path).map_err(|_| {
-        t!(
-            "文件不是有效 UTF-8 文本",
-            "The file is not valid UTF-8 text"
-        )
-        .into()
-    })
+}
+
+/// Reads a file below `root` through the directory handle, so neither `..` nor
+/// a link (even one swapped in after a check) can lead outside the directory.
+fn read(root: &Path, path: &Path, limit: u64) -> Result<String, Read> {
+    let dir = Dir::open_ambient_dir(root, ambient_authority()).map_err(|_| Read::Unreadable)?;
+    let file = match dir.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Read::Missing);
+        }
+        Err(_) => {
+            return Err(
+                if path.components().any(|part| part == Component::ParentDir)
+                    || dir.symlink_metadata(path).is_ok()
+                {
+                    Read::Escapes
+                } else {
+                    Read::Unreadable
+                },
+            );
+        }
+    };
+    let meta = file.metadata().map_err(|_| Read::Unreadable)?;
+    if !meta.is_file() || meta.len() > limit {
+        return Err(Read::TooLarge(limit));
+    }
+    let mut text = String::new();
+    file.take(limit + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| Read::NotText)?;
+    if text.len() as u64 > limit {
+        return Err(Read::TooLarge(limit));
+    }
+    Ok(text)
 }
