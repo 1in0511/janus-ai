@@ -22,7 +22,14 @@ impl Chat {
                     && s.turn.as_ref().is_some_and(|t| !t.calls.is_empty())
             })
             .collect();
-        if turns.is_empty() {
+        // A reply edited by hand no longer holds what its turns said where they said it;
+        // it goes out as written, without its tool turns.
+        let edited = turns.iter().any(|step| {
+            let start = step.text_offset.unwrap();
+            let text = &step.turn.as_ref().unwrap().text;
+            source.content.get(start..start + text.len()) != Some(text.as_str())
+        });
+        if turns.is_empty() || edited {
             return false;
         }
         let outcomes: std::collections::HashMap<_, _> = traces

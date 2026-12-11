@@ -125,8 +125,22 @@ impl JanusApp {
                     .get(&chat)
                     .is_some_and(|job| job.request == request) =>
                 {
-                    // A title goes only to the service and model the chat just used.
-                    let route = self.active.remove(&chat).and_then(|job| job.route);
+                    // A title goes only to the service and model the chat just used, and
+                    // only while that service is still on, unchanged and answered without
+                    // failing over: the exchange never goes anywhere it had not gone.
+                    let route =
+                        self.active
+                            .remove(&chat)
+                            .and_then(|job| job.route)
+                            .filter(|route| {
+                                crate::inference::service_healthy(route)
+                                    && self.state.settings.services().any(|service| {
+                                        service.id == route.id
+                                            && self.state.settings.service_available(service)
+                                            && service.base_url == route.base_url
+                                            && service.api_key == route.api_key
+                                    })
+                            });
                     self.questions.remove(&chat);
                     let mut exchange = None;
                     if let Some(chat) = self.state.chats.iter_mut().find(|c| c.id == chat) {

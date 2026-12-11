@@ -317,10 +317,11 @@ fn a_first_exchange_asks_the_service_that_answered_for_a_title_and_newer_titles_
     let chat = &mut app.state.chats[0];
     chat.begin("How do I rotate logs?".into());
     chat.append_answer("Use logrotate.");
+    app.state.settings.connection.base_url = "http://127.0.0.1:9/v1".into();
     let mut route = app.state.settings.clone();
-    route.connection.base_url = "http://127.0.0.1:9/v1".into();
     route.model = "local-model".into();
-    app.active.insert(1, Active::reply(7, cancel).routed(route));
+    app.active
+        .insert(1, Active::reply(7, cancel).routed(route.clone()));
     // Another model picked while the reply was written never sees this chat.
     app.state.settings.chat_model = "cloud-model".into();
     (app.emit)(Event::Finished {
@@ -383,4 +384,35 @@ fn a_first_exchange_asks_the_service_that_answered_for_a_title_and_newer_titles_
     });
     app.events();
     assert!(app.background_requests.is_empty());
+
+    // The service it went to is asked while it stays as it was, but not once it was
+    // turned off or given another key while the reply was written.
+    for (change, asked) in [
+        (
+            (|_: &mut crate::domain::Settings| {}) as fn(&mut crate::domain::Settings),
+            true,
+        ),
+        (|settings| settings.connection.enabled = false, false),
+        (
+            |settings| settings.connection.api_key = "a-new-key".into(),
+            false,
+        ),
+    ] {
+        let saved = app.state.settings.clone();
+        change(&mut app.state.settings);
+        let (cancel, _cancelled) = oneshot::channel();
+        app.background_requests.clear();
+        app.state.chats[0].title = "Rotate logs weekly?".into();
+        app.state.chats[0].title_generated = false;
+        app.active
+            .insert(1, Active::reply(9, cancel).routed(route.clone()));
+        (app.emit)(Event::Finished {
+            chat: 1,
+            request: 9,
+            error: None,
+        });
+        app.events();
+        assert_eq!(app.background_requests.len(), usize::from(asked));
+        app.state.settings = saved;
+    }
 }

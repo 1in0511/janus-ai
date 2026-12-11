@@ -873,6 +873,7 @@ fn a_first_start_offers_the_local_ollama_and_sets_it_up_in_one_click() {
 fn the_local_ollama_goes_beside_a_service_that_was_turned_off() {
     let mut app = app();
     app.state.settings.enabled = false;
+    app.state.settings.chat_model = "model-of-the-service-turned-off".into();
     assert!(app.needs_service());
     app.use_local_ollama();
     let settings = &app.state.settings;
@@ -884,6 +885,25 @@ fn the_local_ollama_goes_beside_a_service_that_was_turned_off() {
             .iter()
             .any(|service| service.base_url == "https://api.example.com/v1" && !service.enabled)
     );
+    // Its models arrive; an embedding model listed first is passed over.
+    let id = settings.id;
+    assert!(settings.chat_model.is_empty());
+    app.models_pending.insert(id);
+    app.models_received(
+        id,
+        Ok(vec!["nomic-embed-text:latest".into(), "qwen3:8b".into()]),
+    );
+    assert_eq!(app.state.settings.selected_model(), "qwen3:8b");
+    // Turned off and set up again, the same Ollama comes back on rather than a copy.
+    app.state.settings.enabled = false;
+    app.state
+        .settings
+        .switch_service(app.state.settings.other_services[0].id);
+    assert!(app.needs_service());
+    app.use_local_ollama();
+    let settings = &app.state.settings;
+    assert_eq!(settings.services().count(), 2);
+    assert_eq!((settings.id, settings.enabled), (id, true));
 }
 
 #[test]
@@ -1051,6 +1071,78 @@ fn chat_instructions_are_set_from_the_composer_and_can_be_cleared() {
     let output = frame(&mut app, click(&output, "清除"));
     frame(&mut app, click(&output, "保存"));
     assert_eq!(app.state.chats[0].instructions, "");
+}
+
+#[test]
+fn long_chat_instructions_keep_save_on_screen_and_the_dialog_closes_with_its_chat() {
+    let mut app = app();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    context.enable_accesskit();
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    app.chat_instructions = Some((1, "你是一位船长。".repeat(400)));
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    let save = output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("保存"))
+        .and_then(|(_, node)| node.bounds())
+        .unwrap();
+    assert!(save.y1 < 650., "Save is off screen at {}", save.y1);
+    frame(&mut app, click(&output, "保存"));
+    assert!(
+        app.state.chats[0]
+            .instructions
+            .starts_with("你是一位船长。")
+    );
+    // Moving to another chat closes the dialog without writing to either chat.
+    app.chat_instructions = Some((1, "Only for chat one".into()));
+    frame(&mut app, vec![]);
+    app.new_chat();
+    frame(&mut app, vec![]);
+    assert_eq!(app.chat_instructions, None);
+    assert!(
+        app.state
+            .chats
+            .iter()
+            .all(|chat| chat.instructions != "Only for chat one")
+    );
+}
+
+#[test]
+fn a_chat_with_only_instructions_stays_listed_and_is_not_reused() {
+    let mut app = app();
+    app.new_chat();
+    let id = app.state.selected.unwrap();
+    assert_ne!(id, 1);
+    let chat = app.state.chats.iter_mut().find(|c| c.id == id).unwrap();
+    chat.instructions = "Play a pirate.".into();
+    assert!(
+        crate::ui::layout::sidebar::listed(&app.state.chats, None)
+            .iter()
+            .any(|chat| chat.id == id)
+    );
+    app.state.selected = Some(1);
+    app.new_chat();
+    assert_ne!(app.state.selected, Some(id));
+    assert_ne!(app.state.selected, Some(1));
 }
 
 #[test]

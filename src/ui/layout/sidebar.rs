@@ -61,7 +61,7 @@ pub(crate) fn listed<'a>(chats: &'a [Chat], matches: Option<&[u64]>) -> Vec<&'a 
         .iter()
         .filter(|c| match matches {
             Some(matches) => matches.contains(&c.id),
-            None => !c.messages.is_empty() || c.workspace.is_some() || !c.draft.is_empty(),
+            None => !c.is_blank(),
         })
         .collect();
     listed.sort_by_key(|chat| (!chat.pinned, std::cmp::Reverse(chat.updated_at)));

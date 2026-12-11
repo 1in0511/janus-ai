@@ -110,10 +110,21 @@ impl JanusApp {
     /// one, and loads its models.
     pub(super) fn use_local_ollama(&mut self) {
         let mut draft = self.state.settings.clone();
-        if draft.connection.configured() {
+        let ollama = crate::domain::settings::Provider::Ollama;
+        // A local Ollama set up before and turned off is turned back on, not added twice.
+        let earlier = draft
+            .services()
+            .find(|service| {
+                service.provider == ollama
+                    && service.base_url.trim_end_matches('/') == ollama.base_url()
+            })
+            .map(|service| service.id);
+        if let Some(id) = earlier {
+            draft.switch_service(id);
+        } else if draft.connection.configured() {
             draft.add_service();
         }
-        draft.provider = crate::domain::settings::Provider::Ollama;
+        draft.provider = ollama;
         draft.base_url = draft.provider.base_url().into();
         draft.name = draft.provider.label().into();
         draft.api_key.clear();
@@ -121,6 +132,8 @@ impl JanusApp {
         draft.enabled = true;
         draft.connection.clear_models();
         self.settings_draft = draft;
+        // The model picked before belongs to a service that is off; take one of Ollama's.
+        self.state.settings.chat_model.clear();
         self.settings_changed_at = Some(Instant::now());
         self.save_settings();
         self.local_ollama = None;

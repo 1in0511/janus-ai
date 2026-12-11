@@ -37,18 +37,13 @@ impl JanusApp {
                     .find(|target| target.id == service)
                 {
                     if !models.contains(&target.model) {
-                        target.model = models.first().cloned().unwrap_or_default();
+                        target.model = first_chat_model(&models);
                     }
                     target.known_models = models;
                 }
                 if self.state.settings.selected_model().is_empty() {
-                    self.state.settings.chat_model = self
-                        .state
-                        .settings
-                        .model_names()
-                        .into_iter()
-                        .next()
-                        .unwrap_or_default();
+                    self.state.settings.chat_model =
+                        first_chat_model(&self.state.settings.model_names());
                 }
                 self.sync_model_metadata(service);
             }
@@ -114,4 +109,19 @@ impl JanusApp {
             .chat_model
             .clone_from(&self.state.settings.chat_model);
     }
+}
+
+/// The first model that can chat, passing over embedding models such as
+/// `nomic-embed-text` that a local Ollama often lists first.
+fn first_chat_model(models: &[String]) -> String {
+    let embedding = |name: &String| {
+        let name = name.to_lowercase();
+        name.contains("embed") || name.contains("minilm") || name.starts_with("bge-")
+    };
+    models
+        .iter()
+        .find(|name| !embedding(name))
+        .or(models.first())
+        .cloned()
+        .unwrap_or_default()
 }

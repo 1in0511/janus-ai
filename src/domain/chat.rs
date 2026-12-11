@@ -199,6 +199,15 @@ impl Chat {
         self.revisions.touch();
     }
 
+    /// Whether the chat holds nothing the user put into it, so it can stay out of the
+    /// list and be reused for the next new chat.
+    pub(crate) fn is_blank(&self) -> bool {
+        self.messages.is_empty()
+            && self.workspace.is_none()
+            && self.draft.is_empty()
+            && self.instructions.is_empty()
+    }
+
     pub(crate) fn new(id: u64) -> Self {
         Self {
             revisions: revisions::Revisions::default(),

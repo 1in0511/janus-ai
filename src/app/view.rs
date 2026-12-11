@@ -497,6 +497,11 @@ impl JanusApp {
         let Some((id, mut text)) = self.chat_instructions.take() else {
             return;
         };
+        // The dialog belongs to the open chat: moving to another one closes it, so
+        // its text never lands on a chat the user has left.
+        if self.state.selected != Some(id) {
+            return;
+        }
         match instructions_dialog::show(context, &mut text) {
             instructions_dialog::Action::Save => {
                 if let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) {

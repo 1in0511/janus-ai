@@ -10,12 +10,12 @@ impl JanusApp {
 
     pub(super) fn new_chat(&mut self) {
         self.close_preferences();
-        if let Some(chat) = self.state.chats.iter().find(|c| {
-            c.messages.is_empty()
-                && c.workspace.is_none()
-                && c.draft.is_empty()
-                && !self.active.contains_key(&c.id)
-        }) {
+        if let Some(chat) = self
+            .state
+            .chats
+            .iter()
+            .find(|c| c.is_blank() && !self.active.contains_key(&c.id))
+        {
             self.state.selected = Some(chat.id);
         } else {
             let id = self.next_chat;

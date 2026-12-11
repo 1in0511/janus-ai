@@ -517,3 +517,54 @@ fn only_a_reply_can_be_edited_in_place_and_never_to_nothing() {
     assert_eq!(chat.messages[0].content, "Question");
     assert!(chat.revision() > version);
 }
+
+#[test]
+fn a_reply_with_tool_turns_goes_out_as_edited() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    use crate::domain::transcript::{RecordedCall, RecordedTurn};
+    let mut chat = Chat::new(1);
+    chat.begin("What time is it?".into());
+    chat.start_trace(1);
+    let mut model = Step::new("model:1".into(), StepKind::Model, "Model".into());
+    chat.update_step(1, model.clone());
+    chat.append_answer("Let me check the clock.");
+    model.turn = Some(RecordedTurn {
+        origin: None,
+        text: "Let me check the clock.".into(),
+        calls: vec![RecordedCall {
+            index: 0,
+            id: "call-1".into(),
+            name: "clock".into(),
+            arguments: "{}".into(),
+        }],
+        output: Vec::new(),
+        reasoning: None,
+    });
+    model.finish(StepStatus::Completed, "done");
+    chat.update_step(1, model);
+    chat.append_answer(" It is noon.");
+    chat.finish(None);
+    let mut edited = chat.clone();
+    assert!(edited.edit_reply(1, "I checked: it is half past twelve."));
+    chat.begin("Thanks".into());
+    edited.begin("Thanks".into());
+    let replayed = |chat: &Chat| {
+        let context = chat.context();
+        context
+            .iter()
+            .filter(|m| m.role == Role::Assistant)
+            .map(|m| (m.content.clone(), m.replay.is_some()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        replayed(&chat),
+        [
+            ("Let me check the clock.".to_string(), true),
+            (" It is noon.".to_string(), false)
+        ]
+    );
+    assert_eq!(
+        replayed(&edited),
+        [("I checked: it is half past twelve.".to_string(), false)]
+    );
+}

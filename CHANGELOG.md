@@ -49,6 +49,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A chat titled from a multi-line first message no longer carries its line breaks or runs of spaces.
 - Remote images in replies load only when clicked; links open only for web and mail addresses.
 - Commands and file tools can no longer change `.git` configuration or hooks, and git settings planted by commands are disabled.
+- `AGENTS.md` files and skill files are read through their own folder, so a link swapped in after the check cannot lead outside it.
 - An unreadable database can be set aside from the notice bar instead of silently stopping saves.
 - Escape stops only a running request, not an idle chat's background processes.
 - CRLF files can be edited; GBK and UTF-16 files are reported instead of failing.
