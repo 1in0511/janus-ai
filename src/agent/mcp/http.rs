@@ -51,7 +51,8 @@ pub(super) async fn serve(
                         params,
                         reply,
                     } => {
-                        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+                        let message =
+                            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
                         tokio::spawn(async move {
                             let _ = reply.send(endpoint.call(message).await);
                         });
