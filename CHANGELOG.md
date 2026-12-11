@@ -30,6 +30,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Each reply names the model that wrote it, beside its copy and regenerate buttons.
 - A reply cut off at the model's output limit offers Continue beside Retry, going on from where it stopped.
 - After a chat's first reply, the model that wrote it suggests a short title for the sidebar; a chat you renamed keeps your title.
+- The model menu has a search field once it lists more than eight models; Enter picks the first match.
 
 ### Changed
 

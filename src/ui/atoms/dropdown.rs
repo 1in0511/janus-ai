@@ -7,6 +7,9 @@ pub(crate) const MENU_GAP: f32 = 6.;
 pub(crate) const MENU_HEIGHT: f32 = 150.;
 pub(crate) const TRIGGER_HEIGHT: f32 = 32.;
 const ROW_HEIGHT: f32 = 28.;
+/// Longer lists get a field that narrows them as you type.
+const SEARCH_AFTER: usize = 8;
+const SEARCH_HEIGHT: f32 = 30.;
 
 /// A leading slot lets model options supply their existing icon or spinner
 /// without coupling the shared control to model discovery.
@@ -37,6 +40,7 @@ pub(crate) struct Dropdown<'a> {
     force_open: bool,
     empty: &'a str,
     error: Option<&'a str>,
+    search: Option<&'a str>,
 }
 
 impl<'a> Dropdown<'a> {
@@ -48,7 +52,15 @@ impl<'a> Dropdown<'a> {
             force_open: false,
             empty: t!("暂无选项", "No options"),
             error: None,
+            search: None,
         }
+    }
+
+    /// Past a handful of options, a field with this hint at the top of the menu narrows
+    /// them to the ones whose label holds what is typed; Enter picks the first.
+    pub(crate) fn searchable(mut self, hint: &'a str) -> Self {
+        self.search = Some(hint);
+        self
     }
 
     pub(crate) fn width(mut self, width: RangeInclusive<f32>) -> Self {
@@ -166,6 +178,16 @@ impl<'a> Dropdown<'a> {
         }
 
         let options = options(ui);
+        let query_id = popup_id.with("query");
+        let searching = self.search.filter(|_| options.len() > SEARCH_AFTER);
+        if action.opened {
+            ui.data_mut(|data| data.remove::<String>(query_id));
+        }
+        let search_height = if searching.is_some() {
+            SEARCH_HEIGHT + 6.
+        } else {
+            0.
+        };
         let menu_width = options
             .iter()
             .map(|item| {
@@ -186,7 +208,8 @@ impl<'a> Dropdown<'a> {
         let desired_height = (options.len().max(1) as f32 * (ROW_HEIGHT + 2.) - 2.)
             .min(MENU_HEIGHT)
             + frame_margin.y
-            + footer_height;
+            + footer_height
+            + search_height;
         let expand_above = match self.direction {
             egui::AboveOrBelow::Above => above >= desired_height || above >= below,
             egui::AboveOrBelow::Below => below < desired_height && below < above,
@@ -196,8 +219,8 @@ impl<'a> Dropdown<'a> {
         } else {
             (egui::AboveOrBelow::Below, below, MENU_GAP)
         };
-        let list_height =
-            (available_height - frame_margin.y - footer_height).clamp(ROW_HEIGHT, MENU_HEIGHT);
+        let list_height = (available_height - frame_margin.y - footer_height - search_height)
+            .clamp(ROW_HEIGHT, MENU_HEIGHT);
         let mut anchor = response;
         anchor.rect.min.x = anchor.rect.right() - menu_width;
         anchor.rect.min.y += gap;
@@ -211,6 +234,41 @@ impl<'a> Dropdown<'a> {
             |ui| {
                 ui.set_width((menu_width - frame_margin.x).max(1.));
                 ui.spacing_mut().item_spacing.y = 2.;
+                let mut picked_first = false;
+                let mut query = String::new();
+                if let Some(hint) = searching {
+                    query = ui.data(|data| data.get_temp(query_id)).unwrap_or_default();
+                    let field = egui::Frame::NONE
+                        .fill(theme::palette(ui.ctx()).input)
+                        .corner_radius(theme::palette(ui.ctx()).radius)
+                        .inner_margin(egui::Margin::symmetric(8, 0))
+                        .show(ui, |ui| {
+                            ui.add_sized(
+                                [ui.available_width(), SEARCH_HEIGHT],
+                                egui::TextEdit::singleline(&mut query)
+                                    .hint_text(hint)
+                                    .frame(false)
+                                    .vertical_align(egui::Align::Center),
+                            )
+                        })
+                        .inner;
+                    if action.opened {
+                        field.request_focus();
+                    }
+                    picked_first =
+                        field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    ui.data_mut(|data| data.insert_temp(query_id, query.clone()));
+                    ui.add_space(4.);
+                }
+                let needle = query.trim().to_lowercase();
+                let shown: Vec<usize> = (0..options.len())
+                    .filter(|&index| {
+                        needle.is_empty() || options[index].label().to_lowercase().contains(&needle)
+                    })
+                    .collect();
+                if picked_first {
+                    action.selected = shown.first().copied();
+                }
                 scroll::show(
                     ui,
                     "dropdown-options",
@@ -219,20 +277,25 @@ impl<'a> Dropdown<'a> {
                         .min_scrolled_height(ROW_HEIGHT)
                         .auto_shrink([false, true]),
                     |ui| {
-                        for (index, item) in options.iter().enumerate() {
-                            if row(ui, item, selected == Some(index)).clicked() {
+                        for &index in &shown {
+                            if row(ui, &options[index], selected == Some(index)).clicked() {
                                 action.selected = Some(index);
                             }
                         }
-                        if options.is_empty() {
+                        if shown.is_empty() {
+                            let empty = if options.is_empty() {
+                                self.empty
+                            } else {
+                                t!("没有匹配项", "No matches")
+                            };
                             let response = ui
                                 .allocate_ui_with_layout(
                                     egui::vec2(ui.available_width(), ROW_HEIGHT),
                                     egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                                    |ui| ui.label(RichText::new(self.empty).weak()),
+                                    |ui| ui.label(RichText::new(empty).weak()),
                                 )
                                 .inner;
-                            if let Some(error) = self.error {
+                            if let Some(error) = self.error.filter(|_| options.is_empty()) {
                                 response.tooltip(error);
                             }
                         }

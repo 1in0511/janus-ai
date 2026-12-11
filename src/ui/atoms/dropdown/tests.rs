@@ -164,3 +164,66 @@ fn escape_and_outside_click_close_without_selecting() {
         assert!(!context.memory(|memory| memory.any_popup_open()));
     }
 }
+
+#[test]
+fn a_long_list_narrows_as_you_type_and_enter_picks_the_first_match() {
+    let context = egui::Context::default();
+    let options: Vec<String> = (0..12)
+        .map(|index| format!("model-{index}"))
+        .chain(["GPT-Special".to_owned()])
+        .collect();
+    let show = |events: Vec<egui::Event>, force: bool| {
+        let mut selected = None;
+        let output = frame(&context, 20., events, |ui| {
+            selected = Dropdown::new("models")
+                .searchable("Search models")
+                .force_open(force)
+                .show(ui, &"Choose", None, |_| {
+                    options.iter().map(String::as_str).collect()
+                })
+                .selected;
+        });
+        (output, selected)
+    };
+    show(vec![], true);
+    let (_, selected) = show(vec![egui::Event::Text("spec".into())], false);
+    assert!(selected.is_none());
+    let (output, _) = show(vec![], false);
+    assert!(text_centers(&output, "model-3").is_empty());
+    assert_eq!(text_centers(&output, "GPT-Special").len(), 1);
+    let (_, selected) = show(
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        false,
+    );
+    assert_eq!(selected, Some(12));
+    assert!(!context.memory(|memory| memory.any_popup_open()));
+
+    // Opened again, the list starts whole; nothing matching says so.
+    show(vec![], true);
+    let (output, _) = show(vec![], false);
+    assert_eq!(text_centers(&output, "model-0").len(), 1);
+    show(vec![egui::Event::Text("zzz".into())], false);
+    let (output, _) = show(vec![], false);
+    assert_eq!(text_centers(&output, "没有匹配项").len(), 1);
+}
+
+#[test]
+fn a_short_list_has_no_search_field() {
+    let context = egui::Context::default();
+    let render = |ui: &mut egui::Ui| {
+        Dropdown::new("short")
+            .searchable("Search models")
+            .force_open(true)
+            .show(ui, &"Choose", None, |_| vec!["One", "Two"]);
+    };
+    frame(&context, 20., vec![], render);
+    let output = frame(&context, 20., vec![], render);
+    assert_eq!(text_centers(&output, "Two").len(), 1);
+    assert!(text_centers(&output, "Search models").is_empty());
+}

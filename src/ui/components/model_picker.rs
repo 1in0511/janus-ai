@@ -46,6 +46,7 @@ pub(crate) fn show(
         .direction(egui::AboveOrBelow::Above)
         .force_open(force_open)
         .empty_message(status, list.error)
+        .searchable(t!("搜索模型", "Search models"))
         .show_with_footer(
             ui,
             &trigger,
