@@ -795,3 +795,81 @@ fn the_welcome_page_says_what_a_workspace_adds_until_one_is_chosen() {
         "{shown:?}"
     );
 }
+
+#[test]
+fn a_button_takes_the_reader_back_to_the_newest_message() {
+    let mut app = app();
+    for i in 0..12 {
+        let chat = &mut app.state.chats[0];
+        chat.begin(format!("question {i}"));
+        chat.messages.last_mut().unwrap().content = "A long answer line.\n\n".repeat(12);
+        chat.finish(None);
+    }
+    let context = egui::Context::default();
+    theme::apply(&context);
+    context.enable_accesskit();
+    let mut time = 0.;
+    let mut frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        time += 1. / 60.;
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let button = |output: &egui::FullOutput| {
+        output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("回到最新消息"))
+            .and_then(|(_, node)| node.bounds())
+            .map(|b| egui::pos2(((b.x0 + b.x1) / 2.) as f32, ((b.y0 + b.y1) / 2.) as f32))
+    };
+    for _ in 0..3 {
+        frame(&mut app, vec![]);
+    }
+    let output = frame(&mut app, vec![]);
+    assert!(button(&output).is_none(), "at the newest message already");
+    let middle = egui::pos2(600., 300.);
+    frame(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(middle),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., 4000.),
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    // Let the smooth scroll run out.
+    let mut output = frame(&mut app, vec![]);
+    for _ in 0..120 {
+        output = frame(&mut app, vec![]);
+    }
+    let pos = button(&output).expect("a way back down");
+    let click = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(
+        &mut app,
+        vec![egui::Event::PointerMoved(pos), click(true), click(false)],
+    );
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    assert!(button(&output).is_none(), "back at the newest message");
+}

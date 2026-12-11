@@ -26,6 +26,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Keyboard shortcuts listed under Settings → About.
 - A first start without a model service points to adding one.
 - A new chat without a workspace says what choosing one adds.
+- A button over the conversation takes you back to the newest message after scrolling up.
 
 ### Changed
 

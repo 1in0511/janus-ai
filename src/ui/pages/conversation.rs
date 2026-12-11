@@ -42,6 +42,42 @@ pub(crate) enum Action {
     Branch(usize),
 }
 
+/// Far above the newest message, a round button over the bottom of the view takes the
+/// reader back down to it.
+fn newest_button<R>(ui: &egui::Ui, chat: u64, scrolled: &egui::scroll_area::ScrollAreaOutput<R>) {
+    let view = scrolled.inner_rect;
+    let below = scrolled.content_size.y - view.height() - scrolled.state.offset.y;
+    if below < 240. {
+        return;
+    }
+    let size = 36.;
+    let clicked = egui::Area::new(egui::Id::new(("newest-message", chat)))
+        .fixed_pos(egui::pos2(
+            view.center().x - size / 2. - 1.,
+            view.bottom() - size - 14.,
+        ))
+        .show(ui.ctx(), |ui| {
+            theme::floating_frame(ui.ctx())
+                .corner_radius(size / 2. + 1.)
+                .inner_margin(1)
+                .show(ui, |ui| {
+                    crate::ui::atoms::circle_button(
+                        ui,
+                        crate::ui::atoms::Icon::ChevronDown,
+                        t!("回到最新消息", "Back to the newest message"),
+                        size,
+                    )
+                    .clicked()
+                })
+                .inner
+        })
+        .inner;
+    if clicked {
+        scroll::request_bottom(ui, ("messages", chat));
+        ui.ctx().request_repaint();
+    }
+}
+
 /// Marks the message the find bar is on, from `top` to the cursor, and scrolls to it.
 fn show_found(ui: &egui::Ui, top: f32, marker: egui::layers::ShapeIdx, scroll: bool) {
     let column = ui.max_rect();
@@ -111,7 +147,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
     let mut submit_edit = false;
     let mut cancel_edit = false;
     let mut stop_process = None;
-    scroll::show(
+    let scrolled = scroll::show(
         ui,
         ("messages", id),
         ScrollArea::vertical()
@@ -235,6 +271,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                 });
         },
     );
+    newest_button(ui, id, &scrolled);
 
     if retry && !busy {
         restart = previous_user(chat, chat.messages.len());
