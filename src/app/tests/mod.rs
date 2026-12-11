@@ -51,6 +51,7 @@ fn app() -> JanusApp {
         connection_status: ConnectionStatus::Idle,
         updates: Default::default(),
         connection_generation: 0,
+        local_ollama: None,
         background_requests: Vec::new(),
         focus_input: false,
         editing: None,

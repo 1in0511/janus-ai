@@ -1,5 +1,5 @@
 use super::Page;
-use super::{ConnectionStatus, JanusApp};
+use super::{BackgroundRequest, ConnectionStatus, JanusApp};
 use crate::{
     domain::{Role, SavedState},
     storage::Store,
@@ -105,6 +105,7 @@ impl JanusApp {
             connection_status: ConnectionStatus::Idle,
             updates: Default::default(),
             connection_generation: 0,
+            local_ollama: None,
             background_requests: Vec::new(),
             focus_input: true,
             editing: None,
@@ -130,6 +131,9 @@ impl JanusApp {
         theme::apply(&cc.egui_ctx);
         theme::apply_preferences(&cc.egui_ctx, app.state.settings.preferences);
         app.refresh_models();
+        if app.needs_service() {
+            app.background_requests.push(BackgroundRequest::LocalOllama);
+        }
         Ok(app)
     }
 }

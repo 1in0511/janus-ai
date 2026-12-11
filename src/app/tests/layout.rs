@@ -185,6 +185,23 @@ fn every_page_fits_the_narrowest_window_in_chinese_and_english() {
                 .into_iter()
                 .map(|p| format!("welcome: {p}")),
         );
+        // The same, with Ollama found on this computer.
+        first.local_ollama = Some(12);
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(context.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |context| first.draw(context),
+            ));
+        }
+        problems.extend(
+            crowded_text(&output.unwrap(), size)
+                .into_iter()
+                .map(|p| format!("welcome with Ollama: {p}")),
+        );
 
         // A running request with finished tool steps and part of a reply.
         app.state.chats[0].begin("Refactor the parser and run the tests".into());

@@ -803,6 +803,90 @@ fn the_welcome_page_says_what_a_workspace_adds_until_one_is_chosen() {
 }
 
 #[test]
+fn a_first_start_offers_the_local_ollama_and_sets_it_up_in_one_click() {
+    let mut app = app();
+    app.state.settings.base_url.clear();
+    app.settings_draft = app.state.settings.clone();
+    let path = attach_store(&mut app);
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let texts = |output: &egui::FullOutput| {
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // Nothing found: the page only asks for a service.
+    let output = frame(&mut app, vec![]);
+    assert!(!texts(&output).iter().any(|text| text == "使用本机 Ollama"));
+    // A probe that finds Ollama once a service is set up changes nothing.
+    app.emit.as_ref()(crate::agent::Event::LocalOllama { models: 3 });
+    app.events();
+    assert_eq!(app.local_ollama, Some(3));
+    let output = frame(&mut app, vec![]);
+    assert!(
+        texts(&output)
+            .iter()
+            .any(|text| text == "这台电脑上的 Ollama 正在运行，有 3 个模型可用。"),
+        "{:?}",
+        texts(&output)
+    );
+    frame(&mut app, click(&output, "使用本机 Ollama"));
+    let settings = &app.state.settings;
+    assert_eq!(settings.provider, crate::domain::settings::Provider::Ollama);
+    assert_eq!(settings.base_url, "http://127.0.0.1:11434/api");
+    assert_eq!(settings.name, "Ollama");
+    assert_eq!(settings.services().count(), 1);
+    assert!(!app.needs_service());
+    assert_eq!(app.local_ollama, None);
+    // Its models are being loaded.
+    assert!(app.models_loading);
+    // The choice is saved like any edit in Settings.
+    let saved = Store::new(path.join("state.sqlite3")).load().unwrap();
+    assert_eq!(saved.settings.base_url, "http://127.0.0.1:11434/api");
+    let output = frame(&mut app, vec![]);
+    assert!(!texts(&output).iter().any(|text| text == "使用本机 Ollama"));
+    // Ollama answering after a service was set up offers nothing.
+    app.emit.as_ref()(crate::agent::Event::LocalOllama { models: 3 });
+    app.events();
+    assert_eq!(app.local_ollama, None);
+}
+
+#[test]
+fn the_local_ollama_goes_beside_a_service_that_was_turned_off() {
+    let mut app = app();
+    app.state.settings.enabled = false;
+    assert!(app.needs_service());
+    app.use_local_ollama();
+    let settings = &app.state.settings;
+    assert_eq!(settings.provider, crate::domain::settings::Provider::Ollama);
+    assert_eq!(settings.services().count(), 2);
+    assert!(
+        settings
+            .other_services
+            .iter()
+            .any(|service| service.base_url == "https://api.example.com/v1" && !service.enabled)
+    );
+}
+
+#[test]
 fn a_button_takes_the_reader_back_to_the_newest_message() {
     let mut app = app();
     for i in 0..12 {

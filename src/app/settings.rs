@@ -88,6 +88,7 @@ impl JanusApp {
                     settings,
                     generation,
                 } => agent::spawn_connection_test(settings, generation, self.emit.clone()),
+                BackgroundRequest::LocalOllama => agent::spawn_local_ollama(self.emit.clone()),
                 BackgroundRequest::Title {
                     settings,
                     chat,
@@ -96,6 +97,33 @@ impl JanusApp {
                 } => agent::spawn_title(settings, chat, expected, exchange, self.emit.clone()),
             }
         }
+    }
+
+    pub(super) fn needs_service(&self) -> bool {
+        let settings = &self.state.settings;
+        !settings
+            .services()
+            .any(|service| settings.service_available(service))
+    }
+
+    /// Sets up the local Ollama the first start found, in the empty service if there is
+    /// one, and loads its models.
+    pub(super) fn use_local_ollama(&mut self) {
+        let mut draft = self.state.settings.clone();
+        if draft.connection.configured() {
+            draft.add_service();
+        }
+        draft.provider = crate::domain::settings::Provider::Ollama;
+        draft.base_url = draft.provider.base_url().into();
+        draft.name = draft.provider.label().into();
+        draft.api_key.clear();
+        draft.protocol = crate::domain::settings::ApiProtocol::Auto;
+        draft.enabled = true;
+        draft.connection.clear_models();
+        self.settings_draft = draft;
+        self.settings_changed_at = Some(Instant::now());
+        self.save_settings();
+        self.local_ollama = None;
     }
 
     pub(super) fn settings_edited(&mut self) {

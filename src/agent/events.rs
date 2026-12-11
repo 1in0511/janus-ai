@@ -58,6 +58,10 @@ pub(crate) enum Event {
         question: String,
         title: String,
     },
+    /// Ollama answered on its usual local address with this many models.
+    LocalOllama {
+        models: usize,
+    },
     Models {
         service: u64,
         generation: u64,

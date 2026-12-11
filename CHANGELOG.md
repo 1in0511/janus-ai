@@ -24,7 +24,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - The window opens at the size it was left.
 - Cmd+1 … Cmd+9 (Ctrl on Windows and Linux) open the chats in the order the sidebar lists them; `Cmd+\` (`Ctrl+\`) shows or hides the sidebar.
 - Keyboard shortcuts listed under Settings → About.
-- A first start without a model service points to adding one.
+- A first start without a model service points to adding one, and offers a one-click setup when Ollama is running on the computer.
 - A new chat without a workspace says what choosing one adds.
 - A button over the conversation takes you back to the newest message after scrolling up.
 - Each reply names the model that wrote it, beside its copy and regenerate buttons; picking another model there writes the reply again with it.

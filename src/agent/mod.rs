@@ -21,9 +21,9 @@ pub use jobs::spawn_chat;
 pub use jobs::spawn_chat_with_tools;
 pub(crate) use jobs::spawn_connection_test;
 pub(crate) use jobs::{RequestEvents, spawn_request};
-pub(crate) use models::spawn_models;
 #[cfg(test)]
 pub(crate) use models::spawn_models_from;
+pub(crate) use models::{spawn_local_ollama, spawn_models};
 #[cfg(test)]
 pub use session_fixture::run;
 pub(crate) use title::spawn_title;

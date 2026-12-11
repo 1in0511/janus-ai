@@ -257,15 +257,17 @@ impl JanusApp {
                 )
                 .show(context, |ui| {
                     if empty {
-                        let settings = &self.state.settings;
-                        let needs_service = !settings
-                            .services()
-                            .any(|service| settings.service_available(service));
+                        let needs_service = self.needs_service();
                         let has_workspace = self
                             .current_index()
                             .is_some_and(|index| self.state.chats[index].workspace.is_some());
-                        if welcome::show(ui, needs_service, has_workspace, |ui| self.composer(ui)) {
-                            self.open_settings();
+                        let local_ollama = self.local_ollama;
+                        match welcome::show(ui, needs_service, local_ollama, has_workspace, |ui| {
+                            self.composer(ui)
+                        }) {
+                            Some(welcome::Action::AddService) => self.open_settings(),
+                            Some(welcome::Action::UseLocalOllama) => self.use_local_ollama(),
+                            None => {}
                         }
                     } else {
                         self.conversation(ui);

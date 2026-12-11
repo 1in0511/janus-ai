@@ -68,3 +68,20 @@ pub(crate) fn spawn_models_from(
         }
     });
 }
+
+/// Looks for Ollama on its usual local address, so a first start without a model
+/// service can offer it. Nothing is reported when it is not there.
+pub(crate) fn spawn_local_ollama(emit: Emit) {
+    std::thread::spawn(move || {
+        let mut settings = Settings::default();
+        settings.provider = crate::domain::settings::Provider::Ollama;
+        settings.base_url = settings.provider.base_url().into();
+        if let Ok(discovery) = run_request(inference::fetch_models(&settings))
+            && !discovery.models.is_empty()
+        {
+            emit(Event::LocalOllama {
+                models: discovery.models.len(),
+            });
+        }
+    });
+}

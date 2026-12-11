@@ -60,6 +60,7 @@ enum BackgroundRequest {
         settings: Settings,
         generation: u64,
     },
+    LocalOllama,
     Title {
         settings: Settings,
         chat: u64,
@@ -103,6 +104,8 @@ pub(crate) struct JanusApp {
     connection_status: ConnectionStatus,
     updates: updates::State,
     connection_generation: u64,
+    /// How many models a local Ollama offered while no service could be used.
+    local_ollama: Option<usize>,
     background_requests: Vec<BackgroundRequest>,
     focus_input: bool,
     editing: Option<MessageEdit>,
