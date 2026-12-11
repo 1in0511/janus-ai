@@ -92,6 +92,15 @@ pub(super) fn show(
             t!("自动跟随最新输出", "Follow the latest output"),
         )
         .changed();
+    changed |= ui
+        .checkbox(
+            &mut draft.preferences.attention,
+            t!(
+                "在后台完成或需要确认时提醒我",
+                "Get my attention when a reply finishes or needs me in the background"
+            ),
+        )
+        .changed();
     changed |= controls::choice(
         ui,
         t!("执行前确认", "Ask before running"),

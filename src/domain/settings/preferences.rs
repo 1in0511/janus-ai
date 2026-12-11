@@ -50,6 +50,9 @@ pub(crate) struct Preferences {
     pub thinking: Expansion,
     pub tool_details_expanded: bool,
     pub follow_output: bool,
+    /// Bounce the Dock icon or flash the taskbar when a reply finishes, or needs the
+    /// user, while Janus is in the background.
+    pub attention: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -64,6 +67,7 @@ impl Default for Preferences {
             thinking: Expansion::Auto,
             tool_details_expanded: false,
             follow_output: true,
+            attention: true,
         }
     }
 }

@@ -104,6 +104,12 @@ impl JanusApp {
         context.input(|input| self.window.follow(input.viewport()));
         let previous_page = self.page;
         self.events();
+        if let Some(kind) = self.attention.take() {
+            // The system stops asking once the window comes to the front.
+            if !context.input(|input| input.viewport().focused.unwrap_or(true)) {
+                context.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(kind));
+            }
+        }
         self.dropped_attachments(context);
         self.prepare_question(context);
         let question_open = self.question_open();

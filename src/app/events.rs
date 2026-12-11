@@ -3,6 +3,15 @@ use super::{ConnectionStatus, JanusApp};
 use crate::agent::Event;
 
 impl JanusApp {
+    /// Notes that the user may want to come back: a question waits for them, which
+    /// outranks a reply that finished.
+    fn call_attention(&mut self, kind: eframe::egui::UserAttentionType) {
+        use eframe::egui::UserAttentionType::Critical;
+        if self.state.settings.preferences.attention && self.attention != Some(Critical) {
+            self.attention = Some(kind);
+        }
+    }
+
     pub(super) fn events(&mut self) {
         while let Ok(event) = self.receiver.try_recv() {
             match event {
@@ -45,6 +54,7 @@ impl JanusApp {
                     if self.state.selected == Some(chat) {
                         self.focus_input = false;
                     }
+                    self.call_attention(eframe::egui::UserAttentionType::Critical);
                 }
                 Event::Step {
                     chat,
@@ -121,6 +131,7 @@ impl JanusApp {
                         chat.finish(error);
                     }
                     self.dirty = true;
+                    self.call_attention(eframe::egui::UserAttentionType::Informational);
                 }
                 Event::Models {
                     service,

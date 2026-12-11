@@ -91,6 +91,8 @@ pub(crate) struct JanusApp {
     search_focus: Option<eframe::egui::Id>,
     /// The find bar over the selected conversation, while it is open.
     find: Option<crate::ui::pages::conversation::Find>,
+    /// What to ask of the window manager once the frame runs, if Janus is in the background.
+    attention: Option<eframe::egui::UserAttentionType>,
     confirm: Option<confirm::Pending>,
     /// The store whose database could not be read at startup, kept until the user
     /// sets it aside; nothing is saved meanwhile, so the original file stays intact.

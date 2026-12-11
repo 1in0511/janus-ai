@@ -112,6 +112,7 @@ impl JanusApp {
             search_cache: None,
             search_focus: None,
             find: None,
+            attention: None,
             confirm: None,
             unreadable,
             notice,

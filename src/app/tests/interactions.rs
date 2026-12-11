@@ -312,3 +312,59 @@ fn the_search_shortcut_opens_the_sidebar_and_focuses_the_search() {
     frame(&mut app, vec![egui::Event::Text("plan".into())]);
     assert_eq!(app.search, "plan");
 }
+
+#[test]
+fn a_reply_that_finishes_in_the_background_asks_for_attention_once() {
+    let mut app = app();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, focused: bool| {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900., 650.),
+            )),
+            time: Some(context.input(|input| input.time) + 1. / 60.),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .focused = Some(focused);
+        context
+            .run(input, |context| app.draw(context))
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|viewport| viewport.commands.clone())
+            .unwrap_or_default()
+    };
+    let asked = |commands: &[egui::ViewportCommand]| {
+        commands.iter().find_map(|command| match command {
+            egui::ViewportCommand::RequestUserAttention(kind) => Some(*kind),
+            _ => None,
+        })
+    };
+    let finish = |app: &mut JanusApp, request: u64| {
+        let (cancel, _cancelled) = tokio::sync::oneshot::channel();
+        app.active.insert(1, Active::reply(request, cancel));
+        (app.emit)(crate::agent::Event::Finished {
+            chat: 1,
+            request,
+            error: None,
+        });
+    };
+    finish(&mut app, 1);
+    assert_eq!(
+        asked(&frame(&mut app, false)),
+        Some(egui::UserAttentionType::Informational)
+    );
+    assert_eq!(asked(&frame(&mut app, false)), None, "asked once");
+    // In front, nothing is asked.
+    finish(&mut app, 2);
+    assert_eq!(asked(&frame(&mut app, true)), None);
+    // Turned off, nothing is asked either.
+    app.state.settings.preferences.attention = false;
+    finish(&mut app, 3);
+    assert_eq!(asked(&frame(&mut app, false)), None);
+}
