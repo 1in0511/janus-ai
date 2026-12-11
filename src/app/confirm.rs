@@ -133,6 +133,8 @@ impl JanusApp {
         let Some(pending) = self.confirm.take() else {
             return;
         };
+        let alternative = matches!(pending, Pending::Restart { .. })
+            .then_some(t!("在新对话中继续", "Continue in a new chat"));
         let (title, body, confirm) = match &pending {
             Pending::DeleteChat(id) => {
                 let Some(chat) = self.state.chats.iter().find(|chat| chat.id == *id) else {
@@ -155,8 +157,8 @@ impl JanusApp {
                     t!("重新生成这条回复？", "Regenerate this reply?").to_owned()
                 },
                 tf!(
-                    "这会永久删除此后的 {later} 轮对话及其工具记录，无法恢复。",
-                    "This will permanently delete the {later} later turns and their tool records. This can't be undone."
+                    "这会永久删除此后的 {later} 轮对话及其工具记录，无法恢复。也可以在新对话中继续，这里保持原样。",
+                    "This will permanently delete the {later} later turns and their tool records. This can't be undone. You can also continue in a new chat and keep this one as it is."
                 ),
                 t!("删除后续并继续", "Delete later turns and continue"),
             ),
@@ -173,8 +175,9 @@ impl JanusApp {
                 t!("撤销改动", "Undo changes"),
             ),
         };
-        match confirm_dialog::show(context, &title, &body, confirm) {
+        match confirm_dialog::show(context, &title, &body, confirm, alternative) {
             confirm_dialog::Action::Confirm => self.confirmed(pending),
+            confirm_dialog::Action::Alternative => self.in_new_chat(pending),
             confirm_dialog::Action::KeepOpen => self.confirm = Some(pending),
             confirm_dialog::Action::Close => {}
         }
@@ -194,6 +197,23 @@ impl JanusApp {
                 }
             }
             Pending::Undo { chat, position, .. } => self.undo_changes(chat, position),
+        }
+    }
+
+    /// Does what `pending` asked in a copy of the chat, leaving the original whole.
+    fn in_new_chat(&mut self, pending: Pending) {
+        if let Pending::Restart {
+            chat,
+            position,
+            content,
+            ..
+        } = pending
+        {
+            if self.state.selected == Some(chat) && self.request_ready() {
+                self.editing = None;
+                self.branch_chat(chat, position);
+                self.restart_message(position, &content);
+            }
         }
     }
 }

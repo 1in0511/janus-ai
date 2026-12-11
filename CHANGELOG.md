@@ -15,7 +15,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Find in the open chat with Cmd+F (Ctrl+F), with matches marked in replies, code and your own messages; chat search from the sidebar with Cmd+K (Ctrl+K), opening the chat on the match.
 - Copy or export a chat as Markdown from the sidebar.
 - Pin chats to the top of the sidebar from their right-click menu.
-- Continue from any reply in a new chat, keeping the original conversation as it was.
+- Continue from any reply in a new chat, keeping the original conversation as it was; editing an earlier message offers the same.
 - Copy a sent message from beside its edit button.
 - Sidebar dots for chats that are replying, waiting for an answer or have a new reply.
 - The Dock icon bounces or the taskbar flashes when a reply finishes, or needs you, while Janus is in the background.

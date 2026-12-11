@@ -286,3 +286,80 @@ fn undoing_a_reply_puts_its_files_back_once_confirmed_and_tells_the_next_request
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn an_earlier_edit_can_go_to_a_new_chat_and_leave_the_original_whole() {
+    let mut app = app();
+    // Nothing listens here: the restarted request fails at once and is stopped below.
+    app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
+    exchanges(&mut app, 3);
+    app.request_restart(2, "question 1, edited".into(), true);
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.confirm_window(context),
+        )
+    };
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    let button = |label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    Some(text.pos + text.galley.size() / 2.)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    let alternative = button("在新对话中继续");
+    assert!(
+        alternative.x > button("删除后续并继续").x,
+        "the way that loses nothing comes first"
+    );
+    let click = |pressed| egui::Event::PointerButton {
+        pos: alternative,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(alternative),
+            click(true),
+            click(false),
+        ],
+    );
+    let selected = app.state.selected.unwrap();
+    assert_ne!(selected, 1);
+    let contents = |id: u64| {
+        app.state
+            .chats
+            .iter()
+            .find(|chat| chat.id == id)
+            .unwrap()
+            .messages
+            .iter()
+            .map(|message| message.content.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(contents(1).len(), 6, "the original keeps every turn");
+    assert_eq!(
+        contents(selected),
+        ["question 0", "answer 0", "question 1, edited", ""]
+    );
+    assert!(app.active.contains_key(&selected) && !app.active.contains_key(&1));
+    app.stop(selected);
+}
