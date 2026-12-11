@@ -344,6 +344,10 @@ fn a_chat_reads_as_markdown_with_who_wrote_each_message() {
         "# Plan: v2/launch?\n\n## 你\n\nWhat ships first?\n\n- 附件：roadmap.pdf\n\n## Janus\n\nSearch, then **export**.\n"
     );
     assert_eq!(chat.markdown_file_name(), "Plan- v2-launch-.md");
+    chat.instructions = "Be brief.\n\nNo tables.".into();
+    assert!(chat.markdown().starts_with(
+        "# Plan: v2/launch?\n\n> **对话指令**\n> Be brief.\n>\n> No tables.\n\n## 你\n"
+    ));
     chat.title = " ..  ".into();
     assert_eq!(chat.markdown_file_name(), "Janus.md");
 }
@@ -366,10 +370,12 @@ fn a_branch_keeps_the_chat_up_to_a_reply_and_leaves_the_original_alone() {
     chat.messages[3].content = "第二答".into();
     chat.finish(None);
     chat.draft = "草稿".into();
+    chat.instructions = "Answer as a ship's cook.".into();
     let before = serde_json::to_value(&chat).unwrap();
 
     let branch = chat.branch(9, 1).unwrap();
     assert_eq!(branch.id, 9);
+    assert_eq!(branch.instructions, "Answer as a ship's cook.");
     assert_eq!(branch.title, "Plan（分支）");
     assert_eq!(
         branch

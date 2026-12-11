@@ -2,9 +2,21 @@
 use super::{Chat, Role};
 
 impl Chat {
-    /// The title, then each message under who wrote it; thinking and tool steps are left out.
+    /// The title, the chat's own instructions if it has any, then each message under who
+    /// wrote it; thinking and tool steps are left out.
     pub(crate) fn markdown(&self) -> String {
         let mut document = format!("# {}\n", self.title.trim());
+        let instructions = self.instructions.trim();
+        if !instructions.is_empty() {
+            document.push_str(&format!(
+                "\n> **{}**\n",
+                t!("对话指令", "Chat instructions")
+            ));
+            for line in instructions.lines() {
+                document.push_str(format!("> {line}").trim_end());
+                document.push('\n');
+            }
+        }
         for message in &self.messages {
             let author = match message.role {
                 Role::User => t!("你", "You"),
