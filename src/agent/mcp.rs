@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -43,6 +43,8 @@ type Reply = oneshot::Sender<Result<Value, String>>;
 
 enum Outgoing {
     Request {
+        /// Unique across servers, so a cancellation names exactly one request.
+        id: u64,
         method: &'static str,
         params: Value,
         reply: Reply,
@@ -429,7 +431,6 @@ async fn pump(
 ) -> String {
     let mut lines = BufReader::new(reader).lines();
     let mut pending: HashMap<u64, Reply> = HashMap::new();
-    let mut next = 0_u64;
     let reason = loop {
         let message = tokio::select! {
             outgoing = receiver.recv() => {
@@ -437,12 +438,15 @@ async fn pump(
                     break t!("服务器已停止", "The server was stopped").to_owned();
                 };
                 let message = match outgoing {
-                    Outgoing::Request { method, params, reply } => {
-                        next += 1;
-                        pending.insert(next, reply);
-                        json!({"jsonrpc": "2.0", "id": next, "method": method, "params": params})
+                    Outgoing::Request { id, method, params, reply } => {
+                        pending.insert(id, reply);
+                        json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
                     }
                     Outgoing::Notification { method, params } => {
+                        if method == CANCELLED {
+                            // Nobody waits for that answer any more.
+                            params["requestId"].as_u64().map(|id| pending.remove(&id));
+                        }
                         json!({"jsonrpc": "2.0", "method": method, "params": params})
                     }
                 };
@@ -555,21 +559,53 @@ async fn send(writer: &mut (impl AsyncWrite + Unpin), message: &Value) -> Result
         })
 }
 
+const CANCELLED: &str = "notifications/cancelled";
+
+/// Tells the server a request is no longer wanted when the wait for it ends without an
+/// answer: the call was stopped, or timed out.
+struct Cancel<'a> {
+    outgoing: &'a mpsc::UnboundedSender<Outgoing>,
+    id: u64,
+    armed: bool,
+}
+
+impl Drop for Cancel<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.outgoing.send(Outgoing::Notification {
+                method: CANCELLED,
+                params: json!({"requestId": self.id, "reason": "The user stopped the request"}),
+            });
+        }
+    }
+}
+
 async fn request(
     outgoing: &mpsc::UnboundedSender<Outgoing>,
     method: &'static str,
     params: Value,
     timeout: Duration,
 ) -> Result<Value, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (reply, receiver) = oneshot::channel();
     outgoing
         .send(Outgoing::Request {
+            id,
             method,
             params,
             reply,
         })
         .map_err(|_| stopped())?;
-    match tokio::time::timeout(timeout, receiver).await {
+    // The handshake itself is never cancelled; the protocol forbids it.
+    let mut cancel = Cancel {
+        outgoing,
+        id,
+        armed: method != "initialize",
+    };
+    let answer = tokio::time::timeout(timeout, receiver).await;
+    cancel.armed &= answer.is_err();
+    match answer {
         Err(_) => Err(tf!(
             "服务器 {} 秒内没有回应 {method}",
             "The server did not answer {method} within {} s",

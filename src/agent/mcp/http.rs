@@ -42,17 +42,16 @@ pub(super) async fn serve(
     let transport = {
         let endpoint = endpoint.clone();
         async move {
-            let mut next = 0_u64;
             while let Some(outgoing) = receiver.recv().await {
                 let endpoint = endpoint.clone();
                 match outgoing {
                     Outgoing::Request {
+                        id,
                         method,
                         params,
                         reply,
                     } => {
-                        next += 1;
-                        let message = json!({"jsonrpc": "2.0", "id": next, "method": method, "params": params});
+                        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
                         tokio::spawn(async move {
                             let _ = reply.send(endpoint.call(message).await);
                         });

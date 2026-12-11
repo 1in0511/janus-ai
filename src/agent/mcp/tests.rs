@@ -20,6 +20,7 @@ fn fake_server() {
     write(json!("fake server starting"));
     eprintln!("fake server log line");
     let mut roots = Value::Null;
+    let mut cancelled = Vec::new();
     for line in stdin.lock().lines() {
         let Ok(message) = serde_json::from_str::<Value>(&line.unwrap()) else {
             continue;
@@ -50,6 +51,8 @@ fn fake_server() {
             Some("tools/call") => {
                 let arguments = &message["params"]["arguments"];
                 let result = match message["params"]["name"].as_str() {
+                    // Never answers, until the client gives up on it.
+                    Some("echo") if arguments["text"] == "wait" => continue,
                     Some("echo") => json!({"content": [
                         {"type": "text", "text": format!("{}:{}", arguments["text"].as_str().unwrap_or_default(), std::env::var("FAKE_TOKEN").unwrap_or_default())},
                         {"type": "image", "data": "AAAA", "mimeType": "image/png"},
@@ -60,6 +63,7 @@ fn fake_server() {
                     Some("where.am/i") => json!({"structuredContent": {
                         "cwd": std::env::current_dir().unwrap(),
                         "roots": roots,
+                        "cancelled": cancelled,
                     }}),
                     _ => {
                         write(
@@ -71,6 +75,7 @@ fn fake_server() {
                 write(reply(result))
             }
             None if id == "roots-1" => roots = message["result"]["roots"].clone(),
+            Some("notifications/cancelled") => cancelled.push(message["params"].clone()),
             Some("exit") => std::process::exit(3),
             _ => {}
         }
@@ -136,6 +141,27 @@ fn a_server_program_lists_its_tools_page_by_page_and_runs_them() {
         root
     );
     assert_eq!(place["result"]["roots"][0]["uri"], file_uri(&root));
+    assert_eq!(place["result"]["cancelled"], json!([]));
+
+    // A call given up on, as when the user stops the request, is cancelled at the
+    // server, and the next call is answered as usual.
+    let stopped = run_request(async {
+        Ok::<_, String>(
+            tokio::time::timeout(
+                Duration::from_millis(200),
+                tools[0].call(json!({"text": "wait"})),
+            )
+            .await
+            .is_err(),
+        )
+    })
+    .unwrap();
+    assert!(stopped);
+    let place = run_request(tools[2].call(json!({}))).unwrap();
+    let cancelled = place["result"]["cancelled"].as_array().unwrap();
+    assert_eq!(cancelled.len(), 1, "{place}");
+    assert!(cancelled[0]["requestId"].as_u64().is_some());
+    assert!(cancelled[0]["reason"].is_string());
 
     // A second workspace chat reuses the running server.
     let again = run_request(async {
