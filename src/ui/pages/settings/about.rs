@@ -139,6 +139,13 @@ fn shortcuts(ui: &mut egui::Ui) {
     let rows = [
         (t!("发送消息", "Send a message"), send),
         (
+            t!(
+                "编辑上一条消息（输入框为空时）",
+                "Edit your last message (empty field)"
+            ),
+            format(Modifiers::NONE, Key::ArrowUp),
+        ),
+        (
             t!("新建对话", "New chat"),
             format(Modifiers::COMMAND, Key::N),
         ),

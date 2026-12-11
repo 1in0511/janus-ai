@@ -628,3 +628,62 @@ fn command_and_a_digit_open_the_chat_listed_in_that_place() {
         "no ninth chat: nothing changes"
     );
 }
+
+#[test]
+fn up_arrow_in_an_empty_composer_edits_the_last_message_sent() {
+    let mut app = app();
+    app.state.chats[0].draft.clear();
+    for (question, answer) in [("first question", "first answer"), ("second question", "")] {
+        let chat = &mut app.state.chats[0];
+        chat.begin(question.into());
+        chat.messages.last_mut().unwrap().content = answer.into();
+        chat.finish(None);
+    }
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, key: Option<egui::Key>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events: key
+                    .map(|key| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    })
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    app.focus_input = true;
+    frame(&mut app, None);
+    frame(&mut app, None);
+    // The empty reply after the second question was dropped, so it is the last message.
+    let last = app.state.chats[0]
+        .messages
+        .iter()
+        .rposition(|message| message.content == "second question")
+        .unwrap();
+    frame(&mut app, Some(egui::Key::ArrowUp));
+    let editing = app.editing.as_ref().expect("editing the last message");
+    assert_eq!(
+        (editing.position, editing.content.as_str()),
+        (last, "second question")
+    );
+
+    // With text in the field, the arrow moves the cursor as usual.
+    app.editing = None;
+    app.state.chats[0].draft = "typing".into();
+    app.focus_input = true;
+    frame(&mut app, None);
+    frame(&mut app, Some(egui::Key::ArrowUp));
+    assert!(app.editing.is_none());
+}

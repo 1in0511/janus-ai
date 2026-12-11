@@ -31,6 +31,8 @@ pub(crate) struct Action {
     pub remove_attachment: Option<usize>,
     pub stop: bool,
     pub draft_changed: bool,
+    /// Up arrow in an empty field: edit the last message sent.
+    pub edit_last: bool,
     pub workspace: Option<workspace_picker::Action>,
     pub model: model_picker::Action,
 }
@@ -65,6 +67,11 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                         });
                         send
                     });
+                    if props.text.is_empty() && props.attachments.is_empty() && !props.busy {
+                        action.edit_last = ui.input_mut(|input| {
+                            input.consume_key(Modifiers::NONE, Key::ArrowUp)
+                        });
+                    }
                 }
                 action.remove_attachment = ui.push_id(("draft-attachments", props.chat), |ui| {
                     super::attachments::show(ui, props.attachments, true)

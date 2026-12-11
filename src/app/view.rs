@@ -249,6 +249,15 @@ impl JanusApp {
                 self.dirty = true;
             }
         }
+        if action.edit_last && !self.active.contains_key(&self.state.chats[index].id) {
+            if let Some(position) = self.state.chats[index]
+                .messages
+                .iter()
+                .rposition(|message| message.role == crate::domain::Role::User)
+            {
+                self.edit_message(position);
+            }
+        }
         if action.attach {
             self.choose_attachments();
         }
