@@ -132,3 +132,38 @@ fn brand_svgs_load_and_decode_through_the_actual_https_image_loader() {
         }
     }
 }
+
+#[test]
+fn single_color_logos_take_the_text_color_in_the_dark_appearance() {
+    let context = egui::Context::default();
+    egui_extras::install_image_loaders(&context);
+    context.add_bytes_loader(context.loaders().include.clone());
+    context.include_bytes(
+        icon_uri("gpt-5").unwrap(),
+        br#"<svg fill="currentColor" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24"/></svg>"#.as_slice(),
+    );
+    context.include_bytes(
+        icon_uri("claude-sonnet-4").unwrap(),
+        br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#D97757"/></svg>"##.as_slice(),
+    );
+    crate::ui::theme::apply(&context);
+    let tints = |theme: egui::Theme| {
+        context.set_theme(theme);
+        ["gpt-5", "claude-sonnet-4"].map(|model| match ModelIcon::load(&context, model, 16.) {
+            ModelIcon::Ready(_, tint) => tint,
+            _ => panic!("{model} did not load"),
+        })
+    };
+    assert_eq!(tints(egui::Theme::Light), [egui::Color32::WHITE; 2]);
+    let text = crate::ui::theme::palette::Palette::of(egui::Theme::Dark).text;
+    assert_eq!(tints(egui::Theme::Dark), [text, egui::Color32::WHITE]);
+    // The logo itself was redrawn in white, so the tint is its color.
+    let egui::load::BytesPoll::Ready { bytes, .. } = context
+        .try_load_bytes("bytes://tintable/openai.svg")
+        .unwrap()
+    else {
+        panic!("no tintable logo");
+    };
+    let svg = String::from_utf8_lossy(&bytes);
+    assert!(svg.contains(r##"fill="#ffffff""##) && !svg.contains("currentColor"));
+}

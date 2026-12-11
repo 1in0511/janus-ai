@@ -34,6 +34,32 @@ impl Default for Palette {
 }
 
 impl Palette {
+    pub(crate) fn of(theme: egui::Theme) -> Self {
+        match theme {
+            egui::Theme::Light => Self::default(),
+            egui::Theme::Dark => Self::dark(),
+        }
+    }
+
+    /// Dark grays, with the light palette's tonal steps mapped onto them.
+    fn dark() -> Self {
+        Self {
+            main: Color32::from_gray(33),
+            sidebar: Color32::from_gray(24),
+            input: Color32::from_gray(47),
+            text: Color32::from_gray(228),
+            muted: Color32::from_gray(150),
+            border: Color32::from_gray(62),
+            // Premultiplied in gamma space, as egui blends; `from_white_alpha`
+            // goes through linear space and comes out several times brighter.
+            hover: Color32::from_rgba_premultiplied(10, 10, 10, 10),
+            pressed: Color32::from_rgba_premultiplied(18, 18, 18, 18),
+            accent: Color32::from_gray(236),
+            radius: super::BUTTON_CORNER_RADIUS,
+            customized: true,
+        }
+    }
+
     /// Preserve the built-in tonal hierarchy while using the extension's colors.
     pub(crate) fn neutral(self, shade: u8) -> Color32 {
         if !self.customized {
@@ -159,6 +185,6 @@ fn contrast(a: Color32, b: Color32) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-pub(crate) fn palette(_: &egui::Context) -> Palette {
-    Palette::default()
+pub(crate) fn palette(context: &egui::Context) -> Palette {
+    Palette::of(context.theme())
 }

@@ -2,7 +2,7 @@ use block2::RcBlock;
 use eframe::egui;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSView, NSWindowDidEndLiveResizeNotification, NSWindowDidEnterFullScreenNotification,
+    NSView, NSWindow, NSWindowDidEndLiveResizeNotification, NSWindowDidEnterFullScreenNotification,
     NSWindowDidExitFullScreenNotification, NSWindowDidResizeNotification,
     NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification,
     NSWindowWillStartLiveResizeNotification,
@@ -20,6 +20,8 @@ use std::{
 pub struct ResizeRepaint {
     observers: Vec<Retained<NSObject>>,
     animation: Arc<Mutex<Option<Instant>>>,
+    window: Retained<NSWindow>,
+    theme: std::cell::Cell<Option<egui::Theme>>,
 }
 
 impl ResizeRepaint {
@@ -67,10 +69,16 @@ impl ResizeRepaint {
         Ok(Self {
             observers,
             animation,
+            window,
+            theme: std::cell::Cell::new(None),
         })
     }
 
     pub fn repaint(&self, context: &egui::Context) {
+        let theme = context.theme();
+        if self.theme.replace(Some(theme)) != Some(theme) {
+            super::window::set_background(&self.window, context);
+        }
         // A failed/cancelled system transition must not leave an endless redraw.
         if self
             .animation

@@ -2,9 +2,9 @@ use crate::ui::layout::scroll::{self, Region};
 use eframe::egui;
 use objc2::{ClassType, DeclaredClass, declare_class, msg_send_id, mutability, rc::Retained, sel};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSBorderType, NSClipView,
-    NSControlSize, NSScrollElasticity, NSScrollView, NSScroller, NSScrollerKnobStyle,
-    NSScrollerStyle, NSView, NSViewBoundsDidChangeNotification,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSBorderType, NSClipView, NSControlSize, NSScrollElasticity, NSScrollView, NSScroller,
+    NSScrollerKnobStyle, NSScrollerStyle, NSView, NSViewBoundsDidChangeNotification,
 };
 use objc2_foundation::{
     MainThreadMarker, NSNotification, NSNotificationCenter, NSObject, NSPoint, NSRect, NSSize,
@@ -184,9 +184,13 @@ impl NativeScroll {
                 mtm,
             ) + 1.;
             self.view.setScrollerStyle(style);
-            let appearance = NSAppearance::appearanceNamed(NSAppearanceNameAqua);
+            let (appearance, knobs) = match context.theme() {
+                egui::Theme::Light => (NSAppearanceNameAqua, NSScrollerKnobStyle::Dark),
+                egui::Theme::Dark => (NSAppearanceNameDarkAqua, NSScrollerKnobStyle::Light),
+            };
+            let appearance = NSAppearance::appearanceNamed(appearance);
             self.view.setAppearance(appearance.as_deref());
-            self.view.setScrollerKnobStyle(NSScrollerKnobStyle::Dark);
+            self.view.setScrollerKnobStyle(knobs);
             self.view.setFrame(native_frame(
                 region.rect,
                 bounds,

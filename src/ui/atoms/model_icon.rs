@@ -6,13 +6,40 @@ use eframe::egui::{
 
 const CDN: &str = "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.102.0/icons";
 
+/// Brands whose logo has one color, drawn as `currentColor` (black).
+const SINGLE_COLOR: [&str; 5] = ["openai", "grok", "groq", "zai", "ollama"];
+
 pub(super) fn brand_icon_url(brand: &str) -> String {
-    let variant = if matches!(brand, "openai" | "grok" | "groq" | "zai" | "ollama") {
+    let variant = if SINGLE_COLOR.contains(&brand) {
         ""
     } else {
         "-color"
     };
     format!("{CDN}/{brand}{variant}.svg")
+}
+
+/// A single-color logo redrawn in white, so it can be tinted to the text color.
+fn tintable(context: &egui::Context, uri: &str) -> Result<Option<String>, ()> {
+    let Some(name) = uri
+        .strip_prefix(CDN)
+        .and_then(|name| name.strip_prefix('/'))
+        .filter(|name| SINGLE_COLOR.contains(&name.trim_end_matches(".svg")))
+    else {
+        return Ok(None);
+    };
+    let tinted = format!("bytes://tintable/{name}");
+    if context.try_load_bytes(&tinted).is_ok() {
+        return Ok(Some(tinted));
+    }
+    match context.try_load_bytes(uri) {
+        Ok(egui::load::BytesPoll::Ready { bytes, .. }) => {
+            let svg = String::from_utf8_lossy(&bytes).replace("currentColor", "#ffffff");
+            context.include_bytes(tinted.clone(), svg.into_bytes());
+            Ok(Some(tinted))
+        }
+        Ok(egui::load::BytesPoll::Pending { .. }) => Err(()),
+        Err(_) => Ok(None),
+    }
 }
 
 impl Provider {
@@ -103,7 +130,7 @@ fn icon_uri(model: &str) -> Option<String> {
 pub(crate) enum ModelIcon {
     Hidden,
     Loading,
-    Ready(SizedTexture),
+    Ready(SizedTexture, egui::Color32),
 }
 
 impl ModelIcon {
@@ -120,11 +147,24 @@ impl ModelIcon {
             return Self::Hidden;
         };
         let size = egui::Vec2::splat(size);
+        let mut tint = egui::Color32::WHITE;
+        let mut uri = uri;
+        // A black logo would vanish on a dark background; draw it in the text color.
+        if context.theme() == egui::Theme::Dark {
+            match tintable(context, &uri) {
+                Ok(Some(tinted)) => {
+                    uri = tinted;
+                    tint = crate::ui::theme::palette(context).text;
+                }
+                Ok(None) => {}
+                Err(()) => return Self::Loading,
+            }
+        }
         match egui::Image::new(uri)
             .fit_to_exact_size(size)
             .load_for_size(context, size)
         {
-            Ok(TexturePoll::Ready { texture }) => Self::Ready(texture),
+            Ok(TexturePoll::Ready { texture }) => Self::Ready(texture, tint),
             Ok(TexturePoll::Pending { .. }) => Self::Loading,
             Err(_) => Self::Hidden,
         }
@@ -139,7 +179,9 @@ impl ModelIcon {
             return;
         }
         match self {
-            Self::Ready(texture) => egui::Image::from_texture(*texture).paint_at(ui, rect),
+            Self::Ready(texture, tint) => egui::Image::from_texture(*texture)
+                .tint(*tint)
+                .paint_at(ui, rect),
             Self::Loading => egui::Spinner::new()
                 .color(ui.visuals().weak_text_color())
                 .paint_at(ui, rect),

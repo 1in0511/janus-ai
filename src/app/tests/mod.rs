@@ -123,6 +123,7 @@ fn chat_frame_at_size(
     )
 }
 
+mod appearance;
 mod chat;
 mod confirmations;
 mod runtime;

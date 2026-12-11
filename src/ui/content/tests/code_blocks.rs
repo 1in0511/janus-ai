@@ -84,7 +84,7 @@ fn long_code_wraps_and_uses_only_the_conversation_scrollbar() {
 #[test]
 fn edits_show_red_green_lines_and_preview_and_copy_the_updated_source() {
     let context = egui::Context::default();
-    context.set_visuals(egui::Visuals::light());
+    context.set_theme(egui::Theme::Light);
     let change = FileChange {
         path: "page.html".into(),
         before: Some(format!("<h1>{}</h1>\n", "旧内容".repeat(150))),

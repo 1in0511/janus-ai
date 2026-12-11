@@ -37,7 +37,7 @@
 
 Installers for macOS, Windows and Linux are on the [Releases](https://github.com/1in0511/janus-ai/releases/latest) page.
 
-The interface is in English or Simplified Chinese, following the system language; change it under Settings → General.
+The interface is in English or Simplified Chinese, following the system language; change it under Settings → General. Light and dark colors follow the system too, or can be fixed there.
 
 Run from source (Rust 1.85+):
 

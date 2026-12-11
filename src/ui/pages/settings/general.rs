@@ -1,7 +1,7 @@
 use super::controls;
 use crate::domain::{
     Settings,
-    settings::{Language, SendShortcut},
+    settings::{Appearance, Language, SendShortcut},
 };
 use crate::ui::atoms;
 use eframe::egui;
@@ -30,6 +30,25 @@ pub(super) fn show(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
         crate::i18n::apply(p.language);
         changed = true;
     }
+    ui.add_space(24.);
+    controls::section(
+        ui,
+        t!("外观", "Appearance"),
+        t!(
+            "默认跟随系统的浅色或深色模式。",
+            "Follows the system's light or dark mode by default."
+        ),
+    );
+    changed |= controls::choice(
+        ui,
+        t!("配色", "Colors"),
+        &mut p.appearance,
+        &[
+            (Appearance::System, t!("跟随系统", "System")),
+            (Appearance::Light, t!("浅色", "Light")),
+            (Appearance::Dark, t!("深色", "Dark")),
+        ],
+    );
     ui.add_space(24.);
     controls::section(
         ui,

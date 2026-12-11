@@ -1,5 +1,6 @@
+use crate::domain::settings::Appearance;
 use eframe::egui::{self, Color32, Context, Frame, Stroke, epaint::Shadow};
-mod palette;
+pub(crate) mod palette;
 pub(crate) use palette::palette;
 
 pub(crate) const FONT_SIZE: f32 = 15.;
@@ -15,13 +16,17 @@ pub(crate) const MESSAGE_LINE_HEIGHT: f32 = FONT_SIZE * 1.65;
 pub(crate) const STRONG_FONT_FAMILY: &str = "system-strong";
 
 pub(crate) fn floating_frame(context: &Context) -> Frame {
+    floating(palette(context), context.pixels_per_point())
+}
+
+fn floating(colors: palette::Palette, pixels_per_point: f32) -> Frame {
     Frame::NONE
-        .fill(palette(context).main)
+        .fill(colors.main)
         .corner_radius(12)
         .stroke(Stroke::new(
-            context.pixels_per_point().recip(),
-            if palette(context).customized {
-                palette(context).border
+            pixels_per_point.recip(),
+            if colors.customized {
+                colors.border
             } else {
                 Color32::from_gray(235)
             },
@@ -30,7 +35,7 @@ pub(crate) fn floating_frame(context: &Context) -> Frame {
             offset: [0, 4],
             blur: 20,
             spread: 0,
-            color: Color32::from_black_alpha(14),
+            color: Color32::from_black_alpha(if colors.customized { 60 } else { 14 }),
         })
 }
 
@@ -98,7 +103,12 @@ pub(crate) fn apply_preferences(
         return;
     }
     context.data_mut(|data| data.insert_temp(egui::Id::new("ui-preferences"), preferences));
-    context.style_mut(|style| {
+    context.set_theme(match preferences.appearance {
+        Appearance::System => egui::ThemePreference::System,
+        Appearance::Light => egui::ThemePreference::Light,
+        Appearance::Dark => egui::ThemePreference::Dark,
+    });
+    context.all_styles_mut(|style| {
         for (kind, font) in &mut style.text_styles {
             font.size = if *kind == egui::TextStyle::Monospace {
                 preferences.code_font_size
@@ -110,21 +120,56 @@ pub(crate) fn apply_preferences(
     context.request_repaint();
 }
 
+/// Sets up the light and the dark style; which one shows follows
+/// [`Appearance`], and the system's choice when it has not been set.
 pub(crate) fn apply(context: &Context) {
-    context.set_theme(egui::Theme::Light);
-    let mut style = (*context.style()).clone();
-    style.visuals = egui::Visuals::light();
-    style.visuals.panel_fill = MAIN_FILL;
+    // Without a system answer (tests, some Linux desktops), fall back to light.
+    context.options_mut(|options| options.fallback_theme = egui::Theme::Light);
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let mut style = (*context.style_of(theme)).clone();
+        configure(&mut style, theme, context.pixels_per_point());
+        context.set_style_of(theme, style);
+    }
+}
+
+fn configure(style: &mut egui::Style, theme: egui::Theme, pixels_per_point: f32) {
+    let colors = palette::Palette::of(theme);
+    style.visuals = match theme {
+        egui::Theme::Light => egui::Visuals::light(),
+        egui::Theme::Dark => egui::Visuals::dark(),
+    };
+    style.visuals.panel_fill = colors.main;
     style.visuals.window_fill = style.visuals.panel_fill;
-    let floating = floating_frame(context);
+    if colors.customized {
+        // The same tones the light style takes from egui, drawn from this palette.
+        style.visuals.extreme_bg_color = colors.main;
+        style.visuals.faint_bg_color = colors.neutral(250);
+        style.visuals.code_bg_color = colors.code_background();
+        style.visuals.hyperlink_color = Color32::from_rgb(110, 180, 255);
+        style.visuals.text_cursor.stroke.color = colors.text;
+        let widgets = &mut style.visuals.widgets;
+        widgets.noninteractive.bg_fill = colors.neutral(248);
+        widgets.noninteractive.weak_bg_fill = colors.neutral(248);
+        widgets.noninteractive.bg_stroke.color = colors.neutral(190);
+        widgets.noninteractive.fg_stroke.color = colors.neutral(80);
+        widgets.inactive.bg_fill = colors.neutral(230);
+        widgets.inactive.fg_stroke.color = colors.neutral(60);
+        widgets.hovered.bg_fill = colors.neutral(220);
+        widgets.hovered.fg_stroke.color = colors.text;
+        widgets.active.bg_fill = colors.neutral(165);
+        widgets.active.fg_stroke.color = colors.text;
+        widgets.open.bg_fill = colors.neutral(220);
+        widgets.open.fg_stroke.color = colors.text;
+    }
+    let floating = floating(colors, pixels_per_point);
     style.visuals.menu_corner_radius = floating.corner_radius;
     style.visuals.window_stroke = floating.stroke;
     style.visuals.popup_shadow = floating.shadow;
     style.spacing.menu_margin = egui::Margin::same(6);
     style.spacing.tooltip_width = 320.;
     style.interaction.tooltip_delay = 0.45;
-    let hover_fill = CONTROL_HOVER_FILL;
-    let pressed_fill = CONTROL_PRESSED_FILL;
+    let hover_fill = colors.hover;
+    let pressed_fill = colors.pressed;
     style.visuals.selection.bg_fill = pressed_fill;
     style.visuals.selection.stroke.color = style.visuals.text_color();
     style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
@@ -146,5 +191,4 @@ pub(crate) fn apply(context: &Context) {
     for font in style.text_styles.values_mut() {
         font.size = FONT_SIZE;
     }
-    context.set_style(style);
 }

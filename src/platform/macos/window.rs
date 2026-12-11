@@ -1,7 +1,7 @@
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSColor, NSToolbar,
-    NSToolbarDisplayMode, NSView, NSViewLayerContentsPlacement, NSViewLayerContentsRedrawPolicy,
-    NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
+    NSColor, NSToolbar, NSToolbarDisplayMode, NSView, NSViewLayerContentsPlacement,
+    NSViewLayerContentsRedrawPolicy, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSWindowToolbarStyle,
 };
 use objc2_foundation::{MainThreadMarker, ns_string};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -48,8 +48,8 @@ pub fn apply_window_style(
     // deployment target. All objects belong to the main thread. NSWindow retains
     // its toolbar; we leave ownership of the window and rendering view to eframe.
     unsafe {
-        let appearance = NSAppearance::appearanceNamed(NSAppearanceNameAqua);
-        window.setAppearance(appearance.as_deref());
+        // No appearance of its own: then the window follows the system and
+        // winit keeps reporting its light or dark mode to egui.
         let toolbar = window.toolbar().unwrap_or_else(|| {
             NSToolbar::initWithIdentifier(main_thread.alloc(), ns_string!("MainToolbar"))
         });
@@ -57,12 +57,21 @@ pub fn apply_window_style(
         toolbar.setShowsBaselineSeparator(false);
         window.setToolbar(Some(&toolbar));
         window.setToolbarStyle(NSWindowToolbarStyle::Unified);
-        let [red, green, blue, _] = context
-            .egui_ctx
-            .style()
-            .visuals
-            .panel_fill
-            .to_normalized_gamma_f32();
+        set_background(&window, &context.egui_ctx);
+    }
+    window.setOpaque(true);
+    window.setTitleVisibility(NSWindowTitleVisibility::NSWindowTitleHidden);
+    window.setTitlebarAppearsTransparent(true);
+    window.setMovableByWindowBackground(false);
+    window.setHasShadow(true);
+    Ok(())
+}
+
+/// What shows behind the drawing while AppKit resizes the window.
+pub(super) fn set_background(window: &NSWindow, context: &eframe::egui::Context) {
+    let [red, green, blue, _] = context.style().visuals.panel_fill.to_normalized_gamma_f32();
+    // SAFETY: called on the main thread, which owns the window.
+    unsafe {
         let background = NSColor::colorWithSRGBRed_green_blue_alpha(
             f64::from(red),
             f64::from(green),
@@ -71,10 +80,4 @@ pub fn apply_window_style(
         );
         window.setBackgroundColor(Some(&background));
     }
-    window.setOpaque(true);
-    window.setTitleVisibility(NSWindowTitleVisibility::NSWindowTitleHidden);
-    window.setTitlebarAppearsTransparent(true);
-    window.setMovableByWindowBackground(false);
-    window.setHasShadow(true);
-    Ok(())
 }
