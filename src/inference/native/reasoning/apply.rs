@@ -29,7 +29,15 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
                     body["output_config"] = json!({"effort":effort.value()});
                 }
             } else {
-                body["thinking"] = json!({"type":"enabled","budget_tokens":profile.budget_tokens(effort, settings)});
+                let budget = profile.budget_tokens(effort, settings);
+                body["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+                // Thinking is part of max_tokens; without a limit set, leave the reply its
+                // own room instead of what is left over from the budget.
+                if settings.max_output_tokens.is_none() {
+                    body["max_tokens"] = json!(
+                        (budget + super::ANTHROPIC_REPLY_TOKENS).min(super::ANTHROPIC_MAX_TOKENS)
+                    );
+                }
             }
         }
         GeminiLevel | GeminiBudget if api == Api::Gemini => {

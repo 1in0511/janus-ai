@@ -71,6 +71,51 @@ fn transient_statuses_retry_but_authentication_and_partial_output_do_not() {
 }
 
 #[test]
+fn overload_reported_in_the_stream_or_as_529_is_retried_but_a_bad_request_is_not() {
+    let overloaded =
+        "data: {\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
+    let (mut settings, server) = scripted_service(vec![
+        ("200 OK", "text/event-stream", overloaded),
+        (
+            "529 Overloaded",
+            "application/json",
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+        ),
+        (
+            "200 OK",
+            "application/json",
+            r#"{"error":{"code":503,"status":"UNAVAILABLE","message":"try later"}}"#,
+        ),
+        ("200 OK", "application/json", DONE),
+    ]);
+    settings.model = "overload-fixture".into();
+    let turn = run_request(super::super::request_turn(
+        &settings,
+        || crate::inference::request_body(&settings, &[]),
+        |_| {},
+        |_| {},
+    ))
+    .unwrap();
+    assert_eq!(turn.text, "done");
+    assert_eq!(server.join().unwrap().len(), 4);
+
+    let invalid =
+        "data: {\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad field\"}}\n\n";
+    let (mut settings, server) = scripted_service(vec![("200 OK", "text/event-stream", invalid)]);
+    settings.model = "invalid-fixture".into();
+    let error = run_request(super::super::request_turn(
+        &settings,
+        || crate::inference::request_body(&settings, &[]),
+        |_| {},
+        |_| {},
+    ))
+    .err()
+    .unwrap();
+    assert!(error.contains("bad field"), "{error}");
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
 fn failover_pins_the_continuation_and_does_not_repeat_executed_tools() {
     let error = r#"{"error":{"message":"temporarily busy"}}"#;
     let (mut settings, failed) =

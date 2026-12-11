@@ -22,6 +22,8 @@ pub(super) struct Decoder {
     pub(super) done: bool,
     pub(super) finish_reason: Option<String>,
     pub(super) error: Option<String>,
+    /// The service's error says to try again later (overloaded, rate limited, down).
+    pub(super) error_transient: bool,
     pub(super) tool_calls: BTreeMap<u64, ToolCall>,
     reasoning: Reasoning,
     usage: TokenUsage,
@@ -47,6 +49,7 @@ impl Decoder {
             done: false,
             finish_reason: None,
             error: None,
+            error_transient: false,
             tool_calls: Default::default(),
             reasoning: Default::default(),
             usage: Default::default(),

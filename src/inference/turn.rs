@@ -240,15 +240,18 @@ async fn attempt_turn(
         }
         if value.get("error").is_some_and(|error| !error.is_null()) {
             let detail = service_message(&value).unwrap_or("服务未说明错误原因");
-            return Err(format!(
-                "模型服务返回错误：{}",
-                error_detail(detail, &settings.api_key)
-            )
-            .into());
+            return Err(super::recovery::Failure {
+                message: format!(
+                    "模型服务返回错误：{}",
+                    error_detail(detail, &settings.api_key)
+                ),
+                retryable: super::errors::transient(&value),
+                delay: None,
+            });
         }
         decoder.capture_complete(&value);
         if let Some(error) = decoder.error.take() {
-            return Err(error_detail(&error, &settings.api_key).into());
+            return Err(stream_failure(&decoder, &error, &settings.api_key));
         }
         if !decoder.done {
             return Err("模型响应缺少完成标记，未执行本轮工具".into());
@@ -348,7 +351,7 @@ async fn attempt_turn(
             activity_at = Instant::now();
         }
         if let Some(error) = decoder.error.take() {
-            return Err(error_detail(&error, &settings.api_key).into());
+            return Err(stream_failure(&decoder, &error, &settings.api_key));
         }
         if decoder.done {
             break;
@@ -370,7 +373,7 @@ async fn attempt_turn(
             progress(TurnProgress::ReasoningFinished);
         }
         if let Some(error) = decoder.error.take() {
-            return Err(error_detail(&error, &settings.api_key).into());
+            return Err(stream_failure(&decoder, &error, &settings.api_key));
         }
     }
     if !decoder.done {
@@ -393,4 +396,14 @@ async fn attempt_turn(
         progress(TurnProgress::ToolPreparing(call.clone()));
     }
     Ok(turn)
+}
+
+/// An error the service reported inside its response, retried when it says to try
+/// again later.
+fn stream_failure(decoder: &Decoder, error: &str, key: &str) -> super::recovery::Failure {
+    super::recovery::Failure {
+        message: error_detail(error, key),
+        retryable: decoder.error_transient,
+        delay: None,
+    }
 }

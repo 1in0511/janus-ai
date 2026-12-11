@@ -218,3 +218,19 @@ fn missing_choices_use_low_while_internal_requests_can_omit_controls() {
     assert!(body.get("reasoning_effort").is_none());
     assert!(body.get("thinking").is_none());
 }
+
+#[test]
+fn a_claude_thinking_budget_leaves_the_reply_its_own_room() {
+    // Without a limit set, max_tokens holds the budget plus room for the reply, so a
+    // high budget no longer squeezes the answer and its tool calls into 1024 tokens.
+    let settings = configured(Provider::Anthropic, "claude-sonnet-4-5", Effort::High);
+    let body = request_body(&settings, &[], Api::Anthropic);
+    assert_eq!(body["thinking"]["budget_tokens"], 8192);
+    assert_eq!(body["max_tokens"], 8192 + 8192);
+    // A limit the user set is kept, and the budget fits inside it.
+    let mut limited = settings.clone();
+    limited.max_output_tokens = Some(6000);
+    let body = request_body(&limited, &[], Api::Anthropic);
+    assert_eq!(body["max_tokens"], 6000);
+    assert_eq!(body["thinking"]["budget_tokens"], 6000 - 1024);
+}

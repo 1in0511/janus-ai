@@ -20,6 +20,47 @@ pub(super) fn service_message(value: &Value) -> Option<&str> {
     })
 }
 
+/// An error reported inside a response that says to try again later: overloaded, rate
+/// limited or temporarily down, as a status would over HTTP.
+pub(super) fn transient(value: &Value) -> bool {
+    let Some(error) = value
+        .get("error")
+        .or_else(|| value.pointer("/response/error"))
+        .filter(|error| !error.is_null())
+    else {
+        return false;
+    };
+    ["/type", "/code", "/status"]
+        .into_iter()
+        .filter_map(|path| error.pointer(path))
+        .map(|value| match value {
+            Value::String(text) => text.to_ascii_lowercase(),
+            Value::Number(number) => number.to_string(),
+            _ => String::new(),
+        })
+        .any(|word| {
+            matches!(
+                word.as_str(),
+                "overloaded_error"
+                    | "api_error"
+                    | "server_error"
+                    | "internal_error"
+                    | "internal_server_error"
+                    | "rate_limit_error"
+                    | "rate_limit_exceeded"
+                    | "service_unavailable"
+                    | "unavailable"
+                    | "resource_exhausted"
+                    | "429"
+                    | "500"
+                    | "502"
+                    | "503"
+                    | "504"
+                    | "529"
+            )
+        })
+}
+
 pub(super) fn error_detail(message: &str, key: &str) -> String {
     let message = if key.is_empty() {
         message.to_owned()

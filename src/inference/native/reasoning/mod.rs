@@ -14,6 +14,12 @@ impl ReasoningEffort {
     }
 }
 
+/// The most `max_tokens` asked of a Claude model with budgeted thinking when the user set
+/// no limit: every model that takes a thinking budget accepts this many.
+pub(crate) const ANTHROPIC_MAX_TOKENS: u32 = 32_000;
+/// Room kept for the reply and its tool calls beside a thinking budget.
+pub(crate) const ANTHROPIC_REPLY_TOKENS: u32 = 8192;
+
 pub(crate) mod apply;
 mod catalog;
 pub(crate) mod discovery;
@@ -48,14 +54,12 @@ impl ReasoningProfile {
             .unwrap_or(u32::MAX);
         let tokens = effort.budget().max(min).min(max.max(min));
         if self.kind == ReasoningKind::AnthropicBudget {
-            tokens
-                .min(
-                    service
-                        .max_output_tokens
-                        .unwrap_or(8192)
-                        .saturating_sub(1024),
-                )
-                .max(1024)
+            // Thinking counts against max_tokens. A limit the user set leaves at least
+            // 1024 tokens for the reply; without one, max_tokens grows to fit the budget.
+            match service.max_output_tokens {
+                Some(max) => tokens.min(max.saturating_sub(1024)).max(1024),
+                None => tokens.clamp(1024, ANTHROPIC_MAX_TOKENS - ANTHROPIC_REPLY_TOKENS),
+            }
         } else {
             tokens
         }

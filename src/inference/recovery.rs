@@ -22,7 +22,9 @@ impl Failure {
     pub(super) fn http(status: u16, message: String, retry_after: Option<Duration>) -> Self {
         Self {
             message,
-            retryable: matches!(status, 408 | 429 | 500 | 502 | 503 | 504),
+            // 529 is Anthropic's "overloaded"; 520-524 are a proxy (Cloudflare) failing
+            // to reach the service.
+            retryable: matches!(status, 408 | 429 | 500 | 502..=504 | 520..=524 | 529),
             delay: retry_after,
         }
     }

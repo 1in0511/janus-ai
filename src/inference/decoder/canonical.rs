@@ -21,6 +21,7 @@ impl Decoder {
     }
     pub(super) fn canonical_event(&mut self, value: &Value) -> Result<Vec<String>> {
         if value.get("error").is_some_and(|e| !e.is_null()) {
+            self.error_transient = crate::inference::errors::transient(value);
             self.error = Some(
                 crate::inference::errors::service_message(value)
                     .unwrap_or("模型协议返回错误")
