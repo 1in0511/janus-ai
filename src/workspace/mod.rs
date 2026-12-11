@@ -1,4 +1,5 @@
 mod command;
+pub(crate) mod git_guard;
 pub(crate) mod instructions;
 pub(crate) mod knowledge;
 mod paths;

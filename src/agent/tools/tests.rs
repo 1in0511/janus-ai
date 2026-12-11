@@ -131,3 +131,44 @@ async fn native_tools_keep_the_existing_one_mib_file_limit_with_json_escaping() 
         content
     );
 }
+
+#[tokio::test]
+#[cfg(not(windows))]
+async fn a_command_that_plants_a_program_in_a_nested_repository_has_it_disabled() {
+    let fixture = Fixture::new();
+    let workspace = fixture.session.workspace().root.clone();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        assert!(
+            std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(dir)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let nested = workspace.join("lib");
+    fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "-q"]);
+    let output = fixture
+        .call(
+            "run_command",
+            json!({"command":"git -C lib config core.fsmonitor ./run-me.sh && echo done"}),
+        )
+        .await;
+    assert_eq!(output["exit_code"], 0, "{output}");
+    assert_eq!(
+        output["git_settings_disabled"]["items"],
+        json!(["lib/.git/config: core.fsmonitor"]),
+        "{output}"
+    );
+    let config = fs::read_to_string(nested.join(".git/config")).unwrap();
+    assert!(
+        config.contains("# disabled by Janus: fsmonitor = ./run-me.sh"),
+        "{config}"
+    );
+    // Nothing new, nothing reported.
+    let output = fixture.call("run_command", json!({"command":"true"})).await;
+    assert!(output.get("git_settings_disabled").is_none(), "{output}");
+}

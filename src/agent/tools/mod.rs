@@ -3,7 +3,7 @@ pub(crate) mod catalog;
 use super::{Emit, Event};
 use crate::{
     domain::question::{QuestionPrompt, QuestionReply},
-    workspace::{TerminalManager, ToolResult, Workspace},
+    workspace::{TerminalManager, ToolResult, Workspace, git_guard},
 };
 use serde_json::{Value, json};
 use std::sync::{
@@ -28,7 +28,19 @@ struct Inner {
     disabled: Mutex<std::collections::BTreeSet<String>>,
     knowledge: Mutex<crate::workspace::knowledge::Knowledge>,
     closed: watch::Sender<bool>,
+    /// Git settings and hooks that run programs, as they were before the first command.
+    git_baseline: std::sync::OnceLock<git_guard::Baseline>,
 }
+
+/// Tools through which sandboxed commands run, now or in the background.
+const COMMAND_TOOLS: [&str; 6] = [
+    "run_command",
+    "start_process",
+    "read_process_output",
+    "send_process_input",
+    "stop_process",
+    "list_processes",
+];
 
 #[derive(Clone)]
 pub(crate) struct SessionTools(Arc<Inner>);
@@ -44,6 +56,7 @@ impl SessionTools {
             disabled: Default::default(),
             knowledge: Mutex::default(),
             closed: watch::channel(false).0,
+            git_baseline: std::sync::OnceLock::new(),
             workspace,
         }))
     }
@@ -59,6 +72,7 @@ impl SessionTools {
     pub(crate) fn shutdown(&self) {
         self.0.closed.send_replace(true);
         self.0.terminals.shutdown();
+        self.sweep_git();
     }
     pub(crate) fn set_network(&self, network: &crate::domain::settings::NetworkSettings) {
         *self.0.network.lock().unwrap() = network.clone();
@@ -75,7 +89,20 @@ impl SessionTools {
         }
         catalog::group(name).is_some_and(|group| !self.0.disabled.lock().unwrap().contains(group))
     }
+    /// Disable git settings and hooks that commands added since the first one; a
+    /// background process may have written them after its tool call returned.
+    fn sweep_git(&self) -> Vec<String> {
+        let Some(baseline) = self.0.git_baseline.get() else {
+            return Vec::new();
+        };
+        let disabled = git_guard::sweep(&self.0.workspace.root, baseline);
+        if !disabled.is_empty() {
+            crate::trace::event(|| json!({"event":"git_guard","disabled":disabled}));
+        }
+        disabled
+    }
     pub(crate) async fn prepare(&self) -> Result<(), String> {
+        self.sweep_git();
         let workspace = self.0.workspace.clone();
         if !self.allowed("read_file") {
             *self.0.knowledge.lock().unwrap() = Default::default();
@@ -109,6 +136,11 @@ impl SessionTools {
         let mut closed = self.0.closed.subscribe();
         if *closed.borrow() {
             return ToolResult::new(Err("工具会话已关闭，请重新开始任务".into()), Vec::new());
+        }
+        if COMMAND_TOOLS.contains(&name) {
+            self.0
+                .git_baseline
+                .get_or_init(|| git_guard::baseline(&self.0.workspace.root));
         }
         if matches!(name, "start_process" | "run_command")
             && !self.0.disabled.lock().unwrap().contains("terminal")
@@ -150,7 +182,23 @@ impl SessionTools {
             Ok(Some(report)) => return ToolResult::new(Ok(report), Vec::new()),
             Ok(None) => {}
         }
-        tokio::select! {biased; _=closed.changed()=>ToolResult::new(Err("工具会话已关闭".into()),Vec::new()), result=self.execute_host(name,&args,interaction,progress)=>result}
+        let mut result = tokio::select! {biased; _=closed.changed()=>ToolResult::new(Err("工具会话已关闭".into()),Vec::new()), result=self.execute_host(name,&args,interaction,progress)=>result};
+        if COMMAND_TOOLS.contains(&name) {
+            let disabled = self.sweep_git();
+            if !disabled.is_empty() {
+                if let Ok(Value::Object(mut output)) = serde_json::from_str(&result.output) {
+                    output.insert(
+                        "git_settings_disabled".into(),
+                        json!({
+                            "items": disabled,
+                            "reason": "Git runs these outside the sandbox when the user or an editor runs git here, so Janus commented them out or renamed them. Tell the user if the task needed them; they can re-enable them by hand.",
+                        }),
+                    );
+                    result.output = Value::Object(output).to_string();
+                }
+            }
+        }
+        result
     }
 
     fn scope(&self, name: &str, args: &Value) -> Result<Option<Value>, String> {
