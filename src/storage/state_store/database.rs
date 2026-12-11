@@ -7,18 +7,24 @@ mod attachments;
 mod commands;
 mod context;
 
-const VERSION: i64 = 6;
+const VERSION: i64 = 7;
 
 const SCHEMA: &str = "
 CREATE TABLE app (id INTEGER PRIMARY KEY CHECK(id=1), settings TEXT NOT NULL, selected INTEGER, sidebar INTEGER NOT NULL);
-CREATE TABLE chats (id INTEGER PRIMARY KEY, ordinal INTEGER NOT NULL, title TEXT NOT NULL, updated_at INTEGER NOT NULL, draft TEXT NOT NULL, workspace TEXT);
+CREATE TABLE chats (id INTEGER PRIMARY KEY, ordinal INTEGER NOT NULL, title TEXT NOT NULL, updated_at INTEGER NOT NULL, draft TEXT NOT NULL, workspace TEXT, pinned INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE messages (chat INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, position INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, reasoning TEXT, PRIMARY KEY(chat, position));
 CREATE TABLE traces (chat INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, position INTEGER NOT NULL, message INTEGER NOT NULL, request INTEGER NOT NULL, PRIMARY KEY(chat, position));
 CREATE TABLE steps (chat INTEGER NOT NULL, trace INTEGER NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(chat, trace, position), FOREIGN KEY(chat, trace) REFERENCES traces(chat, position) ON DELETE CASCADE);
 CREATE TABLE context_usage (chat INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, payload TEXT NOT NULL);
 CREATE TABLE attachments (chat INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, message INTEGER NOT NULL, position INTEGER NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(chat,message,position));
 CREATE TABLE message_commands (chat INTEGER NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(chat, position), FOREIGN KEY(chat, position) REFERENCES messages(chat, position) ON DELETE CASCADE);
-PRAGMA user_version=6;";
+PRAGMA user_version=7;";
+
+/// Brings data saved by an earlier version up to [`VERSION`], all at once or not at all.
+const MIGRATIONS: &[(i64, &str)] = &[(
+    6,
+    "ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=7;",
+)];
 
 fn error(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
     io::Error::other(e)
@@ -58,16 +64,24 @@ fn open(path: &Path, create: bool) -> io::Result<Connection> {
     } else {
         OpenFlags::SQLITE_OPEN_READ_WRITE
     };
-    let connection = Connection::open_with_flags(path, flags).map_err(error)?;
+    let mut connection = Connection::open_with_flags(path, flags).map_err(error)?;
     connection
         .busy_timeout(Duration::from_secs(2))
         .map_err(error)?;
     connection
         .execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")
         .map_err(error)?;
-    let version: i64 = connection
+    let mut version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(error)?;
+    if let Some(first) = MIGRATIONS.iter().position(|(from, _)| *from == version) {
+        let transaction = connection.transaction().map_err(error)?;
+        for (_, migration) in &MIGRATIONS[first..] {
+            transaction.execute_batch(migration).map_err(error)?;
+        }
+        transaction.commit().map_err(error)?;
+        version = VERSION;
+    }
     if version > VERSION {
         return Err(io::Error::other(tf!(
             "数据由更新版本的 Janus 创建（数据版本 {version}），请升级 Janus 后再打开",
@@ -117,8 +131,8 @@ pub(super) fn save(path: &Path, batch: &Batch) -> io::Result<()> {
     for update in &batch.chats {
         let chat = &update.metadata;
         let ordinal = batch.ids.iter().position(|id| *id == chat.id).unwrap();
-        transaction.execute("INSERT INTO chats(id,ordinal,title,updated_at,draft,workspace) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET ordinal=excluded.ordinal,title=excluded.title,updated_at=excluded.updated_at,draft=excluded.draft,workspace=excluded.workspace WHERE ordinal IS NOT excluded.ordinal OR title IS NOT excluded.title OR updated_at IS NOT excluded.updated_at OR draft IS NOT excluded.draft OR workspace IS NOT excluded.workspace",
-            params![chat.id, ordinal, chat.title, chat.updated_at, chat.draft, chat.workspace.as_ref().map(json).transpose()?]).map_err(error)?;
+        transaction.execute("INSERT INTO chats(id,ordinal,title,updated_at,draft,workspace,pinned) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET ordinal=excluded.ordinal,title=excluded.title,updated_at=excluded.updated_at,draft=excluded.draft,workspace=excluded.workspace,pinned=excluded.pinned WHERE ordinal IS NOT excluded.ordinal OR title IS NOT excluded.title OR updated_at IS NOT excluded.updated_at OR draft IS NOT excluded.draft OR workspace IS NOT excluded.workspace OR pinned IS NOT excluded.pinned",
+            params![chat.id, ordinal, chat.title, chat.updated_at, chat.draft, chat.workspace.as_ref().map(json).transpose()?, chat.pinned]).map_err(error)?;
         context::save(&transaction, chat)?;
         attachments::save(&transaction, chat.id, -1, &chat.draft_attachments)?;
         for (position, message) in &update.messages {
@@ -191,7 +205,7 @@ pub(super) fn load(path: &Path) -> io::Result<SavedState> {
         chats: Vec::new(),
     };
     let mut statement = transaction
-        .prepare("SELECT id,title,updated_at,draft,workspace FROM chats ORDER BY ordinal")
+        .prepare("SELECT id,title,updated_at,draft,workspace,pinned FROM chats ORDER BY ordinal")
         .map_err(error)?;
     let mut rows = statement.query([]).map_err(error)?;
     while let Some(row) = rows.next().map_err(error)? {
@@ -205,6 +219,7 @@ pub(super) fn load(path: &Path) -> io::Result<SavedState> {
             .as_deref()
             .map(decode)
             .transpose()?;
+        chat.pinned = row.get(5).map_err(error)?;
         context::load(&transaction, &mut chat)?;
         let mut messages = transaction
             .prepare("SELECT role,content,reasoning FROM messages WHERE chat=?1 ORDER BY position")

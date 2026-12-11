@@ -54,6 +54,9 @@ pub(crate) struct Chat {
     pub draft_attachments: Vec<super::attachment::Attachment>,
     #[serde(default)]
     pub workspace: Option<PathBuf>,
+    /// Kept at the top of the sidebar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub traces: Vec<crate::domain::execution::Trace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,6 +96,7 @@ impl Chat {
             draft: String::new(),
             draft_attachments: Vec::new(),
             workspace: None,
+            pinned: false,
             traces: Vec::new(),
             context_usage: None,
             error: None,

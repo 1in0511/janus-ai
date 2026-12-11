@@ -40,6 +40,7 @@ pub(crate) enum Icon {
     CodeFile,
     PdfFile,
     Sparkle,
+    Pin,
 }
 
 impl Icon {
@@ -112,6 +113,10 @@ impl Icon {
                 icon_svg!(
                     r#"<path d="m12 2 2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8Z" fill="white" stroke="none"/>"#
                 ),
+            ),
+            Self::Pin => (
+                "bytes://icons/pin.svg",
+                icon_svg!(r#"<path d="M12 16v6M8 3h8M9.5 3v6L6 13v3h12v-3l-3.5-4V3"/>"#),
             ),
             Self::Check => (
                 "bytes://icons/check.svg",

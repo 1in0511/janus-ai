@@ -426,3 +426,78 @@ fn a_reply_finished_out_of_view_is_marked_in_the_sidebar_until_opened() {
     assert!(app.unseen.is_empty());
     assert_eq!(dots(&output, unseen), 0);
 }
+
+#[test]
+fn a_pinned_chat_stays_above_newer_ones_until_unpinned() {
+    let mut app = app();
+    for (id, title, updated_at) in [
+        (2, "Old plan", 1_000),
+        (3, "Fresh idea", crate::domain::now()),
+    ] {
+        let mut chat = Chat::new(id);
+        chat.title = title.into();
+        chat.messages.push(Message::text(Role::User, title));
+        chat.updated_at = updated_at;
+        app.state.chats.push(chat);
+    }
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let top = |output: &egui::FullOutput, label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == label => Some(t.pos.y),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    let right_click = |output: &egui::FullOutput, label: &str| {
+        click(output, label)
+            .into_iter()
+            .map(|event| match event {
+                egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    modifiers,
+                    ..
+                } => egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers,
+                },
+                event => event,
+            })
+            .collect::<Vec<_>>()
+    };
+    let output = frame(&mut app, vec![]);
+    assert!(top(&output, "Fresh idea") < top(&output, "Old plan"));
+    frame(&mut app, right_click(&output, "Old plan"));
+    let output = frame(&mut app, vec![]);
+    frame(&mut app, click(&output, "置顶"));
+    let pinned = |app: &JanusApp| app.state.chats.iter().find(|c| c.id == 2).unwrap().pinned;
+    assert!(pinned(&app));
+    assert!(app.dirty, "the pin is saved");
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    assert!(top(&output, "已置顶") < top(&output, "Old plan"));
+    assert!(top(&output, "Old plan") < top(&output, "Fresh idea"));
+    frame(&mut app, right_click(&output, "Old plan"));
+    let output = frame(&mut app, vec![]);
+    frame(&mut app, click(&output, "取消置顶"));
+    assert!(!pinned(&app));
+}

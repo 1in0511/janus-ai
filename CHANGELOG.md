@@ -14,6 +14,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Undo for the file changes a reply made with the file tools.
 - Find in the open chat with Cmd+F (Ctrl+F), with matches marked in replies, code and your own messages; chat search from the sidebar with Cmd+K (Ctrl+K), opening the chat on the match.
 - Copy or export a chat as Markdown from the sidebar.
+- Pin chats to the top of the sidebar from their right-click menu.
+- Copy a sent message from beside its edit button.
 - Sidebar dots for chats that are replying, waiting for an answer or have a new reply.
 - The Dock icon bounces or the taskbar flashes when a reply finishes, or needs you, while Janus is in the background.
 - Option to keep workspace commands off the network.
@@ -47,6 +49,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 ### Release
 
 - Releases ship the licenses of every bundled crate and SHA-256 checksums.
+- Saved data moves to version 7 (pinned chats) on first start. Earlier versions of Janus then refuse to open it and leave it unchanged.
 
 ## 1.0.2
 

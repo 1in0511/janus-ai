@@ -5,6 +5,7 @@ mod bench;
 mod commands;
 mod context;
 mod faults;
+mod migration;
 use crate::domain::{
     Chat,
     execution::{Step, StepKind, StepStatus},

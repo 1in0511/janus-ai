@@ -153,6 +153,13 @@ impl JanusApp {
                 }
             }
             Some(sidebar::Action::Rename(id, title)) => self.rename = Some((id, title)),
+            Some(sidebar::Action::Pin(id, pinned)) => {
+                if let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) {
+                    chat.pinned = pinned;
+                    chat.touch();
+                    self.dirty = true;
+                }
+            }
             Some(sidebar::Action::CopyMarkdown(id)) => {
                 if let Some(chat) = self.state.chats.iter().find(|chat| chat.id == id) {
                     context.copy_text(chat.markdown());

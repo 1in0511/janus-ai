@@ -46,6 +46,8 @@ pub(crate) enum Action {
     Settings,
     Select(u64),
     Rename(u64, String),
+    /// Keeps the chat at the top, or lets it go back among the others.
+    Pin(u64, bool),
     CopyMarkdown(u64),
     ExportMarkdown(u64),
     Delete(u64),
@@ -142,14 +144,17 @@ pub(crate) fn show(
                         .weak(),
                 );
             }
-            chats.sort_by_key(|chat| std::cmp::Reverse(chat.updated_at));
+            // Pinned chats first, each part newest first.
+            chats.sort_by_key(|chat| (!chat.pinned, std::cmp::Reverse(chat.updated_at)));
 
             scroll::show(ui, "chat-history", ScrollArea::vertical(), |ui| {
                 let mut previous_group = "";
                 for chat in &chats {
                     let id = chat.id;
                     let title = &chat.title;
-                    let group = if now().saturating_sub(chat.updated_at) < 86_400 {
+                    let group = if chat.pinned {
+                        t!("已置顶", "Pinned")
+                    } else if now().saturating_sub(chat.updated_at) < 86_400 {
                         t!("今天", "Today")
                     } else if now().saturating_sub(chat.updated_at) < 604_800 {
                         t!("最近一周", "Last 7 days")
@@ -199,6 +204,11 @@ pub(crate) fn show(
                         &response,
                         &[
                             MenuItem::new(t!("重命名", "Rename"), Icon::Edit),
+                            if chat.pinned {
+                                MenuItem::new(t!("取消置顶", "Unpin"), Icon::Pin)
+                            } else {
+                                MenuItem::new(t!("置顶", "Pin"), Icon::Pin)
+                            },
                             MenuItem::new(t!("复制为 Markdown", "Copy as Markdown"), Icon::Copy),
                             MenuItem::new(
                                 t!("导出为 Markdown…", "Export as Markdown…"),
@@ -208,9 +218,10 @@ pub(crate) fn show(
                         ],
                     ) {
                         Some(0) => action = Some(Action::Rename(id, title.clone())),
-                        Some(1) => action = Some(Action::CopyMarkdown(id)),
-                        Some(2) => action = Some(Action::ExportMarkdown(id)),
-                        Some(3) => action = Some(Action::Delete(id)),
+                        Some(1) => action = Some(Action::Pin(id, !chat.pinned)),
+                        Some(2) => action = Some(Action::CopyMarkdown(id)),
+                        Some(3) => action = Some(Action::ExportMarkdown(id)),
+                        Some(4) => action = Some(Action::Delete(id)),
                         _ => {}
                     }
                     match activity {
