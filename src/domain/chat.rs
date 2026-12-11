@@ -66,6 +66,52 @@ pub(crate) struct Chat {
     pub error: Option<String>,
 }
 
+/// A title the model suggested, as the sidebar shows it: its first line without
+/// thinking, a "Title:" label, quotes or markdown, and a closing full stop.
+pub(crate) fn tidy_title(text: &str) -> Option<String> {
+    let text = text
+        .rfind("</think>")
+        .map_or(text, |end| &text[end + "</think>".len()..]);
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let decorated = |c: char| c.is_whitespace() || "\"'`*#_“”‘’「」『』《》".contains(c);
+    let mut line = line.trim_matches(decorated);
+    for label in [
+        "title:",
+        "title：",
+        "标题:",
+        "标题：",
+        "タイトル:",
+        "タイトル：",
+    ] {
+        if line.len() >= label.len()
+            && line.is_char_boundary(label.len())
+            && line[..label.len()].eq_ignore_ascii_case(label)
+        {
+            line = line[label.len()..].trim_matches(decorated);
+        }
+    }
+    let line = line
+        .trim_end_matches(['.', '。', '!', '！'])
+        .trim_matches(decorated);
+    // At most 48 characters, ending on a whole word where there are words.
+    let mut title = String::new();
+    for word in line.split_whitespace() {
+        let room = 48 - title.chars().count();
+        let gap = usize::from(!title.is_empty());
+        if word.chars().count() + gap > room {
+            if title.is_empty() {
+                title = word.chars().take(48).collect();
+            }
+            break;
+        }
+        if gap == 1 {
+            title.push(' ');
+        }
+        title.push_str(word);
+    }
+    (!title.is_empty()).then_some(title)
+}
+
 /// The title a chat takes from its first message: its first 26 characters, with line
 /// breaks and runs of spaces folded into single spaces.
 fn title_of(content: &str) -> String {
@@ -101,6 +147,22 @@ impl Chat {
                 .messages
                 .iter()
                 .any(|message| contains_ignoring_case(&message.content, needle))
+    }
+
+    /// After a first exchange that went well, the question and reply to name the chat
+    /// by, while it still has the title its first message gave it.
+    pub(crate) fn title_request(&self) -> Option<(String, String)> {
+        let [question, answer] = self.messages.as_slice() else {
+            return None;
+        };
+        let clip = |text: &str| text.trim().chars().take(2_000).collect::<String>();
+        (self.error.is_none()
+            && question.role == Role::User
+            && answer.role == Role::Assistant
+            && !question.content.trim().is_empty()
+            && !answer.content.trim().is_empty()
+            && self.title == title_of(&question.content))
+        .then(|| (clip(&question.content), clip(&answer.content)))
     }
 
     // Metadata edits do not invalidate message or tool histories.

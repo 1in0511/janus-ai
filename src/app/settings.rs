@@ -88,6 +88,12 @@ impl JanusApp {
                     settings,
                     generation,
                 } => agent::spawn_connection_test(settings, generation, self.emit.clone()),
+                BackgroundRequest::Title {
+                    settings,
+                    chat,
+                    expected,
+                    exchange,
+                } => agent::spawn_title(settings, chat, expected, exchange, self.emit.clone()),
             }
         }
     }

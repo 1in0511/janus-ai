@@ -309,3 +309,45 @@ fn a_reply_cut_off_at_the_output_limit_can_go_on_and_keeps_the_draft() {
     };
     assert_eq!(shown("继续"), 1, "only the message sent, no button");
 }
+
+#[test]
+fn a_first_exchange_asks_for_a_title_and_a_newer_title_is_kept() {
+    let mut app = app();
+    let (cancel, _cancelled) = oneshot::channel();
+    let chat = &mut app.state.chats[0];
+    chat.begin("How do I rotate logs?".into());
+    chat.append_answer("Use logrotate.");
+    app.active.insert(1, Active::reply(7, cancel));
+    (app.emit)(Event::Finished {
+        chat: 1,
+        request: 7,
+        error: None,
+    });
+    app.events();
+    let [
+        BackgroundRequest::Title {
+            settings,
+            chat,
+            expected,
+            exchange,
+        },
+    ] = app.background_requests.as_slice()
+    else {
+        panic!("one title request");
+    };
+    assert_eq!((*chat, expected.as_str()), (1, "How do I rotate logs?"));
+    assert_eq!(exchange.1, "Use logrotate.");
+    assert_eq!(settings.model, "original-model");
+    let titled = |title: &str| Event::Titled {
+        chat: 1,
+        expected: "How do I rotate logs?".into(),
+        title: title.into(),
+    };
+    (app.emit)(titled("Rotating logs"));
+    app.events();
+    assert_eq!(app.state.chats[0].title, "Rotating logs");
+    // A suggestion for a title the chat no longer has changes nothing.
+    (app.emit)(titled("Log rotation"));
+    app.events();
+    assert_eq!(app.state.chats[0].title, "Rotating logs");
+}

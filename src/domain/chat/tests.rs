@@ -419,3 +419,54 @@ fn a_title_taken_from_a_message_folds_its_line_breaks_and_spaces() {
     chat.restart_from(0, "Another one").unwrap();
     assert_eq!(chat.title, "My title");
 }
+
+#[test]
+fn a_suggested_title_loses_thinking_labels_quotes_and_full_stops() {
+    use super::tidy_title;
+    for (text, title) in [
+        ("Fix the login bug", "Fix the login bug"),
+        (
+            "\n  \"Fix the login bug.\"  \nBecause…",
+            "Fix the login bug",
+        ),
+        (
+            "<think>plan</think>\n**Title:** `Deploy notes`",
+            "Deploy notes",
+        ),
+        ("标题：《修复登录问题》。", "修复登录问题"),
+        ("# Rust   lifetimes\texplained!", "Rust lifetimes explained"),
+    ] {
+        assert_eq!(tidy_title(text).as_deref(), Some(title), "{text:?}");
+    }
+    let long = "word ".repeat(30);
+    assert_eq!(tidy_title(&long).unwrap(), "word ".repeat(9).trim_end());
+    let unbroken = "字".repeat(60);
+    assert_eq!(tidy_title(&unbroken).unwrap().chars().count(), 48);
+    for text in ["", "  \n ", "\"\"", "<think>only thinking</think>"] {
+        assert_eq!(tidy_title(text), None, "{text:?}");
+    }
+}
+
+#[test]
+fn only_a_first_exchange_that_went_well_and_keeps_its_first_title_asks_for_a_name() {
+    let mut chat = Chat::new(1);
+    assert!(chat.title_request().is_none());
+    chat.begin("How do I\nrotate logs?".into());
+    assert!(chat.title_request().is_none(), "no reply yet");
+    chat.append_answer("Use logrotate.");
+    chat.finish(None);
+    assert_eq!(
+        chat.title_request(),
+        Some(("How do I\nrotate logs?".into(), "Use logrotate.".into()))
+    );
+    chat.title = "Logs".into();
+    assert!(chat.title_request().is_none(), "renamed");
+    chat.title = "How do I rotate logs?".into();
+    chat.error = Some("timeout".into());
+    assert!(chat.title_request().is_none(), "failed");
+    chat.error = None;
+    chat.begin("And weekly?".into());
+    chat.append_answer("Set weekly.");
+    chat.finish(None);
+    assert!(chat.title_request().is_none(), "a later exchange");
+}

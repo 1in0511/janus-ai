@@ -41,8 +41,20 @@ impl Active {
 }
 
 enum BackgroundRequest {
-    Models { settings: Settings, generation: u64 },
-    ConnectionTest { settings: Settings, generation: u64 },
+    Models {
+        settings: Settings,
+        generation: u64,
+    },
+    ConnectionTest {
+        settings: Settings,
+        generation: u64,
+    },
+    Title {
+        settings: Settings,
+        chat: u64,
+        expected: String,
+        exchange: (String, String),
+    },
 }
 
 pub(crate) struct JanusApp {

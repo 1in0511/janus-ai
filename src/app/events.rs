@@ -1,5 +1,5 @@
 use super::Page;
-use super::{ConnectionStatus, JanusApp};
+use super::{BackgroundRequest, ConnectionStatus, JanusApp};
 use crate::agent::Event;
 
 impl JanusApp {
@@ -127,13 +127,43 @@ impl JanusApp {
                 {
                     self.active.remove(&chat);
                     self.questions.remove(&chat);
+                    let mut exchange = None;
                     if let Some(chat) = self.state.chats.iter_mut().find(|c| c.id == chat) {
                         chat.finish(error);
+                        exchange = chat
+                            .title_request()
+                            .map(|exchange| (chat.title.clone(), exchange));
+                    }
+                    if let Some(((expected, exchange), settings)) = exchange.zip(self.next_route())
+                    {
+                        self.background_requests.push(BackgroundRequest::Title {
+                            settings,
+                            chat,
+                            expected,
+                            exchange,
+                        });
                     }
                     self.dirty = true;
                     // Cleared at once when the chat is the one in view.
                     self.unseen.insert(chat);
                     self.call_attention(eframe::egui::UserAttentionType::Informational);
+                }
+                Event::Titled {
+                    chat,
+                    expected,
+                    title,
+                } => {
+                    // Renamed meanwhile, or asked again: the newer title stays.
+                    if let Some(chat) = self
+                        .state
+                        .chats
+                        .iter_mut()
+                        .find(|c| c.id == chat && c.title == expected)
+                    {
+                        chat.title = title;
+                        chat.touch();
+                        self.dirty = true;
+                    }
                 }
                 Event::Models {
                     service,

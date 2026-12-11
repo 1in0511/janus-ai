@@ -11,6 +11,7 @@ pub(crate) mod reporter;
 mod runtime;
 #[cfg(test)]
 mod session_fixture;
+mod title;
 pub(crate) mod tools;
 
 pub(crate) use events::{Emit, Event};
@@ -25,6 +26,7 @@ pub(crate) use models::spawn_models;
 pub(crate) use models::spawn_models_from;
 #[cfg(test)]
 pub use session_fixture::run;
+pub(crate) use title::spawn_title;
 pub(crate) use tools::SessionTools;
 
 #[cfg(test)]
