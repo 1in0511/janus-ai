@@ -1,0 +1,15 @@
+name: Feature request / 功能建议
+description: Suggest something Janus should do. / 建议 Janus 新增或改进的功能。
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do / 你想完成什么
+      description: The task, and where Janus gets in the way today. / 具体任务，以及 Janus 现在哪里做不到或不顺手。
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help / 希望怎样改进

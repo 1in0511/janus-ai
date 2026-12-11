@@ -1,0 +1,49 @@
+name: Bug report / 问题反馈
+description: Something does not work as it should. / 某个功能不正常。
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened / 发生了什么
+      description: What you did, what you expected and what happened instead. / 你做了什么、预期是什么、实际发生了什么。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      placeholder: |
+        1.
+        2.
+        3.
+  - type: input
+    id: version
+    attributes:
+      label: Janus version / 版本
+      description: Settings → About. / 设置 → 关于。
+      placeholder: "1.0.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: System / 系统
+      options:
+        - macOS
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Provider and model / 服务和模型
+      description: For problems with replies or tools. Never paste an API key. / 回复或工具相关的问题请填写。不要粘贴 API 密钥。
+      placeholder: "Anthropic, claude-sonnet-4-5"
+  - type: textarea
+    id: crash
+    attributes:
+      label: Crash report / 崩溃报告
+      description: If Janus stopped on an internal error, it saved a report in `crash-reports/` in the data folder. Check it for anything private, then paste it here. / 如果 Janus 因内部错误退出，数据目录的 `crash-reports/` 里会有报告。确认没有隐私内容后粘贴到这里。
+      render: text

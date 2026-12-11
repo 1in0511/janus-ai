@@ -107,6 +107,10 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 
 如果 Janus 因内部错误退出，会在数据目录的 `crash-reports/` 中保存一份报告（版本、系统和出错位置），并在下次启动时提示。报告不会被自动发送；愿意的话可以在检查过隐私内容后附到 issue 里。
 
+## 参与贡献
+
+构建、测试方法和代码结构见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+
 ## 许可
 
 [Apache License 2.0](LICENSE)。第三方组件的许可说明见 [`NOTICE`](NOTICE)。

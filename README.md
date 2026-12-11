@@ -107,6 +107,10 @@ Command homes and caches are kept apart, in `sandbox/` under `~/Library/Caches/J
 
 If Janus stops because of an internal error, it saves a report (version, system and where it stopped) in `crash-reports/` in the data folder and points it out on the next start. Nothing is sent anywhere; attach the report to an issue if you like, after checking it for anything private.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for building, testing and where things are. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
+
 ## License
 
 [Apache License 2.0](LICENSE). Third-party notices are in [`NOTICE`](NOTICE).

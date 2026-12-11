@@ -107,6 +107,10 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 
 Janus が内部エラーで止まった場合、データフォルダの `crash-reports/` にレポート（バージョン、システム、停止箇所）を保存し、次回起動時にお知らせします。どこにも送信されません。必要なら、個人的な内容がないか確認してから issue に添付してください。
 
+## コントリビュート
+
+ビルドやテストの方法、コードの構成は [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。セキュリティ上の問題は [SECURITY.md](SECURITY.md) の手順で非公開で報告してください。
+
 ## ライセンス
 
 [Apache License 2.0](LICENSE)。サードパーティのライセンス表記は [`NOTICE`](NOTICE) を参照してください。

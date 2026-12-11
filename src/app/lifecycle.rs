@@ -277,7 +277,7 @@ impl JanusApp {
         if report {
             context.open_url(egui::OpenUrl::new_tab(concat!(
                 env!("CARGO_PKG_REPOSITORY"),
-                "/issues/new"
+                "/issues/new?template=bug_report.yml"
             )));
         }
         if dismiss || report {
