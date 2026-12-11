@@ -81,6 +81,12 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Write checksums
+        run: |
+          cd dist
+          sha256sum Janus-* > SHA256SUMS
+          cat SHA256SUMS
+
       - name: Attach installers to a draft release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -5,6 +5,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -18,6 +19,12 @@ def copy_licenses(destination, license_name="LICENSE"):
     shutil.copy2(ROOT / "LICENSE", destination / license_name)
     shutil.copy2(ROOT / "NOTICE", destination)
     shutil.copytree(ROOT / "assets/licenses", destination / "licenses")
+    # The licenses of every crate built into the binary, for the platform packaged here.
+    subprocess.run(
+        [sys.executable, str(ROOT / "script/third_party_licenses.py"),
+         str(destination / "licenses/THIRD-PARTY-LICENSES.txt")],
+        check=True,
+    )
 
 
 def package_macos(stage, binary_dir, version, output):

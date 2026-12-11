@@ -37,6 +37,9 @@
             <Component Id="MathFontLicense" Guid="*" Win64="yes">
               <File Id="MathFontLicenseFile" Source="$(var.Payload)\licenses\STIXTwoMath-OFL.txt" KeyPath="yes" />
             </Component>
+            <Component Id="CrateLicenses" Guid="*" Win64="yes">
+              <File Id="CrateLicensesFile" Source="$(var.Payload)\licenses\THIRD-PARTY-LICENSES.txt" KeyPath="yes" />
+            </Component>
           </Directory>
         </Directory>
       </Directory>
@@ -49,6 +52,7 @@
       <ComponentRef Id="ProjectNotice" />
       <ComponentRef Id="LatexNotice" />
       <ComponentRef Id="MathFontLicense" />
+      <ComponentRef Id="CrateLicenses" />
     </Feature>
   </Product>
 </Wix>

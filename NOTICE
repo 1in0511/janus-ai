@@ -14,3 +14,7 @@ Mathematical formula rendering uses LaTeX-Rust by Jeffrey S Carr
 modified dvips color definitions under LPPL-1.3c-or-later.
 See assets/licenses/ (or Resources/licenses/ in the macOS application)
 for the applicable third-party notices and font license.
+
+The Rust crates built into Janus, and their licenses, are listed in
+licenses/THIRD-PARTY-LICENSES.txt in each installer, written at packaging time
+by script/third_party_licenses.py.
