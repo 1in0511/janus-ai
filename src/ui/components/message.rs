@@ -82,10 +82,12 @@ impl ReplyState {
     }
 }
 
+/// A message the user sent, with the saved prompt it went with named beside its buttons.
 pub(crate) fn user_with_attachments(
     ui: &mut egui::Ui,
     content: &str,
     attachments: &[crate::domain::attachment::Attachment],
+    command: Option<&str>,
 ) -> bool {
     let mut edit = false;
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
@@ -134,6 +136,18 @@ pub(crate) fn user_with_attachments(
         }
         if !content.is_empty() {
             atoms::copy_button(ui, content, t!("复制消息", "Copy message"));
+        }
+        if let Some(name) = command {
+            ui.add_space(4.);
+            ui.add(
+                egui::Label::new(egui::RichText::new(format!("/{name}")).small().weak())
+                    .truncate()
+                    .selectable(false),
+            )
+            .on_hover_text(t!(
+                "随这条消息发送的快捷指令",
+                "The saved prompt sent with this message"
+            ));
         }
     });
     edit

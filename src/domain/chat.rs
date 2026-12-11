@@ -52,6 +52,9 @@ pub(crate) struct Chat {
     pub draft: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub draft_attachments: Vec<super::attachment::Attachment>,
+    /// A saved prompt picked for the message being written, sent with it.
+    #[serde(skip)]
+    pub draft_command: Option<CommandInvocation>,
     #[serde(default)]
     pub workspace: Option<PathBuf>,
     /// Kept at the top of the sidebar.
@@ -206,6 +209,7 @@ impl Chat {
             updated_at: now(),
             draft: String::new(),
             draft_attachments: Vec::new(),
+            draft_command: None,
             workspace: None,
             pinned: false,
             title_generated: false,

@@ -224,6 +224,11 @@ impl JanusApp {
                         attaching: self.attachments_loading.contains(&id),
                         workspace: chat.workspace.as_deref(),
                         instructions: &chat.instructions,
+                        prompts: &self.state.settings.prompts,
+                        command: chat
+                            .draft_command
+                            .as_ref()
+                            .map(|command| command.name.as_str()),
                         busy,
                         focus: &mut self.focus_input,
                         can_focus: self.page == Page::Chat && !dialog_open && !question_open,
@@ -262,6 +267,21 @@ impl JanusApp {
         }
         if action.attach {
             self.choose_attachments();
+        }
+        if let Some(prompt) = action
+            .pick_prompt
+            .and_then(|position| self.state.settings.prompts.get(position))
+        {
+            let chat = &mut self.state.chats[index];
+            chat.draft_command = Some(prompt.invocation());
+            chat.draft.clear();
+            chat.touch();
+            self.dirty = true;
+            self.focus_input = true;
+        }
+        if action.drop_command {
+            self.state.chats[index].draft_command = None;
+            self.focus_input = true;
         }
         if action.instructions {
             let chat = &self.state.chats[index];

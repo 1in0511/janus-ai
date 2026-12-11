@@ -42,6 +42,8 @@ fn frame_with_usage(
                         attaching: false,
                         workspace: None,
                         instructions: "",
+                        prompts: &settings.prompts,
+                        command: None,
                         busy: false,
                         focus,
                         can_focus: true,
@@ -167,4 +169,100 @@ fn the_context_meter_shows_the_latest_call_against_the_window() {
     );
     let (_, _, output) = frame(&context, &settings, &mut text, &mut focus, vec![]);
     assert!(!texts(&output).iter().any(|t| t.contains(" / ")));
+}
+
+#[test]
+fn slash_lists_matching_prompts_names_starting_with_it_first() {
+    use crate::domain::settings::SavedPrompt;
+    let prompt = |name: &str| SavedPrompt {
+        name: name.into(),
+        prompt: "text".into(),
+    };
+    let prompts = [
+        prompt("Rewrite tone"),
+        prompt("Translate"),
+        prompt("  "),
+        prompt(" trim "),
+        prompt("Summary"),
+    ];
+    assert_eq!(prompt_matches(&prompts, "t"), [1, 3, 0]);
+    assert_eq!(prompt_matches(&prompts, "TR"), [1, 3]);
+    assert_eq!(prompt_matches(&prompts, ""), [0, 1, 3, 4]);
+    assert!(prompt_matches(&prompts, "x").is_empty());
+}
+
+#[test]
+fn enter_or_tab_takes_the_highlighted_prompt_instead_of_sending() {
+    use crate::domain::settings::SavedPrompt;
+    let context = egui::Context::default();
+    let settings = Settings {
+        prompts: vec![
+            SavedPrompt {
+                name: "translate".into(),
+                prompt: "Translate: {{input}}".into(),
+            },
+            SavedPrompt {
+                name: "tighten".into(),
+                prompt: "Make it shorter:".into(),
+            },
+        ],
+        ..Default::default()
+    };
+    let mut text = "/t".to_owned();
+    let mut focus = true;
+    frame(&context, &settings, &mut text, &mut focus, vec![]);
+    let (_, _, output) = frame(&context, &settings, &mut text, &mut focus, vec![]);
+    let shown: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        shown.iter().any(|text| text.starts_with("/translate")),
+        "{shown:?}"
+    );
+    let (action, ..) = frame(
+        &context,
+        &settings,
+        &mut text,
+        &mut focus,
+        enter(Modifiers::NONE),
+    );
+    assert_eq!(action.pick_prompt, Some(0));
+    assert!(!action.send);
+    let down = vec![egui::Event::Key {
+        key: Key::ArrowDown,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }];
+    frame(&context, &settings, &mut text, &mut focus, down);
+    let tab = vec![egui::Event::Key {
+        key: Key::Tab,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }];
+    let (action, ..) = frame(&context, &settings, &mut text, &mut focus, tab);
+    assert_eq!(action.pick_prompt, Some(1));
+    assert_eq!(text, "/t", "the field is left to the caller");
+    // Past the name, Enter sends as usual. (Tab also moved the focus on; the app puts
+    // it back after a pick.)
+    text = "/t is a letter".into();
+    focus = true;
+    frame(&context, &settings, &mut text, &mut focus, vec![]);
+    let (action, ..) = frame(
+        &context,
+        &settings,
+        &mut text,
+        &mut focus,
+        enter(Modifiers::NONE),
+    );
+    assert_eq!(action.pick_prompt, None);
+    assert!(action.send);
 }

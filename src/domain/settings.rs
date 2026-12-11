@@ -133,6 +133,30 @@ pub(crate) struct Settings {
     pub disabled_tool_groups: std::collections::BTreeSet<String>,
     pub mcp_servers: Vec<mcp::McpServer>,
     pub approval: Approval,
+    /// Prompts kept for reuse, picked by typing `/` in the message field.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prompts: Vec<SavedPrompt>,
+}
+
+/// A prompt kept for reuse. `{{input}}` in it stands for what is typed with it; without
+/// one, what is typed follows the prompt.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct SavedPrompt {
+    pub name: String,
+    pub prompt: String,
+}
+
+impl SavedPrompt {
+    /// The prompt as sent with a message, named as the list shows it.
+    pub(crate) fn invocation(&self) -> crate::domain::CommandInvocation {
+        let name = self.name.trim();
+        crate::domain::CommandInvocation {
+            id: format!("prompt:{name}"),
+            name: name.to_owned(),
+            prompt: self.prompt.clone(),
+        }
+    }
 }
 
 /// Which tool calls wait for the user's go-ahead before they run.

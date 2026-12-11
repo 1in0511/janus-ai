@@ -56,6 +56,8 @@ impl Settings {
             disabled_tool_groups: self.disabled_tool_groups.clone(),
             mcp_servers: self.mcp_servers.clone(),
             approval: self.approval,
+            // A request carries the prompt it was sent with, never the list.
+            prompts: Vec::new(),
         };
         settings.model = model.into();
         if let Some((_, effort)) = self

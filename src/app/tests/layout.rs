@@ -160,6 +160,11 @@ fn every_page_fits_the_narrowest_window_in_chinese_and_english() {
         app.state.chats[0].draft.clear();
         // The composer then also names the chat's instructions.
         app.state.chats[0].instructions = "Answer as a ship's cook.".into();
+        // General settings then list a saved prompt.
+        app.state.settings.prompts = vec![crate::domain::settings::SavedPrompt {
+            name: "translate into plain English for a wide audience".into(),
+            prompt: "Translate the following into plain English: {{input}}".into(),
+        }];
         app.state.chats.push(Chat::new(2));
         app.state.chats[1].title = "An earlier chat with a long title about refactoring".into();
         let context = egui::Context::default();

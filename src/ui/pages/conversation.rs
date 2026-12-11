@@ -216,6 +216,10 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                                     &message.content
                                                 },
                                                 &message.attachments,
+                                                chat.commands
+                                                    .get(&position)
+                                                    .filter(|_| !message.content.is_empty())
+                                                    .map(|command| command.name.as_str()),
                                             ) {
                                                 edit_message = Some(position);
                                             }

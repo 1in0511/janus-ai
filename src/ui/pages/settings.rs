@@ -4,6 +4,7 @@ mod workspace;
 use crate::ui::components::preference_fields as controls;
 mod data;
 mod general;
+mod prompts;
 mod services;
 
 use crate::{

@@ -15,6 +15,9 @@ pub(crate) struct Composer<'a> {
     pub workspace: Option<&'a Path>,
     /// What this chat asks of the model on top of the default instructions.
     pub instructions: &'a str,
+    /// The saved prompts `/` offers, and the name of the one picked for this message.
+    pub prompts: &'a [crate::domain::settings::SavedPrompt],
+    pub command: Option<&'a str>,
     pub busy: bool,
     pub focus: &'a mut bool,
     pub can_focus: bool,
@@ -38,6 +41,10 @@ pub(crate) struct Action {
     pub workspace: Option<workspace_picker::Action>,
     /// Open this chat's instructions.
     pub instructions: bool,
+    /// Send this saved prompt with the message, in place of the `/` typed for it.
+    pub pick_prompt: Option<usize>,
+    /// Send the message without the prompt picked for it.
+    pub drop_command: bool,
     pub model: model_picker::Action,
 }
 
@@ -59,7 +66,41 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                 let preferences = props.settings.preferences;
                 let command_send = preferences.send_shortcut
                     == crate::domain::settings::SendShortcut::CommandEnter;
-                if ui.memory(|m| m.has_focus(edit_id)) {
+                let focused = ui.memory(|m| m.has_focus(edit_id));
+                // `/` and part of a name lists the saved prompts that match; the arrows
+                // move through them and Enter or Tab takes one instead of sending.
+                let matches = props
+                    .text
+                    .strip_prefix('/')
+                    .filter(|query| !query.contains(char::is_whitespace))
+                    .map(|query| prompt_matches(props.prompts, query))
+                    .unwrap_or_default();
+                let choice_id = edit_id.with("prompt-choice");
+                let mut choice = ui
+                    .data(|data| data.get_temp::<usize>(choice_id))
+                    .unwrap_or(0)
+                    .min(matches.len().saturating_sub(1));
+                if focused && !matches.is_empty() {
+                    ui.input_mut(|input| {
+                        let count = matches.len();
+                        if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                            choice = (choice + 1) % count;
+                        }
+                        if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                            choice = (choice + count - 1) % count;
+                        }
+                        if input.consume_key(Modifiers::NONE, Key::Enter)
+                            || input.consume_key(Modifiers::NONE, Key::Tab)
+                        {
+                            action.pick_prompt = Some(matches[choice]);
+                        }
+                    });
+                }
+                if focused && props.command.is_some() && props.text.is_empty() {
+                    action.drop_command =
+                        ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Backspace));
+                }
+                if focused {
                     action.paste_image = ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::V, pressed: false, modifiers, .. } if modifiers.command)));
                     action.send = ui.input_mut(|input| {
                         let mut send=false;
@@ -76,6 +117,38 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                             input.consume_key(Modifiers::NONE, Key::ArrowUp)
                         });
                     }
+                }
+                if !matches.is_empty() {
+                    ui.spacing_mut().item_spacing.y = 2.;
+                }
+                for (row, &index) in matches.iter().enumerate() {
+                    let response = prompt_row(ui, &props.prompts[index], row == choice);
+                    if response.hovered() {
+                        choice = row;
+                    }
+                    if response.clicked() {
+                        action.pick_prompt = Some(index);
+                    }
+                }
+                if !matches.is_empty() {
+                    ui.add_space(6.);
+                    ui.spacing_mut().item_spacing.y = ui.ctx().style().spacing.item_spacing.y;
+                }
+                ui.data_mut(|data| data.insert_temp(choice_id, choice));
+                if let Some(name) = props.command {
+                    let response = ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(format!("/{name}  ×"))
+                                    .color(ui.visuals().hyperlink_color),
+                            )
+                            .frame(false),
+                        )
+                        .tooltip(t!(
+                            "随这条消息发送的快捷指令 · 点击移除",
+                            "Saved prompt sent with this message · click to remove"
+                        ));
+                    action.drop_command |= response.clicked();
                 }
                 action.remove_attachment = ui.push_id(("draft-attachments", props.chat), |ui| {
                     super::attachments::show(ui, props.attachments, true)
@@ -124,11 +197,12 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                     });
                     action.instructions = instructions_button(ui, props.instructions).clicked();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if props.busy && props.text.trim().is_empty() && props.attachments.is_empty() {
+                        let empty = props.text.trim().is_empty() && props.attachments.is_empty() && props.command.is_none();
+                        if props.busy && empty {
                             action.stop =
                                 atoms::icon_button(ui, Icon::Stop, t!("停止生成", "Stop generating"), 36., true).clicked();
                         } else {
-                            ui.add_enabled_ui(!props.attaching && (!props.text.trim().is_empty() || !props.attachments.is_empty()), |ui| {
+                            ui.add_enabled_ui(!props.attaching && !empty, |ui| {
                                 action.send |=
                                     atoms::icon_button(ui, Icon::Send, if props.busy { t!("打断并发送", "Interrupt and send") } else { t!("发送消息", "Send message") }, 36., true)
                                         .clicked();
@@ -236,4 +310,58 @@ fn instructions_button(ui: &mut egui::Ui, instructions: &str) -> egui::Response 
         "对话指令（点击编辑）：\n{preview}",
         "Chat instructions (click to edit):\n{preview}"
     ))
+}
+
+/// The saved prompts whose names hold `query`, those starting with it first; at most six.
+fn prompt_matches(prompts: &[crate::domain::settings::SavedPrompt], query: &str) -> Vec<usize> {
+    let query = query.to_lowercase();
+    let mut matches: Vec<(bool, usize)> = prompts
+        .iter()
+        .enumerate()
+        .filter_map(|(index, prompt)| {
+            let name = prompt.name.trim().to_lowercase();
+            (!name.is_empty() && name.contains(&query)).then(|| (!name.starts_with(&query), index))
+        })
+        .collect();
+    matches.sort();
+    matches
+        .into_iter()
+        .take(6)
+        .map(|(_, index)| index)
+        .collect()
+}
+
+/// One saved prompt in the `/` list: its name, then the start of its text.
+fn prompt_row(
+    ui: &mut egui::Ui,
+    prompt: &crate::domain::settings::SavedPrompt,
+    selected: bool,
+) -> egui::Response {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    job.append(
+        &format!("/{}", prompt.name.trim()),
+        0.,
+        egui::TextFormat::simple(font.clone(), ui.visuals().text_color()),
+    );
+    let preview: String = prompt
+        .prompt
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(120)
+        .collect();
+    job.append(
+        &preview,
+        12.,
+        egui::TextFormat::simple(font, ui.visuals().weak_text_color()),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width() - 16.);
+    // Full width and left aligned, like a menu.
+    ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+        ui.spacing_mut().button_padding.y = 5.;
+        ui.add(egui::SelectableLabel::new(selected, job))
+    })
+    .inner
 }

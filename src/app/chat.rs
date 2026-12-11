@@ -8,8 +8,11 @@ impl JanusApp {
         let Some(index) = self.current_index() else {
             return;
         };
-        let id = self.state.chats[index].id;
-        if (text.trim().is_empty() && self.state.chats[index].draft_attachments.is_empty())
+        let chat = &self.state.chats[index];
+        let id = chat.id;
+        if (text.trim().is_empty()
+            && chat.draft_attachments.is_empty()
+            && chat.draft_command.is_none())
             || self.attachments_loading.contains(&id)
         {
             return;
@@ -20,8 +23,10 @@ impl JanusApp {
         if self.active.contains_key(&id) {
             self.stop(id);
         }
-        self.state.chats[index].begin_command(text, None);
-        self.state.chats[index].draft.clear();
+        let chat = &mut self.state.chats[index];
+        let command = chat.draft_command.take();
+        chat.begin_command(text, command);
+        chat.draft.clear();
         self.editing = None;
         self.start_request(id);
     }

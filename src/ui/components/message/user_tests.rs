@@ -19,7 +19,7 @@ fn render(
         |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 bounds = ui.available_rect_before_wrap();
-                user_with_attachments(ui, text, attachments);
+                user_with_attachments(ui, text, attachments, None);
             });
         },
     );
@@ -137,7 +137,7 @@ fn a_sent_message_can_be_copied() {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    user_with_attachments(ui, text, &[]);
+                    user_with_attachments(ui, text, &[], None);
                 });
             },
         )

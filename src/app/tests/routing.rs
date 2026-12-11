@@ -246,3 +246,73 @@ fn a_chat_sends_its_own_instructions_after_the_default_ones() {
         "{second}"
     );
 }
+
+#[test]
+fn a_saved_prompt_picked_with_a_slash_goes_out_around_the_message() {
+    let answer =
+        json!({"choices":[{"message":{"content":"Hello"},"finish_reason":"stop"}]}).to_string();
+    let (mut service, server) = scripted_service(vec![("200 OK", "application/json", &answer)]);
+    set_protocol(&mut service, crate::inference::Api::Chat);
+    service.model = "fixture-model".into();
+    let mut app = app();
+    app.state.settings.connection = service.connection;
+    app.state.settings.chat_model = "fixture-model".into();
+    app.state.settings.prompts = vec![crate::domain::settings::SavedPrompt {
+        name: "translate".into(),
+        prompt: "Translate into English: {{input}}".into(),
+    }];
+    app.state.chats[0].draft.clear();
+    app.focus_input = true;
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        let _ = context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        );
+    };
+    let enter = || {
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]
+    };
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![egui::Event::Text("/tra".into())]);
+    frame(&mut app, vec![]);
+    frame(&mut app, enter());
+    let chat = &app.state.chats[0];
+    assert_eq!(chat.draft, "");
+    assert_eq!(
+        chat.draft_command
+            .as_ref()
+            .map(|command| command.name.as_str()),
+        Some("translate")
+    );
+    assert!(app.active.is_empty(), "picking sends nothing");
+    frame(&mut app, vec![egui::Event::Text("bonjour".into())]);
+    frame(&mut app, enter());
+    wait_for_reply(&mut app);
+    let chat = &app.state.chats[0];
+    assert_eq!(chat.messages[0].content, "bonjour");
+    assert_eq!(chat.commands[&0].name, "translate");
+    assert!(chat.draft_command.is_none());
+    let request = server.join().unwrap().remove(0);
+    let body: serde_json::Value =
+        serde_json::from_str(&request[request.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(
+        messages.last().unwrap(),
+        &json!({"role":"user","content":"Translate into English: bonjour"})
+    );
+}

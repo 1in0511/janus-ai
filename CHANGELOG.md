@@ -25,6 +25,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - The window opens at the size it was left.
 - Cmd+1 … Cmd+9 (Ctrl on Windows and Linux) open the chats in the order the sidebar lists them; `Cmd+\` (`Ctrl+\`) shows or hides the sidebar.
 - Instructions for a single chat, such as a role to play or a standing request, set from the sparkle button beside the workspace and sent after the default instructions; a branch keeps them.
+- Saved prompts under Settings → General: type `/` in the message field to pick one, and it is sent around what you type (`{{input}}` marks where).
 - Keyboard shortcuts listed under Settings → About.
 - A first start without a model service points to adding one, and offers a one-click setup when Ollama is running on the computer.
 - A new chat without a workspace says what choosing one adds.

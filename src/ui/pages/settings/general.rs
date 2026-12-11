@@ -117,6 +117,8 @@ pub(super) fn show(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
         10.,
     )
     .changed();
+    ui.add_space(24.);
+    changed |= super::prompts::show(ui, &mut settings.prompts);
     if language_changed {
         settings.localize_default_names();
     }

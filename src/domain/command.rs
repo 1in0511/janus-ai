@@ -13,6 +13,8 @@ impl CommandInvocation {
     pub(crate) fn expand(&self, input: &str) -> String {
         if self.prompt.contains("{{input}}") {
             self.prompt.replace("{{input}}", input)
+        } else if input.trim().is_empty() {
+            self.prompt.clone()
         } else {
             format!("{}\n\n{input}", self.prompt)
         }
