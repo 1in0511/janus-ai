@@ -687,3 +687,66 @@ fn up_arrow_in_an_empty_composer_edits_the_last_message_sent() {
     frame(&mut app, Some(egui::Key::ArrowUp));
     assert!(app.editing.is_none());
 }
+
+#[test]
+fn hovering_a_chat_in_the_sidebar_shows_the_folder_it_works_in() {
+    let mut app = app();
+    let root = crate::workspace::fixture();
+    let mut chat = Chat::new(2);
+    chat.title = "Project chat".into();
+    chat.messages.push(Message::text(Role::User, "hello"));
+    chat.workspace = Some(root.clone());
+    app.state.chats.push(chat);
+    let context = egui::Context::default();
+    theme::apply(&context);
+    context.style_mut(|style| style.interaction.tooltip_delay = 0.);
+    let mut time = 0.;
+    let mut frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        time += 0.1;
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let output = frame(&mut app, vec![]);
+    let row = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.job.text == "Project chat" => {
+                Some(t.pos + t.galley.size() / 2.)
+            }
+            _ => None,
+        })
+        .expect("the chat row");
+    let mut texts = Vec::new();
+    for _ in 0..5 {
+        let output = frame(&mut app, vec![egui::Event::PointerMoved(row)]);
+        texts = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if texts.iter().any(|text| text.contains('\n')) {
+            break;
+        }
+    }
+    let path = root.display().to_string();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.starts_with("Project chat\n") && text.contains(&path)),
+        "{texts:?}"
+    );
+}

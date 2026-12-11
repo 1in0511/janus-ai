@@ -230,17 +230,21 @@ pub(crate) fn show(
                         Some(4) => action = Some(Action::Delete(id)),
                         _ => {}
                     }
-                    match activity {
-                        Some(Activity::Running) => {
-                            response.tooltip(tf!("{title}\n正在回复", "{title}\nReplying"))
-                        }
-                        Some(Activity::Waiting) => response
-                            .tooltip(tf!("{title}\n等待你的回答", "{title}\nWaiting for you")),
-                        Some(Activity::Unseen) => {
-                            response.tooltip(tf!("{title}\n有新回复", "{title}\nNew reply"))
-                        }
-                        None => response.tooltip(title),
-                    };
+                    // The title, the folder the chat works in, and what is going on.
+                    let mut tooltip = title.clone();
+                    if let Some(workspace) = &chat.workspace {
+                        tooltip.push('\n');
+                        tooltip.push_str(&workspace.display().to_string());
+                    }
+                    if let Some(activity) = activity {
+                        tooltip.push('\n');
+                        tooltip.push_str(match activity {
+                            Activity::Running => t!("正在回复", "Replying"),
+                            Activity::Waiting => t!("等待你的回答", "Waiting for you"),
+                            Activity::Unseen => t!("有新回复", "New reply"),
+                        });
+                    }
+                    response.tooltip(tooltip);
                 }
             });
         });
