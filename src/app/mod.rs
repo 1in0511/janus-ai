@@ -1,5 +1,6 @@
 mod attachments;
 mod chat;
+mod confirm;
 
 mod events;
 mod interactions;
@@ -83,6 +84,10 @@ pub(crate) struct JanusApp {
     focus_input: bool,
     editing: Option<MessageEdit>,
     rename: Option<(u64, String)>,
+    confirm: Option<confirm::Pending>,
+    /// The store whose database could not be read at startup, kept until the user
+    /// sets it aside; nothing is saved meanwhile, so the original file stays intact.
+    unreadable: Option<Store>,
     notice: Option<String>,
     toast: Option<Toast>,
     dirty: bool,

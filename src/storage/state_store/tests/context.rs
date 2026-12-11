@@ -64,11 +64,14 @@ fn a_database_of_another_schema_version_is_refused_not_rewritten() {
     db.execute_batch("PRAGMA user_version=4;").unwrap();
     let error = store.load().err().unwrap();
     assert!(
-        error
-            .to_string()
-            .contains("unsupported database version: 4")
+        error.to_string().contains("无法识别的数据版本 4"),
+        "{error}"
     );
     assert!(store.save(&fixture()).is_err());
+    // A newer version names the cause the user can act on.
+    db.execute_batch("PRAGMA user_version=99;").unwrap();
+    let error = store.load().err().unwrap();
+    assert!(error.to_string().contains("请升级 Janus"), "{error}");
     drop(db);
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }

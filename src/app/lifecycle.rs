@@ -5,9 +5,41 @@ use eframe::egui::{self, Frame, Key, Margin, Modifiers};
 use std::time::Duration;
 
 impl JanusApp {
+    /// Escape closes the innermost thing open: a dialog, a popup, the settings page, a
+    /// message being edited, and last the running request of the selected chat.
+    pub(super) fn escape(&mut self, context: &egui::Context) {
+        if !context.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            return;
+        }
+        if self.confirm.is_some() {
+            self.confirm = None;
+        } else if self.rename.is_some() {
+            self.rename = None;
+        } else if context.memory(|memory| memory.any_popup_open()) {
+            context.memory_mut(|memory| memory.close_popup());
+        } else if self.page != Page::Chat {
+            self.close_preferences();
+        } else if self
+            .editing
+            .as_ref()
+            .is_some_and(|edit| Some(edit.chat) == self.state.selected)
+        {
+            self.editing = None;
+            self.focus_input = true;
+        } else if let Some(id) = self
+            .state
+            .selected
+            .filter(|id| self.active.contains_key(id))
+        {
+            // Only a running request is stopped: an idle chat's background
+            // processes, such as a dev server, are meant to outlive its replies.
+            self.stop(id);
+        }
+    }
+
     pub(super) fn sync_preview(&mut self, context: &egui::Context) {
         let request = self.pending_preview.take();
-        let unobstructed = self.rename.is_none()
+        let unobstructed = !self.dialog_open()
             && !self
                 .state
                 .selected
@@ -46,29 +78,18 @@ impl eframe::App for JanusApp {
         self.dropped_attachments(context);
         self.prepare_question(context);
         let question_open = self.question_open();
-        if !question_open && context.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
+        let blocked = question_open || self.confirm.is_some();
+        if !blocked && context.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
             self.new_chat();
         }
-        if !question_open && context.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
+        if !blocked && context.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
             self.open_settings();
         }
-        if context.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) && !question_open {
-            if self.rename.is_some() {
-                self.rename = None;
-            } else if context.memory(|memory| memory.any_popup_open()) {
-                context.memory_mut(|memory| memory.close_popup());
-            } else if self.page != Page::Chat {
-                self.close_preferences();
-            } else if self
-                .editing
-                .as_ref()
-                .is_some_and(|edit| Some(edit.chat) == self.state.selected)
-            {
-                self.editing = None;
-                self.focus_input = true;
-            } else if let Some(id) = self.state.selected {
-                self.stop(id);
-            }
+        if question_open {
+            // The question sheet stays until it is answered or skipped.
+            context.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        } else {
+            self.escape(context);
         }
         let sidebar_progress = context.animate_bool_with_time(
             egui::Id::new("sidebar-visibility"),
@@ -78,10 +99,33 @@ impl eframe::App for JanusApp {
         let sidebar_openness = sidebar_progress * sidebar_progress * (3. - 2. * sidebar_progress);
         self.header(context, sidebar_openness);
         self.sidebar(context, sidebar_openness);
-        if let Some(notice) = self.notice.as_deref() {
+        if let Some(notice) = self.notice.clone() {
+            let unreadable = self.unreadable.is_some();
+            let (mut set_aside, mut open) = (false, false);
             egui::TopBottomPanel::bottom("notice").show(context, |ui| {
-                ui.label(notice);
+                ui.add(egui::Label::new(notice).wrap());
+                if unreadable {
+                    ui.horizontal(|ui| {
+                        set_aside = ui
+                            .button("备份原数据并新建")
+                            .on_hover_text(
+                                "把读不出的数据库和附件移到数据目录下的 unreadable-时间 文件夹，\
+                                 然后从当前状态开始重新保存",
+                            )
+                            .clicked();
+                        open = ui.button("打开数据目录").clicked();
+                    });
+                }
             });
+            if set_aside {
+                self.set_aside_unreadable();
+            }
+            if open {
+                self.data_action(
+                    context,
+                    crate::ui::pages::settings::DataAction::OpenDirectory,
+                );
+            }
         }
         if self.page == Page::Settings {
             self.settings_page(context);
@@ -117,10 +161,11 @@ impl eframe::App for JanusApp {
         }
         self.question_window(context);
         self.rename_window(context);
+        self.confirm_window(context);
         self.sync_preview(context);
         self.autosave_settings(context);
         #[cfg(target_os = "macos")]
-        let unobstructed = self.rename.is_none();
+        let unobstructed = !self.dialog_open();
         #[cfg(target_os = "macos")]
         if let Some(scrollbars) = &mut self.native_scrollbars {
             scrollbars.sync(context, unobstructed);

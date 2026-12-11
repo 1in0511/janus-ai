@@ -68,10 +68,13 @@ fn open(path: &Path, create: bool) -> io::Result<Connection> {
     let version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(error)?;
-    if !(version == VERSION || create && version == 0) {
+    if version > VERSION {
         return Err(io::Error::other(format!(
-            "unsupported database version: {version}"
+            "数据由更新版本的 Janus 创建（数据版本 {version}），请升级 Janus 后再打开"
         )));
+    }
+    if !(version == VERSION || create && version == 0) {
+        return Err(io::Error::other(format!("无法识别的数据版本 {version}")));
     }
     Ok(connection)
 }

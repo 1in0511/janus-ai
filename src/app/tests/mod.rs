@@ -55,6 +55,8 @@ fn app() -> JanusApp {
         focus_input: false,
         editing: None,
         rename: None,
+        confirm: None,
+        unreadable: None,
         notice: None,
         toast: None,
         dirty: false,
@@ -119,6 +121,7 @@ fn chat_frame_at_size(
 }
 
 mod chat;
+mod confirmations;
 mod runtime;
 
 mod interactions;

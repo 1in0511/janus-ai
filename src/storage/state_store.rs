@@ -3,7 +3,15 @@ mod snapshot;
 use snapshot::ChatUpdate;
 
 use crate::domain::{SavedState, Settings};
-use std::{cell::RefCell, collections::HashMap, io, path::PathBuf, thread::JoinHandle};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    ffi::OsString,
+    fs, io,
+    path::{Path, PathBuf},
+    thread::JoinHandle,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 pub(crate) struct Store {
     pub path: PathBuf,
@@ -49,6 +57,66 @@ impl Store {
             .map(|chat| (chat.id, chat.revision()))
             .collect();
         Ok(state)
+    }
+
+    /// Move a database that could not be read into a new `unreadable-<time>` directory
+    /// beside it, so saving can start over without overwriting it. The attachment
+    /// files go along as hard links (copies where linking fails): the next startup
+    /// deletes every attachment the new database does not refer to, and only the old
+    /// one refers to these. Returns the directory.
+    pub(crate) fn set_aside(&self) -> io::Result<PathBuf> {
+        self.wait()?;
+        let parent = self
+            .path
+            .parent()
+            .ok_or_else(|| io::Error::other("invalid storage path"))?;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        let backup = parent.join(format!("unreadable-{stamp}"));
+        fs::create_dir(&backup)?;
+        match fs::read_dir(self.path.with_file_name("attachments")) {
+            Ok(entries) => {
+                let target = backup.join("attachments");
+                fs::create_dir(&target)?;
+                for entry in entries {
+                    let entry = entry?;
+                    if entry.file_type()?.is_file() {
+                        let to = target.join(entry.file_name());
+                        fs::hard_link(entry.path(), &to)
+                            .or_else(|_| fs::copy(entry.path(), &to).map(|_| ()))?;
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        // A rollback journal belongs to its database: it moves first, so a new database
+        // never starts beside a stale one, and comes back if the database cannot move.
+        let name = self
+            .path
+            .file_name()
+            .ok_or_else(|| io::Error::other("invalid storage path"))?;
+        let with_suffix = |base: &Path, suffix: &str| {
+            let mut name = OsString::from(base.as_os_str());
+            name.push(suffix);
+            PathBuf::from(name)
+        };
+        let journal = with_suffix(&self.path, "-journal");
+        let moved_journal = with_suffix(&backup.join(name), "-journal");
+        let journal_moved = match fs::rename(&journal, &moved_journal) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        if let Err(error) = fs::rename(&self.path, backup.join(name)) {
+            if journal_moved {
+                let _ = fs::rename(&moved_journal, &journal);
+            }
+            return Err(error);
+        }
+        self.revisions.borrow_mut().clear();
+        Ok(backup)
     }
 
     fn batch(&self, state: &SavedState) -> Batch {

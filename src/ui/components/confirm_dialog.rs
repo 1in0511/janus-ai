@@ -1,0 +1,37 @@
+use crate::ui::theme;
+use eframe::egui::{self, Id, Layout, Margin, Modal, RichText};
+
+pub(crate) enum Action {
+    Confirm,
+    KeepOpen,
+    Close,
+}
+
+/// Ask before an action that cannot be undone. The dialog is modal: nothing behind it
+/// takes input while it is open, and clicking the backdrop cancels it.
+pub(crate) fn show(context: &egui::Context, title: &str, body: &str, confirm: &str) -> Action {
+    let mut action = Action::KeepOpen;
+    let response = Modal::new(Id::new("confirm-dialog"))
+        .frame(theme::floating_frame(context).inner_margin(Margin::same(20)))
+        .show(context, |ui| {
+            ui.set_max_width(360.);
+            ui.label(RichText::new(title).strong());
+            ui.add_space(8.);
+            ui.add(egui::Label::new(body).wrap());
+            ui.add_space(16.);
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                let danger = theme::palette(ui.ctx()).error_text();
+                if ui.button(RichText::new(confirm).color(danger)).clicked() {
+                    action = Action::Confirm;
+                }
+                if ui.button("取消").clicked() {
+                    action = Action::Close;
+                }
+            });
+        });
+    if matches!(action, Action::KeepOpen) && response.should_close() {
+        Action::Close
+    } else {
+        action
+    }
+}

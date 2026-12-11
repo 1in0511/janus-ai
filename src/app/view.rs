@@ -15,7 +15,7 @@ use std::time::Duration;
 impl JanusApp {
     pub(super) fn question_open(&self) -> bool {
         self.page == Page::Chat
-            && self.rename.is_none()
+            && !self.dialog_open()
             && self
                 .state
                 .selected
@@ -90,7 +90,7 @@ impl JanusApp {
             Some(sidebar::Action::Settings) => self.open_settings(),
             Some(sidebar::Action::Select(id)) => self.select_chat(id),
             Some(sidebar::Action::Rename(id, title)) => self.rename = Some((id, title)),
-            Some(sidebar::Action::Delete(id)) => self.delete_chat(id),
+            Some(sidebar::Action::Delete(id)) => self.request_delete(id),
             None => {}
         }
     }
@@ -101,6 +101,7 @@ impl JanusApp {
         };
         let settings = self.composer_settings(self.state.chats[index].id);
         let models = self.state.settings.model_names();
+        let dialog_open = self.dialog_open();
         let chat = &mut self.state.chats[index];
         let id = chat.id;
         let busy = self.active.contains_key(&id);
@@ -117,9 +118,7 @@ impl JanusApp {
                         workspace: chat.workspace.as_deref(),
                         busy,
                         focus: &mut self.focus_input,
-                        can_focus: self.page == Page::Chat
-                            && self.rename.is_none()
-                            && !question_open,
+                        can_focus: self.page == Page::Chat && !dialog_open && !question_open,
                         models: model_picker::ModelList {
                             selected: &settings.model,
                             models: &models,
@@ -242,11 +241,11 @@ impl JanusApp {
                     .filter(|edit| edit.chat == id)
                     .map(|edit| (edit.position, edit.content.clone()))
                 {
-                    self.restart_message(position, &content);
+                    self.request_restart(position, content, true);
                 }
             }
             conversation::Action::Restart(position, content) => {
-                self.restart_message(position, &content)
+                self.request_restart(position, content, false)
             }
         }
         ui.ctx().request_repaint();

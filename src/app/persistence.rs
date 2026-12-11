@@ -15,12 +15,40 @@ impl JanusApp {
                 if store.save_background(&self.state) {
                     self.dirty = false;
                 }
-            } else if let Err(error) = self.save_state() {
-                self.show_toast(error, true);
+            } else {
+                // Nothing can be saved; the notice at the bottom of the window says why
+                // and how to start saving again, so this does not repeat it every second.
+                self.dirty = false;
             }
         }
         if self.store.as_ref().is_some_and(|store| store.is_saving()) {
             context.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Set the database that could not be read aside and start saving again, beginning
+    /// with what this session already holds.
+    pub(super) fn set_aside_unreadable(&mut self) {
+        let Some(store) = self.unreadable.take() else {
+            return;
+        };
+        match store.set_aside() {
+            Ok(backup) => {
+                self.store = Some(store);
+                self.notice = None;
+                self.dirty = true;
+                match self.save_state() {
+                    Ok(()) => self.show_toast(
+                        format!("原数据已移到 {}，之后的修改会正常保存", backup.display()),
+                        false,
+                    ),
+                    Err(error) => self.show_toast(error, true),
+                }
+            }
+            Err(error) => {
+                self.unreadable = Some(store);
+                self.show_toast(format!("无法移走原数据：{error}"), true);
+            }
         }
     }
 

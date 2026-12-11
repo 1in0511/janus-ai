@@ -27,12 +27,34 @@ pub(super) fn show(
             selected = draft.id;
             action.edited = true;
         }
-        if ui
-            .add_enabled(draft.can_remove_service(), egui::Button::new("移除服务"))
-            .clicked()
-        {
-            action.edited |= draft.remove_service();
-            selected = draft.id;
+        // Removing a service drops its key and settings, so it takes a second click
+        // within a few seconds.
+        let armed_id = egui::Id::new(("remove-service-armed", draft.id));
+        let now = ui.input(|input| input.time);
+        let armed = ui
+            .data(|data| data.get_temp::<f64>(armed_id))
+            .is_some_and(|at| now - at < 3.);
+        let label = if armed {
+            "确认移除"
+        } else {
+            "移除服务"
+        };
+        let button = if armed {
+            // Repaint so the button turns back once the few seconds are up.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+            egui::Button::new(RichText::new(label).color(theme::palette(ui.ctx()).error_text()))
+        } else {
+            egui::Button::new(label)
+        };
+        if ui.add_enabled(draft.can_remove_service(), button).clicked() {
+            if armed {
+                ui.data_mut(|data| data.remove::<f64>(armed_id));
+                action.edited |= draft.remove_service();
+                selected = draft.id;
+            } else {
+                ui.data_mut(|data| data.insert_temp(armed_id, now));
+            }
         }
     });
     if selected != draft.id {

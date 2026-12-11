@@ -17,11 +17,12 @@ impl JanusApp {
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let store = Store::new(Store::default_path());
-        let (mut state, store, notice) = match store.load() {
-            Ok(state) => (state, Some(store), None),
+        let (mut state, store, unreadable, notice) = match store.load() {
+            Ok(state) => (state, Some(store), None, None),
             Err(error) => (
                 SavedState::default(),
                 None,
+                Some(store),
                 Some(format!(
                     "历史记录读取失败，本次暂停保存以保护原文件：{error}"
                 )),
@@ -102,6 +103,8 @@ impl JanusApp {
             focus_input: true,
             editing: None,
             rename: None,
+            confirm: None,
+            unreadable,
             notice,
             toast: None,
             dirty: false,

@@ -34,7 +34,7 @@ impl JanusApp {
     }
 
     pub(super) fn dropped_attachments(&mut self, context: &egui::Context) {
-        if self.page != Page::Chat || self.rename.is_some() || self.question_open() {
+        if self.page != Page::Chat || self.dialog_open() || self.question_open() {
             return;
         }
         let dropped = context.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));

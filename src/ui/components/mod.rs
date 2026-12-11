@@ -1,5 +1,6 @@
 mod command_output;
 pub(crate) mod composer;
+pub(crate) mod confirm_dialog;
 
 pub(crate) mod execution_log;
 pub(crate) mod message;

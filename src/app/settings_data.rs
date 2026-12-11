@@ -7,11 +7,15 @@ use eframe::egui;
 
 impl JanusApp {
     pub(super) fn data_info(&self, context: &egui::Context) -> DataInfo {
-        let path = self.store.as_ref().map(|s| s.path.clone());
+        let path = self
+            .store
+            .as_ref()
+            .or(self.unreadable.as_ref())
+            .map(|s| s.path.clone());
         let database_bytes = path
             .as_ref()
             .map(|path| {
-                ["", "-wal", "-shm"]
+                ["", "-journal"]
                     .into_iter()
                     .map(|suffix| {
                         std::fs::metadata(format!("{}{suffix}", path.display()))
@@ -56,7 +60,12 @@ impl JanusApp {
             return;
         }
         if matches!(action, DataAction::OpenDirectory) {
-            if let Some(directory) = self.store.as_ref().and_then(|s| s.path.parent()) {
+            if let Some(directory) = self
+                .store
+                .as_ref()
+                .or(self.unreadable.as_ref())
+                .and_then(|s| s.path.parent())
+            {
                 let result = (|| {
                     std::fs::create_dir_all(directory).map_err(|_| "无法创建数据目录")?;
                     #[cfg(target_os = "macos")]

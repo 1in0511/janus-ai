@@ -61,3 +61,46 @@ fn a_database_that_fails_to_load_sweeps_nothing() {
     assert!(kept.path.as_ref().unwrap().exists());
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn an_unreadable_database_is_set_aside_with_its_attachments_and_saving_starts_over() {
+    let store = store();
+    let repository = Repository::new(&store.path);
+    let kept = repository.add_bytes("kept.txt", b"kept").unwrap();
+    let mut state = fixture();
+    state.chats[0].draft_attachments.push(kept.clone());
+    store.save(&state).unwrap();
+    let db = Connection::open(&store.path).unwrap();
+    db.execute_batch("PRAGMA user_version=99;").unwrap();
+    drop(db);
+    assert!(store.load().is_err());
+    // A journal left by an interrupted write travels with its database.
+    let journal = store.path.with_file_name("state.sqlite3-journal");
+    fs::write(&journal, b"stale journal").unwrap();
+
+    let backup = store.set_aside().unwrap();
+    assert!(!store.path.exists() && !journal.exists());
+    assert!(backup.join("state.sqlite3").exists());
+    assert_eq!(
+        fs::read(backup.join("state.sqlite3-journal")).unwrap(),
+        b"stale journal"
+    );
+    let file = kept.path.as_ref().unwrap();
+    let name = file.file_name().unwrap();
+    assert_eq!(
+        fs::read(backup.join("attachments").join(name)).unwrap(),
+        b"kept"
+    );
+
+    // Saving starts over in a new database, whose startup sweep may then remove the
+    // original attachment file; the copy set aside with the old database remains.
+    let fresh = fixture();
+    store.save(&fresh).unwrap();
+    assert_eq!(store.load().unwrap().chats.len(), fresh.chats.len());
+    assert!(!file.exists());
+    assert_eq!(
+        fs::read(backup.join("attachments").join(name)).unwrap(),
+        b"kept"
+    );
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}
