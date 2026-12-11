@@ -5,14 +5,17 @@ use eframe::egui::{self, Frame, Key, Margin, Modifiers};
 use std::time::Duration;
 
 impl JanusApp {
-    /// Escape closes the innermost thing open: a dialog, a popup, the settings page, a
-    /// message being edited, and last the running request of the selected chat.
+    /// Escape closes the innermost thing open: a dialog, the chat search, a popup, the
+    /// settings page, a message being edited, and last the running request of the selected chat.
     pub(super) fn escape(&mut self, context: &egui::Context) {
         if !context.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             return;
         }
         if self.confirm.is_some() {
             self.confirm = None;
+        } else if let Some(field) = self.search_focus.take() {
+            self.search.clear();
+            context.memory_mut(|memory| memory.surrender_focus(field));
         } else if self.rename.is_some() {
             self.rename = None;
         } else if context.memory(|memory| memory.any_popup_open()) {

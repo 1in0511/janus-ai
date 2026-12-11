@@ -17,6 +17,11 @@ pub(crate) struct SidebarState<'a> {
     pub page: Page,
     pub open: bool,
     pub running: &'a [u64],
+    pub search: &'a mut String,
+    /// The chats that match the search, while there is one.
+    pub matches: Option<&'a [u64]>,
+    /// Set to the search field while it has keyboard focus, for Escape to clear it.
+    pub search_focus: &'a mut Option<egui::Id>,
 }
 
 pub(crate) enum Action {
@@ -72,12 +77,38 @@ pub(crate) fn show(
             {
                 action = Some(Action::Settings);
             }
-            ui.add_space(20.);
+            ui.add_space(12.);
+            Frame::NONE
+                .fill(theme::palette(ui.ctx()).input)
+                .corner_radius(theme::palette(ui.ctx()).radius)
+                .inner_margin(egui::Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(state.search)
+                            .id_salt("chat-search")
+                            .hint_text(t!("搜索对话", "Search chats"))
+                            .frame(false)
+                            .desired_width(f32::INFINITY),
+                    );
+                    *state.search_focus = field.has_focus().then_some(field.id);
+                });
+            ui.add_space(8.);
             let mut chats: Vec<_> = state
                 .chats
                 .iter()
-                .filter(|c| !c.messages.is_empty() || c.workspace.is_some() || !c.draft.is_empty())
+                .filter(|c| match state.matches {
+                    Some(matches) => matches.contains(&c.id),
+                    None => !c.messages.is_empty() || c.workspace.is_some() || !c.draft.is_empty(),
+                })
                 .collect();
+            if chats.is_empty() && state.matches.is_some() {
+                ui.add_space(10.);
+                ui.label(
+                    RichText::new(t!("没有匹配的对话", "No matching chats"))
+                        .small()
+                        .weak(),
+                );
+            }
             chats.sort_by_key(|chat| std::cmp::Reverse(chat.updated_at));
 
             scroll::show(ui, "chat-history", ScrollArea::vertical(), |ui| {

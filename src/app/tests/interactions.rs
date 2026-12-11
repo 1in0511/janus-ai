@@ -147,3 +147,63 @@ fn question_validation_rejects_missing_answers() {
     .unwrap();
     assert!(duplicate.validate().is_err());
 }
+
+#[test]
+fn the_sidebar_search_finds_chats_by_title_or_message_and_escape_clears_it() {
+    let mut app = app();
+    let mut code = Chat::new(2);
+    code.title = "Refactor parser".into();
+    code.messages
+        .push(Message::text(Role::User, "Switch the lexer to nom"));
+    let mut trip = Chat::new(3);
+    trip.title = "旅行计划".into();
+    trip.messages
+        .push(Message::text(Role::Assistant, "第二天去 Kyoto 看红叶"));
+    app.state.chats.extend([code, trip]);
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let drawn = |output: &egui::FullOutput, label: &str| {
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == label)
+        })
+    };
+    let output = chat_frame(&mut app, &context, vec![]);
+    assert!(drawn(&output, "Refactor parser") && drawn(&output, "旅行计划"));
+    chat_frame(&mut app, &context, click(&output, "搜索对话"));
+    for (query, code, trip) in [
+        ("kyoto", false, true),
+        ("NOM", true, false),
+        ("红叶", false, true),
+    ] {
+        app.search.clear();
+        chat_frame(&mut app, &context, vec![egui::Event::Text(query.into())]);
+        let output = chat_frame(&mut app, &context, vec![]);
+        assert_eq!(app.search, query);
+        assert_eq!(drawn(&output, "Refactor parser"), code, "{query}");
+        assert_eq!(drawn(&output, "旅行计划"), trip, "{query}");
+    }
+    app.search = "nothing like this".into();
+    let output = chat_frame(&mut app, &context, vec![]);
+    assert!(drawn(&output, "没有匹配的对话"));
+    // Escape in the search field clears it rather than reaching the request.
+    let escape = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let _ = context.run(
+        egui::RawInput {
+            events: vec![escape],
+            ..Default::default()
+        },
+        |context| {
+            app.escape(context);
+            app.sidebar(context, 1.);
+        },
+    );
+    assert!(app.search.is_empty() && app.search_focus.is_none());
+    let output = chat_frame(&mut app, &context, vec![]);
+    assert!(drawn(&output, "Refactor parser") && drawn(&output, "旅行计划"));
+}

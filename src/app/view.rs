@@ -69,8 +69,38 @@ impl JanusApp {
         }
     }
 
+    /// The chats whose title or messages hold the search text; none while it is empty.
+    fn search_matches(&mut self) -> Option<std::rc::Rc<[u64]>> {
+        use std::hash::{Hash, Hasher};
+        let query = self.search.trim();
+        if query.is_empty() {
+            return None;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        query.hash(&mut hasher);
+        for chat in &self.state.chats {
+            (chat.id, chat.revision(), &chat.title).hash(&mut hasher);
+        }
+        let signature = hasher.finish();
+        if let Some((cached, matches)) = &self.search_cache {
+            if *cached == signature {
+                return Some(matches.clone());
+            }
+        }
+        let matches: std::rc::Rc<[u64]> = self
+            .state
+            .chats
+            .iter()
+            .filter(|chat| chat.matches(query))
+            .map(|chat| chat.id)
+            .collect();
+        self.search_cache = Some((signature, matches.clone()));
+        Some(matches)
+    }
+
     pub(super) fn sidebar(&mut self, context: &egui::Context, openness: f32) {
         let running: Vec<_> = self.active.keys().copied().collect();
+        let matches = self.search_matches();
         let action = sidebar::show(
             context,
             openness,
@@ -80,6 +110,9 @@ impl JanusApp {
                 page: self.page,
                 open: self.state.sidebar_open,
                 running: &running,
+                search: &mut self.search,
+                matches: matches.as_deref(),
+                search_focus: &mut self.search_focus,
             },
         );
         if self.question_open() {

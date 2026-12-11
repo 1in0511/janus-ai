@@ -291,3 +291,19 @@ fn workspace_context_keeps_files_only_requests_and_what_unfinished_replies_said(
         ]
     );
 }
+
+#[test]
+fn chats_match_their_title_or_messages_ignoring_letter_case() {
+    let mut chat = Chat::new(1);
+    chat.title = "Deploy notes".into();
+    chat.messages
+        .push(Message::text(Role::User, "部署到 Staging 之前先跑迁移"));
+    for needle in ["deploy", "NOTES", "staging", "跑迁移", "到 st"] {
+        assert!(chat.matches(needle), "{needle}");
+    }
+    for needle in ["production", "迁移到", "stagingg"] {
+        assert!(!chat.matches(needle), "{needle}");
+    }
+    assert!(super::contains_ignoring_case("abc", ""));
+    assert!(!super::contains_ignoring_case("ab", "abc"));
+}

@@ -68,6 +68,15 @@ impl Chat {
         self.revisions.version
     }
 
+    /// Whether the title or a message holds `needle`, letter case aside.
+    pub(crate) fn matches(&self, needle: &str) -> bool {
+        contains_ignoring_case(&self.title, needle)
+            || self
+                .messages
+                .iter()
+                .any(|message| contains_ignoring_case(&message.content, needle))
+    }
+
     // Metadata edits do not invalidate message or tool histories.
     pub(crate) fn touch(&mut self) {
         self.revisions.touch();
@@ -322,3 +331,16 @@ mod revisions;
 #[cfg(test)]
 mod tests;
 mod undo;
+
+/// Substring search that ignores ASCII letter case without copying the text; other
+/// scripts, such as Chinese, have no case to ignore.
+pub(crate) fn contains_ignoring_case(haystack: &str, needle: &str) -> bool {
+    let needle = needle.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
