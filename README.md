@@ -59,7 +59,7 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 
 ## Workspace commands
 
-Commands the model runs are sandboxed. They read the system and common toolchains, and write only to the workspace and to a home and cache of their own. Each workspace keeps that home and cache in the user cache directory, so installed tools and downloaded packages are still there for the next command. `.git/config` and `.git/hooks` stay read-only. The network is not restricted.
+Commands the model runs are sandboxed. They read the system and common toolchains, and write only to the workspace and to a home and cache of their own. Each workspace keeps that home and cache in the user cache directory, so installed tools and downloaded packages are still there for the next command. `.git/config` and `.git/hooks` stay read-only. The network is not restricted. To review calls before they run, choose under Settings → Workspace and tools → Ask before running whether commands and MCP tools, or also file changes, wait for your go-ahead; each can be allowed once, allowed for the rest of the request, or declined, and a declined call runs nothing.
 
 - macOS: works out of the box (`sandbox-exec`).
 - Windows: needs WSL2 with Bubblewrap installed in the default distribution; commands see the workspace at `/workspace`.

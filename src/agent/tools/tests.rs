@@ -172,3 +172,106 @@ async fn a_command_that_plants_a_program_in_a_nested_repository_has_it_disabled(
     let output = fixture.call("run_command", json!({"command":"true"})).await;
     assert!(output.get("git_settings_disabled").is_none(), "{output}");
 }
+
+#[tokio::test]
+async fn calls_wait_for_the_users_go_ahead_and_a_decline_runs_nothing() {
+    use crate::domain::{
+        question::{Answer, QuestionPrompt, QuestionReply},
+        settings::Approval,
+    };
+    let fixture = Fixture::new();
+    let root = fixture.session.workspace().root.clone();
+    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+    let interaction = |request| Interaction {
+        chat: 1,
+        request,
+        emit: Arc::new({
+            let send = send.clone();
+            move |event| {
+                if let Event::Question { prompt, reply, .. } = event {
+                    send.send((prompt, reply)).unwrap();
+                }
+            }
+        }),
+    };
+    let answer = |(prompt, reply): (QuestionPrompt, oneshot::Sender<QuestionReply>),
+                  choice: Option<usize>| {
+        assert!(prompt.approval);
+        let question = &prompt.questions[0];
+        let answers = choice
+            .map(|choice| {
+                vec![Answer {
+                    id: question.id.clone(),
+                    selected: vec![question.options[choice].clone()],
+                    text: String::new(),
+                }]
+            })
+            .unwrap_or_default();
+        reply
+            .send(QuestionReply {
+                skipped: choice.is_none(),
+                answers,
+            })
+            .unwrap();
+        question.question.clone()
+    };
+    let write = |name: &str| json!({"path": name, "content": "x"}).to_string();
+    fixture.session.set_approval(Approval::Changes);
+
+    // Declined, and then skipped: nothing is written.
+    let first = interaction(1);
+    for choice in [Some(2), None] {
+        let arguments = write("a.txt");
+        let (result, asked) = tokio::join!(
+            fixture
+                .session
+                .execute("write_file", &arguments, Some(&first), |_| {}),
+            async { answer(receive.recv().await.unwrap(), choice) },
+        );
+        assert!(asked.contains("a.txt"), "{asked}");
+        assert!(result.output.contains("拒绝"), "{}", result.output);
+        assert!(!root.join("a.txt").exists());
+    }
+    // Allowed once, then for the rest of the request: the next call is not asked about.
+    for (name, choice) in [("a.txt", 0), ("b.txt", 1)] {
+        let arguments = write(name);
+        let (result, _) = tokio::join!(
+            fixture
+                .session
+                .execute("write_file", &arguments, Some(&first), |_| {}),
+            async { answer(receive.recv().await.unwrap(), Some(choice)) },
+        );
+        assert!(result.change.is_some(), "{}", result.output);
+    }
+    let result = fixture
+        .session
+        .execute("write_file", &write("c.txt"), Some(&first), |_| {})
+        .await;
+    assert!(result.change.is_some() && receive.try_recv().is_err());
+    // A new request asks again; reading never asks; without an interface nothing runs.
+    let second = interaction(2);
+    assert!(fixture.session.needs_approval("write_file", Some(2)));
+    assert!(!fixture.session.needs_approval("read_file", Some(2)));
+    let refused = fixture.call("delete_file", json!({"path": "c.txt"})).await;
+    assert!(
+        refused["error"].as_str().unwrap().contains("确认"),
+        "{refused}"
+    );
+    assert!(root.join("c.txt").exists());
+    // Asking about commands only leaves file changes alone.
+    fixture.session.set_approval(Approval::Commands);
+    assert!(!fixture.session.needs_approval("write_file", Some(2)));
+    assert!(fixture.session.needs_approval("run_command", Some(2)));
+    assert!(
+        fixture
+            .session
+            .needs_approval("mcp__github__create_issue", Some(2))
+    );
+    let result = fixture
+        .session
+        .execute("write_file", &write("d.txt"), Some(&second), |_| {})
+        .await;
+    assert!(result.change.is_some() && receive.try_recv().is_err());
+    fixture.session.set_approval(Approval::Never);
+    assert!(!fixture.session.needs_approval("run_command", Some(2)));
+}

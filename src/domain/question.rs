@@ -16,6 +16,10 @@ pub(crate) struct Question {
 #[serde(deny_unknown_fields)]
 pub(crate) struct QuestionPrompt {
     pub questions: Vec<Question>,
+    /// Janus asking to run a tool call, never the model: one question whose options are
+    /// allow, allow for the rest of the request, and decline.
+    #[serde(skip)]
+    pub approval: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

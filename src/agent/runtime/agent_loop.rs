@@ -987,7 +987,9 @@ pub(super) async fn run(
                 reporter.tool_finished(&call, &text, None);
                 text
             } else {
-                if tools.waits_for_input(&call.name) {
+                if tools.waits_for_input(&call.name)
+                    || tools.needs_approval(&call.name, interaction.map(|i| i.request))
+                {
                     reporter.tool_waiting(&call);
                 }
                 let result = tools

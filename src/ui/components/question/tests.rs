@@ -165,3 +165,36 @@ fn choices_free_text_and_explicit_skip_work_inside_the_sheet() {
     let (_, action) = harness.frame(click(text_rect(&output, "跳过问题").center()));
     assert!(action == Action::Skip);
 }
+
+#[test]
+fn an_approval_shows_the_call_and_decides_in_one_click() {
+    let prompt = QuestionPrompt {
+        questions: vec![crate::domain::question::Question {
+            id: "approval".into(),
+            question: "运行命令 · npm test\n\n{\n  \"command\": \"npm test\"\n}".into(),
+            options: ["允许", "本次请求中都允许", "拒绝"]
+                .map(String::from)
+                .into(),
+            multiple: false,
+        }],
+        approval: true,
+    };
+    let mut harness = Harness::new(json!({"questions":[]}), egui::vec2(900., 650.));
+    harness.form = QuestionForm::new(prompt);
+    let output = harness.settle();
+    text_rect(&output, "需要你的确认");
+    text_rect(&output, "运行命令 · npm test");
+    assert!(
+        output.shapes.iter().all(|shape| !matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.job.text == "提交回答")),
+        "an approval has no submit button"
+    );
+    let decline = text_rect(&output, "拒绝").center();
+    let (_, action) = harness.frame(click(decline));
+    assert!(action == Action::Submit);
+    assert_eq!(harness.form.reply().answers[0].selected, ["拒绝"]);
+    let output = harness.settle();
+    let allow = text_rect(&output, "允许").center();
+    harness.frame(click(allow));
+    assert_eq!(harness.form.reply().answers[0].selected, ["允许"]);
+}

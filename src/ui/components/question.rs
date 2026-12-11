@@ -51,7 +51,12 @@ pub(crate) fn show(context: &egui::Context, id: egui::Id, form: &mut QuestionFor
     sheet.show(context, id, |ui, max_height| {
         ui.spacing_mut().item_spacing.y = 0.;
         let start = ui.cursor().top();
-        ui.label(egui::RichText::new(t!("需要你的回答", "Your answer is needed")).strong());
+        let title = if prompt.approval {
+            t!("需要你的确认", "Your go-ahead is needed")
+        } else {
+            t!("需要你的回答", "Your answer is needed")
+        };
+        ui.label(egui::RichText::new(title).strong());
         ui.add_space(16.);
         let header_height = ui.cursor().top() - start;
         scroll::show(
@@ -60,11 +65,69 @@ pub(crate) fn show(context: &egui::Context, id: egui::Id, form: &mut QuestionFor
             ScrollArea::vertical()
                 .max_height((max_height - header_height - 52.).max(0.))
                 .auto_shrink([false, true]),
-            |ui| fields(ui, prompt, answers),
+            |ui| {
+                if prompt.approval {
+                    call(ui, prompt)
+                } else {
+                    fields(ui, prompt, answers)
+                }
+            },
         );
         ui.add_space(16.);
-        footer(ui, prompt, answers)
+        if prompt.approval {
+            decision(ui, prompt, answers)
+        } else {
+            footer(ui, prompt, answers)
+        }
     })
+}
+
+/// The call waiting for approval: what it is, then its arguments as sent.
+fn call(ui: &mut egui::Ui, prompt: &QuestionPrompt) {
+    let Some(question) = prompt.questions.first() else {
+        return;
+    };
+    let (label, detail) = question
+        .question
+        .split_once("\n\n")
+        .unwrap_or((&question.question, ""));
+    ui.spacing_mut().item_spacing.y = 8.;
+    ui.add(egui::Label::new(label).wrap());
+    if !detail.is_empty() {
+        Frame::NONE
+            .fill(theme::palette(ui.ctx()).input)
+            .corner_radius(8)
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(egui::RichText::new(detail).monospace()).wrap());
+            });
+    }
+}
+
+/// Allow, allow for the rest of the request, or decline: one click each.
+fn decision(ui: &mut egui::Ui, prompt: &QuestionPrompt, answers: &mut [Answer]) -> Action {
+    let mut action = Action::None;
+    let (Some(question), Some(answer)) = (prompt.questions.first(), answers.first_mut()) else {
+        return action;
+    };
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let colors = theme::palette(ui.ctx());
+        for (index, option) in question.options.iter().enumerate() {
+            let button = if index == 0 {
+                egui::Button::new(egui::RichText::new(option).color(colors.on_accent()))
+                    .fill(colors.accent)
+            } else {
+                egui::Button::new(option.as_str())
+            }
+            .min_size(egui::vec2(0., 36.));
+            if ui.add(button).clicked() {
+                answer.selected = vec![option.clone()];
+                action = Action::Submit;
+            }
+        }
+    });
+    action
 }
 
 fn fields(ui: &mut egui::Ui, prompt: &QuestionPrompt, answers: &mut [Answer]) {

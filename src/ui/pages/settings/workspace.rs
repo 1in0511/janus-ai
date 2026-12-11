@@ -1,5 +1,8 @@
 use super::{WorkspaceInstructions, controls};
-use crate::domain::{Settings, settings::Expansion};
+use crate::domain::{
+    Settings,
+    settings::{Approval, Expansion},
+};
 use crate::ui::theme;
 use eframe::egui::{self, RichText};
 
@@ -89,6 +92,31 @@ pub(super) fn show(
             t!("自动跟随最新输出", "Follow the latest output"),
         )
         .changed();
+    changed |= controls::choice(
+        ui,
+        t!("执行前确认", "Ask before running"),
+        &mut draft.approval,
+        &[
+            (
+                Approval::Never,
+                t!(
+                    "不询问（命令在沙箱中运行）",
+                    "Never (commands run in the sandbox)"
+                ),
+            ),
+            (
+                Approval::Commands,
+                t!("命令和 MCP 工具", "Commands and MCP tools"),
+            ),
+            (
+                Approval::Changes,
+                t!(
+                    "命令、MCP 工具和文件改动",
+                    "Commands, MCP tools and file changes"
+                ),
+            ),
+        ],
+    );
     ui.collapsing(t!("工作区工具", "Workspace tools"), |ui| {
         for (group, label) in crate::agent::tools::catalog::groups() {
             let mut enabled = !draft.disabled_tool_groups.contains(group);

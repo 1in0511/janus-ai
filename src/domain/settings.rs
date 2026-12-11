@@ -132,6 +132,20 @@ pub(crate) struct Settings {
     pub instructions: String,
     pub disabled_tool_groups: std::collections::BTreeSet<String>,
     pub mcp_servers: Vec<mcp::McpServer>,
+    pub approval: Approval,
+}
+
+/// Which tool calls wait for the user's go-ahead before they run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Approval {
+    /// Commands run in the sandbox without asking.
+    #[default]
+    Never,
+    /// Commands and MCP tools, which can reach beyond the workspace.
+    Commands,
+    /// Also every file the tools would write, move or delete.
+    Changes,
 }
 impl Deref for Settings {
     type Target = ModelService;

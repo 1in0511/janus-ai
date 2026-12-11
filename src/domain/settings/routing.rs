@@ -55,6 +55,7 @@ impl Settings {
             instructions: self.instructions.clone(),
             disabled_tool_groups: self.disabled_tool_groups.clone(),
             mcp_servers: self.mcp_servers.clone(),
+            approval: self.approval,
         };
         settings.model = model.into();
         if let Some((_, effort)) = self

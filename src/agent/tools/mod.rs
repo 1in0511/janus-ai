@@ -3,8 +3,9 @@ pub(crate) mod catalog;
 use super::{Emit, Event};
 use crate::{
     domain::{
+        question::Question,
         question::{QuestionPrompt, QuestionReply},
-        settings::mcp::McpServer,
+        settings::{Approval, mcp::McpServer},
     },
     workspace::{TerminalManager, ToolResult, Workspace, git_guard},
 };
@@ -33,6 +34,9 @@ struct Inner {
     /// The MCP servers to use, from the settings, and the tools they offered at `prepare`.
     mcp: Mutex<Vec<McpServer>>,
     remote: Mutex<Vec<Arc<super::mcp::RemoteTool>>>,
+    approval: Mutex<Approval>,
+    /// The request whose calls the user allowed all at once.
+    trusted_request: Mutex<Option<u64>>,
     closed: watch::Sender<bool>,
     /// Git settings and hooks that run programs, as they were before the first command.
     git_baseline: std::sync::OnceLock<git_guard::Baseline>,
@@ -63,6 +67,8 @@ impl SessionTools {
             knowledge: Mutex::default(),
             mcp: Mutex::default(),
             remote: Mutex::default(),
+            approval: Mutex::default(),
+            trusted_request: Mutex::default(),
             closed: watch::channel(false).0,
             git_baseline: std::sync::OnceLock::new(),
             workspace,
@@ -91,6 +97,99 @@ impl SessionTools {
     }
     pub(crate) fn set_mcp(&self, servers: &[McpServer]) {
         *self.0.mcp.lock().unwrap() = servers.to_vec();
+    }
+    pub(crate) fn set_approval(&self, approval: Approval) {
+        *self.0.approval.lock().unwrap() = approval;
+    }
+    /// Whether this call waits for the user's go-ahead before it runs.
+    pub(crate) fn needs_approval(&self, name: &str, request: Option<u64>) -> bool {
+        let command =
+            matches!(name, "run_command" | "start_process") || super::mcp::is_remote(name);
+        let needed = match *self.0.approval.lock().unwrap() {
+            Approval::Never => false,
+            Approval::Commands => command,
+            Approval::Changes => {
+                command
+                    || matches!(
+                        catalog::group(name),
+                        Some("file-editor" | "file-organizer" | "file-delete" | "authoring")
+                    )
+            }
+        };
+        needed && (request.is_none() || *self.0.trusted_request.lock().unwrap() != request)
+    }
+    /// Asks the user whether a call may run, with what it would do.
+    async fn approve(
+        &self,
+        name: &str,
+        args: &Value,
+        interaction: Option<&Interaction>,
+    ) -> Result<(), String> {
+        if !self.needs_approval(name, interaction.map(|i| i.request)) {
+            return Ok(());
+        }
+        let i = interaction.ok_or(t!(
+            "这次调用需要你的确认，但当前没有可交互的界面",
+            "This call needs your go-ahead, but there is no interface to ask in"
+        ))?;
+        let display = catalog::behavior(name)
+            .unwrap_or_default()
+            .display(name, &args.to_string());
+        let label = if display.chip.is_empty() {
+            display.label
+        } else {
+            format!("{} · {}", display.label, display.chip)
+        };
+        let mut detail = serde_json::to_string_pretty(args).unwrap_or_default();
+        if detail.len() > 3000 {
+            let cut = (0..=3000)
+                .rev()
+                .find(|&i| detail.is_char_boundary(i))
+                .unwrap_or(0);
+            detail.truncate(cut);
+            detail.push('…');
+        }
+        let options = [
+            t!("允许", "Allow"),
+            t!("本次请求中都允许", "Allow for this request"),
+            t!("拒绝", "Decline"),
+        ];
+        let prompt = QuestionPrompt {
+            questions: vec![Question {
+                id: "approval".into(),
+                question: format!("{label}\n\n{detail}"),
+                options: options.map(String::from).into(),
+                multiple: false,
+            }],
+            approval: true,
+        };
+        let (reply, receiver) = oneshot::channel();
+        (i.emit)(Event::Question {
+            chat: i.chat,
+            request: i.request,
+            session: self.id(),
+            prompt,
+            reply,
+        });
+        let mut closed = self.0.closed.subscribe();
+        let answer = tokio::select! {
+            biased;
+            _ = closed.changed() => return Err(t!("工具会话已关闭", "The tool session is closed").into()),
+            answer = receiver => answer.map_err(|_| t!("确认已取消", "The confirmation was cancelled"))?,
+        };
+        let choice = answer
+            .answers
+            .first()
+            .and_then(|answer| answer.selected.first())
+            .filter(|_| !answer.skipped);
+        match choice.map(String::as_str) {
+            Some(choice) if choice == options[0] => Ok(()),
+            Some(choice) if choice == options[1] => {
+                *self.0.trusted_request.lock().unwrap() = Some(i.request);
+                Ok(())
+            }
+            _ => Err(t!("用户拒绝了这次调用", "The user declined this call").into()),
+        }
     }
     fn allowed(&self, name: &str) -> bool {
         if matches!(name, "start_process" | "run_command")
@@ -212,6 +311,9 @@ impl SessionTools {
             Ok(args) => args,
             Err(error) => return ToolResult::new(Err(error), Vec::new()),
         };
+        if let Err(error) = self.approve(name, &args, interaction).await {
+            return ToolResult::new(Err(error), Vec::new());
+        }
         if let Some(result) =
             self.0
                 .knowledge

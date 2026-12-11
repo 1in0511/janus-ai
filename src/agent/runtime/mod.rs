@@ -37,6 +37,7 @@ impl Session<'_> {
         if let Some(tools) = tools {
             tools.set_disabled(&self.settings.disabled_tool_groups);
             tools.set_mcp(&self.settings.mcp_servers);
+            tools.set_approval(self.settings.approval);
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Ok(()),
