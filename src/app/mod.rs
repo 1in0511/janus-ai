@@ -89,6 +89,8 @@ pub(crate) struct JanusApp {
     search_cache: Option<(u64, std::rc::Rc<[u64]>)>,
     /// The search field, while it has keyboard focus.
     search_focus: Option<eframe::egui::Id>,
+    /// The find bar over the selected conversation, while it is open.
+    find: Option<crate::ui::pages::conversation::Find>,
     confirm: Option<confirm::Pending>,
     /// The store whose database could not be read at startup, kept until the user
     /// sets it aside; nothing is saved meanwhile, so the original file stays intact.

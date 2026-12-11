@@ -173,6 +173,16 @@ impl Palette {
             super::DIFF_REMOVED_BACKGROUND
         }
     }
+
+    /// Behind text that the find bar matched; the text keeps its own color on it.
+    pub(crate) fn find_match(self) -> Color32 {
+        let yellow = Color32::from_rgb(255, 200, 0);
+        if self.customized {
+            self.main.lerp_to_gamma(yellow, 0.35)
+        } else {
+            self.main.lerp_to_gamma(yellow, 0.45)
+        }
+    }
 }
 
 fn luminance(color: Color32) -> f32 {

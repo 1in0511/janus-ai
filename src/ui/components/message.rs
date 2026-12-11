@@ -102,7 +102,14 @@ pub(crate) fn user_with_attachments(
                         ui.set_width(width);
                         super::attachments::show(ui, attachments, false);
                         if !content.is_empty() {
-                            ui.add(egui::Label::new(text).selectable(true));
+                            let marks = crate::ui::content::find::reserve(ui);
+                            let response = ui.add(egui::Label::new(text.clone()).selectable(true));
+                            crate::ui::content::find::mark(
+                                ui,
+                                marks,
+                                &text,
+                                response.rect.left_top(),
+                            );
                         }
                     });
             },

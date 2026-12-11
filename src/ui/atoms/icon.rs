@@ -18,6 +18,8 @@ pub(crate) enum Icon {
     Attach,
     ChevronLeft,
     ChevronRight,
+    ChevronUp,
+    ChevronDown,
     Sidebar,
     New,
     Settings,
@@ -50,6 +52,14 @@ impl Icon {
             Self::ChevronRight => (
                 "bytes://icons/chevron-right.svg",
                 icon_svg!(r#"<path d="m9.5 6 6 6-6 6"/>"#),
+            ),
+            Self::ChevronUp => (
+                "bytes://icons/chevron-up.svg",
+                icon_svg!(r#"<path d="m6 14.5 6-6 6 6"/>"#),
+            ),
+            Self::ChevronDown => (
+                "bytes://icons/chevron-down.svg",
+                icon_svg!(r#"<path d="m6 9.5 6 6 6-6"/>"#),
             ),
             Self::Attach => (
                 "bytes://icons/attach.svg",

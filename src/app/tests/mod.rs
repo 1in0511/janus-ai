@@ -58,6 +58,7 @@ fn app() -> JanusApp {
         search: String::new(),
         search_cache: None,
         search_focus: None,
+        find: None,
         confirm: None,
         unreadable: None,
         notice: None,
@@ -128,6 +129,7 @@ fn chat_frame_at_size(
 mod appearance;
 mod chat;
 mod confirmations;
+mod find;
 mod runtime;
 
 mod interactions;

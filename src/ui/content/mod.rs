@@ -1,4 +1,5 @@
 mod code_block;
+pub(crate) mod find;
 mod language;
 mod markdown;
 mod parameters;

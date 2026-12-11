@@ -188,6 +188,7 @@ fn code_block(
             };
             let mut text = diff.map(|diff| diff.source.as_str()).unwrap_or(source);
             let background = ui.painter().add(egui::Shape::Noop);
+            let marks = super::find::reserve(ui);
             let output = egui::TextEdit::multiline(&mut text)
                 .code_editor()
                 .lock_focus(false)
@@ -197,6 +198,7 @@ fn code_block(
                 .desired_rows(1)
                 .layouter(&mut layouter)
                 .show(ui);
+            super::find::mark(ui, marks, &output.galley, output.galley_pos);
             if let Some(diff) = diff {
                 let shapes = output
                     .galley

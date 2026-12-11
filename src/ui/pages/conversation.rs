@@ -1,5 +1,8 @@
+mod find;
 mod history;
 mod timeline;
+
+pub(crate) use find::Find;
 
 use crate::{
     domain::{Chat, Role, execution::StepStatus},
@@ -23,6 +26,7 @@ pub(crate) struct Conversation<'a> {
     pub editing: &'a mut Option<MessageEdit>,
     pub preview: &'a mut Option<PreviewRequest>,
     pub terminals: &'a [crate::domain::terminal::TerminalSnapshot],
+    pub find: &'a mut Option<Find>,
 }
 
 pub(crate) enum Action {
@@ -34,6 +38,34 @@ pub(crate) enum Action {
     StopProcess(String),
     /// Put back the files the reply at this position changed.
     UndoChanges(usize),
+}
+
+/// Marks the message the find bar is on, from `top` to the cursor, and scrolls to it.
+fn show_found(ui: &egui::Ui, top: f32, marker: egui::layers::ShapeIdx, scroll: bool) {
+    let column = ui.max_rect();
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(column.left(), top),
+        egui::pos2(column.right(), (ui.cursor().min.y - 24.).max(top + 1.)),
+    );
+    let bar = egui::Rect::from_min_max(
+        egui::pos2(rect.left() - 14., rect.top()),
+        egui::pos2(rect.left() - 11., rect.bottom()),
+    );
+    ui.painter().set(
+        marker,
+        egui::Shape::rect_filled(bar, 2., egui::Color32::from_rgb(235, 175, 0)),
+    );
+    if scroll {
+        let tall = rect.height() > ui.clip_rect().height() * 0.8;
+        ui.scroll_to_rect(
+            rect,
+            Some(if tall {
+                egui::Align::Min
+            } else {
+                egui::Align::Center
+            }),
+        );
+    }
 }
 
 fn previous_user(chat: &Chat, end: usize) -> Option<(usize, String)> {
@@ -65,6 +97,10 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
             .or_default()
             .push(trace);
     }
+    let target = find::show(ui, ui.max_rect(), chat, props.find);
+    if let Some(target) = target.as_ref().filter(|target| target.scroll) {
+        history::reveal(ui, chat, target.position);
+    }
     let mut retry = false;
     let mut edit_message = None;
     let mut restart = None;
@@ -77,7 +113,8 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
         ("messages", id),
         ScrollArea::vertical()
             .auto_shrink([false, false])
-            .stick_to_bottom(theme::preferences(ui.ctx()).follow_output),
+            // While the find bar shows a message, new output must not pull the view away.
+            .stick_to_bottom(theme::preferences(ui.ctx()).follow_output && target.is_none()),
         |ui| {
             Frame::NONE
                 .inner_margin(Margin::symmetric(24, 0))
@@ -101,6 +138,11 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                         .iter()
                                         .any(|step| step.status == StepStatus::Running)
                                 });
+                            let found =
+                                target.as_ref().filter(|target| target.position == position);
+                            let dynamic = dynamic || found.is_some_and(|target| target.scroll);
+                            let top = ui.cursor().min.y;
+                            let marker = found.map(|_| ui.painter().add(egui::Shape::Noop));
                             if !row.skip(ui, dynamic) {
                                 ui.push_id((id, position), |ui| {
                                     if message.role == Role::User {
@@ -166,6 +208,9 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                     ui.add_space(24.);
                                 });
                                 row.record(ui);
+                            }
+                            if let (Some(target), Some(marker)) = (found, marker) {
+                                show_found(ui, top, marker, target.scroll);
                             }
                         }
                         stop_process = terminals::show(ui, props.terminals, props.preview);

@@ -265,10 +265,28 @@ impl JanusApp {
         }
     }
 
+    /// Opens the find bar over the selected conversation, or puts the cursor back in it.
+    pub(super) fn open_find(&mut self) {
+        let Some(id) = self.state.selected else {
+            return;
+        };
+        match &mut self.find {
+            Some(find) if find.chat == id => find.focus(),
+            find => *find = Some(conversation::Find::new(id)),
+        }
+    }
+
     pub(super) fn conversation(&mut self, ui: &mut egui::Ui) {
         let Some(index) = self.current_index() else {
             return;
         };
+        if self
+            .find
+            .as_ref()
+            .is_some_and(|find| Some(find.chat) != self.state.selected)
+        {
+            self.find = None;
+        }
         let chat = &self.state.chats[index];
         let id = chat.id;
         let terminals = self
@@ -286,6 +304,7 @@ impl JanusApp {
                         editing: &mut self.editing,
                         preview: &mut self.pending_preview,
                         terminals: &terminals,
+                        find: &mut self.find,
                     },
                 )
             })

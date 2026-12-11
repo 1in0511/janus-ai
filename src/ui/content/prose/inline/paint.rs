@@ -36,6 +36,7 @@ pub(super) fn paint(
         (ui.available_width() - if style.stream.is_some() { 5. } else { 0. }).max(1.);
     job.halign = style.align.unwrap_or(egui::Align::Min);
     let galley = super::super::text_layout::layout(ui, job);
+    let marks = crate::ui::content::find::reserve(ui);
     let response = if let Some(stream) = style.stream {
         stream.label(ui, ui.next_auto_id(), galley.clone())
     } else {
@@ -46,6 +47,7 @@ pub(super) fn paint(
         egui::Align::Center => response.rect.center_top(),
         egui::Align::Max => response.rect.right_top(),
     };
+    crate::ui::content::find::mark(ui, marks, &galley, origin);
     super::super::math::paint(ui, &formulas, &galley, origin, response.id);
     if let Some(stream) = style.stream {
         if let Some(row) = galley.rows.last() {

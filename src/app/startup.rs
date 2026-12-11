@@ -111,6 +111,7 @@ impl JanusApp {
             search: String::new(),
             search_cache: None,
             search_focus: None,
+            find: None,
             confirm: None,
             unreadable,
             notice,

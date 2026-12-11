@@ -1,0 +1,130 @@
+use super::*;
+
+fn key(key: egui::Key, modifiers: Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+fn flatten<'a>(shapes: impl Iterator<Item = &'a egui::Shape>, into: &mut Vec<&'a egui::Shape>) {
+    for shape in shapes {
+        match shape {
+            egui::Shape::Vec(inner) => flatten(inner.iter(), into),
+            shape => into.push(shape),
+        }
+    }
+}
+
+fn text_at(output: &egui::FullOutput, wanted: &str) -> Option<egui::Pos2> {
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.job.text == wanted => Some(text.pos),
+            _ => None,
+        })
+}
+
+#[test]
+fn find_steps_through_matching_messages_marks_them_and_closes_with_escape() {
+    let mut app = app();
+    let chat = &mut app.state.chats[0];
+    for turn in 0..60 {
+        let (question, answer) = match turn {
+            2 => (
+                "Where is the old NEEDLE report?".to_owned(),
+                format!("Answer {turn}"),
+            ),
+            59 => (
+                format!("Question {turn}"),
+                "The needle report is in docs.".to_owned(),
+            ),
+            _ => (format!("Question {turn}"), format!("Answer {turn}")),
+        };
+        chat.messages.push(Message::text(Role::User, &question));
+        chat.messages.push(Message::text(Role::Assistant, &answer));
+    }
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                time: Some(context.input(|input| input.time) + 1. / 60.),
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![key(egui::Key::F, Modifiers::COMMAND)]);
+    assert!(app.find.is_some(), "Cmd+F opens the find bar");
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![egui::Event::Text("needle".into())]);
+    let mut output = frame(&mut app, vec![]);
+    for _ in 0..30 {
+        output = frame(&mut app, vec![]);
+    }
+    assert_eq!(
+        app.state.chats[0].draft, "保留的对话草稿",
+        "typing went to the find bar"
+    );
+    // The newest match comes first, marked where the word is.
+    assert!(text_at(&output, "2/2").is_some());
+    let newest = text_at(&output, "The needle report is in docs.").expect("newest match shown");
+    let mut shapes = Vec::new();
+    flatten(
+        output.shapes.iter().map(|clipped| &clipped.shape),
+        &mut shapes,
+    );
+    let color = theme::palette(&context).find_match();
+    let marks: Vec<_> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill == color => Some(rect.rect),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        marks
+            .iter()
+            .any(|mark| (mark.center().y - newest.y).abs() < 20. && mark.left() >= newest.x - 2.),
+        "the word is marked: {marks:?} near {newest:?}"
+    );
+    // Enter goes to the earlier match, which sits on a page of history not yet shown.
+    frame(&mut app, vec![key(egui::Key::Enter, Modifiers::NONE)]);
+    for _ in 0..30 {
+        output = frame(&mut app, vec![]);
+    }
+    assert!(text_at(&output, "1/2").is_some());
+    let older = text_at(&output, "Where is the old NEEDLE report?").expect("older match shown");
+    assert!((0.0..650.).contains(&older.y), "scrolled to it: {older:?}");
+    // Shift+Enter wraps back to the newest.
+    frame(&mut app, vec![key(egui::Key::Enter, Modifiers::SHIFT)]);
+    for _ in 0..30 {
+        output = frame(&mut app, vec![]);
+    }
+    assert!(text_at(&output, "2/2").is_some());
+    // Escape closes the bar and the marks go with it.
+    frame(&mut app, vec![key(egui::Key::Escape, Modifiers::NONE)]);
+    assert!(app.find.is_none());
+    let output = frame(&mut app, vec![]);
+    let mut shapes = Vec::new();
+    flatten(
+        output.shapes.iter().map(|clipped| &clipped.shape),
+        &mut shapes,
+    );
+    assert!(
+        !shapes
+            .iter()
+            .any(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill == color))
+    );
+}

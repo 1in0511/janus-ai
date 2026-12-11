@@ -1,0 +1,194 @@
+//! The find bar over a conversation: Cmd+F (Ctrl+F) opens it, Enter steps to the
+//! next earlier message that holds the text, Shift+Enter to the next later one.
+use crate::{
+    domain::Chat,
+    ui::{
+        atoms::{self, Icon},
+        content, theme,
+    },
+};
+use eframe::egui::{self, Key, Modifiers};
+
+pub(crate) struct Find {
+    pub chat: u64,
+    query: String,
+    /// Index into `matches` of the message shown.
+    current: usize,
+    /// Positions of the messages holding the query, oldest first, and what they were
+    /// counted for: the query and the chat's revision.
+    matches: Vec<usize>,
+    counted: Option<(String, u64, usize)>,
+    focus: bool,
+    scroll: bool,
+}
+
+impl Find {
+    pub(crate) fn new(chat: u64) -> Self {
+        Self {
+            chat,
+            query: String::new(),
+            current: 0,
+            matches: Vec::new(),
+            counted: None,
+            focus: true,
+            scroll: false,
+        }
+    }
+
+    /// Puts the cursor back in the field, with its text selected.
+    pub(crate) fn focus(&mut self) {
+        self.focus = true;
+    }
+
+    fn count(&mut self, chat: &Chat) {
+        let query = self.query.trim();
+        let key = (query.to_owned(), chat.revision(), chat.messages.len());
+        if self.counted.as_ref() == Some(&key) {
+            return;
+        }
+        let changed = self
+            .counted
+            .as_ref()
+            .is_none_or(|(counted, ..)| counted != query);
+        self.matches = if query.is_empty() {
+            Vec::new()
+        } else {
+            chat.messages
+                .iter()
+                .enumerate()
+                .filter(|(_, message)| {
+                    content::find::occurrences(&message.content, query)
+                        .next()
+                        .is_some()
+                })
+                .map(|(position, _)| position)
+                .collect()
+        };
+        if changed {
+            // A new query starts from the newest message, where the reader usually is.
+            self.current = self.matches.len().saturating_sub(1);
+            self.scroll = !self.matches.is_empty();
+        } else {
+            self.current = self.current.min(self.matches.len().saturating_sub(1));
+        }
+        self.counted = Some(key);
+    }
+
+    fn step(&mut self, earlier: bool) {
+        let count = self.matches.len();
+        if count == 0 {
+            return;
+        }
+        self.current = if earlier {
+            (self.current + count - 1) % count
+        } else {
+            (self.current + 1) % count
+        };
+        self.scroll = true;
+    }
+}
+
+/// The message to show, and whether to scroll to it this frame.
+pub(super) struct Target {
+    pub position: usize,
+    pub scroll: bool,
+}
+
+/// Draws the bar at the top right of `page` and returns the message to show; `None`
+/// also when the bar was closed, which `find` then says.
+pub(super) fn show(
+    ui: &egui::Ui,
+    page: egui::Rect,
+    chat: &Chat,
+    find: &mut Option<Find>,
+) -> Option<Target> {
+    let Some(state) = find.as_mut().filter(|state| state.chat == chat.id) else {
+        content::find::set(ui.ctx(), None);
+        return None;
+    };
+    state.count(chat);
+    let mut close = false;
+    if ui.input_mut(|input| input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)) {
+        state.step(false);
+    } else if ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::G)) {
+        state.step(true);
+    }
+    let width = 340.;
+    egui::Area::new(egui::Id::new(("find-in-chat", chat.id)))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(
+            (page.right() - width - 20.).max(page.left()),
+            page.top() + 10.,
+        ))
+        .show(ui.ctx(), |ui| {
+            theme::floating_frame(ui.ctx())
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_width(width - 20.);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut state.query)
+                                .hint_text(t!("在对话中查找", "Find in chat"))
+                                .frame(false)
+                                .desired_width(width - 170.),
+                        );
+                        if std::mem::take(&mut state.focus) {
+                            field.request_focus();
+                            if let Some(mut text) = egui::TextEdit::load_state(ui.ctx(), field.id) {
+                                text.cursor
+                                    .set_char_range(Some(egui::text::CCursorRange::two(
+                                        egui::text::CCursor::new(0),
+                                        egui::text::CCursor::new(state.query.chars().count()),
+                                    )));
+                                text.store(ui.ctx(), field.id);
+                            }
+                        }
+                        if field.changed() {
+                            state.count(chat);
+                        }
+                        if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                            state.step(!ui.input(|input| input.modifiers.shift));
+                            field.request_focus();
+                        }
+                        let colors = theme::palette(ui.ctx());
+                        let label = if state.query.trim().is_empty() {
+                            String::new()
+                        } else if state.matches.is_empty() {
+                            t!("无结果", "No results").to_owned()
+                        } else {
+                            format!("{}/{}", state.current + 1, state.matches.len())
+                        };
+                        ui.add_sized(
+                            egui::vec2(56., 24.),
+                            egui::Label::new(egui::RichText::new(label).color(colors.muted)),
+                        );
+                        ui.add_enabled_ui(!state.matches.is_empty(), |ui| {
+                            if atoms::action_button(ui, Icon::ChevronUp, t!("上一个", "Previous"))
+                                .clicked()
+                            {
+                                state.step(true);
+                            }
+                            if atoms::action_button(ui, Icon::ChevronDown, t!("下一个", "Next"))
+                                .clicked()
+                            {
+                                state.step(false);
+                            }
+                        });
+                        close = atoms::action_button(ui, Icon::Close, t!("关闭查找", "Close find"))
+                            .clicked();
+                    });
+                });
+        });
+    if close {
+        *find = None;
+        content::find::set(ui.ctx(), None);
+        return None;
+    }
+    content::find::set(ui.ctx(), Some(&state.query));
+    let position = *state.matches.get(state.current)?;
+    Some(Target {
+        position,
+        scroll: std::mem::take(&mut state.scroll),
+    })
+}

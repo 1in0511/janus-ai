@@ -32,6 +32,19 @@ pub(super) fn start(ui: &mut egui::Ui, chat: &Chat) -> usize {
     start
 }
 
+/// Makes sure the page of history shown reaches back to `position`.
+pub(super) fn reveal(ui: &egui::Ui, chat: &Chat, position: usize) {
+    let key = egui::Id::new(("history-start", chat.id));
+    ui.ctx().data_mut(|data| {
+        let start = data
+            .get_temp::<usize>(key)
+            .unwrap_or_else(|| chat.messages.len().saturating_sub(PAGE));
+        if start > position {
+            data.insert_temp(key, position);
+        }
+    });
+}
+
 #[derive(Clone, Copy)]
 struct Height {
     signature: u64,
