@@ -87,6 +87,7 @@ fn preferences_are_bounded_and_proxy_scopes_keep_local_addresses_direct() {
         mode: ProxyMode::Custom,
         scope: ProxyScope::Both,
         proxy_url: "http://127.0.0.1:7890".into(),
+        ..Default::default()
     };
     settings.network.validate().unwrap();
     let environment = settings.network.tool_environment().unwrap();

@@ -22,6 +22,7 @@ pub(crate) struct Runtime {
     workspace: PathBuf,
     executable: PathBuf,
     kept: Option<[PathBuf; 2]>,
+    offline: bool,
 }
 
 impl Runtime {
@@ -80,6 +81,7 @@ impl Runtime {
             workspace: workspace.root.clone(),
             executable,
             kept,
+            offline: workspace.network.offline_commands,
         })
     }
 
@@ -134,7 +136,8 @@ impl Runtime {
             quote(cache)
         );
         runner.push_str(&format!(
-            "set -- {BUBBLEWRAP_OPTIONS}\ndisable_userns={DISABLE_USERNS}\n"
+            "set -- {BUBBLEWRAP_OPTIONS}{}\ndisable_userns={DISABLE_USERNS}\n",
+            if self.offline { " --unshare-net" } else { "" }
         ));
         for (key, value) in env {
             let key = key.to_str().ok_or(t!(

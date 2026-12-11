@@ -117,6 +117,18 @@ pub(super) fn show(
             ),
         ],
     );
+    let mut online = !draft.network.offline_commands;
+    if ui
+        .checkbox(&mut online, t!("命令可以联网", "Commands can use the network"))
+        .on_hover_text(t!(
+            "关闭后，模型运行的命令只能访问本机（localhost），不能下载或安装依赖。读取网页工具和 MCP 服务器不受影响。",
+            "When off, commands the model runs reach only this computer (localhost) and cannot download or install anything. The web page tool and MCP servers are not affected."
+        ))
+        .changed()
+    {
+        draft.network.offline_commands = !online;
+        changed = true;
+    }
     ui.collapsing(t!("工作区工具", "Workspace tools"), |ui| {
         for (group, label) in crate::agent::tools::catalog::groups() {
             let mut enabled = !draft.disabled_tool_groups.contains(group);

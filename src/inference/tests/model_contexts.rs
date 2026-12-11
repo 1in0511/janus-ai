@@ -66,6 +66,7 @@ fn catalog_requests_use_the_catalog_proxy_route_without_model_authentication() {
         mode: ProxyMode::Custom,
         scope: ProxyScope::Model,
         proxy_url: settings.base_url.trim_end_matches("/v1").into(),
+        ..Default::default()
     };
     settings.base_url = "http://127.0.0.1:11434/v1".into();
     let (contexts, profiles, _) = run_request(async {

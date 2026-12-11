@@ -136,7 +136,7 @@ impl Runtime {
                 .join(" ")
         };
         runtime.profile = format!(
-            "(version 1) (deny default) (allow process*) (allow sysctl-read) (allow mach-lookup) (allow file-read-metadata) (allow file-read* (literal \"/\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/random\") (literal \"/dev/urandom\") (subpath \"/dev/fd\") {}) (allow file-read* file-write* {}) (allow file-write* (literal \"/dev/null\") (literal \"/dev/dtracehelper\")) (allow network-outbound (remote tcp) (remote udp))",
+            "(version 1) (deny default) (allow process*) (allow sysctl-read) (allow mach-lookup) (allow file-read-metadata) (allow file-read* (literal \"/\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/random\") (literal \"/dev/urandom\") (subpath \"/dev/fd\") {}) (allow file-read* file-write* {}) (allow file-write* (literal \"/dev/null\") (literal \"/dev/dtracehelper\"))",
             subpaths(&read),
             subpaths(&write)
         );
@@ -148,10 +148,20 @@ impl Runtime {
         runtime
             .profile
             .push_str(" (allow network-bind network-inbound (local ip \"localhost:*\"))");
-        // macOS resolves hostnames through this Unix socket, not outbound UDP alone.
-        runtime
-            .profile
-            .push_str(" (allow network-outbound (literal \"/private/var/run/mDNSResponder\"))");
+        if workspace.network.offline_commands {
+            // Servers the command starts itself stay reachable; nothing else is.
+            runtime
+                .profile
+                .push_str(" (allow network-outbound (remote ip \"localhost:*\"))");
+        } else {
+            runtime
+                .profile
+                .push_str(" (allow network-outbound (remote tcp) (remote udp))");
+            // macOS resolves hostnames through this Unix socket, not outbound UDP alone.
+            runtime
+                .profile
+                .push_str(" (allow network-outbound (literal \"/private/var/run/mDNSResponder\"))");
+        }
         // Git metadata stays read-only. A later rule wins and the rules name paths, not
         // files, so a `.git` renamed away and written anew is denied all the same.
         let guards: Vec<_> = super::git_guards(&workspace.root)

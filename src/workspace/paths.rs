@@ -65,14 +65,20 @@ impl Workspace {
     /// the loop appends how to use `recall` and when a reply ends the request.
     ///
     /// The shell clause stays: the sandbox really does see a different path than tool
-    /// arguments use, so a command built without it would be wrong.
+    /// arguments use, so a command built without it would be wrong. So does the network
+    /// clause: without it the model keeps retrying installs and downloads that cannot work.
     pub(crate) fn instructions(&self) -> String {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         let shell = " The shell sees the workspace at /workspace: shell commands use POSIX paths, while tool arguments stay workspace-relative.";
         #[cfg(target_os = "macos")]
         let shell = "";
+        let network = if self.network.offline_commands {
+            " Commands have no network access: only servers they start on this computer (localhost) are reachable, so do not try to download or install anything."
+        } else {
+            ""
+        };
         format!(
-            "You are an interactive assistant. Answer in the user's language. Your workspace is {}. Paths and command working directories are relative to this workspace.{shell}",
+            "You are an interactive assistant. Answer in the user's language. Your workspace is {}. Paths and command working directories are relative to this workspace.{shell}{network}",
             self.root.display(),
         )
     }

@@ -104,6 +104,7 @@ fn explicit_proxy_routes_remote_model_requests_and_loopback_bypasses_it() {
         mode: ProxyMode::Custom,
         scope: ProxyScope::Model,
         proxy_url: proxy,
+        ..Default::default()
     };
     assert_eq!(
         run_request(crate::inference::fetch_models(&settings))
@@ -117,6 +118,7 @@ fn explicit_proxy_routes_remote_model_requests_and_loopback_bypasses_it() {
         mode: ProxyMode::Custom,
         scope: ProxyScope::Both,
         proxy_url: "http://127.0.0.1:9".into(),
+        ..Default::default()
     };
     assert_eq!(
         run_request(crate::inference::fetch_models(&settings))

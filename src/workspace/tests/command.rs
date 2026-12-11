@@ -221,6 +221,7 @@ fn commands_receive_only_the_configured_proxy_environment() {
         mode: crate::domain::settings::ProxyMode::Custom,
         scope: crate::domain::settings::ProxyScope::Tools,
         proxy_url: "http://127.0.0.1:7890".into(),
+        ..Default::default()
     };
     let result = command(
         &workspace,
@@ -402,5 +403,59 @@ fn commands_run_git_but_cannot_change_its_config_or_hooks() {
         commit["stdout"].as_str().unwrap().contains(" x\n"),
         "{commit}"
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Answers each connection on a loopback port with a tiny HTTP reply.
+fn local_server() -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+    port
+}
+
+#[test]
+fn offline_commands_reach_only_this_computer() {
+    let root = fixture();
+    let mut workspace = Workspace::open(&root).unwrap();
+    let port = local_server();
+    let local = json!({"command": format!("/usr/bin/curl --noproxy '*' -sS --max-time 5 http://127.0.0.1:{port}/"), "timeout_ms": 15000});
+    // Online, as by default: the computer's own servers answer.
+    let online = command(&workspace, local.clone());
+    assert_eq!(online["stdout"], "ok", "{online}");
+    assert!(!workspace.instructions().contains("no network access"));
+
+    workspace.network.offline_commands = true;
+    assert!(workspace.instructions().contains("no network access"));
+    // An address outside this computer is refused at once, not after a timeout.
+    let outside = command(
+        &workspace,
+        json!({"command":"/usr/bin/curl --noproxy '*' -sS --connect-timeout 4 http://192.0.2.1/","timeout_ms":15000}),
+    );
+    assert_eq!(outside["exit_code"], 7, "{outside}");
+    let offline = command(&workspace, local);
+    #[cfg(target_os = "macos")]
+    {
+        // Loopback stays open, for servers a command starts and tests against.
+        assert_eq!(offline["stdout"], "ok", "{offline}");
+        let resolve = command(
+            &workspace,
+            json!({"command":"/usr/bin/curl --noproxy '*' -sS --connect-timeout 4 http://example.com/","timeout_ms":15000}),
+        );
+        assert_eq!(resolve["exit_code"], 6, "names do not resolve: {resolve}");
+    }
+    // A network namespace of its own, holding only its own loopback: even the
+    // host's loopback is out of reach.
+    #[cfg(target_os = "linux")]
+    assert_ne!(offline["exit_code"], 0, "{offline}");
     fs::remove_dir_all(root).unwrap();
 }

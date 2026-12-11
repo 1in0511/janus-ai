@@ -38,6 +38,7 @@ const USER_TOOLS: &[&str] = &[
 pub struct Runtime {
     directory: tempfile::TempDir,
     workspace: PathBuf,
+    offline: bool,
     executable: PathBuf,
     disable_userns: bool,
     kept: Option<[PathBuf; 2]>,
@@ -120,6 +121,7 @@ impl Runtime {
         Ok(Self {
             directory,
             workspace: workspace.root.clone(),
+            offline: workspace.network.offline_commands,
             executable,
             disable_userns,
             kept: super::kept_directories(workspace)?,
@@ -144,6 +146,10 @@ impl Runtime {
             .args(BUBBLEWRAP_OPTIONS.split_ascii_whitespace());
         if self.disable_userns {
             command.arg(DISABLE_USERNS);
+        }
+        if self.offline {
+            // A network namespace of its own, holding only loopback.
+            command.arg("--unshare-net");
         }
         let guest = Path::new("/janus-tmp");
         let guest_cwd =

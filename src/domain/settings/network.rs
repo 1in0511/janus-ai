@@ -25,6 +25,8 @@ pub(crate) struct NetworkSettings {
     pub mode: ProxyMode,
     pub scope: ProxyScope,
     pub proxy_url: String,
+    /// Workspace commands reach only this computer (loopback), not the network.
+    pub offline_commands: bool,
 }
 impl NetworkSettings {
     pub(crate) fn validate(&self) -> Result<(), String> {
