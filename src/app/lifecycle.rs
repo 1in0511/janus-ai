@@ -65,6 +65,7 @@ impl eframe::App for JanusApp {
         for tools in self.tool_sessions.values() {
             tools.shutdown();
         }
+        crate::agent::mcp::shutdown();
         self.save_settings();
         for (_, job) in self.active.drain() {
             let _ = job.cancel.send(());

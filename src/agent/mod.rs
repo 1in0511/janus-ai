@@ -5,6 +5,7 @@ mod context;
 mod events;
 
 mod jobs;
+pub(crate) mod mcp;
 mod models;
 pub(crate) mod reporter;
 mod runtime;

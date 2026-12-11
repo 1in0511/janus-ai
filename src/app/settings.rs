@@ -179,6 +179,7 @@ impl JanusApp {
             for session in self.tool_sessions.values() {
                 session.set_disabled(&next.disabled_tool_groups);
             }
+            crate::agent::mcp::retain(&next.mcp_servers);
             self.settings_draft = next.clone();
             self.state.settings = next;
             if discovery_changed {

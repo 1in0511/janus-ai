@@ -2,7 +2,10 @@ pub(crate) mod catalog;
 
 use super::{Emit, Event};
 use crate::{
-    domain::question::{QuestionPrompt, QuestionReply},
+    domain::{
+        question::{QuestionPrompt, QuestionReply},
+        settings::mcp::McpServer,
+    },
     workspace::{TerminalManager, ToolResult, Workspace, git_guard},
 };
 use serde_json::{Value, json};
@@ -27,6 +30,9 @@ struct Inner {
     network: Mutex<crate::domain::settings::NetworkSettings>,
     disabled: Mutex<std::collections::BTreeSet<String>>,
     knowledge: Mutex<crate::workspace::knowledge::Knowledge>,
+    /// The MCP servers to use, from the settings, and the tools they offered at `prepare`.
+    mcp: Mutex<Vec<McpServer>>,
+    remote: Mutex<Vec<Arc<super::mcp::RemoteTool>>>,
     closed: watch::Sender<bool>,
     /// Git settings and hooks that run programs, as they were before the first command.
     git_baseline: std::sync::OnceLock<git_guard::Baseline>,
@@ -55,6 +61,8 @@ impl SessionTools {
             network: Mutex::new(workspace.network.clone()),
             disabled: Default::default(),
             knowledge: Mutex::default(),
+            mcp: Mutex::default(),
+            remote: Mutex::default(),
             closed: watch::channel(false).0,
             git_baseline: std::sync::OnceLock::new(),
             workspace,
@@ -81,6 +89,9 @@ impl SessionTools {
     pub(crate) fn set_disabled(&self, disabled: &std::collections::BTreeSet<String>) {
         *self.0.disabled.lock().unwrap() = disabled.clone();
     }
+    pub(crate) fn set_mcp(&self, servers: &[McpServer]) {
+        *self.0.mcp.lock().unwrap() = servers.to_vec();
+    }
     fn allowed(&self, name: &str) -> bool {
         if matches!(name, "start_process" | "run_command")
             && self.0.shell_health.get().is_some_and(Result::is_err)
@@ -103,6 +114,13 @@ impl SessionTools {
     }
     pub(crate) async fn prepare(&self) -> Result<(), String> {
         self.sweep_git();
+        let servers = self.0.mcp.lock().unwrap().clone();
+        let remote = if servers.is_empty() || !self.group_allowed("mcp") {
+            Vec::new()
+        } else {
+            super::mcp::connect(&self.0.workspace.root, &servers).await
+        };
+        *self.0.remote.lock().unwrap() = remote.into_iter().map(Arc::new).collect();
         let workspace = self.0.workspace.clone();
         if !self.allowed("read_file") {
             *self.0.knowledge.lock().unwrap() = Default::default();
@@ -116,9 +134,29 @@ impl SessionTools {
         *self.0.knowledge.lock().unwrap() = knowledge;
         Ok(())
     }
+    fn group_allowed(&self, group: &str) -> bool {
+        !self.0.disabled.lock().unwrap().contains(group)
+    }
+    fn remote(&self, name: &str) -> Option<Arc<super::mcp::RemoteTool>> {
+        self.0
+            .remote
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|tool| tool.name() == name)
+            .cloned()
+    }
     pub(crate) fn definitions(&self) -> Vec<Value> {
         let mut definitions = catalog::definitions();
         definitions.extend(self.0.knowledge.lock().unwrap().definitions());
+        definitions.extend(
+            self.0
+                .remote
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|tool| tool.definition.clone()),
+        );
         definitions.retain(|d| d["name"].as_str().is_some_and(|n| self.allowed(n)));
         definitions
     }
@@ -181,6 +219,20 @@ impl SessionTools {
                 .unwrap()
                 .execute(&self.0.workspace, name, &args)
         {
+            return ToolResult::new(result, Vec::new());
+        }
+        if super::mcp::is_remote(name) {
+            let result = match self.remote(name) {
+                Some(tool) => tokio::select! {
+                    biased;
+                    _ = closed.changed() => Err(t!("工具会话已关闭", "The tool session is closed").into()),
+                    result = tool.call(args) => result,
+                },
+                None => Err(tf!(
+                    "MCP 工具不可用：{name}",
+                    "MCP tool unavailable: {name}"
+                )),
+            };
             return ToolResult::new(result, Vec::new());
         }
         let Some(tool) = catalog::get(name) else {

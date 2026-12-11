@@ -1,0 +1,808 @@
+//! Tool servers over the Model Context Protocol: local programs that exchange JSON-RPC
+//! messages, one per line, on their standard input and output.
+//!
+//! A server is started the first time a workspace chat needs it, kept for the other
+//! chats of that workspace, and stopped when it leaves the settings or Janus quits. It
+//! runs as the user, outside the command sandbox, as in other MCP clients.
+
+use crate::domain::{settings::mcp::McpServer, tool::ToolBehavior};
+use serde_json::{Map, Value, json};
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, LazyLock, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    sync::{mpsc, oneshot, watch},
+};
+
+const PROTOCOL_VERSION: &str = "2025-06-18";
+/// A server run through `npx` or `uvx` may download its package first.
+const START_TIMEOUT: Duration = Duration::from_secs(90);
+const LIST_TIMEOUT: Duration = Duration::from_secs(30);
+const CALL_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long a request waits for servers still starting; they go on starting, and their
+/// tools join the next request.
+const REQUEST_WAIT: Duration = Duration::from_secs(30);
+/// What one tool's description may add to every request.
+const DESCRIPTION_CHARS: usize = 2000;
+/// What a failed server's standard error adds to its reason.
+const STDERR_CHARS: usize = 600;
+const PREFIX: &str = "mcp__";
+
+type Reply = oneshot::Sender<Result<Value, String>>;
+
+enum Outgoing {
+    Request {
+        method: &'static str,
+        params: Value,
+        reply: Reply,
+    },
+    Notification {
+        method: &'static str,
+        params: Value,
+    },
+}
+
+/// Where a server is, for the settings page.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum State {
+    Starting,
+    Ready { tools: usize },
+    Failed(String),
+}
+
+struct Shared {
+    state: watch::Sender<State>,
+    tools: Mutex<Vec<Value>>,
+    /// Set when the server says its tools changed; they are listed again before the next request.
+    stale: AtomicBool,
+}
+
+/// One running server, shared by the chats of a workspace.
+pub(crate) struct Server {
+    config: McpServer,
+    outgoing: mpsc::UnboundedSender<Outgoing>,
+    shared: Arc<Shared>,
+    started: Instant,
+}
+
+/// A server's tool as the model sees it.
+pub(crate) struct RemoteTool {
+    pub definition: Value,
+    server: Arc<Server>,
+    tool: String,
+}
+
+type Key = (PathBuf, McpServer);
+static SERVERS: LazyLock<Mutex<HashMap<Key, Arc<Server>>>> = LazyLock::new(Default::default);
+
+/// The tools of the enabled servers, started for this workspace when first needed or
+/// again after they stopped. A server that fails is left out; the settings page says why.
+pub(crate) async fn connect(root: &Path, configs: &[McpServer]) -> Vec<RemoteTool> {
+    let servers: Vec<Arc<Server>> = configs
+        .iter()
+        .filter(|config| !config.disabled)
+        .map(|config| server(root, config))
+        .collect();
+    let mut tools = Vec::new();
+    let deadline = tokio::time::Instant::now() + REQUEST_WAIT;
+    for server in servers {
+        if let Err(error) = server.ready(deadline).await {
+            crate::trace::event(
+                || json!({"event":"mcp_unavailable","server":server.config.name,"error":error}),
+            );
+            continue;
+        }
+        let listed = server.shared.tools.lock().unwrap().clone();
+        for tool in listed {
+            let Some(name) = tool["name"].as_str().filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            let exposed = exposed_name(&server.config.name, name);
+            if tools
+                .iter()
+                .any(|t: &RemoteTool| t.definition["name"] == exposed)
+            {
+                continue;
+            }
+            tools.push(RemoteTool {
+                definition: definition(&exposed, &server.config.name, &tool),
+                server: server.clone(),
+                tool: name.into(),
+            });
+        }
+    }
+    tools
+}
+
+impl RemoteTool {
+    pub(crate) fn name(&self) -> &str {
+        self.definition["name"].as_str().unwrap_or_default()
+    }
+    pub(crate) async fn call(&self, arguments: Value) -> Result<Value, String> {
+        let result = request(
+            &self.server.outgoing,
+            "tools/call",
+            json!({"name": self.tool, "arguments": arguments}),
+            CALL_TIMEOUT,
+        )
+        .await
+        .map_err(|error| self.server.reason(error))?;
+        output(&result)
+    }
+}
+
+/// Stops the servers that are no longer configured, or whose configuration changed.
+pub(crate) fn retain(configs: &[McpServer]) {
+    stop(|_, config| config.disabled || !configs.contains(config));
+}
+
+/// Stops every server, when Janus quits.
+pub(crate) fn shutdown() {
+    stop(|_, _| true);
+}
+
+fn stop(matches: impl Fn(&Path, &McpServer) -> bool) {
+    // Dropping a server closes its channel; its thread then ends and the program is killed.
+    SERVERS
+        .lock()
+        .unwrap()
+        .retain(|(root, config), _| !matches(root, config));
+}
+
+/// The latest state of each server by name, across workspaces.
+pub(crate) fn states() -> HashMap<String, State> {
+    let servers = SERVERS.lock().unwrap();
+    let mut latest: HashMap<String, &Arc<Server>> = HashMap::new();
+    for server in servers.values() {
+        let entry = latest.entry(server.config.name.clone()).or_insert(server);
+        if server.started > entry.started {
+            *entry = server;
+        }
+    }
+    latest
+        .into_iter()
+        .map(|(name, server)| (name, server.shared.state.borrow().clone()))
+        .collect()
+}
+
+/// How the interface shows a call to a server's tool.
+pub(crate) fn behavior(name: &str) -> Option<ToolBehavior> {
+    let (server, tool) = name.strip_prefix(PREFIX)?.split_once("__")?;
+    Some(ToolBehavior {
+        label: format!("{server} · {tool}"),
+        icon: crate::domain::tool::ToolIcon::Sparkle,
+        ..Default::default()
+    })
+}
+
+pub(crate) fn is_remote(name: &str) -> bool {
+    name.starts_with(PREFIX)
+}
+
+fn server(root: &Path, config: &McpServer) -> Arc<Server> {
+    let mut servers = SERVERS.lock().unwrap();
+    let key = (root.to_path_buf(), config.clone());
+    if let Some(server) = servers.get(&key) {
+        if !matches!(*server.shared.state.borrow(), State::Failed(_)) {
+            return server.clone();
+        }
+    }
+    let config = config.clone();
+    let directory = root.to_path_buf();
+    let server = launch(config.clone(), root.to_path_buf(), move || {
+        let mut child = command(&config, &directory)
+            .spawn()
+            .map_err(|error| spawn_error(&config.command, &error))?;
+        let stdin = child.stdin.take().ok_or("stdin")?;
+        let stdout = child.stdout.take().ok_or("stdout")?;
+        let stderr = child.stderr.take().ok_or("stderr")?;
+        Ok(Connection {
+            reader: Box::new(stdout),
+            writer: Box::new(stdin),
+            stderr: Some(Box::new(stderr)),
+            child: Some(child),
+        })
+    });
+    servers.insert(key, server.clone());
+    server
+}
+
+fn spawn_error(command: &str, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        tf!(
+            "找不到命令 {command}，请确认已安装，或填写完整路径",
+            "Command {command} not found; make sure it is installed, or give its full path"
+        )
+    } else {
+        tf!(
+            "无法启动 {command}：{error}",
+            "Could not start {command}: {error}"
+        )
+    }
+}
+
+pub(crate) struct Connection {
+    pub reader: Box<dyn AsyncRead + Send + Unpin>,
+    pub writer: Box<dyn AsyncWrite + Send + Unpin>,
+    pub stderr: Option<Box<dyn AsyncRead + Send + Unpin>>,
+    pub child: Option<tokio::process::Child>,
+}
+
+/// Starts a server on a thread of its own, which outlives the requests that use it.
+pub(crate) fn launch(
+    config: McpServer,
+    root: PathBuf,
+    connect: impl FnOnce() -> Result<Connection, String> + Send + 'static,
+) -> Arc<Server> {
+    let (outgoing, receiver) = mpsc::unbounded_channel();
+    let shared = Arc::new(Shared {
+        state: watch::channel(State::Starting).0,
+        tools: Mutex::default(),
+        stale: AtomicBool::new(false),
+    });
+    let server = Arc::new(Server {
+        config: config.clone(),
+        outgoing: outgoing.clone(),
+        shared: shared.clone(),
+        started: Instant::now(),
+    });
+    let thread = std::thread::Builder::new()
+        .name(format!("mcp-{}", config.name))
+        .spawn({
+            let shared = shared.clone();
+            move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                let reason = match runtime {
+                    Ok(runtime) => {
+                        runtime.block_on(serve(connect, root, receiver, outgoing, &shared))
+                    }
+                    Err(error) => error.to_string(),
+                };
+                crate::trace::event(
+                    || json!({"event":"mcp_stopped","server":config.name,"reason":reason}),
+                );
+                shared.state.send_replace(State::Failed(reason));
+            }
+        });
+    if let Err(error) = thread {
+        shared.state.send_replace(State::Failed(error.to_string()));
+    }
+    server
+}
+
+/// Runs one server until its program ends or no chat holds it; returns why it stopped.
+async fn serve(
+    connect: impl FnOnce() -> Result<Connection, String>,
+    root: PathBuf,
+    receiver: mpsc::UnboundedReceiver<Outgoing>,
+    handshake: mpsc::UnboundedSender<Outgoing>,
+    shared: &Shared,
+) -> String {
+    let connection = match connect() {
+        Ok(connection) => connection,
+        Err(error) => return error,
+    };
+    let mut child = connection.child;
+    let stderr = Arc::new(Mutex::new(String::new()));
+    if let Some(mut source) = connection.stderr {
+        let stderr = stderr.clone();
+        tokio::spawn(async move {
+            let mut buffer = [0; 4096];
+            while let Ok(count) = source.read(&mut buffer).await {
+                if count == 0 {
+                    break;
+                }
+                let mut text = stderr.lock().unwrap();
+                text.push_str(&String::from_utf8_lossy(&buffer[..count]));
+                if text.len() > 16 * STDERR_CHARS {
+                    let cut = text.len() - 8 * STDERR_CHARS;
+                    let cut = (cut..text.len())
+                        .find(|&i| text.is_char_boundary(i))
+                        .unwrap_or(text.len());
+                    text.drain(..cut);
+                }
+            }
+        });
+    }
+    let pump = pump(
+        connection.reader,
+        connection.writer,
+        receiver,
+        &root,
+        shared,
+    );
+    tokio::pin!(pump);
+    let started = async move {
+        // The handshake's own sender goes with it, so the channel closes once no chat holds the server.
+        let handshake = handshake;
+        let info = request(
+            &handshake,
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {"roots": {"listChanged": false}},
+                "clientInfo": {"name": "Janus", "version": env!("CARGO_PKG_VERSION")},
+            }),
+            START_TIMEOUT,
+        )
+        .await?;
+        if info["capabilities"].get("tools").is_none() {
+            crate::trace::event(
+                || json!({"event":"mcp_without_tools","server":info["serverInfo"]}),
+            );
+        }
+        handshake
+            .send(Outgoing::Notification {
+                method: "notifications/initialized",
+                params: json!({}),
+            })
+            .map_err(|_| stopped())?;
+        list_tools(&handshake).await
+    };
+    let reason = tokio::select! {
+        result = started => match result {
+            Ok(tools) => {
+                let count = tools.len();
+                *shared.tools.lock().unwrap() = tools;
+                shared.state.send_replace(State::Ready { tools: count });
+                pump.await
+            }
+            Err(error) => error,
+        },
+        reason = &mut pump => reason,
+    };
+    if let Some(child) = &mut child {
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    }
+    // Give the reader a moment to take in what the program said on its way out.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let detail = stderr.lock().unwrap().trim().to_owned();
+    if detail.is_empty() {
+        reason
+    } else {
+        let tail: String = detail
+            .chars()
+            .rev()
+            .take(STDERR_CHARS)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("{reason}\n{tail}")
+    }
+}
+
+/// Moves messages between the chats and the program; returns why the connection ended.
+async fn pump(
+    reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+    mut receiver: mpsc::UnboundedReceiver<Outgoing>,
+    root: &Path,
+    shared: &Shared,
+) -> String {
+    let mut lines = BufReader::new(reader).lines();
+    let mut pending: HashMap<u64, Reply> = HashMap::new();
+    let mut next = 0_u64;
+    let reason = loop {
+        let message = tokio::select! {
+            outgoing = receiver.recv() => {
+                let Some(outgoing) = outgoing else {
+                    break t!("服务器已停止", "The server was stopped").to_owned();
+                };
+                let message = match outgoing {
+                    Outgoing::Request { method, params, reply } => {
+                        next += 1;
+                        pending.insert(next, reply);
+                        json!({"jsonrpc": "2.0", "id": next, "method": method, "params": params})
+                    }
+                    Outgoing::Notification { method, params } => {
+                        json!({"jsonrpc": "2.0", "method": method, "params": params})
+                    }
+                };
+                if let Err(error) = send(&mut writer, &message).await {
+                    break error;
+                }
+                continue;
+            }
+            line = lines.next_line() => match line {
+                Ok(Some(line)) => line,
+                Ok(None) => break t!("服务器程序已退出", "The server program exited").to_owned(),
+                Err(error) => break error.to_string(),
+            },
+        };
+        // Programs sometimes print logs to standard output; only JSON-RPC is read.
+        let Ok(message) = serde_json::from_str::<Value>(&message) else {
+            continue;
+        };
+        if let Some(method) = message["method"].as_str() {
+            if let Some(id) = message.get("id") {
+                let response = answer(id, method, root);
+                if let Err(error) = send(&mut writer, &response).await {
+                    break error;
+                }
+            } else if method == "notifications/tools/list_changed" {
+                shared.stale.store(true, Ordering::Relaxed);
+            }
+            continue;
+        }
+        let Some(reply) = message["id"].as_u64().and_then(|id| pending.remove(&id)) else {
+            continue;
+        };
+        let result = match message.get("error") {
+            Some(error) => Err(error["message"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| error.to_string())),
+            None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+        };
+        let _ = reply.send(result);
+    };
+    // Marked before the waiting calls hear of it, so the next request starts it again.
+    shared.state.send_replace(State::Failed(reason.clone()));
+    for (_, reply) in pending {
+        let _ = reply.send(Err(reason.clone()));
+    }
+    reason
+}
+
+/// Answers what a server asks of the client: it may check that Janus is alive and ask
+/// which directory it works in; sampling and elicitation are not offered.
+fn answer(id: &Value, method: &str, root: &Path) -> Value {
+    match method {
+        "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+        "roots/list" => json!({"jsonrpc": "2.0", "id": id, "result": {"roots": [{
+            "uri": file_uri(root),
+            "name": root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        }]}}),
+        _ => {
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}})
+        }
+    }
+}
+
+/// Windows spells a canonical path `\\?\C:\…`, which cmd.exe, and so `npx.cmd`, cannot
+/// start in, and which servers do not expect in a root.
+fn plain(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => path.to_path_buf(),
+    }
+}
+
+fn file_uri(path: &Path) -> String {
+    let text = plain(path).to_string_lossy().replace('\\', "/");
+    let mut uri = String::from("file://");
+    if !text.starts_with('/') {
+        uri.push('/');
+    }
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
+            uri.push(byte as char);
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
+}
+
+async fn send(writer: &mut (impl AsyncWrite + Unpin), message: &Value) -> Result<(), String> {
+    let mut line = message.to_string();
+    line.push('\n');
+    writer
+        .write_all(line.as_bytes())
+        .await
+        .and(writer.flush().await)
+        .map_err(|error| {
+            tf!(
+                "无法写入服务器：{error}",
+                "Could not write to the server: {error}"
+            )
+        })
+}
+
+async fn request(
+    outgoing: &mpsc::UnboundedSender<Outgoing>,
+    method: &'static str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let (reply, receiver) = oneshot::channel();
+    outgoing
+        .send(Outgoing::Request {
+            method,
+            params,
+            reply,
+        })
+        .map_err(|_| stopped())?;
+    match tokio::time::timeout(timeout, receiver).await {
+        Err(_) => Err(tf!(
+            "服务器 {} 秒内没有回应 {method}",
+            "The server did not answer {method} within {} s",
+            timeout.as_secs()
+        )),
+        Ok(Err(_)) => Err(stopped()),
+        Ok(Ok(result)) => result,
+    }
+}
+
+fn stopped() -> String {
+    t!("服务器已停止", "The server stopped").into()
+}
+
+async fn list_tools(outgoing: &mpsc::UnboundedSender<Outgoing>) -> Result<Vec<Value>, String> {
+    let mut tools = Vec::new();
+    let mut cursor: Option<String> = None;
+    // A server that keeps handing out cursors is stopped at a hundred pages.
+    for _ in 0..100 {
+        let params = match &cursor {
+            Some(cursor) => json!({"cursor": cursor}),
+            None => json!({}),
+        };
+        let page = request(outgoing, "tools/list", params, LIST_TIMEOUT).await?;
+        tools.extend(page["tools"].as_array().into_iter().flatten().cloned());
+        cursor = page["nextCursor"]
+            .as_str()
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(tools)
+}
+
+impl Server {
+    async fn ready(&self, deadline: tokio::time::Instant) -> Result<(), String> {
+        let mut state = self.shared.state.subscribe();
+        let waited = tokio::time::timeout_at(
+            deadline,
+            state.wait_for(|state| !matches!(state, State::Starting)),
+        )
+        .await;
+        match waited {
+            Err(_) => {
+                return Err(t!("服务器仍在启动", "The server is still starting").into());
+            }
+            Ok(Err(_)) => return Err(stopped()),
+            Ok(Ok(state)) => {
+                if let State::Failed(error) = &*state {
+                    return Err(error.clone());
+                }
+            }
+        }
+        if self.shared.stale.swap(false, Ordering::Relaxed) {
+            let tools = list_tools(&self.outgoing).await?;
+            let count = tools.len();
+            *self.shared.tools.lock().unwrap() = tools;
+            self.shared
+                .state
+                .send_replace(State::Ready { tools: count });
+        }
+        Ok(())
+    }
+    /// A failure, with the server's own reason when it has stopped.
+    fn reason(&self, error: String) -> String {
+        match &*self.shared.state.borrow() {
+            State::Failed(reason) if error == stopped() => reason.clone(),
+            _ => error,
+        }
+    }
+}
+
+/// `mcp__server__tool`, in the characters and length tool names may use everywhere.
+fn exposed_name(server: &str, tool: &str) -> String {
+    let name: String = format!("{PREFIX}{server}__{tool}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    name.chars().take(64).collect()
+}
+
+fn definition(name: &str, server: &str, tool: &Value) -> Value {
+    let mut description: String = tool["description"]
+        .as_str()
+        .or(tool["title"].as_str())
+        .unwrap_or_default()
+        .chars()
+        .take(DESCRIPTION_CHARS)
+        .collect();
+    if !description.is_empty() {
+        description.push_str("\n\n");
+    }
+    description.push_str(&format!("(Tool of the MCP server `{server}`.)"));
+    json!({"name": name, "description": description, "parameters": parameters(&tool["inputSchema"])})
+}
+
+/// The input schema, as an object schema without the keys some providers refuse.
+fn parameters(schema: &Value) -> Value {
+    let mut schema = match schema {
+        Value::Object(map) => map.clone(),
+        _ => Map::new(),
+    };
+    schema.remove("$schema");
+    schema.remove("$id");
+    schema.insert("type".into(), json!("object"));
+    schema
+        .entry("properties")
+        .or_insert_with(|| Value::Object(Map::new()));
+    Value::Object(schema)
+}
+
+/// A tool result as text the model reads; a result the server marks as an error fails.
+pub(crate) fn output(result: &Value) -> Result<Value, String> {
+    let mut parts: Vec<String> = Vec::new();
+    for item in result["content"].as_array().into_iter().flatten() {
+        let kind = item["type"].as_str().unwrap_or_default();
+        match kind {
+            "text" => parts.push(item["text"].as_str().unwrap_or_default().into()),
+            "resource" => {
+                let resource = &item["resource"];
+                match resource["text"].as_str() {
+                    Some(text) => parts.push(text.into()),
+                    None => parts.push(format!(
+                        "[resource {}]",
+                        resource["uri"].as_str().unwrap_or_default()
+                    )),
+                }
+            }
+            "resource_link" => parts.push(format!(
+                "[resource {} {}]",
+                item["name"].as_str().unwrap_or_default(),
+                item["uri"].as_str().unwrap_or_default()
+            )),
+            _ => parts.push(format!(
+                "[{kind} {}: not shown]",
+                item["mimeType"].as_str().unwrap_or("content")
+            )),
+        }
+    }
+    let text = parts.join("\n");
+    if result["isError"].as_bool() == Some(true) {
+        return Err(if text.is_empty() {
+            t!("工具报告失败", "The tool reported a failure").into()
+        } else {
+            text
+        });
+    }
+    let mut output = json!({ "result": text });
+    if let Some(structured) = result.get("structuredContent").filter(|_| text.is_empty()) {
+        output["result"] = structured.clone();
+    }
+    Ok(output)
+}
+
+/// Programs are found in the login shell's PATH: an app opened from the Finder or a
+/// desktop launcher gets a shorter one, without Homebrew, nvm or Cargo.
+fn command(config: &McpServer, root: &Path) -> tokio::process::Command {
+    let path = search_path();
+    let mut command = tokio::process::Command::new(program(&config.command, &path));
+    command
+        .args(&config.args)
+        .current_dir(plain(root))
+        .env("PATH", &path)
+        .envs(&config.env)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    command
+}
+
+/// On Windows `npx` is `npx.cmd`, which a bare name does not reach.
+fn program(command: &str, path: &OsString) -> PathBuf {
+    let candidate = PathBuf::from(command);
+    if !cfg!(windows) || candidate.extension().is_some() || candidate.components().count() > 1 {
+        return candidate;
+    }
+    let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    for directory in std::env::split_paths(path) {
+        for extension in extensions.split(';').filter(|e| !e.is_empty()) {
+            let file = directory.join(format!("{command}{extension}"));
+            if file.is_file() {
+                return file;
+            }
+        }
+    }
+    candidate
+}
+
+fn search_path() -> OsString {
+    static PATH: OnceLock<OsString> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|path| std::env::split_paths(&path).collect())
+            .unwrap_or_default();
+        let mut extra = login_path();
+        if let Some(home) = janus::paths::home_directory() {
+            extra.extend([home.join(".cargo/bin"), home.join(".local/bin")]);
+        }
+        if cfg!(unix) {
+            extra.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+        }
+        for path in extra {
+            if path.is_dir() && !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        std::env::join_paths(paths).unwrap_or_default()
+    })
+    .clone()
+}
+
+#[cfg(unix)]
+fn login_path() -> Vec<PathBuf> {
+    use std::io::Read;
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let marker = "__JANUS_PATH__";
+    let print = if shell.ends_with("fish") {
+        format!("printf '{marker}%s{marker}' (string join : $PATH)")
+    } else {
+        format!("printf '{marker}%s{marker}' \"$PATH\"")
+    };
+    let Ok(mut child) = std::process::Command::new(&shell)
+        .args(["-i", "-l", "-c", &print])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return Vec::new();
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        return Vec::new();
+    };
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        text
+    });
+    // A shell whose start-up files wait for input is given up on.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(Some(_)) => break,
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+    let text = reader.join().unwrap_or_default();
+    text.split(marker)
+        .nth(1)
+        .map(|path| std::env::split_paths(path).collect())
+        .unwrap_or_default()
+}
+
+#[cfg(not(unix))]
+fn login_path() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests;

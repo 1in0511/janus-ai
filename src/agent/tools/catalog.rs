@@ -53,6 +53,9 @@ pub(crate) fn definitions() -> Vec<Value> {
     TOOLS.iter().map(|tool|json!({"name":tool.name,"description":tool.description,"parameters":tool.parameters})).collect()
 }
 pub(crate) fn behavior(name: &str) -> Option<ToolBehavior> {
+    if let Some(behavior) = crate::agent::mcp::behavior(name) {
+        return Some(behavior);
+    }
     get(name).map(|tool| {
         if crate::i18n::english() {
             &tool.behavior_en
@@ -64,7 +67,7 @@ pub(crate) fn behavior(name: &str) -> Option<ToolBehavior> {
 }
 
 /// The tool groups a user can turn off, with their names in the interface language.
-pub(crate) fn groups() -> [(&'static str, &'static str); 7] {
+pub(crate) fn groups() -> [(&'static str, &'static str); 8] {
     [
         ("workspace-browser", t!("读取与搜索", "Read and search")),
         ("file-editor", t!("文件编辑", "File editing")),
@@ -73,11 +76,14 @@ pub(crate) fn groups() -> [(&'static str, &'static str); 7] {
         ("terminal", t!("终端", "Terminal")),
         ("ask-user", t!("询问用户", "Ask user")),
         ("authoring", t!("管理技能", "Manage skills")),
+        ("mcp", t!("MCP 服务器工具", "MCP server tools")),
     ]
 }
 pub(crate) fn group(name: &str) -> Option<&str> {
     if matches!(name, "load_skill" | "load_project_instructions") {
         Some("workspace-browser")
+    } else if crate::agent::mcp::is_remote(name) {
+        Some("mcp")
     } else {
         get(name).map(|tool| tool.group.as_str())
     }

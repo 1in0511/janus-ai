@@ -72,6 +72,29 @@ pub(crate) fn multiline(ui: &mut egui::Ui, text: &mut String, hint: &str) -> boo
         .inner
 }
 
+/// A monospace editor for configuration text such as JSON.
+pub(crate) fn code(ui: &mut egui::Ui, text: &mut String, hint: &str) -> bool {
+    let frame = Frame::NONE
+        .fill(theme::palette(ui.ctx()).input)
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(12, 10));
+    frame
+        .show(ui, |ui| {
+            let area = egui::ScrollArea::vertical().max_height(260.);
+            scroll::show(ui, ui.next_auto_id(), area, |ui| {
+                let editor = TextEdit::multiline(text)
+                    .hint_text(hint)
+                    .code_editor()
+                    .frame(false)
+                    .desired_rows(6)
+                    .desired_width(f32::INFINITY);
+                ui.add(editor).changed()
+            })
+            .inner
+        })
+        .inner
+}
+
 pub(crate) fn seconds(
     ui: &mut egui::Ui,
     label: &str,

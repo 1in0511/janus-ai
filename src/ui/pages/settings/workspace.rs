@@ -1,5 +1,6 @@
 use super::{WorkspaceInstructions, controls};
 use crate::domain::{Settings, settings::Expansion};
+use crate::ui::theme;
 use eframe::egui::{self, RichText};
 
 pub(super) fn show(
@@ -47,7 +48,7 @@ pub(super) fn show(
             ),
         );
         if let Some(error) = &workspace.error {
-            ui.colored_label(crate::ui::theme::palette(ui.ctx()).error_text(), error);
+            ui.colored_label(theme::palette(ui.ctx()).error_text(), error);
         }
     } else {
         ui.label(
@@ -102,5 +103,102 @@ pub(super) fn show(
             }
         }
     });
+    ui.add_space(24.);
+    changed |= mcp_servers(ui, draft);
+    changed
+}
+
+/// MCP servers, edited as the JSON other clients document and applied once it reads.
+fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
+    use crate::{agent::mcp::State, domain::settings::mcp};
+    controls::section(
+        ui,
+        t!("MCP 服务器", "MCP servers"),
+        t!(
+            "工作区对话可以使用这些本地程序提供的工具；粘贴其他客户端文档里的 mcpServers 配置即可。服务器以你的身份在沙箱外运行，只添加你信任的程序。",
+            "Workspace chats can use the tools these local programs offer; paste an mcpServers configuration from any client's documentation. Servers run as you, outside the sandbox: add only programs you trust."
+        ),
+    );
+    let id = egui::Id::new("settings-mcp-servers");
+    let (mut text, base) = ui
+        .data(|data| data.get_temp::<(String, Vec<mcp::McpServer>)>(id))
+        .filter(|(_, base)| base == &draft.mcp_servers)
+        .unwrap_or_else(|| {
+            let text = if draft.mcp_servers.is_empty() {
+                String::new()
+            } else {
+                mcp::render(&draft.mcp_servers)
+            };
+            (text, draft.mcp_servers.clone())
+        });
+    controls::code(
+        ui,
+        &mut text,
+        r#"{"mcpServers": {"filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]}}}"#,
+    );
+    let mut changed = false;
+    let mut base = base;
+    match mcp::parse(&text) {
+        Err(error) => {
+            ui.colored_label(theme::palette(ui.ctx()).error_text(), error);
+        }
+        Ok(servers) if servers != draft.mcp_servers => {
+            if ui.button(t!("应用", "Apply")).clicked() {
+                draft.mcp_servers = servers;
+                base = draft.mcp_servers.clone();
+                changed = true;
+            }
+        }
+        Ok(_) => {}
+    }
+    ui.data_mut(|data| data.insert_temp(id, (text, base)));
+    let states = crate::agent::mcp::states();
+    let mut starting = false;
+    for server in &draft.mcp_servers {
+        let (status, failed) = if server.disabled {
+            (t!("已停用", "Disabled").to_owned(), false)
+        } else {
+            match states.get(&server.name) {
+                None => (
+                    t!(
+                        "未启动：在工作区对话中发送请求时启动",
+                        "Not started: starts when a workspace chat sends a request"
+                    )
+                    .to_owned(),
+                    false,
+                ),
+                Some(State::Starting) => {
+                    starting = true;
+                    (t!("正在启动…", "Starting…").to_owned(), false)
+                }
+                Some(State::Ready { tools }) => (
+                    tf!("已连接 · {tools} 个工具", "Connected · {tools} tools"),
+                    false,
+                ),
+                Some(State::Failed(error)) => (
+                    tf!(
+                        "不可用：{}",
+                        "Unavailable: {}",
+                        error.chars().take(400).collect::<String>()
+                    ),
+                    true,
+                ),
+            }
+        };
+        ui.add_space(6.);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(&server.name).strong());
+            let status = if failed {
+                RichText::new(status).color(theme::palette(ui.ctx()).error_text())
+            } else {
+                RichText::new(status).weak()
+            };
+            ui.add(egui::Label::new(status).wrap());
+        });
+    }
+    if starting {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(500));
+    }
     changed
 }

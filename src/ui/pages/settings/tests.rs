@@ -160,3 +160,73 @@ fn all_settings_groups_fit_the_content_width_and_keep_data_actions_separate_from
         }
     }
 }
+
+#[test]
+fn mcp_servers_are_applied_from_pasted_json_and_bad_json_is_explained() {
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let mut draft = Settings::default();
+    let mut time = 0.;
+    let mut frame = |draft: &mut Settings, events: Vec<egui::Event>| {
+        let mut changed = false;
+        time += 1. / 60.;
+        let output = context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700., 2400.),
+                )),
+                events,
+                time: Some(time),
+                ..Default::default()
+            },
+            |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    changed = workspace::show(ui, draft, None);
+                });
+            },
+        );
+        (output, changed)
+    };
+    let find = |output: &egui::FullOutput, label: &str| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text.starts_with(label) => {
+                Some(text.pos + egui::vec2(8., 4.))
+            }
+            _ => None,
+        })
+    };
+    let click = |pos: egui::Pos2| {
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(pos), press(true), press(false)]
+    };
+    let (output, _) = frame(&mut draft, vec![]);
+    let editor = find(&output, r#"{"mcpServers""#).expect("the editor shows an example");
+    frame(&mut draft, click(editor));
+    let (output, changed) = frame(
+        &mut draft,
+        vec![egui::Event::Text(
+            r#"{"mcpServers":{"files":{"command":"npx","args":["-y","pkg"]}}"#.into(),
+        )],
+    );
+    assert!(!changed && draft.mcp_servers.is_empty());
+    assert!(
+        find(&output, "JSON 无效").is_some(),
+        "an unfinished object is explained"
+    );
+    frame(&mut draft, vec![egui::Event::Text("}".into())]);
+    let (output, _) = frame(&mut draft, vec![]);
+    let apply = find(&output, "应用").expect("a configuration that reads can be applied");
+    let (_, changed) = frame(&mut draft, click(apply));
+    assert!(changed);
+    assert_eq!(draft.mcp_servers[0].name, "files");
+    assert_eq!(draft.mcp_servers[0].args, ["-y", "pkg"]);
+    let (output, _) = frame(&mut draft, vec![]);
+    assert!(find(&output, "应用").is_none());
+    assert!(find(&output, "未启动").is_some());
+}

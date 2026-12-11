@@ -1,3 +1,4 @@
+pub(crate) mod mcp;
 mod network;
 mod preferences;
 mod provider;
@@ -130,6 +131,7 @@ pub(crate) struct Settings {
     pub requests: RequestSettings,
     pub instructions: String,
     pub disabled_tool_groups: std::collections::BTreeSet<String>,
+    pub mcp_servers: Vec<mcp::McpServer>,
 }
 impl Deref for Settings {
     type Target = ModelService;
