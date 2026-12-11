@@ -278,7 +278,12 @@ impl<'a> Dropdown<'a> {
                         .auto_shrink([false, true]),
                     |ui| {
                         for &index in &shown {
-                            if row(ui, &options[index], selected == Some(index)).clicked() {
+                            let response = row(ui, &options[index], selected == Some(index));
+                            if action.opened && selected == Some(index) {
+                                // A long list opens on the current choice.
+                                response.scroll_to_me(Some(egui::Align::Center));
+                            }
+                            if response.clicked() {
                                 action.selected = Some(index);
                             }
                         }

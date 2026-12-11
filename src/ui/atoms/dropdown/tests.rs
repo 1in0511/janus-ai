@@ -227,3 +227,31 @@ fn a_short_list_has_no_search_field() {
     assert_eq!(text_centers(&output, "Two").len(), 1);
     assert!(text_centers(&output, "Search models").is_empty());
 }
+
+#[test]
+fn a_long_list_opens_on_the_current_choice() {
+    let context = egui::Context::default();
+    let options: Vec<String> = (0..40).map(|index| format!("model-{index}")).collect();
+    let render = |ui: &mut egui::Ui| {
+        Dropdown::new("long")
+            .force_open(true)
+            .show(ui, &"model-30", Some(30), |_| {
+                options.iter().map(String::as_str).collect()
+            });
+    };
+    let visible = |output: &egui::FullOutput, label: &str| {
+        output.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == label => {
+                shape.clip_rect.contains(text.pos + text.galley.size() / 2.)
+            }
+            _ => false,
+        })
+    };
+    frame(&context, 20., vec![], render);
+    let mut output = frame(&context, 20., vec![], render);
+    for _ in 0..30 {
+        output = frame(&context, 20., vec![], render);
+    }
+    assert!(visible(&output, "model-30"));
+    assert!(!visible(&output, "model-0"));
+}
