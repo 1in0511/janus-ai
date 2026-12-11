@@ -27,7 +27,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A first start without a model service points to adding one.
 - A new chat without a workspace says what choosing one adds.
 - A button over the conversation takes you back to the newest message after scrolling up.
-- Each reply names the model that wrote it, beside its copy and regenerate buttons.
+- Each reply names the model that wrote it, beside its copy and regenerate buttons; picking another model there writes the reply again with it.
 - A reply cut off at the model's output limit offers Continue beside Retry, going on from where it stopped.
 - After a chat's first reply, the model that wrote it suggests a short title for the sidebar; a chat you renamed keeps your title.
 - The model menu has a search field once it lists more than eight models; Enter picks the first match.

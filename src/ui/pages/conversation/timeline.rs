@@ -60,6 +60,8 @@ pub(super) struct Reply<'a> {
     pub busy: bool,
     /// The reply changed files that can still be put back.
     pub undoable: bool,
+    /// The models the reply can be written again with.
+    pub models: &'a [String],
 }
 
 pub(super) fn show(
@@ -73,6 +75,7 @@ pub(super) fn show(
         streaming,
         busy,
         undoable,
+        models,
     } = reply;
     let receiving = traces
         .last()
@@ -114,7 +117,11 @@ pub(super) fn show(
             .iter()
             .rev()
             .flat_map(|trace| trace.steps.iter().rev())
-            .find_map(|step| step.model.as_deref());
+            .find_map(|step| step.model.as_deref())
+            .map(|name| message::ReplyModel {
+                name,
+                choices: models,
+            });
         ui.push_id("reply-actions", |ui| {
             message::assistant_actions(ui, &message.content, model, busy, undoable, opacity)
         })

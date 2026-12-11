@@ -27,6 +27,8 @@ pub(crate) struct Conversation<'a> {
     pub preview: &'a mut Option<PreviewRequest>,
     pub terminals: &'a [crate::domain::terminal::TerminalSnapshot],
     pub find: &'a mut Option<Find>,
+    /// The models a reply can be written again with.
+    pub models: &'a [String],
 }
 
 pub(crate) enum Action {
@@ -42,6 +44,8 @@ pub(crate) enum Action {
     Branch(usize),
     /// Ask the model to go on from a reply that hit its output limit.
     Continue,
+    /// Like `Restart`, after switching the chat to this model.
+    RestartWith(usize, String, String),
 }
 
 /// Far above the newest message, a round button over the bottom of the view takes the
@@ -145,6 +149,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
     let mut resume = false;
     let mut edit_message = None;
     let mut restart = None;
+    let mut restart_model = None;
     let mut undo = None;
     let mut branch = None;
     let mut submit_edit = false;
@@ -229,11 +234,16 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                                         && position + 1 == chat.messages.len(),
                                                     busy,
                                                     undoable: chat.can_undo(position),
+                                                    models: props.models,
                                                 },
                                                 props.preview,
                                             ) {
                                                 message::Action::Retry => {
                                                     restart = previous_user(chat, position)
+                                                }
+                                                message::Action::RetryWith(model) => {
+                                                    restart = previous_user(chat, position);
+                                                    restart_model = Some(model);
                                                 }
                                                 message::Action::Undo => undo = Some(position),
                                                 message::Action::Branch => branch = Some(position),
@@ -297,7 +307,10 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
     } else if let Some(position) = edit_message {
         Action::Edit(position)
     } else if let Some((position, content)) = restart {
-        Action::Restart(position, content)
+        match restart_model {
+            Some(model) => Action::RestartWith(position, content, model),
+            None => Action::Restart(position, content),
+        }
     } else if let Some(position) = undo.filter(|_| !busy) {
         Action::UndoChanges(position)
     } else if let Some(position) = branch.filter(|_| !busy) {

@@ -21,6 +21,14 @@ pub(crate) enum Action {
     /// Continue from this reply in a new chat, leaving this one as it is.
     Branch,
     Undo,
+    /// Write the reply again with this model, which becomes the chat's model.
+    RetryWith(String),
+}
+
+/// The model that wrote a reply, and the ones it could be written again with.
+pub(crate) struct ReplyModel<'a> {
+    pub name: &'a str,
+    pub choices: &'a [String],
 }
 
 #[derive(Clone, Default)]
@@ -169,7 +177,7 @@ pub(crate) fn assistant_text(
 pub(crate) fn assistant_actions(
     ui: &mut egui::Ui,
     text: &str,
-    model: Option<&str>,
+    model: Option<ReplyModel<'_>>,
     busy: bool,
     undoable: bool,
     opacity: f32,
@@ -207,16 +215,39 @@ pub(crate) fn assistant_actions(
                 {
                     action = Action::Undo;
                 }
+                match model {
+                    Some(model) if !model.choices.is_empty() => {
+                        ui.add_space(4.);
+                        let picked = atoms::Dropdown::new("reply-model")
+                            .compact()
+                            .width(0. ..=260.)
+                            .searchable(t!("搜索模型", "Search models"))
+                            .tooltip(t!(
+                                "生成这条回复的模型 · 选择其他模型重新生成",
+                                "The model that wrote this reply · pick another to regenerate"
+                            ))
+                            .show(
+                                ui,
+                                &model.name,
+                                model.choices.iter().position(|choice| choice == model.name),
+                                |_| model.choices.iter().map(String::as_str).collect(),
+                            );
+                        if let Some(index) = picked.selected {
+                            action = Action::RetryWith(model.choices[index].clone());
+                        }
+                    }
+                    Some(model) => {
+                        ui.add_space(6.);
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(model.name).small().weak())
+                                .truncate()
+                                .selectable(false),
+                        )
+                        .on_hover_text(t!("生成这条回复的模型", "The model that wrote this reply"));
+                    }
+                    None => {}
+                }
             });
-            if let Some(model) = model {
-                ui.add_space(6.);
-                ui.add(
-                    egui::Label::new(egui::RichText::new(model).small().weak())
-                        .truncate()
-                        .selectable(false),
-                )
-                .on_hover_text(t!("生成这条回复的模型", "The model that wrote this reply"));
-            }
         });
     });
     action

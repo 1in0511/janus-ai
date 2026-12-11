@@ -363,3 +363,73 @@ fn an_earlier_edit_can_go_to_a_new_chat_and_leave_the_original_whole() {
     assert!(app.active.contains_key(&selected) && !app.active.contains_key(&1));
     app.stop(selected);
 }
+
+#[test]
+fn picking_another_model_under_the_last_reply_regenerates_it_with_that_model() {
+    let mut app = app();
+    // Nothing listens here: the restarted request fails at once and is stopped below.
+    app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
+    app.state.settings.connection.known_models =
+        vec!["original-model".into(), "other-model".into()];
+    exchanges(&mut app, 1);
+    let chat = &mut app.state.chats[0];
+    chat.start_trace(4);
+    let mut step = crate::domain::execution::Step::new(
+        "model:1".into(),
+        crate::domain::execution::StepKind::Model,
+        "model".into(),
+    );
+    step.model = Some("original-model".into());
+    step.finish(crate::domain::execution::StepStatus::Completed, "done");
+    chat.update_step(4, step);
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let center = |output: &egui::FullOutput, label: &str| {
+        output
+            .shapes
+            .iter()
+            .rev()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    Some(text.pos + text.galley.size() / 2.)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    let click = |pos: egui::Pos2| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    };
+    let mut output = chat_frame(&mut app, &context, vec![]);
+    for _ in 0..40 {
+        output = chat_frame(&mut app, &context, vec![]);
+    }
+    chat_frame(&mut app, &context, click(center(&output, "original-model")));
+    let output = chat_frame(&mut app, &context, vec![]);
+    chat_frame(&mut app, &context, click(center(&output, "other-model")));
+    assert_eq!(app.state.settings.chat_model, "other-model");
+    assert_eq!(app.settings_draft.chat_model, "other-model");
+    assert!(app.confirm.is_none());
+    assert!(app.active.contains_key(&1));
+    let contents: Vec<_> = app.state.chats[0]
+        .messages
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect();
+    assert_eq!(contents, ["question 0", ""]);
+    app.stop(1);
+}

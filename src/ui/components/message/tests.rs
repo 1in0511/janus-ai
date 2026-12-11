@@ -264,3 +264,78 @@ fn appended_text_animates_once_and_retry_has_a_fresh_stream_identity() {
     assert_eq!(body(&retry).opacity_factor, 0.);
     assert_eq!(body(&crisp).opacity_factor, 1.);
 }
+
+#[test]
+fn picking_another_model_under_a_reply_asks_to_write_it_again_with_that_model() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let choices = vec!["gpt-a".to_owned(), "gpt-b".to_owned()];
+    let mut time = 0.;
+    let mut frame = |events: Vec<egui::Event>| {
+        time += 1. / 60.;
+        let mut action = Action::None;
+        let output = context.run(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 400.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    action = assistant_actions(
+                        ui,
+                        "answer",
+                        Some(ReplyModel {
+                            name: "gpt-a",
+                            choices: &choices,
+                        }),
+                        false,
+                        false,
+                        1.,
+                    );
+                });
+            },
+        );
+        (output, action)
+    };
+    let center = |output: &egui::FullOutput, label: &str| {
+        output
+            .shapes
+            .iter()
+            .rev()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    Some(text.pos + text.galley.size() / 2.)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    let click = |pos: egui::Pos2| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    let (output, _) = frame(vec![]);
+    let (_, action) = frame(click(center(&output, "gpt-a")));
+    assert_eq!(action, Action::None);
+    let (output, _) = frame(vec![]);
+    let (_, action) = frame(click(center(&output, "gpt-b")));
+    assert_eq!(action, Action::RetryWith("gpt-b".into()));
+}

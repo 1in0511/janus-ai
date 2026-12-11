@@ -98,6 +98,7 @@ fn frame(
                                 streaming,
                                 busy: streaming,
                                 undoable: false,
+                                models: &[],
                             },
                             &mut None,
                         )

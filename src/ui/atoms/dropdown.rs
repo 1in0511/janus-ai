@@ -41,6 +41,8 @@ pub(crate) struct Dropdown<'a> {
     empty: &'a str,
     error: Option<&'a str>,
     search: Option<&'a str>,
+    compact: bool,
+    tooltip: Option<&'a str>,
 }
 
 impl<'a> Dropdown<'a> {
@@ -53,7 +55,21 @@ impl<'a> Dropdown<'a> {
             empty: t!("暂无选项", "No options"),
             error: None,
             search: None,
+            compact: false,
+            tooltip: None,
         }
+    }
+
+    /// A trigger in small, muted text, to sit beside icon buttons.
+    pub(crate) fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
+    /// Hover text for the trigger, in place of its label.
+    pub(crate) fn tooltip(mut self, text: &'a str) -> Self {
+        self.tooltip = Some(text);
+        self
     }
 
     /// Past a handful of options, a field with this hint at the top of the menu narrows
@@ -122,20 +138,26 @@ impl<'a> Dropdown<'a> {
     ) -> DropdownAction {
         let mut action = DropdownAction::default();
         let font = egui::FontId::proportional(theme::font_size(ui.ctx()));
+        let (trigger_font, padding, trigger_height) = if self.compact {
+            (egui::TextStyle::Small.resolve(ui.style()), 6., 24.)
+        } else {
+            (font.clone(), 10., TRIGGER_HEIGHT)
+        };
         let width = (ui
             .painter()
             .layout_no_wrap(
                 trigger.label().into(),
-                font.clone(),
+                trigger_font,
                 ui.visuals().text_color(),
             )
             .size()
             .x
-            + 38.
+            + 2. * padding
+            + 18.
             + trigger.leading_width())
         .clamp(*self.width.start(), *self.width.end())
         .min(ui.available_width().max(1.));
-        let response = ui.add_sized([width, TRIGGER_HEIGHT], egui::Button::new("").frame(false));
+        let response = ui.add_sized([width, trigger_height], egui::Button::new("").frame(false));
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), trigger.label())
         });
@@ -158,8 +180,14 @@ impl<'a> Dropdown<'a> {
             ui.painter()
                 .rect_filled(response.rect, theme::palette(ui.ctx()).radius, fill);
         }
-        paint_label(ui, trigger, response.rect.shrink2(Vec2::new(10., 0.)), 20.);
-        let center = response.rect.right_center() - egui::vec2(12., 0.);
+        paint_label(
+            ui,
+            trigger,
+            response.rect.shrink2(Vec2::new(padding, 0.)),
+            if self.compact { 14. } else { 20. },
+            self.compact,
+        );
+        let center = response.rect.right_center() - egui::vec2(padding + 2., 0.);
         let chevron_y = match self.direction {
             egui::AboveOrBelow::Above => 1.5,
             egui::AboveOrBelow::Below => -1.5,
@@ -172,7 +200,7 @@ impl<'a> Dropdown<'a> {
             ],
             Stroke::new(1.4_f32, ui.visuals().weak_text_color()),
         ));
-        let response = response.tooltip(trigger.label());
+        let response = response.tooltip(self.tooltip.unwrap_or(trigger.label()));
         if !open {
             return action;
         }
@@ -340,7 +368,13 @@ pub(crate) fn row(ui: &mut egui::Ui, item: &impl DropdownItem, selected: bool) -
     };
     ui.painter()
         .rect_filled(response.rect, theme::palette(ui.ctx()).radius, fill);
-    paint_label(ui, item, response.rect.shrink2(Vec2::new(10., 0.)), 18.);
+    paint_label(
+        ui,
+        item,
+        response.rect.shrink2(Vec2::new(10., 0.)),
+        18.,
+        false,
+    );
     if selected {
         let center = response.rect.right_center() - egui::vec2(14., 0.);
         ui.painter().add(egui::Shape::line(
@@ -355,7 +389,13 @@ pub(crate) fn row(ui: &mut egui::Ui, item: &impl DropdownItem, selected: bool) -
     response.tooltip(item.label())
 }
 
-fn paint_label(ui: &egui::Ui, item: &impl DropdownItem, mut rect: egui::Rect, trailing: f32) {
+fn paint_label(
+    ui: &egui::Ui,
+    item: &impl DropdownItem,
+    mut rect: egui::Rect,
+    trailing: f32,
+    muted: bool,
+) {
     let leading = item.leading_width();
     if leading > 0. {
         item.paint_leading(
@@ -368,13 +408,21 @@ fn paint_label(ui: &egui::Ui, item: &impl DropdownItem, mut rect: egui::Rect, tr
         ui,
         Some(egui::TextWrapMode::Truncate),
         (rect.width() - trailing).max(0.),
-        egui::TextStyle::Button,
+        if muted {
+            egui::TextStyle::Small
+        } else {
+            egui::TextStyle::Button
+        },
     );
     let position = Align2::LEFT_CENTER
         .anchor_size(rect.left_center(), galley.size())
         .min;
-    ui.painter()
-        .galley(position, galley, ui.visuals().text_color());
+    let color = if muted {
+        ui.visuals().weak_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    ui.painter().galley(position, galley, color);
 }
 
 #[cfg(test)]

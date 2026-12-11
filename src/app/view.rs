@@ -275,11 +275,7 @@ impl JanusApp {
             self.refresh_models();
         }
         if let Some(model) = action.model.selected {
-            self.state.settings.chat_model = model;
-            self.settings_draft
-                .chat_model
-                .clone_from(&self.state.settings.chat_model);
-            self.dirty = true;
+            self.choose_model(model);
             self.focus_current_input();
         }
         if let Some(effort) = action.model.reasoning {
@@ -310,6 +306,15 @@ impl JanusApp {
         if action.send {
             self.start(self.state.chats[index].draft.clone());
         }
+    }
+
+    /// Makes `model` the one new requests use, as picking it in the message field does.
+    pub(super) fn choose_model(&mut self, model: String) {
+        self.state.settings.chat_model = model;
+        self.settings_draft
+            .chat_model
+            .clone_from(&self.state.settings.chat_model);
+        self.dirty = true;
     }
 
     /// Opens the find bar over the selected conversation, or puts the cursor back in it.
@@ -346,6 +351,7 @@ impl JanusApp {
             .get(&id)
             .map(|s| s.terminals().snapshots())
             .unwrap_or_default();
+        let models = self.state.settings.model_names();
         let action = ui
             .add_enabled_ui(!self.questions.contains_key(&id), |ui| {
                 conversation::show(
@@ -357,6 +363,7 @@ impl JanusApp {
                         preview: &mut self.pending_preview,
                         terminals: &terminals,
                         find: &mut self.find,
+                        models: &models,
                     },
                 )
             })
@@ -386,6 +393,10 @@ impl JanusApp {
                 }
             }
             conversation::Action::Restart(position, content) => {
+                self.request_restart(position, content, false)
+            }
+            conversation::Action::RestartWith(position, content, model) => {
+                self.choose_model(model);
                 self.request_restart(position, content, false)
             }
             conversation::Action::UndoChanges(position) => self.request_undo(id, position),
