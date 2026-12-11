@@ -362,6 +362,8 @@ fn a_reply_shows_its_tokens_and_cost_with_the_details_on_hover() {
         ..spend
     };
     assert_eq!(unpriced.label(), "12.3K tokens");
+    assert_eq!(unpriced.chat_total(), "本对话累计 12340 tokens。");
+    assert_eq!(spend.chat_total(), "本对话累计 12340 tokens，约 $0.012。");
     assert!(!unpriced.details().contains("models.dev"));
     for (cost, shown) in [
         (0., "$0"),

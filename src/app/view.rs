@@ -213,6 +213,11 @@ impl JanusApp {
             .as_ref()
             .filter(|usage| usage.matches(&settings))
             .map(|usage| (usage.tokens, usage.source));
+        let spend = crate::domain::execution::spend(
+            chat.traces.iter().flat_map(|trace| &trace.steps),
+            |model| self.state.settings.model_price(model),
+        )
+        .map(|(usage, cost)| crate::ui::components::message::Spend { usage, cost });
         let action = ui
             .add_enabled_ui(!question_open, |ui| {
                 composer::show(
@@ -241,6 +246,7 @@ impl JanusApp {
                         force_model_menu: std::mem::take(&mut self.model_menu_requested),
                         settings: &settings,
                         usage,
+                        spend,
                     },
                 )
             })

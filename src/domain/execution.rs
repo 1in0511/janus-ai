@@ -119,6 +119,27 @@ impl std::ops::AddAssign for Usage {
     }
 }
 
+/// The tokens `steps` used, and what they cost when `price` knows the price of every
+/// model involved; `None` when no step reported any usage.
+pub(crate) fn spend<'a>(
+    steps: impl IntoIterator<Item = &'a Step>,
+    price: impl Fn(&str) -> Option<crate::domain::model::Price>,
+) -> Option<(Usage, Option<f64>)> {
+    let mut total = Usage::default();
+    let mut cost = Some(0.);
+    let mut any = false;
+    for step in steps {
+        let Some(used) = step.usage else {
+            continue;
+        };
+        any = true;
+        total += used;
+        let rate = step.model.as_deref().and_then(&price);
+        cost = cost.zip(rate).map(|(cost, rate)| cost + rate.cost(&used));
+    }
+    any.then_some((total, cost))
+}
+
 fn is_zero(value: &u64) -> bool {
     *value == 0
 }

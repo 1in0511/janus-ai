@@ -44,6 +44,24 @@ impl Spend {
         }
     }
 
+    /// What a whole chat has used so far, in one line.
+    pub(crate) fn chat_total(&self) -> String {
+        let tokens = self.usage.input + self.usage.output;
+        match self.cost {
+            Some(cost) => tf!(
+                "本对话累计 {} tokens，约 {}。",
+                "This chat so far: {} tokens, about {}.",
+                tokens,
+                dollars(cost)
+            ),
+            None => tf!(
+                "本对话累计 {} tokens。",
+                "This chat so far: {} tokens.",
+                tokens
+            ),
+        }
+    }
+
     fn details(&self) -> String {
         let Spend { usage, cost } = self;
         let mut lines = vec![if usage.cached > 0 {

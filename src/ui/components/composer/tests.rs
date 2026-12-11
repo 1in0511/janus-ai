@@ -56,6 +56,7 @@ fn frame_with_usage(
                         force_model_menu: false,
                         settings,
                         usage,
+                        spend: None,
                     },
                 );
                 result.1 = ui.cursor().min.y - top;

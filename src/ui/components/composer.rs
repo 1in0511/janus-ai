@@ -26,6 +26,8 @@ pub(crate) struct Composer<'a> {
     pub settings: &'a crate::domain::Settings,
     /// Input tokens of this chat's latest model call, for the model shown.
     pub usage: Option<(u64, crate::domain::context::UsageSource)>,
+    /// What the whole chat has used so far.
+    pub spend: Option<super::message::Spend>,
 }
 
 #[derive(Default)]
@@ -211,7 +213,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
 
                         action.model = model_picker::show(ui, props.models, props.force_model_menu, props.settings);
                         if let Some(usage) = props.usage {
-                            usage_label(ui, usage, props.settings.context_window());
+                            usage_label(ui, usage, props.settings.context_window(), props.spend);
                         }
                     });
                 });
@@ -227,6 +229,7 @@ fn usage_label(
     ui: &mut egui::Ui,
     (tokens, source): (u64, crate::domain::context::UsageSource),
     window: u32,
+    spend: Option<super::message::Spend>,
 ) {
     use crate::domain::context::UsageSource;
     let how = match source {
@@ -250,11 +253,16 @@ fn usage_label(
     } else {
         text.weak()
     };
-    ui.label(text).on_hover_text(tf!(
+    let mut hint = tf!(
         "上下文：上次模型调用输入 {tokens} tokens（{how}），占模型上限的 {:.0}%。",
         "Context: the last model call took {tokens} tokens as input ({how}), {:.0}% of the model limit.",
         share * 100.
-    ));
+    );
+    if let Some(spend) = spend {
+        hint.push('\n');
+        hint.push_str(&spend.chat_total());
+    }
+    ui.label(text).on_hover_text(hint);
 }
 
 pub(crate) fn compact_tokens(tokens: u64) -> String {
