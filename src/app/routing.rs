@@ -33,25 +33,24 @@ impl JanusApp {
 
     pub(super) fn display_settings(&self, chat: u64) -> Settings {
         let settings = &self.state.settings;
-        if let Some(usage) = self
-            .state
-            .chats
-            .iter()
-            .find(|item| item.id == chat)
-            .and_then(|chat| chat.context_usage.as_ref())
-        {
+        let chat = self.state.chats.iter().find(|item| item.id == chat);
+        let instructions = chat.map_or("", |chat| chat.instructions.as_str());
+        if let Some(usage) = chat.and_then(|chat| chat.context_usage.as_ref()) {
             for service in settings.model_services(settings.selected_model()) {
-                let routed = settings.routed_to(service, settings.selected_model());
+                let mut routed = settings.routed_to(service, settings.selected_model());
+                routed.add_chat_instructions(instructions);
                 if usage.matches(&routed) {
                     return routed;
                 }
             }
         }
-        self.next_route().unwrap_or_else(|| {
+        let mut settings = self.next_route().unwrap_or_else(|| {
             let mut settings = settings.clone();
             settings.model = settings.selected_model().into();
             settings
-        })
+        });
+        settings.add_chat_instructions(instructions);
+        settings
     }
 
     pub(super) fn composer_settings(&self, chat: u64) -> Settings {

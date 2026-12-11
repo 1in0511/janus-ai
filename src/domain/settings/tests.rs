@@ -130,3 +130,21 @@ fn services_named_by_default_follow_the_interface_language() {
     settings.localize_default_names();
     assert_eq!(settings.connection.name, "默认服务");
 }
+
+#[test]
+fn chat_instructions_follow_the_default_ones_or_stand_alone() {
+    let mut settings = Settings::default();
+    settings.add_chat_instructions("  ");
+    assert_eq!(settings.instructions, "");
+    settings.add_chat_instructions(" Play a pirate. ");
+    assert_eq!(settings.instructions, "Play a pirate.");
+    let mut settings = Settings {
+        instructions: "Answer in English.\n".into(),
+        ..Default::default()
+    };
+    settings.add_chat_instructions("Play a pirate.");
+    assert_eq!(
+        settings.instructions,
+        "Answer in English.\n\nFor this chat:\nPlay a pirate."
+    );
+}

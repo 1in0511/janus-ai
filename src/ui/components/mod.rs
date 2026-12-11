@@ -3,6 +3,7 @@ pub(crate) mod composer;
 pub(crate) mod confirm_dialog;
 
 pub(crate) mod execution_log;
+pub(crate) mod instructions_dialog;
 pub(crate) mod message;
 pub(crate) mod message_editor;
 pub(crate) mod model_picker;

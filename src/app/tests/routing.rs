@@ -197,3 +197,52 @@ fn model_discovery_is_scoped_to_each_service_and_partial_failures_keep_other_mod
         ["second-model"]
     );
 }
+
+#[test]
+fn a_chat_sends_its_own_instructions_after_the_default_ones() {
+    let answer = json!({"choices":[{"message":{"content":"Aye"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":120,"completion_tokens":2}})
+    .to_string();
+    let (mut service, server) = scripted_service(vec![
+        ("200 OK", "application/json", &answer),
+        ("200 OK", "application/json", &answer),
+    ]);
+    set_protocol(&mut service, crate::inference::Api::Chat);
+    service.model = "fixture-model".into();
+    let mut app = app();
+    app.state.settings.connection = service.connection;
+    app.state.settings.chat_model = "fixture-model".into();
+    app.state.settings.instructions = "Be brief.".into();
+    app.state.chats[0].instructions = "  Answer as a ship's cook.\n".into();
+    app.start("What is for dinner?".into());
+    wait_for_reply(&mut app);
+    // The meter still reads this chat's last call with its instructions in place.
+    assert!(
+        app.state.chats[0]
+            .context_usage
+            .as_ref()
+            .is_some_and(|usage| usage.matches(&app.display_settings(1)))
+    );
+    app.state.chats[0].instructions.clear();
+    app.start("And tomorrow?".into());
+    wait_for_reply(&mut app);
+    let system = |request: &str| {
+        let body: serde_json::Value =
+            serde_json::from_str(&request[request.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        assert_eq!(body["messages"][0]["role"], "system");
+        body["messages"][0]["content"].as_str().unwrap().to_owned()
+    };
+    let requests = server.join().unwrap();
+    let first = system(&requests[0]);
+    assert!(
+        first.ends_with(
+            "\n\nUser preferences:\nBe brief.\n\nFor this chat:\nAnswer as a ship's cook."
+        ),
+        "{first}"
+    );
+    let second = system(&requests[1]);
+    assert!(
+        second.ends_with("\n\nUser preferences:\nBe brief."),
+        "{second}"
+    );
+}

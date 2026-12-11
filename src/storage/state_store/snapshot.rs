@@ -41,6 +41,7 @@ impl ChatUpdate {
         metadata.workspace.clone_from(&chat.workspace);
         metadata.pinned = chat.pinned;
         metadata.title_generated = chat.title_generated;
+        metadata.instructions.clone_from(&chat.instructions);
         metadata.context_usage.clone_from(&chat.context_usage);
         let changed = positions(&chat.revisions.messages, since, chat.messages.len());
         let commands = changed

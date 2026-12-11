@@ -7,18 +7,18 @@ mod attachments;
 mod commands;
 mod context;
 
-const VERSION: i64 = 8;
+const VERSION: i64 = 9;
 
 const SCHEMA: &str = "
 CREATE TABLE app (id INTEGER PRIMARY KEY CHECK(id=1), settings TEXT NOT NULL, selected INTEGER, sidebar INTEGER NOT NULL);
-CREATE TABLE chats (id INTEGER PRIMARY KEY, ordinal INTEGER NOT NULL, title TEXT NOT NULL, updated_at INTEGER NOT NULL, draft TEXT NOT NULL, workspace TEXT, pinned INTEGER NOT NULL DEFAULT 0, title_generated INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE chats (id INTEGER PRIMARY KEY, ordinal INTEGER NOT NULL, title TEXT NOT NULL, updated_at INTEGER NOT NULL, draft TEXT NOT NULL, workspace TEXT, pinned INTEGER NOT NULL DEFAULT 0, title_generated INTEGER NOT NULL DEFAULT 0, instructions TEXT NOT NULL DEFAULT '');
 CREATE TABLE messages (chat INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, position INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, reasoning TEXT, PRIMARY KEY(chat, position));
 CREATE TABLE traces (chat INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, position INTEGER NOT NULL, message INTEGER NOT NULL, request INTEGER NOT NULL, PRIMARY KEY(chat, position));
 CREATE TABLE steps (chat INTEGER NOT NULL, trace INTEGER NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(chat, trace, position), FOREIGN KEY(chat, trace) REFERENCES traces(chat, position) ON DELETE CASCADE);
 CREATE TABLE context_usage (chat INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, payload TEXT NOT NULL);
 CREATE TABLE attachments (chat INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, message INTEGER NOT NULL, position INTEGER NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(chat,message,position));
 CREATE TABLE message_commands (chat INTEGER NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(chat, position), FOREIGN KEY(chat, position) REFERENCES messages(chat, position) ON DELETE CASCADE);
-PRAGMA user_version=8;";
+PRAGMA user_version=9;";
 
 /// Brings data saved by an earlier version up to [`VERSION`], all at once or not at all.
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -29,6 +29,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (
         7,
         "ALTER TABLE chats ADD COLUMN title_generated INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=8;",
+    ),
+    (
+        8,
+        "ALTER TABLE chats ADD COLUMN instructions TEXT NOT NULL DEFAULT ''; PRAGMA user_version=9;",
     ),
 ];
 
@@ -145,8 +149,8 @@ pub(super) fn save(path: &Path, batch: &Batch) -> io::Result<()> {
     for update in &batch.chats {
         let chat = &update.metadata;
         let ordinal = batch.ids.iter().position(|id| *id == chat.id).unwrap();
-        transaction.execute("INSERT INTO chats(id,ordinal,title,updated_at,draft,workspace,pinned,title_generated) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET ordinal=excluded.ordinal,title=excluded.title,updated_at=excluded.updated_at,draft=excluded.draft,workspace=excluded.workspace,pinned=excluded.pinned,title_generated=excluded.title_generated WHERE ordinal IS NOT excluded.ordinal OR title IS NOT excluded.title OR updated_at IS NOT excluded.updated_at OR draft IS NOT excluded.draft OR workspace IS NOT excluded.workspace OR pinned IS NOT excluded.pinned OR title_generated IS NOT excluded.title_generated",
-            params![chat.id, ordinal, chat.title, chat.updated_at, chat.draft, chat.workspace.as_ref().map(json).transpose()?, chat.pinned, chat.title_generated]).map_err(error)?;
+        transaction.execute("INSERT INTO chats(id,ordinal,title,updated_at,draft,workspace,pinned,title_generated,instructions) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(id) DO UPDATE SET ordinal=excluded.ordinal,title=excluded.title,updated_at=excluded.updated_at,draft=excluded.draft,workspace=excluded.workspace,pinned=excluded.pinned,title_generated=excluded.title_generated,instructions=excluded.instructions WHERE ordinal IS NOT excluded.ordinal OR title IS NOT excluded.title OR updated_at IS NOT excluded.updated_at OR draft IS NOT excluded.draft OR workspace IS NOT excluded.workspace OR pinned IS NOT excluded.pinned OR title_generated IS NOT excluded.title_generated OR instructions IS NOT excluded.instructions",
+            params![chat.id, ordinal, chat.title, chat.updated_at, chat.draft, chat.workspace.as_ref().map(json).transpose()?, chat.pinned, chat.title_generated, chat.instructions]).map_err(error)?;
         context::save(&transaction, chat)?;
         attachments::save(&transaction, chat.id, -1, &chat.draft_attachments)?;
         for (position, message) in &update.messages {
@@ -218,16 +222,20 @@ pub(super) fn load(path: &Path) -> io::Result<SavedState> {
         sidebar_open,
         chats: Vec::new(),
     };
-    // Data that could not be brought up to date has no pins or suggested titles yet.
+    // Data that could not be brought up to date has no pins, suggested titles or chat
+    // instructions yet.
     let version: i64 = transaction
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(error)?;
     let mut statement = transaction
         .prepare(match version {
-            ..7 => "SELECT id,title,updated_at,draft,workspace,0,0 FROM chats ORDER BY ordinal",
-            7 => "SELECT id,title,updated_at,draft,workspace,pinned,0 FROM chats ORDER BY ordinal",
+            ..7 => "SELECT id,title,updated_at,draft,workspace,0,0,'' FROM chats ORDER BY ordinal",
+            7 => "SELECT id,title,updated_at,draft,workspace,pinned,0,'' FROM chats ORDER BY ordinal",
+            8 => {
+                "SELECT id,title,updated_at,draft,workspace,pinned,title_generated,'' FROM chats ORDER BY ordinal"
+            }
             _ => {
-                "SELECT id,title,updated_at,draft,workspace,pinned,title_generated FROM chats ORDER BY ordinal"
+                "SELECT id,title,updated_at,draft,workspace,pinned,title_generated,instructions FROM chats ORDER BY ordinal"
             }
         })
         .map_err(error)?;
@@ -245,6 +253,7 @@ pub(super) fn load(path: &Path) -> io::Result<SavedState> {
             .transpose()?;
         chat.pinned = row.get(5).map_err(error)?;
         chat.title_generated = row.get(6).map_err(error)?;
+        chat.instructions = row.get(7).map_err(error)?;
         context::load(&transaction, &mut chat)?;
         let mut messages = transaction
             .prepare("SELECT role,content,reasoning FROM messages WHERE chat=?1 ORDER BY position")

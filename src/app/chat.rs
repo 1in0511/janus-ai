@@ -87,6 +87,7 @@ impl JanusApp {
         let Some(chat) = self.state.chats.iter().find(|chat| chat.id == id) else {
             return;
         };
+        settings.add_chat_instructions(&chat.instructions);
         let workspace = match Workspace::restore(chat.workspace.as_deref()) {
             Ok(workspace) => workspace,
             Err(error) => {

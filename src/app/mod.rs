@@ -109,6 +109,8 @@ pub(crate) struct JanusApp {
     background_requests: Vec<BackgroundRequest>,
     focus_input: bool,
     editing: Option<MessageEdit>,
+    /// A chat's instructions being edited, as typed so far.
+    chat_instructions: Option<(u64, String)>,
     rename: Option<(u64, String)>,
     /// What the sidebar searches the chats for, and the chats that last matched it.
     search: String,

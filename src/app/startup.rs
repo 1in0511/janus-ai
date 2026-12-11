@@ -110,6 +110,7 @@ impl JanusApp {
             focus_input: true,
             editing: None,
             rename: None,
+            chat_instructions: None,
             search: String::new(),
             search_cache: None,
             search_focus: None,

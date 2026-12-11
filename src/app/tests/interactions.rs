@@ -963,3 +963,92 @@ fn a_button_takes_the_reader_back_to_the_newest_message() {
     let output = frame(&mut app, vec![]);
     assert!(button(&output).is_none(), "back at the newest message");
 }
+
+#[test]
+fn chat_instructions_are_set_from_the_composer_and_can_be_cleared() {
+    let mut app = app();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    context.enable_accesskit();
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let labelled = |output: &egui::FullOutput, label: &str| {
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("missing {label}"));
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.) as f32,
+            ((bounds.y0 + bounds.y1) / 2.) as f32,
+        );
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    };
+    let output = frame(&mut app, vec![]);
+    frame(
+        &mut app,
+        labelled(&output, "对话指令：为这个对话设定角色或要求"),
+    );
+    assert_eq!(app.chat_instructions, Some((1, String::new())));
+    // The field takes the keyboard, not the message box behind it.
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![egui::Event::Text("Play a pirate.".into())]);
+    assert_eq!(app.state.chats[0].draft, "保留的对话草稿");
+    frame(&mut app, click(&output, "保存"));
+    assert_eq!(app.chat_instructions, None);
+    assert_eq!(app.state.chats[0].instructions, "Play a pirate.");
+    assert!(app.dirty);
+    // Escape leaves them as they were.
+    let output = frame(&mut app, vec![]);
+    frame(&mut app, click(&output, "指令"));
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![egui::Event::Text(" Arr.".into())]);
+    frame(
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    assert_eq!(app.chat_instructions, None);
+    assert_eq!(app.state.chats[0].instructions, "Play a pirate.");
+    // Clearing and saving removes them.
+    let output = frame(&mut app, vec![]);
+    let output = frame(&mut app, click(&output, "指令"));
+    let output = frame(&mut app, click(&output, "清除"));
+    frame(&mut app, click(&output, "保存"));
+    assert_eq!(app.state.chats[0].instructions, "");
+}

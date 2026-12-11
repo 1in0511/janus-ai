@@ -2,7 +2,7 @@ use super::JanusApp;
 use super::Page;
 use crate::ui::{
     components::{
-        composer, model_picker, question, rename_dialog,
+        composer, instructions_dialog, model_picker, question, rename_dialog,
         toast::{self, Toast},
         workspace_picker,
     },
@@ -223,6 +223,7 @@ impl JanusApp {
                         attachments: &chat.draft_attachments,
                         attaching: self.attachments_loading.contains(&id),
                         workspace: chat.workspace.as_deref(),
+                        instructions: &chat.instructions,
                         busy,
                         focus: &mut self.focus_input,
                         can_focus: self.page == Page::Chat && !dialog_open && !question_open,
@@ -261,6 +262,10 @@ impl JanusApp {
         }
         if action.attach {
             self.choose_attachments();
+        }
+        if action.instructions {
+            let chat = &self.state.chats[index];
+            self.chat_instructions = Some((chat.id, chat.instructions.clone()));
         }
         if action.paste_image {
             self.paste_image();
@@ -450,6 +455,27 @@ impl JanusApp {
             }
             rename_dialog::Action::KeepOpen => self.rename = Some((id, title)),
             rename_dialog::Action::Close => {}
+        }
+    }
+
+    pub(super) fn chat_instructions_window(&mut self, context: &egui::Context) {
+        let Some((id, mut text)) = self.chat_instructions.take() else {
+            return;
+        };
+        match instructions_dialog::show(context, &mut text) {
+            instructions_dialog::Action::Save => {
+                if let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) {
+                    let text = text.trim();
+                    if chat.instructions != text {
+                        chat.instructions = text.into();
+                        chat.touch();
+                        self.dirty = true;
+                    }
+                }
+                self.focus_current_input();
+            }
+            instructions_dialog::Action::KeepOpen => self.chat_instructions = Some((id, text)),
+            instructions_dialog::Action::Close => self.focus_current_input(),
         }
     }
 

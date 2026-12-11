@@ -61,6 +61,10 @@ pub(crate) struct Chat {
     /// is edited, unlike a title the user chose.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub title_generated: bool,
+    /// What this chat asks of the model on top of the default instructions: a role to
+    /// play, a style, a standing request.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub traces: Vec<crate::domain::execution::Trace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -205,6 +209,7 @@ impl Chat {
             workspace: None,
             pinned: false,
             title_generated: false,
+            instructions: String::new(),
             traces: Vec::new(),
             context_usage: None,
             error: None,
@@ -428,6 +433,7 @@ impl Chat {
             .cloned()
             .collect();
         chat.workspace.clone_from(&self.workspace);
+        chat.instructions.clone_from(&self.instructions);
         Some(chat)
     }
 

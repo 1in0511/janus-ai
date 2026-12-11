@@ -1,6 +1,6 @@
 use super::{model_picker, workspace_picker};
 use crate::ui::{
-    atoms::{self, Icon},
+    atoms::{self, Icon, TooltipExt},
     layout::centered,
     theme,
 };
@@ -13,6 +13,8 @@ pub(crate) struct Composer<'a> {
     pub attachments: &'a [crate::domain::attachment::Attachment],
     pub attaching: bool,
     pub workspace: Option<&'a Path>,
+    /// What this chat asks of the model on top of the default instructions.
+    pub instructions: &'a str,
     pub busy: bool,
     pub focus: &'a mut bool,
     pub can_focus: bool,
@@ -34,6 +36,8 @@ pub(crate) struct Action {
     /// Up arrow in an empty field: edit the last message sent.
     pub edit_last: bool,
     pub workspace: Option<workspace_picker::Action>,
+    /// Open this chat's instructions.
+    pub instructions: bool,
     pub model: model_picker::Action,
 }
 
@@ -118,6 +122,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                     ui.add_enabled_ui(!props.busy, |ui| {
                         action.workspace = workspace_picker::show(ui, props.workspace);
                     });
+                    action.instructions = instructions_button(ui, props.instructions).clicked();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if props.busy && props.text.trim().is_empty() && props.attachments.is_empty() {
                             action.stop =
@@ -194,3 +199,41 @@ fn trim_zero(number: String) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// Opens this chat's instructions: an icon until there are some, then the icon and a
+/// word in the link colour, with the instructions in the tooltip.
+fn instructions_button(ui: &mut egui::Ui, instructions: &str) -> egui::Response {
+    let instructions = instructions.trim();
+    if instructions.is_empty() {
+        return atoms::circle_button(
+            ui,
+            Icon::Sparkle,
+            t!(
+                "对话指令：为这个对话设定角色或要求",
+                "Chat instructions: give this chat a role or standing request"
+            ),
+            32.,
+        );
+    }
+    let accent = ui.visuals().hyperlink_color;
+    let (uri, svg) = Icon::Sparkle.svg();
+    let image = egui::Image::from_bytes(uri, svg)
+        .tint(accent)
+        .fit_to_exact_size(egui::vec2(18., 18.));
+    let mut preview: String = instructions.chars().take(300).collect();
+    if preview.len() < instructions.len() {
+        preview.push('…');
+    }
+    ui.add(
+        egui::Button::image_and_text(
+            image,
+            egui::RichText::new(t!("指令", "Instructions")).color(accent),
+        )
+        .frame(false)
+        .min_size(egui::vec2(32., 32.)),
+    )
+    .tooltip(tf!(
+        "对话指令（点击编辑）：\n{preview}",
+        "Chat instructions (click to edit):\n{preview}"
+    ))
+}

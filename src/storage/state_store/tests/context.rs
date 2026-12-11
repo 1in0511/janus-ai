@@ -28,7 +28,7 @@ fn usage_snapshots_survive_restart_without_rewriting_history() {
         connection
             .query_row("PRAGMA user_version", [], |r| r.get::<_, usize>(0))
             .unwrap(),
-        8
+        9
     );
     restored.chats[0].restart_from(0, "Edited request").unwrap();
     assert!(restored.chats[0].context_usage.is_none());

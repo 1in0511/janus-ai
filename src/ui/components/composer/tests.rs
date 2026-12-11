@@ -41,6 +41,7 @@ fn frame_with_usage(
                         attachments: &[],
                         attaching: false,
                         workspace: None,
+                        instructions: "",
                         busy: false,
                         focus,
                         can_focus: true,

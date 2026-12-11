@@ -25,7 +25,7 @@ pub(super) enum Pending {
 impl JanusApp {
     /// A dialog is open over the window, so the rest of it takes no input.
     pub(super) fn dialog_open(&self) -> bool {
-        self.rename.is_some() || self.confirm.is_some()
+        self.rename.is_some() || self.chat_instructions.is_some() || self.confirm.is_some()
     }
 
     pub(super) fn request_delete(&mut self, id: u64) {

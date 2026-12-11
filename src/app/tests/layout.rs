@@ -158,6 +158,8 @@ fn every_page_fits_the_narrowest_window_in_chinese_and_english() {
         crate::i18n::english_on_this_thread(english);
         let mut app = app();
         app.state.chats[0].draft.clear();
+        // The composer then also names the chat's instructions.
+        app.state.chats[0].instructions = "Answer as a ship's cook.".into();
         app.state.chats.push(Chat::new(2));
         app.state.chats[1].title = "An earlier chat with a long title about refactoring".into();
         let context = egui::Context::default();

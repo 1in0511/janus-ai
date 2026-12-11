@@ -159,6 +159,20 @@ impl DerefMut for Settings {
     }
 }
 impl Settings {
+    /// Adds what one chat asks for after the default instructions, so both reach the
+    /// model as one set of instructions.
+    pub(crate) fn add_chat_instructions(&mut self, chat: &str) {
+        let chat = chat.trim();
+        if chat.is_empty() {
+            return;
+        }
+        let general = self.instructions.trim_end();
+        self.instructions = if general.trim().is_empty() {
+            chat.to_owned()
+        } else {
+            format!("{general}\n\nFor this chat:\n{chat}")
+        };
+    }
     pub(crate) fn services(&self) -> impl Iterator<Item = &ModelService> {
         std::iter::once(&self.connection).chain(&self.other_services)
     }
