@@ -29,10 +29,16 @@ pub(super) fn read_text(dir: &Dir, path: &Path) -> Result<String, String> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err("文件超过 1 MiB，请使用命令工具处理".into());
     }
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        return Err("文件是 UTF-16 编码，可用 run_command 配合 iconv 读取或转换".into());
+    }
     if bytes.contains(&0) {
         return Err("文件包含二进制数据".into());
     }
-    String::from_utf8(bytes).map_err(|_| "文件不是 UTF-8 文本".into())
+    String::from_utf8(bytes).map_err(|_| {
+        "文件不是 UTF-8 文本（可能是 GBK 等其他编码），可用 run_command 配合 iconv 读取或转换"
+            .into()
+    })
 }
 
 /// A name for a temporary file next to `path`.
@@ -84,12 +90,52 @@ pub(super) fn replace(dir: &Dir, path: &Path, content: &str) -> Result<(), Strin
     })
 }
 
+/// Mostly CRLF line endings, as files edited on Windows often have. `read_file` shows
+/// lines without their `\r`, so text the model writes back for such a file uses `\n`.
+fn uses_crlf(text: &str) -> bool {
+    let crlf = text.matches("\r\n").count();
+    crlf > 0 && crlf * 2 >= text.matches('\n').count()
+}
+
+/// `text` with each `\n` not already after a `\r` turned into `\r\n`.
+fn to_crlf(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 32);
+    let mut previous = '\0';
+    for c in text.chars() {
+        if c == '\n' && previous != '\r' {
+            out.push('\r');
+        }
+        out.push(c);
+        previous = c;
+    }
+    out
+}
+
+/// New content for a file that uses CRLF line endings keeps them.
+fn matching_line_endings(before: Option<&str>, content: &str) -> String {
+    if before.is_some_and(uses_crlf) {
+        to_crlf(content)
+    } else {
+        content.to_owned()
+    }
+}
+
 pub(super) fn edited(before: &str, args: &Value) -> Result<String, String> {
     let old = string(args, "old_text")?;
     let new = string(args, "new_text")?;
     if old.is_empty() {
         return Err("old_text 不能为空；创建或完全替换文件请用 write_file".into());
     }
+    // The model sees CRLF lines without their `\r`; match and write in the file's own
+    // line endings.
+    let (old, new) = if before.contains("\r\n") && !before.contains(old) {
+        (to_crlf(old), to_crlf(new))
+    } else if uses_crlf(before) {
+        (old.to_owned(), to_crlf(new))
+    } else {
+        (old.to_owned(), new.to_owned())
+    };
+    let (old, new) = (old.as_str(), new.as_str());
     let count = before.matches(old).count();
     if count == 0 {
         return Err("未找到 old_text，文件可能已变化，请重新读取".into());
@@ -200,7 +246,10 @@ pub(super) fn execute(
             args,
         )?
     } else {
-        string(args, "content")?.to_owned()
+        matching_line_endings(
+            before.as_ref().and_then(|x| x.as_deref()),
+            string(args, "content")?,
+        )
     };
     let parent = path.parent().unwrap_or(Path::new("."));
     if !dir.is_dir(crate::workspace::paths::here(parent)) {

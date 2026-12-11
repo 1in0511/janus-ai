@@ -369,3 +369,56 @@ fn file_tools_read_git_metadata_but_never_change_it() {
     ok(&workspace, "create_directory", json!({"path":"docs/deep"}));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn crlf_files_are_edited_as_read_and_keep_their_line_endings() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    fs::write(
+        root.join("win.txt"),
+        "first line\r\nsecond line\r\nthird line\r\n",
+    )
+    .unwrap();
+    // `read_file` shows the lines without `\r`; the model edits what it saw.
+    let read = ok(&workspace, "read_file", json!({"path":"win.txt"}));
+    assert!(read.output.contains("2: second line"));
+    assert!(!read.output.contains("\\r"));
+    ok(
+        &workspace,
+        "edit_file",
+        json!({"path":"win.txt","old_text":"first line\nsecond line","new_text":"one\ntwo\nthree"}),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("win.txt")).unwrap(),
+        "one\r\ntwo\r\nthree\r\nthird line\r\n"
+    );
+    ok(
+        &workspace,
+        "apply_patch",
+        json!({"edits":[{"path":"win.txt","old_text":"two\nthree","new_text":"2\n3"}]}),
+    );
+    // Whole-file writes keep CRLF too, and a new file is written as given.
+    ok(
+        &workspace,
+        "write_file",
+        json!({"path":"win.txt","content":"a\nb\n"}),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("win.txt")).unwrap(),
+        "a\r\nb\r\n"
+    );
+    ok(
+        &workspace,
+        "write_file",
+        json!({"path":"unix.txt","content":"a\nb\n"}),
+    );
+    assert_eq!(fs::read_to_string(root.join("unix.txt")).unwrap(), "a\nb\n");
+    // A file in another encoding says how to read it instead of only refusing.
+    fs::write(root.join("utf16.txt"), [0xFF, 0xFE, b'a', 0]).unwrap();
+    let refused = workspace.execute("read_file", &json!({"path":"utf16.txt"}).to_string());
+    assert!(refused.output.contains("UTF-16"), "{}", refused.output);
+    fs::write(root.join("gbk.txt"), [0xC4, 0xE3, 0xBA, 0xC3]).unwrap();
+    let refused = workspace.execute("read_file", &json!({"path":"gbk.txt"}).to_string());
+    assert!(refused.output.contains("iconv"), "{}", refused.output);
+    fs::remove_dir_all(root).unwrap();
+}
