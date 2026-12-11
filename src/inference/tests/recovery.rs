@@ -339,3 +339,45 @@ fn a_single_service_keeps_trying_through_a_longer_outage_then_gives_up() {
     assert!(result.is_err());
     assert_eq!(server.join().unwrap().len(), attempts);
 }
+
+#[test]
+fn a_reply_is_capped_by_what_it_holds_not_by_the_events_around_it() {
+    let frame = |text: &str| {
+        format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}}}}]}}\n\n")
+    };
+    let finish =
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+
+    // Many small deltas: over 4 MiB on the wire, well under it in text.
+    let small = frame(&"x".repeat(20));
+    let chatty = small.repeat(90_000) + finish;
+    assert!(chatty.len() > 4 << 20);
+    let (mut settings, server) = scripted_service(vec![("200 OK", "text/event-stream", &chatty)]);
+    settings.model = "cap-fixture".into();
+    let turn = run_request(super::super::request_turn(
+        &settings,
+        || crate::inference::request_body(&settings, &[]),
+        |_| {},
+        |_| {},
+    ))
+    .unwrap();
+    assert_eq!(turn.text.len(), 20 * 90_000);
+    server.join().unwrap();
+
+    // A reply that itself holds more than 4 MiB is stopped.
+    let large = frame(&"y".repeat(64 << 10));
+    let oversized = large.repeat(70) + finish;
+    let (mut settings, server) =
+        scripted_service(vec![("200 OK", "text/event-stream", &oversized)]);
+    settings.model = "cap-fixture".into();
+    let error = run_request(super::super::request_turn(
+        &settings,
+        || crate::inference::request_body(&settings, &[]),
+        |_| {},
+        |_| {},
+    ))
+    .err()
+    .unwrap();
+    assert!(error.contains("4 MiB"), "{error}");
+    let _ = server.join();
+}

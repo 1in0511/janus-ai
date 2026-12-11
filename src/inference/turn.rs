@@ -13,6 +13,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// What one reply may hold: its text, thinking and tool arguments together.
+const MAX_REPLY_BYTES: usize = 4 << 20;
+/// What one reply's stream may carry, protocol framing included.
+const MAX_STREAM_BYTES: usize = 64 << 20;
+
 /// One model turn whose text streams straight to the reader: once any of it has been
 /// shown, a failure is reported rather than tried again.
 pub(crate) async fn request_turn(
@@ -314,11 +319,13 @@ async fn attempt_turn(
         let Some(chunk) = chunk else {
             break;
         };
+        // The stream wraps every few characters in a JSON event, so what the model wrote
+        // is capped, and the stream itself only far above it.
         total += chunk.len();
-        if total > 4_194_304 {
+        if total > MAX_STREAM_BYTES {
             return Err(t!(
-                "本轮回复超过 4 MiB，请缩小任务后重试。",
-                "This reply is over 4 MiB; narrow the task and retry."
+                "模型服务发送的数据超过 64 MiB，已停止接收。",
+                "The model service sent over 64 MiB; stopped receiving."
             )
             .into());
         }
@@ -332,6 +339,13 @@ async fn attempt_turn(
             delta(text);
         }
         watch.observe(decoder.generated_bytes);
+        if decoder.generated_bytes > MAX_REPLY_BYTES {
+            return Err(t!(
+                "本轮回复超过 4 MiB，请缩小任务后重试。",
+                "This reply is over 4 MiB; narrow the task and retry."
+            )
+            .into());
+        }
         if let Some(update) = decoder.take_thinking_update() {
             progress(TurnProgress::Reasoning(update));
             previous_generation = decoder.generated_bytes;
