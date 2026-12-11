@@ -95,9 +95,12 @@ mod tests {
     #[test]
     fn the_window_opens_as_it_was_left_within_sensible_bounds() {
         let directory = std::env::temp_dir().join(format!(
-            "janus-window-test-{}-{:?}",
+            "janus-window-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         assert_eq!(WindowState::load(&directory), WindowState::default());
         let mut state = WindowState::default();
