@@ -36,7 +36,7 @@ fn data_saved_before_pinning_opens_and_a_pin_survives_a_restart() {
     assert_eq!(state.chats[0].messages[0].content, "你好");
     assert!(!state.chats[0].pinned);
     let version = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-    assert_eq!(version(&db).unwrap(), 7);
+    assert_eq!(version(&db).unwrap(), 8);
     state.chats[0].pinned = true;
     state.chats[0].touch();
     store.save(&state).unwrap();
@@ -44,7 +44,40 @@ fn data_saved_before_pinning_opens_and_a_pin_survives_a_restart() {
     assert!(restored.chats[0].pinned);
     assert_state(&restored, &state);
     // Opening it again changes nothing more.
-    assert_eq!(version(&db).unwrap(), 7);
+    assert_eq!(version(&db).unwrap(), 8);
+    drop(db);
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn pinned_data_from_before_suggested_titles_opens_and_keeps_the_mark() {
+    let store = store();
+    fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+    let db = Connection::open(&store.path).unwrap();
+    db.execute_batch(VERSION_6).unwrap();
+    db.execute_batch(
+        "ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=7;",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO app VALUES(1,?1,7,1)",
+        [serde_json::to_string(&SavedState::default().settings).unwrap()],
+    )
+    .unwrap();
+    db.execute("INSERT INTO chats VALUES(7,0,'置顶的对话',1,'',NULL,1)", [])
+        .unwrap();
+    let mut state = store.load().unwrap();
+    assert!(state.chats[0].pinned);
+    assert!(!state.chats[0].title_generated);
+    let version = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
+    assert_eq!(version(&db).unwrap(), 8);
+    state.chats[0].title = "Suggested".into();
+    state.chats[0].title_generated = true;
+    state.chats[0].touch();
+    store.save(&state).unwrap();
+    let restored = Store::new(store.path.clone()).load().unwrap();
+    assert_eq!(restored.chats[0].title, "Suggested");
+    assert!(restored.chats[0].title_generated && restored.chats[0].pinned);
     drop(db);
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }

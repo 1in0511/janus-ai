@@ -124,6 +124,8 @@ impl JanusApp {
             .find(|chat| chat.id == id)
             .unwrap()
             .start_trace(request);
+        let mut route = settings.clone();
+        route.other_services.clear();
         let cancel = agent::spawn_request(
             settings,
             demand,
@@ -135,7 +137,8 @@ impl JanusApp {
             },
             tools,
         );
-        self.active.insert(id, Active::reply(request, cancel));
+        self.active
+            .insert(id, Active::reply(request, cancel).routed(route));
         self.dirty = true;
         self.focus_input = true;
     }

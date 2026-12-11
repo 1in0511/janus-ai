@@ -443,6 +443,7 @@ impl JanusApp {
             rename_dialog::Action::Save => {
                 if let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) {
                     chat.title = title.trim().into();
+                    chat.title_generated = false;
                     chat.touch();
                     self.dirty = true;
                 }

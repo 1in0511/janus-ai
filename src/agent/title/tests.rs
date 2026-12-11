@@ -44,3 +44,73 @@ fn a_failed_or_empty_answer_gives_no_title() {
     assert!(run_request(title(&settings, "question", "answer")).is_err());
     assert_eq!(server.join().unwrap().len(), 2);
 }
+
+#[test]
+fn a_failed_title_is_not_tried_again_and_leaves_the_service_healthy() {
+    let titled = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Rotating logs\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let (mut settings, server) = scripted_service(vec![
+        (
+            "503 Service Unavailable",
+            "application/json",
+            r#"{"error":{"message":"busy"}}"#,
+        ),
+        ("200 OK", "text/event-stream", titled),
+    ]);
+    settings.model = "title-fixture".into();
+    // A retry would have reached the second answer and returned a title.
+    assert!(run_request(title(&settings, "question", "answer")).is_err());
+    assert!(crate::inference::service_healthy(&settings));
+    assert_eq!(
+        run_request(title(&settings, "question", "answer")).unwrap(),
+        "Rotating logs"
+    );
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+#[test]
+fn a_title_turns_thinking_off_when_it_can_and_otherwise_thinks_least_without_a_short_limit() {
+    use crate::domain::settings::{ReasoningEffort as Effort, ReasoningKind, ReasoningProfile};
+    let titled = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Rotating logs\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let (mut settings, server) = scripted_service(vec![
+        ("200 OK", "text/event-stream", titled),
+        ("200 OK", "text/event-stream", titled),
+    ]);
+    settings.model = "title-fixture".into();
+    settings
+        .reasoning
+        .insert("title-fixture".into(), Effort::High);
+    let profile = |levels: &[Effort]| ReasoningProfile {
+        kind: ReasoningKind::OpenRouter,
+        levels: levels.to_vec(),
+        budget: None,
+        controls: Default::default(),
+    };
+    settings.reasoning_profiles.insert(
+        "title-fixture".into(),
+        profile(&[Effort::Off, Effort::Low, Effort::High]),
+    );
+    run_request(title(&settings, "question", "answer")).unwrap();
+    settings.reasoning_profiles.insert(
+        "title-fixture".into(),
+        profile(&[Effort::Medium, Effort::Low, Effort::High]),
+    );
+    run_request(title(&settings, "question", "answer")).unwrap();
+    let bodies: Vec<serde_json::Value> = server
+        .join()
+        .unwrap()
+        .iter()
+        .map(|request| {
+            serde_json::from_str(&request[request.find("\r\n\r\n").unwrap() + 4..]).unwrap()
+        })
+        .collect();
+    assert_eq!(bodies[0]["reasoning"]["effort"], "none");
+    assert_eq!(bodies[0]["max_tokens"], 256);
+    assert_eq!(bodies[1]["reasoning"]["effort"], "low");
+    assert!(bodies[1].get("max_tokens").is_none(), "{}", bodies[1]);
+}

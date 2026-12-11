@@ -50,10 +50,12 @@ pub(crate) enum Event {
         request: u64,
         error: Option<String>,
     },
-    /// A title the model suggested for a chat that still had `expected` as its title.
+    /// A title the model suggested for a chat whose title was `expected` and whose first
+    /// message was `question` when it was asked.
     Titled {
         chat: u64,
         expected: String,
+        question: String,
         title: String,
     },
     Models {

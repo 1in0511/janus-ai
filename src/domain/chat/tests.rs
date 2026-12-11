@@ -470,3 +470,26 @@ fn only_a_first_exchange_that_went_well_and_keeps_its_first_title_asks_for_a_nam
     chat.finish(None);
     assert!(chat.title_request().is_none(), "a later exchange");
 }
+
+#[test]
+fn a_suggested_title_survives_regenerating_the_first_reply_but_not_editing_it() {
+    let mut chat = Chat::new(1);
+    chat.begin("How do I rotate logs?".into());
+    chat.append_answer("Use logrotate.");
+    chat.finish(None);
+    assert!(chat.suggest_title(
+        "How do I rotate logs?",
+        "How do I rotate logs?",
+        "Rotating logs".into()
+    ));
+    chat.restart_from(0, "How do I rotate logs?").unwrap();
+    assert_eq!(chat.title, "Rotating logs");
+    assert!(chat.title_generated);
+    chat.restart_from(0, "Rotate logs weekly?").unwrap();
+    assert_eq!(chat.title, "Rotate logs weekly?");
+    assert!(!chat.title_generated);
+    // A title the user chose stays through edits.
+    chat.title = "Ops notes".into();
+    chat.restart_from(0, "Rotate logs daily?").unwrap();
+    assert_eq!(chat.title, "Ops notes");
+}

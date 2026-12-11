@@ -48,6 +48,28 @@ pub(crate) async fn request_round(
     request_turn_with_limits(settings, make_body, delta, progress, limits(settings, true)).await
 }
 
+/// A side request such as a chat's title: one attempt on this service alone, and a
+/// failure neither waits for another try nor marks the service as failing.
+pub(crate) async fn request_once(
+    settings: &Settings,
+    make_body: impl Fn() -> Value,
+) -> Result<Turn> {
+    let limits = limits(settings, false);
+    tokio::time::timeout(
+        limits.total,
+        attempt_turn(settings, &make_body, |_| {}, |_| {}, limits),
+    )
+    .await
+    .map_err(|_| -> String {
+        t!(
+            "模型请求已达到总时限",
+            "The model request hit the total time limit"
+        )
+        .into()
+    })?
+    .map_err(|error| error.message)
+}
+
 fn limits(settings: &Settings, restart: bool) -> Limits {
     Limits {
         generation_idle: Duration::from_secs(settings.requests.idle_seconds),

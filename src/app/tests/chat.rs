@@ -311,13 +311,18 @@ fn a_reply_cut_off_at_the_output_limit_can_go_on_and_keeps_the_draft() {
 }
 
 #[test]
-fn a_first_exchange_asks_for_a_title_and_a_newer_title_is_kept() {
+fn a_first_exchange_asks_the_service_that_answered_for_a_title_and_newer_titles_win() {
     let mut app = app();
     let (cancel, _cancelled) = oneshot::channel();
     let chat = &mut app.state.chats[0];
     chat.begin("How do I rotate logs?".into());
     chat.append_answer("Use logrotate.");
-    app.active.insert(1, Active::reply(7, cancel));
+    let mut route = app.state.settings.clone();
+    route.connection.base_url = "http://127.0.0.1:9/v1".into();
+    route.model = "local-model".into();
+    app.active.insert(1, Active::reply(7, cancel).routed(route));
+    // Another model picked while the reply was written never sees this chat.
+    app.state.settings.chat_model = "cloud-model".into();
     (app.emit)(Event::Finished {
         chat: 1,
         request: 7,
@@ -337,17 +342,45 @@ fn a_first_exchange_asks_for_a_title_and_a_newer_title_is_kept() {
     };
     assert_eq!((*chat, expected.as_str()), (1, "How do I rotate logs?"));
     assert_eq!(exchange.1, "Use logrotate.");
-    assert_eq!(settings.model, "original-model");
-    let titled = |title: &str| Event::Titled {
+    assert_eq!(settings.model, "local-model");
+    assert_eq!(settings.connection.base_url, "http://127.0.0.1:9/v1");
+    let titled = |question: &str, title: &str| Event::Titled {
         chat: 1,
         expected: "How do I rotate logs?".into(),
+        question: question.into(),
         title: title.into(),
     };
-    (app.emit)(titled("Rotating logs"));
+    (app.emit)(titled("How do I rotate logs?", "Rotating logs"));
     app.events();
     assert_eq!(app.state.chats[0].title, "Rotating logs");
-    // A suggestion for a title the chat no longer has changes nothing.
-    (app.emit)(titled("Log rotation"));
+    assert!(app.state.chats[0].title_generated);
+    // A second suggestion for the same exchange changes nothing.
+    (app.emit)(titled("How do I rotate logs?", "Log rotation"));
     app.events();
     assert_eq!(app.state.chats[0].title, "Rotating logs");
+
+    // Editing the first message drops the suggested title for one from the new text,
+    // and a suggestion still on its way for the old text is not taken.
+    let chat = &mut app.state.chats[0];
+    chat.restart_from(0, "Rotate logs weekly?").unwrap();
+    assert_eq!(chat.title, "Rotate logs weekly?");
+    assert!(!chat.title_generated);
+    chat.title = "How do I rotate logs?".into();
+    (app.emit)(titled("How do I rotate logs?", "Stale"));
+    app.events();
+    assert_eq!(app.state.chats[0].title, "How do I rotate logs?");
+
+    // A request that kept no route asks nobody.
+    let (cancel, _cancelled) = oneshot::channel();
+    app.background_requests.clear();
+    app.state.chats[0].title = "Rotate logs weekly?".into();
+    app.active.insert(1, Active::reply(8, cancel));
+    app.state.chats[0].append_answer("Use a weekly rule.");
+    (app.emit)(Event::Finished {
+        chat: 1,
+        request: 8,
+        error: None,
+    });
+    app.events();
+    assert!(app.background_requests.is_empty());
 }

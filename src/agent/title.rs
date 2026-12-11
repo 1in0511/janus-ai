@@ -1,7 +1,7 @@
 use super::{Emit, Event, jobs::run_request};
 use crate::domain::{
     Message, Role, Settings,
-    settings::{ReasoningKind, ReasoningProfile},
+    settings::{ReasoningEffort, ReasoningProfile},
 };
 use std::thread;
 
@@ -23,6 +23,7 @@ pub(crate) fn spawn_title(
             emit(Event::Titled {
                 chat,
                 expected,
+                question: exchange.0,
                 title,
             });
         }
@@ -35,12 +36,21 @@ pub(crate) async fn title(
     answer: &str,
 ) -> Result<String, String> {
     let mut settings = settings.clone();
-    // A title needs no thinking, and a long one is cut short anyway.
-    settings.max_output_tokens = Some(256);
     let model = settings.model.clone();
-    settings
-        .reasoning_profiles
-        .insert(model, ReasoningProfile::empty(ReasoningKind::OpenAi));
+    // A title needs as little thinking as the model allows. Only a reply without any is
+    // kept short: a model that must think would spend the limit before it answered.
+    if let Some(profile) = ReasoningProfile::for_service(&settings) {
+        if profile.levels.contains(&ReasoningEffort::Off) {
+            settings.reasoning.insert(model, ReasoningEffort::Off);
+            settings.max_output_tokens = Some(
+                settings
+                    .max_output_tokens
+                    .map_or(256, |limit| limit.min(256)),
+            );
+        } else if let Some(lowest) = profile.levels.iter().min() {
+            settings.reasoning.insert(model, *lowest);
+        }
+    }
     let messages = [
         Message::text(Role::System, PROMPT),
         Message::text(
@@ -48,12 +58,9 @@ pub(crate) async fn title(
             format!("User:\n{question}\n\nAssistant:\n{answer}"),
         ),
     ];
-    let turn = crate::inference::request_turn(
-        &settings,
-        || crate::inference::request_body(&settings, &messages),
-        |_| {},
-        |_| {},
-    )
+    let turn = crate::inference::request_once(&settings, || {
+        crate::inference::request_body(&settings, &messages)
+    })
     .await?;
     crate::domain::tidy_title(&turn.text).ok_or_else(|| "empty title".to_owned())
 }

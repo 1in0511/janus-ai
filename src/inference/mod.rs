@@ -24,7 +24,7 @@ pub(crate) use protocol::prepare_attachments;
 pub(crate) use protocol::{cache_key, request_body};
 
 pub(crate) use transport::endpoint;
-pub(crate) use turn::{request_round, request_turn};
+pub(crate) use turn::{request_once, request_round, request_turn};
 pub(crate) use types::{ToolCall, Turn, TurnProgress};
 pub(crate) type Result<T> = std::result::Result<T, String>;
 

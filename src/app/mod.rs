@@ -32,11 +32,22 @@ use tokio::sync::oneshot;
 struct Active {
     request: u64,
     cancel: oneshot::Sender<()>,
+    /// The service and model the request went to, for follow-up work on its reply.
+    route: Option<Settings>,
 }
 
 impl Active {
     fn reply(request: u64, cancel: oneshot::Sender<()>) -> Self {
-        Self { request, cancel }
+        Self {
+            request,
+            cancel,
+            route: None,
+        }
+    }
+
+    fn routed(mut self, settings: Settings) -> Self {
+        self.route = Some(settings);
+        self
     }
 }
 

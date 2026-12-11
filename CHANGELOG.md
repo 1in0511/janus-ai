@@ -28,8 +28,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A new chat without a workspace says what choosing one adds.
 - A button over the conversation takes you back to the newest message after scrolling up.
 - Each reply names the model that wrote it, beside its copy and regenerate buttons; picking another model there writes the reply again with it.
-- A reply cut off at the model's output limit offers Continue beside Retry, going on from where it stopped.
-- After a chat's first reply, the model that wrote it suggests a short title for the sidebar; a chat you renamed keeps your title.
+- A reply cut off at the model's output limit offers Continue beside Retry, going on from where it stopped; this includes the Responses API's `max_output_tokens` stop.
+- After a chat's first reply, the model that wrote it suggests a short title for the sidebar, asked once with as little thinking as the model allows; a chat you renamed keeps your title, and editing the first message asks again.
 - The model menu has a search field once it lists more than eight models; Enter picks the first match.
 
 ### Changed
@@ -58,7 +58,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 ### Release
 
 - Releases ship the licenses of every bundled crate and SHA-256 checksums.
-- Saved data moves to version 7 (pinned chats) on first start. Earlier versions of Janus then refuse to open it and leave it unchanged.
+- Saved data moves to version 8 (pinned chats and suggested titles) on first start. Earlier versions of Janus then refuse to open it and leave it unchanged.
 
 ## 1.0.2
 

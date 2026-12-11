@@ -57,6 +57,10 @@ pub(crate) struct Chat {
     /// Kept at the top of the sidebar.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// The title is one the model suggested, which follows the first message when it
+    /// is edited, unlike a title the user chose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_generated: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub traces: Vec<crate::domain::execution::Trace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,6 +116,11 @@ pub(crate) fn tidy_title(text: &str) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
+/// What a title request quotes of a message.
+fn clip(text: &str) -> String {
+    text.trim().chars().take(2_000).collect()
+}
+
 /// The title a chat takes from its first message: its first 26 characters, with line
 /// breaks and runs of spaces folded into single spaces.
 fn title_of(content: &str) -> String {
@@ -155,14 +164,27 @@ impl Chat {
         let [question, answer] = self.messages.as_slice() else {
             return None;
         };
-        let clip = |text: &str| text.trim().chars().take(2_000).collect::<String>();
         (self.error.is_none()
             && question.role == Role::User
             && answer.role == Role::Assistant
             && !question.content.trim().is_empty()
             && !answer.content.trim().is_empty()
+            && !self.title_generated
             && self.title == title_of(&question.content))
         .then(|| (clip(&question.content), clip(&answer.content)))
+    }
+
+    /// Takes a title the model suggested for `question` while the chat had `expected`,
+    /// unless it was renamed or its first message changed since.
+    pub(crate) fn suggest_title(&mut self, expected: &str, question: &str, title: String) -> bool {
+        let current = self.messages.first().map(|message| clip(&message.content));
+        if self.title_generated || self.title != expected || current.as_deref() != Some(question) {
+            return false;
+        }
+        self.title = title;
+        self.title_generated = true;
+        self.touch();
+        true
     }
 
     // Metadata edits do not invalidate message or tool histories.
@@ -182,6 +204,7 @@ impl Chat {
             draft_attachments: Vec::new(),
             workspace: None,
             pinned: false,
+            title_generated: false,
             traces: Vec::new(),
             context_usage: None,
             error: None,
@@ -207,6 +230,7 @@ impl Chat {
         self.touch();
         self.context_usage = None;
         if self.messages.is_empty() {
+            self.title_generated = false;
             self.title = if content.is_empty() {
                 command
                     .as_ref()
@@ -417,10 +441,15 @@ impl Chat {
             return None;
         }
         // Titles made before whitespace was folded count as made from the message too.
-        let custom_title = (position == 0
-            && self.title != title_of(&message.content)
-            && self.title != message.content.chars().take(26).collect::<String>())
-        .then(|| self.title.clone());
+        // A suggested title stays while the message does, and follows it once edited.
+        let keep_title = position == 0
+            && if self.title_generated {
+                message.content.trim() == content
+            } else {
+                self.title != title_of(&message.content)
+                    && self.title != message.content.chars().take(26).collect::<String>()
+            };
+        let custom_title = keep_title.then(|| (self.title.clone(), self.title_generated));
         let original_attachments = message.attachments.clone();
         let draft_attachments =
             std::mem::replace(&mut self.draft_attachments, original_attachments);
@@ -431,8 +460,9 @@ impl Chat {
             .truncate(self.messages.len(), self.traces.len());
         self.begin_command(content.to_owned(), command);
         self.draft_attachments = draft_attachments;
-        if let Some(title) = custom_title {
+        if let Some((title, generated)) = custom_title {
             self.title = title;
+            self.title_generated = generated;
         }
         Some(())
     }

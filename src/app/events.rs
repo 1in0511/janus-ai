@@ -125,7 +125,8 @@ impl JanusApp {
                     .get(&chat)
                     .is_some_and(|job| job.request == request) =>
                 {
-                    self.active.remove(&chat);
+                    // A title goes only to the service and model the chat just used.
+                    let route = self.active.remove(&chat).and_then(|job| job.route);
                     self.questions.remove(&chat);
                     let mut exchange = None;
                     if let Some(chat) = self.state.chats.iter_mut().find(|c| c.id == chat) {
@@ -134,8 +135,7 @@ impl JanusApp {
                             .title_request()
                             .map(|exchange| (chat.title.clone(), exchange));
                     }
-                    if let Some(((expected, exchange), settings)) = exchange.zip(self.next_route())
-                    {
+                    if let Some(((expected, exchange), settings)) = exchange.zip(route) {
                         self.background_requests.push(BackgroundRequest::Title {
                             settings,
                             chat,
@@ -151,18 +151,12 @@ impl JanusApp {
                 Event::Titled {
                     chat,
                     expected,
+                    question,
                     title,
                 } => {
-                    // Renamed meanwhile, or asked again: the newer title stays.
-                    if let Some(chat) = self
-                        .state
-                        .chats
-                        .iter_mut()
-                        .find(|c| c.id == chat && c.title == expected)
-                    {
-                        chat.title = title;
-                        chat.touch();
-                        self.dirty = true;
+                    // Renamed or edited meanwhile: the newer title stays.
+                    if let Some(chat) = self.state.chats.iter_mut().find(|c| c.id == chat) {
+                        self.dirty |= chat.suggest_title(&expected, &question, title);
                     }
                 }
                 Event::Models {
