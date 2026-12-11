@@ -6,6 +6,43 @@ use serde_json::{Value, json};
 pub(crate) use skills::Skill;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Opens `path` under `base` through `dir`, so nothing can lead outside it. cap-std
+/// also refuses a link with an absolute target, even one that stays inside: such a
+/// link is followed when its target is inside `base`, and the target opened through
+/// `dir` in turn.
+fn open_inside(
+    dir: &cap_std::fs::Dir,
+    base: &std::path::Path,
+    path: &std::path::Path,
+) -> std::io::Result<cap_std::fs::File> {
+    dir.open(path).or_else(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound
+            || !dir.symlink_metadata(path).is_ok_and(|m| m.is_symlink())
+        {
+            return Err(error);
+        }
+        let inside = base.canonicalize().ok().and_then(|base| {
+            let real = base.join(path).canonicalize().ok()?;
+            real.strip_prefix(&base)
+                .ok()
+                .map(std::path::Path::to_path_buf)
+        });
+        match inside {
+            Some(relative) => dir.open(relative),
+            None => Err(error),
+        }
+    })
+}
+
+/// Whether opening failed because the path leads outside the directory.
+fn escapes(dir: &cap_std::fs::Dir, path: &std::path::Path, error: &std::io::Error) -> bool {
+    error.to_string().contains("outside of the filesystem")
+        || path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+        || dir.symlink_metadata(path).is_ok_and(|m| m.is_symlink())
+}
+
 #[derive(Default)]
 pub(crate) struct Knowledge {
     skills: BTreeMap<String, Skill>,

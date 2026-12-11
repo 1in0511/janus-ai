@@ -2,7 +2,7 @@ use cap_std::{ambient_authority, fs::Dir};
 use serde_json::{Value, json};
 use std::{
     io::Read as _,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 use yaml_rust::YamlLoader;
 
@@ -161,21 +161,17 @@ impl Read {
 /// a link (even one swapped in after a check) can lead outside the directory.
 fn read(root: &Path, path: &Path, limit: u64) -> Result<String, Read> {
     let dir = Dir::open_ambient_dir(root, ambient_authority()).map_err(|_| Read::Unreadable)?;
-    let file = match dir.open(path) {
+    let file = match super::open_inside(&dir, root, path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(Read::Missing);
         }
-        Err(_) => {
-            return Err(
-                if path.components().any(|part| part == Component::ParentDir)
-                    || dir.symlink_metadata(path).is_ok()
-                {
-                    Read::Escapes
-                } else {
-                    Read::Unreadable
-                },
-            );
+        Err(error) => {
+            return Err(if super::escapes(&dir, path, &error) {
+                Read::Escapes
+            } else {
+                Read::Unreadable
+            });
         }
     };
     let meta = file.metadata().map_err(|_| Read::Unreadable)?;

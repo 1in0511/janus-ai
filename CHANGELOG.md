@@ -12,7 +12,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - `fetch_url` tool: workspace chats can read a web page as text.
 - In chats without a workspace, the pages a message links to are read when it is sent and attached as text, so any model can use them; links in code and to local addresses are left alone, and it can be turned off under Settings → Workspace and tools.
 - Optional approval before commands, MCP tools or file changes run.
-- Undo for the file changes a reply made with the file tools, and, when Git is installed, for the text files its shell commands changed; a command's step shows the files it changed.
+- Undo for the file changes a reply made with the file tools, and, when Git is installed, for the text files its shell commands changed or deleted; a command's step shows the files it changed, and lists the files it created, which undo keeps.
 - Find in the open chat with Cmd+F (Ctrl+F), with matches marked in replies, code and your own messages; chat search from the sidebar with Cmd+K (Ctrl+K), opening the chat on the match; it also finds chats by the name of their workspace folder.
 - Copy or export a chat as Markdown from the sidebar.
 - Pin chats to the top of the sidebar from their right-click menu.
@@ -48,6 +48,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- `AGENTS.md` and skill files that link with an absolute path to a file in their own folder load again.
+- Command snapshots start over by themselves when Git's index can no longer be updated (a stopped Git, a file that became a folder, an unreadable file), instead of stopping for a day; they keep to Janus's own Git settings and are readable only by the user.
 - A chat titled from a multi-line first message no longer carries its line breaks or runs of spaces.
 - Remote images in replies load only when clicked; links open only for web and mail addresses.
 - Commands and file tools can no longer change `.git` configuration or hooks, and git settings planted by commands are disabled.

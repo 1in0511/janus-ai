@@ -497,6 +497,9 @@ async fn probe_shell(workspace: &Workspace) -> Result<(), String> {
         other => other,
     };
     // Exercise the actual launch, isolation and output path before giving it user input.
+    // It changes no files, so it needs no snapshots around it.
+    let mut workspace = workspace.clone();
+    workspace.snapshots = None;
     let result = workspace
         .execute_async(
             "run_command",

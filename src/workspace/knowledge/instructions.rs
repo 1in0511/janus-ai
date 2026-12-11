@@ -38,10 +38,10 @@ fn append(directory: &Path, text: &mut String) -> Result<(), String> {
     };
     let unreadable = || -> String { t!("无法读取 AGENTS.md", "Cannot read AGENTS.md").into() };
     for name in ["AGENTS.override.md", "AGENTS.md"] {
-        let file = match dir.open(name) {
+        let file = match super::open_inside(&dir, directory, Path::new(name)) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) if dir.symlink_metadata(name).is_ok_and(|m| m.is_symlink()) => {
+            Err(error) if super::escapes(&dir, Path::new(name), &error) => {
                 return Err(t!(
                     "AGENTS.md 符号链接越过其作用域",
                     "The AGENTS.md symbolic link escapes its scope"

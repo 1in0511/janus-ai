@@ -128,8 +128,12 @@ impl Workspace {
                 .unwrap_or_default();
                 changes = changed.changes;
                 if let Ok(output) = &mut result {
-                    if !changes.is_empty() || changed.untracked > 0 {
-                        output["files_changed"] = json!(changes.len() + changed.untracked);
+                    let count = changes.len() + changed.created.len() + changed.untracked;
+                    if count > 0 {
+                        output["files_changed"] = json!(count);
+                    }
+                    if !changed.created.is_empty() {
+                        output["files_created"] = json!(changed.created);
                     }
                 }
             }

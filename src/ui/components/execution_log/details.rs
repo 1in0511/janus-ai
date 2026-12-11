@@ -52,6 +52,20 @@ fn output(
         if value.get("truncated").and_then(Value::as_bool) == Some(true) {
             ui.weak(t!("输出过长，已截断显示", "Output too long; truncated."));
         }
+        let created: Vec<&str> = value
+            .get("files_created")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !created.is_empty() {
+            ui.weak(tf!(
+                "新建的文件（撤销时保留）：{}",
+                "Files it created (kept on undo): {}",
+                created.join(", ")
+            ));
+        }
         if let Some(error) = value.get("error").and_then(Value::as_str) {
             log_text(ui, error, true);
         }

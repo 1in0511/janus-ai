@@ -183,6 +183,18 @@ fn agents_instructions_follow_links_inside_their_scope_and_refuse_links_out_of_i
     let error = workspace.project_instructions("src").unwrap_err();
     assert!(error.contains("AGENTS.md"), "{error}");
     assert!(!error.contains("OUTSIDE SECRET"));
+    // A link written with an absolute target, as `ln -s "$PWD/CLAUDE.md"` makes, is
+    // followed while the target stays inside.
+    fs::create_dir(root.join("app")).unwrap();
+    fs::write(root.join("app/CLAUDE.md"), "APP RULE").unwrap();
+    let real = root.canonicalize().unwrap().join("app/CLAUDE.md");
+    std::os::unix::fs::symlink(&real, root.join("app/AGENTS.md")).unwrap();
+    assert!(
+        workspace
+            .project_instructions("app")
+            .unwrap()
+            .contains("APP RULE")
+    );
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(outside).unwrap();
 }

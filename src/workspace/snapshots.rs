@@ -11,7 +11,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::OnceLock,
+    sync::{Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -32,6 +32,8 @@ const EXCLUDE: &str = "node_modules/\n.venv/\nvenv/\n__pycache__/\n.tox/\n.mypy_
 /// `.gitattributes` say: no line-ending, filter or encoding changes.
 const ATTRIBUTES: &str = "* -text -filter -ident -working-tree-encoding\n";
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+/// How long a workspace found too large is left alone before it is tried again.
+const TOO_LARGE_FOR: Duration = Duration::from_secs(60 * 60);
 
 pub(crate) struct Snapshots {
     git: PathBuf,
@@ -41,16 +43,42 @@ pub(crate) struct Snapshots {
 
 #[derive(Default)]
 pub(crate) struct Changed {
+    /// Files the command changed or deleted, which undo can put back.
     pub changes: Vec<FileChange>,
+    /// Files that are new since the first snapshot. Undo leaves them: the first
+    /// snapshot leaves out ignored, large and unreadable files and nested repositories,
+    /// so a file new to the snapshots may still have been there before.
+    pub created: Vec<String>,
     /// Changed files that could not be kept: binary, too large or past the limits.
     pub untracked: usize,
+}
+
+/// One snapshot at a time across all workspaces: Git's index takes one writer, and a
+/// lock left by a stopped Git is only cleared while no other is at work.
+fn lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Workspaces found too large to snapshot, and when; they are not walked again for a
+/// while.
+fn too_large() -> MutexGuard<'static, HashMap<PathBuf, Instant>> {
+    static TOO_LARGE: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
+    TOO_LARGE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl Snapshots {
     /// `None` when the workspace has no place for snapshots or Git is not installed.
     pub(crate) fn open(workspace: &Workspace) -> Option<Self> {
         let store = workspace.snapshots.clone()?;
-        if store.starts_with(&workspace.root) {
+        if store.starts_with(&workspace.root)
+            || too_large()
+                .get(&workspace.root)
+                .is_some_and(|found| found.elapsed() < TOO_LARGE_FOR)
+        {
             return None;
         }
         let snapshots = Self {
@@ -58,6 +86,7 @@ impl Snapshots {
             store,
             root: workspace.root.clone(),
         };
+        let _lock = lock();
         snapshots.prepare().then_some(snapshots)
     }
 
@@ -73,6 +102,15 @@ impl Snapshots {
         if std::fs::create_dir_all(&self.store).is_err() {
             return false;
         }
+        // The copies of the user's files are theirs alone to read.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let private = std::fs::Permissions::from_mode(0o700);
+            if std::fs::set_permissions(&self.store, private).is_err() {
+                return false;
+            }
+        }
         let mut init = base(&self.git);
         init.args(["init", "--bare", "-q"])
             .arg(janus::paths::plain(&self.store));
@@ -87,7 +125,29 @@ impl Snapshots {
     /// Takes in the workspace as it is now and names the snapshot, or `None` when it
     /// is too large or Git failed.
     pub(crate) fn take(&self) -> Option<String> {
-        let listed = self.run(
+        let _lock = lock();
+        match self.take_once() {
+            Taken::Tree(tree) => Some(tree),
+            Taken::TooLarge => {
+                too_large().insert(self.root.clone(), Instant::now());
+                None
+            }
+            // Git's index can be left where a later update cannot go on from it: a lock
+            // from a Git that was stopped, or a file that became a folder. Starting it
+            // over only costs reading the files in again.
+            Taken::Failed => {
+                let _ = std::fs::remove_file(self.store.join("index.lock"));
+                let _ = std::fs::remove_file(self.store.join("index"));
+                match self.take_once() {
+                    Taken::Tree(tree) => Some(tree),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    fn take_once(&self) -> Taken {
+        let Some(listed) = self.run(
             &[
                 "ls-files",
                 "-z",
@@ -97,14 +157,16 @@ impl Snapshots {
                 "--exclude-standard",
             ],
             None,
-        )?;
+        ) else {
+            return Taken::Failed;
+        };
         // A nested repository is listed as its folder, ending in a slash; it is left out.
         let paths: BTreeSet<&[u8]> = listed
             .split(|byte| *byte == 0)
             .filter(|path| !path.is_empty() && !path.ends_with(b"/"))
             .collect();
         if paths.len() > MAX_FILES {
-            return None;
+            return Taken::TooLarge;
         }
         let mut update = Vec::new();
         let mut leave_out = Vec::new();
@@ -112,29 +174,57 @@ impl Snapshots {
             let Some(relative) = std::str::from_utf8(path).ok() else {
                 continue;
             };
-            let target = match std::fs::symlink_metadata(self.root.join(relative)) {
+            let path_here = self.root.join(relative);
+            let target = match std::fs::symlink_metadata(&path_here) {
                 Ok(metadata) if metadata.is_symlink() => &mut update,
-                Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_FILE => &mut update,
+                // A file Git cannot read would stop the whole update.
+                Ok(metadata)
+                    if metadata.is_file()
+                        && metadata.len() <= MAX_FILE
+                        && std::fs::File::open(&path_here).is_ok() =>
+                {
+                    &mut update
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => &mut update,
                 _ => &mut leave_out,
             };
             target.extend_from_slice(path);
             target.push(0);
         }
-        if !update.is_empty() {
-            self.run(
-                &["update-index", "-z", "--add", "--remove", "--stdin"],
-                Some(&update),
-            )?;
+        if !leave_out.is_empty()
+            && self
+                .run(
+                    &["update-index", "-z", "--force-remove", "--stdin"],
+                    Some(&leave_out),
+                )
+                .is_none()
+        {
+            return Taken::Failed;
         }
-        if !leave_out.is_empty() {
-            self.run(
-                &["update-index", "-z", "--force-remove", "--stdin"],
-                Some(&leave_out),
-            )?;
+        if !update.is_empty()
+            && self
+                .run(
+                    &[
+                        "update-index",
+                        "-z",
+                        "--add",
+                        "--remove",
+                        "--replace",
+                        "--stdin",
+                    ],
+                    Some(&update),
+                )
+                .is_none()
+        {
+            return Taken::Failed;
         }
-        let tree = self.run(&["write-tree"], None)?;
-        Some(String::from_utf8(tree).ok()?.trim().to_owned())
+        match self
+            .run(&["write-tree"], None)
+            .and_then(|tree| String::from_utf8(tree).ok())
+        {
+            Some(tree) => Taken::Tree(tree.trim().to_owned()),
+            None => Taken::Failed,
+        }
     }
 
     /// What changed in the text files between two snapshots, as file changes.
@@ -143,6 +233,7 @@ impl Snapshots {
         if before == after {
             return changed;
         }
+        let _lock = lock();
         let Some(raw) = self.run(
             &["diff-tree", "-r", "-z", "--no-renames", before, after],
             None,
@@ -160,52 +251,95 @@ impl Snapshots {
             };
             let kept = |mode: &str| matches!(mode, "100644" | "100755" | "000000");
             match std::str::from_utf8(path) {
+                // Only the mode changed: there is nothing to show or put back.
+                Ok(_) if old_id == new_id => {}
+                Ok(path) if old_mode == "000000" && changed.created.len() < MAX_CHANGES => {
+                    changed.created.push(path.to_owned());
+                }
                 Ok(path)
-                    if kept(old_mode)
+                    if old_mode != "000000"
+                        && kept(old_mode)
                         && kept(new_mode)
-                        && entries.len() < MAX_CHANGES
                         && self.consistent(path, new_mode) =>
                 {
-                    let id = |mode: &str, id: &str| (mode != "000000").then(|| id.to_owned());
-                    entries.push((path.to_owned(), id(old_mode, old_id), id(new_mode, new_id)));
+                    let new_id = (new_mode != "000000").then(|| new_id.to_owned());
+                    entries.push((path.to_owned(), old_id.to_owned(), new_id));
                 }
                 _ => changed.untracked += 1,
             }
         }
+        // Sizes first, so only contents that fit are read in.
         let ids: Vec<&str> = entries
             .iter()
-            .flat_map(|(_, old, new)| [old.as_deref(), new.as_deref()])
+            .flat_map(|(_, old, new)| [Some(old.as_str()), new.as_deref()])
+            .flatten()
+            .collect();
+        let sizes = self.sizes(&ids).unwrap_or_default();
+        let size = |id: Option<&str>| id.map_or(Some(0), |id| sizes.get(id).copied());
+        // Binary files are only told apart once read, so more are read than are kept.
+        let (mut total, mut count) = (0, 0);
+        entries.retain(|(_, old, new)| {
+            count += 1;
+            let fits = count <= 4 * MAX_CHANGES
+                && match (size(Some(old)), size(new.as_deref())) {
+                    (Some(old), Some(new)) if total + old + new <= MAX_TEXT => {
+                        total += old + new;
+                        true
+                    }
+                    _ => false,
+                };
+            if !fits {
+                changed.untracked += 1;
+            }
+            fits
+        });
+        let ids: Vec<&str> = entries
+            .iter()
+            .flat_map(|(_, old, new)| [Some(old.as_str()), new.as_deref()])
             .flatten()
             .collect();
         let contents = self.contents(&ids).unwrap_or_default();
-        let text = |id: &Option<String>| match id {
-            None => Some(None),
-            Some(id) => contents
-                .get(id.as_str())
+        // Text undo can write back: UTF-8 without NUL bytes, as the file tools read it.
+        let text = |id: &str| {
+            contents
+                .get(id)
                 .and_then(|bytes| String::from_utf8(bytes.clone()).ok())
-                .map(Some),
+                .filter(|text| !text.contains('\0'))
         };
-        let mut total = 0;
-        for (path, old, new) in &entries {
-            match (text(old), text(new)) {
-                (Some(before), Some(after))
-                    if total
-                        + before.as_ref().map_or(0, String::len)
-                        + after.as_ref().map_or(0, String::len)
-                        <= MAX_TEXT =>
-                {
-                    total += before.as_ref().map_or(0, String::len)
-                        + after.as_ref().map_or(0, String::len);
+        for (path, old, new) in entries {
+            let after = match &new {
+                Some(id) => text(id),
+                None => Some(String::new()),
+            };
+            match (text(&old), after) {
+                (Some(before), Some(after)) if changed.changes.len() < MAX_CHANGES => {
                     changed.changes.push(FileChange {
-                        path: path.clone(),
-                        before,
-                        after: after.unwrap_or_default(),
+                        path,
+                        before: Some(before),
+                        after,
                     });
                 }
                 _ => changed.untracked += 1,
             }
         }
         changed
+    }
+
+    /// The size of each blob in `ids` that is there.
+    fn sizes(&self, ids: &[&str]) -> Option<HashMap<String, usize>> {
+        let mut sizes = HashMap::new();
+        if ids.is_empty() {
+            return Some(sizes);
+        }
+        let mut input = ids.join("\n");
+        input.push('\n');
+        let output = self.run(&["cat-file", "--batch-check"], Some(input.as_bytes()))?;
+        for line in String::from_utf8(output).ok()?.lines() {
+            if let [id, "blob", size] = line.split(' ').collect::<Vec<_>>()[..] {
+                sizes.insert(id.to_owned(), size.parse().ok()?);
+            }
+        }
+        Some(sizes)
     }
 
     /// A file left out of a snapshot for growing too large reads there as deleted; only
@@ -270,21 +404,21 @@ fn base(git: &Path) -> Command {
     ] {
         command.arg("-c").arg(setting);
     }
+    // Git reads settings, paths and programs to run from its own variables in Janus's
+    // environment as well; none of them apply here.
+    for (variable, _) in std::env::vars_os() {
+        if variable
+            .to_str()
+            .is_some_and(|name| name.to_ascii_uppercase().starts_with("GIT_"))
+        {
+            command.env_remove(variable);
+        }
+    }
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C");
-    for variable in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_COMMON_DIR",
-    ] {
-        command.env_remove(variable);
-    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -336,8 +470,13 @@ fn git() -> Option<PathBuf> {
     static GIT: OnceLock<Option<PathBuf>> = OnceLock::new();
     GIT.get_or_init(|| {
         let name = if cfg!(windows) { "git.exe" } else { "git" };
+        // A relative entry would find a `git` in whatever folder Git is run from.
         let mut directories: Vec<PathBuf> = std::env::var_os("PATH")
-            .map(|path| std::env::split_paths(&path).collect())
+            .map(|path| {
+                std::env::split_paths(&path)
+                    .filter(|directory| directory.is_absolute())
+                    .collect()
+            })
             .unwrap_or_default();
         if cfg!(unix) {
             directories
@@ -366,6 +505,12 @@ fn git() -> Option<PathBuf> {
         Some(found)
     })
     .clone()
+}
+
+enum Taken {
+    Tree(String),
+    TooLarge,
+    Failed,
 }
 
 #[cfg(test)]

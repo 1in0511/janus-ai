@@ -21,6 +21,8 @@ fn changes_between_snapshots_are_text_file_changes_byte_for_byte() {
     fs::write(root.join("src/kept.txt"), "one\r\ntwo\r\n").unwrap();
     fs::write(root.join("gone.md"), "# Gone\n").unwrap();
     fs::write(root.join("same.txt"), "same").unwrap();
+    fs::write(root.join("picture.bin"), [0xff, 0x00, 0xfe]).unwrap();
+    fs::write(root.join("nul.txt"), "plain").unwrap();
     // The workspace's own attributes do not change what is kept.
     fs::write(root.join(".gitattributes"), "* text eol=lf\n").unwrap();
     fs::write(root.join(".gitignore"), "ignored.log\n").unwrap();
@@ -30,7 +32,14 @@ fn changes_between_snapshots_are_text_file_changes_byte_for_byte() {
     fs::remove_file(root.join("gone.md")).unwrap();
     fs::write(root.join("src/新文件.rs"), "fn main() {}\n").unwrap();
     fs::write(root.join("ignored.log"), "noise").unwrap();
-    fs::write(root.join("picture.bin"), [0xff, 0x00, 0xfe]).unwrap();
+    fs::write(root.join("picture.bin"), [0xff, 0x00, 0xfd]).unwrap();
+    fs::write(root.join("nul.txt"), "pla\0in").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let executable = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(root.join("same.txt"), executable).unwrap();
+    }
     let after = snapshots.take().unwrap();
     let changed = snapshots.changes(&before, &after);
     let mut changes: Vec<_> = changed
@@ -54,10 +63,14 @@ fn changes_between_snapshots_are_text_file_changes_byte_for_byte() {
                 Some("one\r\ntwo\r\n"),
                 "one\r\ntwo\r\nthree\r\n"
             ),
-            ("src/新文件.rs", None, "fn main() {}\n"),
         ]
     );
-    assert_eq!(changed.untracked, 1, "the binary file");
+    // New files are named, not undone; only the mode of same.txt changed.
+    assert_eq!(changed.created, ["src/新文件.rs"]);
+    assert_eq!(
+        changed.untracked, 2,
+        "the binary file and the one with a NUL byte"
+    );
     // Nothing changed, nothing found.
     let again = snapshots.take().unwrap();
     assert_eq!(again, after);
@@ -107,6 +120,7 @@ fn a_command_reports_the_files_it_changed_and_they_can_be_undone() {
     fs::write(root.join("notes.txt"), "first\n").unwrap();
     fs::write(root.join("old.txt"), "old\n").unwrap();
     let args = json_args("printf 'second\\n' >> notes.txt; rm old.txt; printf 'made' > made.txt");
+
     let result = crate::agent::run_request(async {
         Ok(workspace.execute_async("run_command", &args, |_| {}).await)
     })
@@ -114,12 +128,13 @@ fn a_command_reports_the_files_it_changed_and_they_can_be_undone() {
     let output: serde_json::Value = serde_json::from_str(&result.output).unwrap();
     assert_eq!(output["exit_code"], 0, "{output}");
     assert_eq!(output["files_changed"], 3);
+    assert_eq!(output["files_created"], serde_json::json!(["made.txt"]));
     let changes: Vec<_> = result
         .change
         .into_iter()
         .chain(result.additional_changes)
         .collect();
-    assert_eq!(changes.len(), 3);
+    assert_eq!(changes.len(), 2);
     let undone = workspace.undo(&changes).unwrap();
     assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
     assert_eq!(
@@ -127,7 +142,7 @@ fn a_command_reports_the_files_it_changed_and_they_can_be_undone() {
         "first\n"
     );
     assert_eq!(fs::read_to_string(root.join("old.txt")).unwrap(), "old\n");
-    assert!(!root.join("made.txt").exists());
+    assert_eq!(fs::read_to_string(root.join("made.txt")).unwrap(), "made");
     // A command that changes nothing reports nothing.
     let result = crate::agent::run_request(async {
         Ok(workspace
@@ -137,6 +152,82 @@ fn a_command_reports_the_files_it_changed_and_they_can_be_undone() {
     .unwrap();
     assert!(result.change.is_none());
     assert!(!result.output.contains("files_changed"));
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(store).unwrap();
+}
+
+/// Files the first snapshot could not see may look new afterwards; undo must not take
+/// them for the command's own and delete them.
+#[test]
+fn files_the_first_snapshot_left_out_are_never_taken_for_new_ones() {
+    let Some((workspace, store)) = workspace() else {
+        return;
+    };
+    let root = &workspace.root;
+    fs::write(root.join(".gitignore"), "secret.env\n").unwrap();
+    fs::write(root.join("secret.env"), "TOKEN=1\n").unwrap();
+    fs::write(root.join("big.log"), "x".repeat(MAX_FILE as usize + 1)).unwrap();
+    let snapshots = Snapshots::open(&workspace).unwrap();
+    let before = snapshots.take().unwrap();
+    // The ignore list is rewritten and the large file cut short.
+    fs::write(root.join(".gitignore"), "target/\n").unwrap();
+    fs::write(root.join("big.log"), "").unwrap();
+    let after = snapshots.take().unwrap();
+    let changed = snapshots.changes(&before, &after);
+    let paths: Vec<_> = changed.changes.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(paths, [".gitignore"]);
+    assert_eq!(changed.created, ["big.log", "secret.env"]);
+    let undone = workspace.undo(&changed.changes).unwrap();
+    assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+    assert_eq!(
+        fs::read_to_string(root.join(".gitignore")).unwrap(),
+        "secret.env\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("secret.env")).unwrap(),
+        "TOKEN=1\n"
+    );
+    assert!(root.join("big.log").exists());
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(store).unwrap();
+}
+
+#[test]
+fn snapshots_go_on_after_a_file_becomes_a_folder_or_git_was_stopped() {
+    let Some((workspace, store)) = workspace() else {
+        return;
+    };
+    let root = &workspace.root;
+    fs::write(root.join("docs"), "a file\n").unwrap();
+    let snapshots = Snapshots::open(&workspace).unwrap();
+    let before = snapshots.take().unwrap();
+    fs::remove_file(root.join("docs")).unwrap();
+    fs::create_dir(root.join("docs")).unwrap();
+    fs::write(root.join("docs/index.md"), "# Docs\n").unwrap();
+    let after = snapshots.take().expect("a file that became a folder");
+    let changed = snapshots.changes(&before, &after);
+    // The file cannot come back while a folder stands in its place.
+    assert!(changed.changes.is_empty());
+    assert_eq!(changed.untracked, 1);
+    assert_eq!(changed.created, ["docs/index.md"]);
+    // A lock left by a Git that was stopped.
+    fs::write(workspace.snapshots.as_ref().unwrap().join("index.lock"), "").unwrap();
+    fs::write(root.join("docs/index.md"), "# Docs\n\nMore.\n").unwrap();
+    let later = snapshots.take().expect("a stale index lock");
+    assert_eq!(snapshots.changes(&after, &later).changes.len(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(root.join("locked.txt"), "private").unwrap();
+        fs::set_permissions(root.join("locked.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(snapshots.take().is_some(), "a file that cannot be read");
+        fs::set_permissions(root.join("locked.txt"), fs::Permissions::from_mode(0o600)).unwrap();
+        let store_mode = fs::metadata(workspace.snapshots.as_ref().unwrap())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(store_mode & 0o777, 0o700);
+    }
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(store).unwrap();
 }
