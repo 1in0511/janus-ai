@@ -115,6 +115,7 @@ impl JanusApp {
             unreadable,
             notice,
             crashes: crate::crash::take_unseen(&crate::crash::directory()),
+            window: crate::storage::window::WindowState::load(&janus::paths::data_directory()),
             toast: None,
             dirty: false,
             last_save: Instant::now(),

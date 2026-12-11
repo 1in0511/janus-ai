@@ -70,6 +70,7 @@ impl eframe::App for JanusApp {
         }
         crate::agent::mcp::shutdown();
         self.save_settings();
+        let _ = self.window.save(&janus::paths::data_directory());
         for (_, job) in self.active.drain() {
             let _ = job.cancel.send(());
         }
@@ -97,6 +98,7 @@ impl JanusApp {
         if let Some(scrollbars) = &self.native_scrollbars {
             scrollbars.begin_frame(context);
         }
+        context.input(|input| self.window.follow(input.viewport()));
         let previous_page = self.page;
         self.events();
         self.dropped_attachments(context);

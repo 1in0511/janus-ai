@@ -36,13 +36,14 @@ fn main() -> eframe::Result<()> {
     if !smoke {
         platform::shortcut::on_installed_launch();
     }
-    let window_size = [900., 650.];
+    let window = storage::window::WindowState::load(&janus::paths::data_directory());
     let viewport = egui::ViewportBuilder::default()
         .with_title(ui::identity::NAME)
         .with_app_id(ui::identity::APP_ID)
         .with_icon(ui::identity::platform_icon(256).expect("invalid embedded Janus icon"))
-        .with_inner_size(window_size)
-        .with_min_inner_size([900., 608.])
+        .with_inner_size(window.size)
+        .with_min_inner_size(storage::window::MIN_SIZE)
+        .with_maximized(window.maximized)
         .with_transparent(false);
     #[cfg(target_os = "macos")]
     let viewport = viewport

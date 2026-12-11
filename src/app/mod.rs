@@ -96,6 +96,8 @@ pub(crate) struct JanusApp {
     notice: Option<String>,
     /// Crash reports written since the last start, pointed out until dismissed.
     crashes: usize,
+    /// The window's size and state, saved on exit for the next start.
+    window: crate::storage::window::WindowState,
     toast: Option<Toast>,
     dirty: bool,
     last_save: Instant,
