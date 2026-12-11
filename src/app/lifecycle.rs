@@ -101,7 +101,11 @@ impl JanusApp {
         if let Some(scrollbars) = &self.native_scrollbars {
             scrollbars.begin_frame(context);
         }
-        context.input(|input| self.window.follow(input.viewport()));
+        let zoom = context.zoom_factor();
+        context.input(|input| {
+            self.window
+                .follow(input.viewport(), input.screen_rect().size(), zoom)
+        });
         let previous_page = self.page;
         self.events();
         if self.page == Page::Chat {

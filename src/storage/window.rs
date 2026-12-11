@@ -67,22 +67,47 @@ impl WindowState {
 
     /// Follows the window as it is now: its size only while it is neither maximized nor
     /// full screen, so leaving either goes back to the size it had.
-    pub(crate) fn follow(&mut self, viewport: &eframe::egui::ViewportInfo) {
-        let maximized = viewport.maximized.unwrap_or(false);
+    ///
+    /// `screen` is the content area in points, for systems that do not report where the
+    /// window is (Wayland); `zoom` is the interface zoom, which points are divided by but
+    /// the next launch does not start with.
+    pub(crate) fn follow(
+        &mut self,
+        viewport: &eframe::egui::ViewportInfo,
+        screen: eframe::egui::Vec2,
+        zoom: f32,
+    ) {
+        // A minimized window reports neither its size nor, on Windows, being maximized.
+        if viewport.minimized == Some(true) {
+            return;
+        }
+        // macOS reports this only when the window opens, so a window that opened zoomed
+        // would stay "maximized" for good; there its size is remembered as it is.
+        let maximized = !cfg!(target_os = "macos") && viewport.maximized.unwrap_or(false);
         let fullscreen = viewport.fullscreen.unwrap_or(false);
         if !fullscreen {
             self.maximized = maximized;
         }
-        if let Some(rect) = viewport.inner_rect
+        let size = match viewport.inner_rect {
+            Some(rect) => Some(rect.size()),
+            None if cfg!(target_os = "linux") && screen.x > 0. && screen.y > 0. => Some(screen),
+            None => None,
+        };
+        if let Some(size) = size
             && !maximized
             && !fullscreen
         {
-            let mut size = [rect.width(), rect.height()];
             // Never remember more than the display holds.
-            if let Some(monitor) = viewport.monitor_size {
-                size = [size[0].min(monitor.x), size[1].min(monitor.y)];
-            }
-            self.size = size;
+            let size = match viewport.monitor_size {
+                Some(monitor) => size.min(monitor),
+                None => size,
+            };
+            let zoom = if zoom.is_finite() && zoom > 0. {
+                zoom
+            } else {
+                1.
+            };
+            self.size = [size.x * zoom, size.y * zoom];
         }
     }
 }
@@ -104,42 +129,87 @@ mod tests {
         ));
         assert_eq!(WindowState::load(&directory), WindowState::default());
         let mut state = WindowState::default();
+        let screen = egui::vec2(1400., 900.);
         let mut viewport = egui::ViewportInfo {
-            inner_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1400., 900.),
-            )),
+            inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
             monitor_size: Some(egui::vec2(1512., 982.)),
             maximized: Some(false),
+            minimized: Some(false),
             fullscreen: Some(false),
             ..Default::default()
         };
-        state.follow(&viewport);
+        state.follow(&viewport, screen, 1.);
+        assert_eq!(state.size, [1400., 900.]);
+        // Zoomed in, the same window measures fewer points; the size is kept unzoomed.
+        state.follow(
+            &egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 600.),
+                )),
+                ..viewport.clone()
+            },
+            egui::vec2(1000., 600.),
+            1.5,
+        );
+        assert_eq!(state.size, [1500., 900.]);
+        // A window that does not say where it is (Wayland) is measured by its content.
+        state.follow(
+            &egui::ViewportInfo {
+                inner_rect: None,
+                ..viewport.clone()
+            },
+            screen,
+            1.,
+        );
+        if cfg!(target_os = "linux") {
+            assert_eq!(state.size, [1400., 900.]);
+        }
+        state.size = [1400., 900.];
+        // Minimized: nothing it reports then is remembered.
+        state.follow(
+            &egui::ViewportInfo {
+                inner_rect: None,
+                minimized: Some(true),
+                maximized: Some(false),
+                ..viewport.clone()
+            },
+            egui::Vec2::ZERO,
+            1.,
+        );
         assert_eq!(state.size, [1400., 900.]);
         // Maximized or full screen: remembered as such, the size before it is kept.
+        // macOS only says whether a window is zoomed when it opens, so there it is not.
+        let maximized = !cfg!(target_os = "macos");
         viewport.maximized = Some(true);
         viewport.inner_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(1512., 950.),
         ));
-        state.follow(&viewport);
-        assert_eq!(
-            state,
-            WindowState {
-                size: [1400., 900.],
-                maximized: true
-            }
+        state.follow(&viewport, screen, 1.);
+        let expected = WindowState {
+            size: if maximized {
+                [1400., 900.]
+            } else {
+                [1512., 950.]
+            },
+            maximized,
+        };
+        assert_eq!(state, expected);
+        state.follow(
+            &egui::ViewportInfo {
+                minimized: Some(true),
+                maximized: Some(false),
+                ..viewport.clone()
+            },
+            egui::Vec2::ZERO,
+            1.,
         );
+        assert_eq!(state, expected);
         viewport.maximized = Some(false);
         viewport.fullscreen = Some(true);
-        state.follow(&viewport);
-        assert_eq!(
-            state,
-            WindowState {
-                size: [1400., 900.],
-                maximized: true
-            }
-        );
+        state.follow(&viewport, screen, 1.);
+        assert_eq!(state, expected);
         state.save(&directory).unwrap();
         assert_eq!(WindowState::load(&directory), state);
         // Too small, absurd or broken values fall back to what the layout supports.
