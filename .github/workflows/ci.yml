@@ -27,14 +27,18 @@ jobs:
   check:
     # All three platforms: the tree has 55 cfg(target_os = "macos") sites and 7
     # cfg(windows) blocks, and the broken test in 1.0.2 was Windows-only, so a
-    # single-platform run would not have seen it. Same images as the release job, so a
-    # green CI means the packaging build is likely to hold too.
+    # single-platform run would not have seen it.
+    #
+    # Linux runs on 24.04 rather than the release job's 22.04. The command sandbox
+    # tests drive bwrap directly and are not #[ignore]d, so they need
+    # --disable-userns, which arrived in bubblewrap 0.8; 22.04 ships 0.6.2 and every
+    # one of them fails with "Unknown option --disable-userns".
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: Linux
-            os: ubuntu-22.04
+            os: ubuntu-24.04
           - name: Windows
             os: windows-2022
           - name: macOS
@@ -50,14 +54,26 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # Same set the release job installs, minus the packaging-only tools.
+      # The release job's set, minus the packaging-only tools, plus bubblewrap for the
+      # sandbox tests.
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev libxkbcommon-dev libxkbcommon-x11-dev
+            libjavascriptcoregtk-4.1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            bubblewrap
+
+      - name: Check the sandbox is usable
+        if: runner.os == 'Linux'
+        run: |
+          # 24.04 restricts unprivileged user namespaces through AppArmor by default
+          # and bwrap needs them. Checked up front so an environment problem reports
+          # itself here rather than as a dozen failing sandbox tests.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --version
+          bwrap --unshare-user --disable-userns --ro-bind / / true
 
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
