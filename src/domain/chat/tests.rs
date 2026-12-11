@@ -309,6 +309,18 @@ fn chats_match_their_title_or_messages_ignoring_letter_case() {
 }
 
 #[test]
+fn chats_match_the_name_of_their_workspace_folder_but_not_its_parents() {
+    let mut chat = Chat::new(1);
+    chat.title = "Fix the login bug".into();
+    let parent = std::env::temp_dir().join("Clients");
+    chat.set_workspace(Some(parent.join("Billing-API")));
+    assert!(chat.matches("billing"));
+    assert!(!chat.matches("clients"));
+    chat.set_workspace(None);
+    assert!(!chat.matches("billing"));
+}
+
+#[test]
 fn a_chat_reads_as_markdown_with_who_wrote_each_message() {
     let mut chat = Chat::new(1);
     chat.title = "  Plan: v2/launch?  ".into();

@@ -69,7 +69,8 @@ impl JanusApp {
         }
     }
 
-    /// The chats whose title or messages hold the search text; none while it is empty.
+    /// The chats whose title, workspace folder or messages hold the search text; none
+    /// while it is empty.
     pub(super) fn search_matches(&mut self) -> Option<std::rc::Rc<[u64]>> {
         use std::hash::{Hash, Hasher};
         let query = self.search.trim();

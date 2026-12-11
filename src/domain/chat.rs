@@ -88,9 +88,15 @@ impl Chat {
         self.revisions.version
     }
 
-    /// Whether the title or a message holds `needle`, letter case aside.
+    /// Whether the title, the workspace folder's name or a message holds `needle`,
+    /// letter case aside.
     pub(crate) fn matches(&self, needle: &str) -> bool {
         contains_ignoring_case(&self.title, needle)
+            || self
+                .workspace
+                .as_deref()
+                .and_then(std::path::Path::file_name)
+                .is_some_and(|name| contains_ignoring_case(&name.to_string_lossy(), needle))
             || self
                 .messages
                 .iter()
