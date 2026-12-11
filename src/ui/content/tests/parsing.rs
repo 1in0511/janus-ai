@@ -75,3 +75,50 @@ fn ordinary_json_replies_preserve_every_field_and_copy_the_original_data() {
         }));
     }
 }
+
+#[test]
+fn common_fence_names_and_file_types_are_highlighted() {
+    let context = egui::Context::default();
+    context.set_theme(egui::Theme::Light);
+    for (fence, code) in [
+        ("rust", "fn main() { let x = 1; }\n"),
+        ("rs", "fn main() { let x = 1; }\n"),
+        ("python", "def main():\n    return 1\n"),
+        ("py", "def main():\n    return 1\n"),
+        ("javascript", "const x = function () { return 1; };\n"),
+        ("typescript", "const x = function () { return 1; };\n"),
+        ("tsx", "const x = function () { return 1; };\n"),
+        ("bash", "if [ -f x ]; then echo \"hi\"; fi\n"),
+        ("shell", "if [ -f x ]; then echo \"hi\"; fi\n"),
+        ("sh", "if [ -f x ]; then echo \"hi\"; fi\n"),
+        ("yaml", "name: value\nlist:\n  - 1\n"),
+        ("markdown", "# Title\n\n**bold** text\n"),
+        ("csharp", "public class A { int x = 1; }\n"),
+        ("golang", "func main() { var x = 1 }\n"),
+        ("ruby", "def main\n  return 1\nend\n"),
+        ("json", "{\"a\": 1, \"b\": true}\n"),
+        ("go", "func main() { var x = 1 }\n"),
+        ("cpp", "int main() { return 1; }\n"),
+        ("java", "public class A { int x = 1; }\n"),
+        ("sql", "SELECT a FROM b WHERE c = 1;\n"),
+        ("css", "a { color: red; }\n"),
+        ("svg", "<svg width=\"1\"><rect/></svg>\n"),
+    ] {
+        let source = format!("```{fence}\n{code}```\n");
+        let (output, _) = frame(&context, &source, vec![]);
+        let job = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == code => Some(&text.galley.job),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{fence}: code not drawn"));
+        let colors: std::collections::HashSet<_> = job
+            .sections
+            .iter()
+            .map(|section| section.format.color)
+            .collect();
+        assert!(colors.len() > 1, "{fence} is not highlighted");
+    }
+}

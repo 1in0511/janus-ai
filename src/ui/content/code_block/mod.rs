@@ -163,7 +163,7 @@ fn code_block(
                 return;
             }
             let theme = egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style());
-            let highlight_language = if language == "svg" { "xml" } else { language };
+            let highlight_language = super::language::syntax_token(language);
             let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
                 let mut job = if let Some(diff) = diff {
                     diff_layout(ui, diff)
