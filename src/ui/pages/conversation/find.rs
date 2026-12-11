@@ -18,6 +18,9 @@ pub(crate) struct Find {
     /// counted for: the query and the chat's revision.
     matches: Vec<usize>,
     counted: Option<(String, u64, usize)>,
+    /// Per message, whether it holds the query and the revision and length it was
+    /// checked at, so a streaming reply does not rescan the whole chat every frame.
+    checked: Vec<(Option<u64>, usize, bool)>,
     focus: bool,
     scroll: bool,
 }
@@ -30,6 +33,7 @@ impl Find {
             current: 0,
             matches: Vec::new(),
             counted: None,
+            checked: Vec::new(),
             focus: true,
             scroll: false,
         }
@@ -60,20 +64,36 @@ impl Find {
             .counted
             .as_ref()
             .is_none_or(|(counted, ..)| counted != query);
-        self.matches = if query.is_empty() {
-            Vec::new()
-        } else {
-            chat.messages
-                .iter()
-                .enumerate()
-                .filter(|(_, message)| {
-                    content::find::occurrences(&message.content, query)
-                        .next()
-                        .is_some()
-                })
-                .map(|(position, _)| position)
-                .collect()
-        };
+        if changed || query.is_empty() {
+            self.checked.clear();
+        }
+        if !query.is_empty() {
+            self.checked.truncate(chat.messages.len());
+            for (position, message) in chat.messages.iter().enumerate() {
+                let revision = chat.revisions.messages.get(&position).copied();
+                let length = message.content.len();
+                if let Some(&(r, l, _)) = self.checked.get(position)
+                    && (r, l) == (revision, length)
+                {
+                    continue;
+                }
+                let holds = content::find::occurrences(&message.content, query)
+                    .next()
+                    .is_some();
+                let entry = (revision, length, holds);
+                match self.checked.get_mut(position) {
+                    Some(checked) => *checked = entry,
+                    None => self.checked.push(entry),
+                }
+            }
+        }
+        self.matches = self
+            .checked
+            .iter()
+            .enumerate()
+            .filter(|(_, (.., holds))| *holds)
+            .map(|(position, _)| position)
+            .collect();
         if changed {
             // A new query starts from the newest message, where the reader usually is.
             self.current = self.matches.len().saturating_sub(1);
@@ -201,4 +221,31 @@ pub(super) fn show(
         position,
         scroll: std::mem::take(&mut state.scroll),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_follow_a_streaming_reply_and_a_new_query() {
+        let mut chat = Chat::new(1);
+        chat.begin("where is the needle".into());
+        chat.append_answer("nothing here");
+        chat.begin("still looking".into());
+        let mut find = Find::searching(1, "needle");
+        find.count(&chat);
+        assert_eq!(find.matches, [0]);
+        // The reply being written gains the text.
+        chat.append_answer("found the Needle");
+        find.count(&chat);
+        assert_eq!(find.matches, [0, 3]);
+        // A changed query rechecks every message.
+        find.query = "looking".into();
+        find.count(&chat);
+        assert_eq!(find.matches, [2]);
+        find.query.clear();
+        find.count(&chat);
+        assert!(find.matches.is_empty());
+    }
 }
