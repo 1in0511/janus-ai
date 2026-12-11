@@ -109,8 +109,14 @@ pub(super) fn show(
         }
     }
     if !streaming && !message.content.trim().is_empty() {
+        // The last model step names what wrote the reply; older chats did not record it.
+        let model = traces
+            .iter()
+            .rev()
+            .flat_map(|trace| trace.steps.iter().rev())
+            .find_map(|step| step.model.as_deref());
         ui.push_id("reply-actions", |ui| {
-            message::assistant_actions(ui, &message.content, busy, undoable, opacity)
+            message::assistant_actions(ui, &message.content, model, busy, undoable, opacity)
         })
         .inner
     } else {

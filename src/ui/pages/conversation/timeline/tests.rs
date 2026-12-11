@@ -180,6 +180,42 @@ fn copy_is_below_the_last_action_and_copies_all_prose_once() {
 }
 
 #[test]
+fn a_finished_reply_names_the_model_that_wrote_it() {
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let mut chat = fixture();
+    let shows = |output: &egui::FullOutput, text: &str| {
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(shape) if shape.galley.job.text == text)
+        })
+    };
+    // Chats from before models were recorded show nothing.
+    let output = frame(&context, &chat, false, vec![]).0;
+    assert!(!shows(&output, "first-model"));
+    let models = chat.traces[0]
+        .steps
+        .iter_mut()
+        .filter(|step| step.kind == StepKind::Model);
+    for (step, name) in models.zip(["first-model", "last-model"]) {
+        step.model = Some(name.into());
+    }
+    for _ in 0..40 {
+        frame(&context, &chat, true, vec![]);
+    }
+    assert!(!shows(
+        &frame(&context, &chat, true, vec![]).0,
+        "last-model"
+    ));
+    for _ in 0..40 {
+        frame(&context, &chat, false, vec![]);
+    }
+    let output = frame(&context, &chat, false, vec![]).0;
+    assert!(shows(&output, "last-model"));
+    assert!(!shows(&output, "first-model"));
+    assert!(position(&output, "last-model").y > position(&output, "检查完成。").y);
+}
+
+#[test]
 fn pending_and_invalid_positions_keep_all_text_and_actions_without_splitting_utf8() {
     let mut chat = fixture();
     for step in &mut chat.traces[0].steps {

@@ -73,8 +73,14 @@ impl Harness {
                             &mut None,
                         );
                         if !streaming {
-                            action =
-                                assistant_actions(ui, &self.message.content, busy, false, opacity);
+                            action = assistant_actions(
+                                ui,
+                                &self.message.content,
+                                None,
+                                busy,
+                                false,
+                                opacity,
+                            );
                         }
                         self.actions = egui::Rect::from_min_size(
                             egui::pos2(ui.min_rect().left(), ui.min_rect().bottom() - 24.),

@@ -169,6 +169,7 @@ pub(crate) fn assistant_text(
 pub(crate) fn assistant_actions(
     ui: &mut egui::Ui,
     text: &str,
+    model: Option<&str>,
     busy: bool,
     undoable: bool,
     opacity: f32,
@@ -207,6 +208,15 @@ pub(crate) fn assistant_actions(
                     action = Action::Undo;
                 }
             });
+            if let Some(model) = model {
+                ui.add_space(6.);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(model).small().weak())
+                        .truncate()
+                        .selectable(false),
+                )
+                .on_hover_text(t!("生成这条回复的模型", "The model that wrote this reply"));
+            }
         });
     });
     action

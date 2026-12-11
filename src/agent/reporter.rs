@@ -12,6 +12,7 @@ pub(crate) struct Reporter<F> {
     emit: F,
     round: usize,
     model_id: String,
+    model: Option<String>,
     steps: HashMap<String, Step>,
 }
 
@@ -30,8 +31,16 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
             emit,
             round: 0,
             model_id: String::new(),
+            model: None,
             steps: HashMap::new(),
         }
+    }
+
+    /// Names the model on each model step, so a reply can show what answered it.
+    pub(crate) fn with_model(mut self, model: &str) -> Self {
+        let model = model.trim();
+        self.model = (!model.is_empty()).then(|| model.to_owned());
+        self
     }
 
     pub(crate) fn model_started(&mut self, round: usize) {
@@ -55,6 +64,7 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
             StepKind::Model,
             tf!("第 {round} 轮 · 模型决策", "Round {round} · model decision"),
         );
+        step.model.clone_from(&self.model);
         step.detail = t!("等待模型服务响应", "Waiting for the model service").into();
         (self.emit)(step.clone().into());
         self.steps.insert(id, step);

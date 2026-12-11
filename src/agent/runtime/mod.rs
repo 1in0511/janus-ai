@@ -46,7 +46,7 @@ impl Session<'_> {
         }
         let messages =
             super::context::prepare_messages(self.settings, self.messages, self.workspace, tools)?;
-        let mut reporter = Reporter::new(steps);
+        let mut reporter = Reporter::new(steps).with_model(&self.settings.model);
         crate::trace::event(
             || serde_json::json!({"event":"runtime_start","workspace_granted":tools.is_some()}),
         );

@@ -170,11 +170,19 @@ fn edited_messages_use_the_preserved_context_and_ignore_the_cancelled_reply() {
     assert_eq!(chat.messages[3].content, "new reply");
     assert!(chat.error.is_none());
     assert_eq!(chat.draft, "保留的对话草稿");
+    // The reply records the model that wrote it, and keeps it across a restart.
+    let model = |chat: &crate::domain::Chat| {
+        chat.traces
+            .iter()
+            .filter(|trace| trace.message == 3)
+            .flat_map(|trace| &trace.steps)
+            .find_map(|step| step.model.clone())
+    };
+    assert_eq!(model(chat).as_deref(), Some("original-model"));
     app.save_state().unwrap();
-    assert_eq!(
-        app.store.as_ref().unwrap().load().unwrap().chats[0].messages[3].content,
-        "new reply"
-    );
+    let loaded = app.store.as_ref().unwrap().load().unwrap();
+    assert_eq!(loaded.chats[0].messages[3].content, "new reply");
+    assert_eq!(model(&loaded.chats[0]).as_deref(), Some("original-model"));
     std::fs::remove_dir_all(directory).unwrap();
 }
 

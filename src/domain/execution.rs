@@ -109,6 +109,9 @@ pub(crate) struct Step {
     pub turn: Option<super::transcript::RecordedTurn>,
     pub id: String,
     pub kind: StepKind,
+    /// The model that answered, on model steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub title: String,
     pub status: StepStatus,
     pub detail: String,
@@ -140,6 +143,7 @@ impl Step {
             turn: None,
             id,
             kind,
+            model: None,
             title,
             status: StepStatus::Running,
             detail: String::new(),
