@@ -493,3 +493,21 @@ fn a_suggested_title_survives_regenerating_the_first_reply_but_not_editing_it() 
     chat.restart_from(0, "Rotate logs daily?").unwrap();
     assert_eq!(chat.title, "Ops notes");
 }
+
+#[test]
+fn only_a_reply_can_be_edited_in_place_and_never_to_nothing() {
+    let mut chat = Chat::new(1);
+    chat.begin("Question".into());
+    chat.append_answer("Answer");
+    chat.finish(None);
+    let version = chat.revision();
+    assert!(!chat.edit_reply(0, "Changed question"));
+    assert!(!chat.edit_reply(1, "  \n"));
+    assert!(!chat.edit_reply(1, "Answer\n"));
+    assert!(!chat.edit_reply(5, "Anything"));
+    assert_eq!(chat.revision(), version);
+    assert!(chat.edit_reply(1, "A better answer\n"));
+    assert_eq!(chat.messages[1].content, "A better answer");
+    assert_eq!(chat.messages[0].content, "Question");
+    assert!(chat.revision() > version);
+}

@@ -1052,3 +1052,91 @@ fn chat_instructions_are_set_from_the_composer_and_can_be_cleared() {
     frame(&mut app, click(&output, "保存"));
     assert_eq!(app.state.chats[0].instructions, "");
 }
+
+#[test]
+fn a_reply_can_be_edited_in_place_without_asking_the_model_again() {
+    let mut app = app();
+    let chat = &mut app.state.chats[0];
+    chat.begin("Tell me a story".into());
+    chat.append_answer("Once upon a time.");
+    chat.finish(None);
+    chat.begin("Go on".into());
+    chat.append_answer("The end.");
+    chat.finish(None);
+    let context = egui::Context::default();
+    theme::apply(&context);
+    context.enable_accesskit();
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let edit_buttons = |output: &egui::FullOutput| {
+        let mut buttons: Vec<_> = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some("编辑回复"))
+            .filter_map(|(_, node)| node.bounds())
+            .map(|b| egui::pos2(((b.x0 + b.x1) / 2.) as f32, ((b.y0 + b.y1) / 2.) as f32))
+            .collect();
+        buttons.sort_by(|a, b| a.y.total_cmp(&b.y));
+        buttons
+    };
+    let press = |pos: egui::Pos2| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    };
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    let buttons = edit_buttons(&output);
+    assert_eq!(buttons.len(), 2, "one per reply");
+    // The earlier reply, not only the last one.
+    frame(&mut app, press(buttons[0]));
+    let edit = app.editing.as_ref().expect("editing the reply");
+    assert_eq!(
+        (edit.position, edit.content.as_str()),
+        (1, "Once upon a time.")
+    );
+    frame(&mut app, vec![]);
+    let output = frame(
+        &mut app,
+        vec![egui::Event::Text(" There was a dragon.".into())],
+    );
+    frame(&mut app, click(&output, "保存"));
+    let chat = &app.state.chats[0];
+    assert_eq!(chat.messages.len(), 4, "nothing was cut or added");
+    assert_eq!(
+        chat.messages[1].content,
+        "Once upon a time. There was a dragon."
+    );
+    assert_eq!(chat.messages[3].content, "The end.");
+    assert!(app.editing.is_none());
+    assert!(app.active.is_empty(), "no request was sent");
+    assert!(app.background_requests.is_empty());
+    assert!(app.dirty);
+}

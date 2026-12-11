@@ -21,6 +21,8 @@ pub(crate) enum Action {
     /// Continue from this reply in a new chat, leaving this one as it is.
     Branch,
     Undo,
+    /// Change the reply's text in place, without writing it again.
+    Edit,
     /// Write the reply again with this model, which becomes the chat's model.
     RetryWith(String),
 }
@@ -208,6 +210,10 @@ pub(crate) fn assistant_actions(
                 .clicked()
                 {
                     action = Action::Branch;
+                }
+                if atoms::action_button(ui, Icon::Edit, t!("编辑回复", "Edit reply")).clicked()
+                {
+                    action = Action::Edit;
                 }
                 if undoable
                     && atoms::action_button(ui, Icon::Undo, t!("撤销文件改动", "Undo file changes"))

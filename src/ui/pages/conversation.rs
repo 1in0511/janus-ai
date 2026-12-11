@@ -201,6 +201,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                                 edit,
                                                 &message.attachments,
                                                 chat.commands.contains_key(&position),
+                                                false,
                                             );
                                             submit_edit |= action == EditAction::Submit;
                                             cancel_edit |= action == EditAction::Cancel;
@@ -219,6 +220,15 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                                 edit_message = Some(position);
                                             }
                                         }
+                                    } else if let Some(edit) = props
+                                        .editing
+                                        .as_mut()
+                                        .filter(|edit| edit.chat == id && edit.position == position)
+                                    {
+                                        let action =
+                                            message_editor::show(ui, edit, &[], false, true);
+                                        submit_edit |= action == EditAction::Submit;
+                                        cancel_edit |= action == EditAction::Cancel;
                                     } else if !message.content.trim().is_empty()
                                         || traces.iter().any(|trace| !trace.steps.is_empty())
                                     {
@@ -247,6 +257,9 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                                 }
                                                 message::Action::Undo => undo = Some(position),
                                                 message::Action::Branch => branch = Some(position),
+                                                message::Action::Edit => {
+                                                    edit_message = Some(position)
+                                                }
                                                 message::Action::None => {}
                                             },
                                         );

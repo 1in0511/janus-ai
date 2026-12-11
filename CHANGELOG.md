@@ -17,6 +17,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Pin chats to the top of the sidebar from their right-click menu.
 - Continue from any reply in a new chat, keeping the original conversation as it was; editing an earlier message offers the same.
 - Copy a sent message from beside its edit button; the up arrow in an empty message field edits the last one.
+- Edit a reply's text in place, without asking the model again; later messages stay as they are and the next request sees the edited text.
 - Sidebar dots for chats that are replying, waiting for an answer or have a new reply; hovering a chat shows the workspace folder it works in.
 - The Dock icon bounces or the taskbar flashes when a reply finishes, or needs you, while Janus is in the background.
 - Option to keep workspace commands off the network.

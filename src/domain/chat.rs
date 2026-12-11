@@ -269,6 +269,26 @@ impl Chat {
         self.revisions.message(self.messages.len() - 1);
     }
 
+    /// Changes what a reply says, as if the model had written it that way. Its tool
+    /// steps stay where they were, as close to their place in the text as it allows.
+    pub(crate) fn edit_reply(&mut self, position: usize, content: &str) -> bool {
+        let Some(message) = self
+            .messages
+            .get_mut(position)
+            .filter(|message| message.role == Role::Assistant)
+        else {
+            return false;
+        };
+        let content = content.trim_end();
+        if content.trim().is_empty() || message.content == content {
+            return false;
+        }
+        message.content = content.into();
+        self.revisions.message(position);
+        self.touch();
+        true
+    }
+
     pub(crate) fn append_answer(&mut self, text: &str) {
         if let Some(position) = self.messages.len().checked_sub(1) {
             self.messages[position].content.push_str(text);

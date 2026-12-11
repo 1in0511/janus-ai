@@ -394,7 +394,22 @@ impl JanusApp {
                     .filter(|edit| edit.chat == id)
                     .map(|edit| (edit.position, edit.content.clone()))
                 {
-                    self.request_restart(position, content, true);
+                    let chat = &mut self.state.chats[index];
+                    if chat
+                        .messages
+                        .get(position)
+                        .is_some_and(|message| message.role == crate::domain::Role::Assistant)
+                    {
+                        // A reply is only changed in place; nothing is sent.
+                        if self.active.contains_key(&id) {
+                            return;
+                        }
+                        self.dirty |= chat.edit_reply(position, &content);
+                        self.editing = None;
+                        self.focus_input = true;
+                    } else {
+                        self.request_restart(position, content, true);
+                    }
                 }
             }
             conversation::Action::Restart(position, content) => {

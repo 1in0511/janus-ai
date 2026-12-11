@@ -149,7 +149,12 @@ impl JanusApp {
             return;
         };
         let chat = &self.state.chats[index];
-        let Some(message) = chat.messages.get(position).filter(|m| m.role == Role::User) else {
+        let idle = !self.active.contains_key(&chat.id);
+        let Some(message) = chat
+            .messages
+            .get(position)
+            .filter(|m| m.role == Role::User || m.role == Role::Assistant && idle)
+        else {
             return;
         };
         self.editing = Some(MessageEdit {

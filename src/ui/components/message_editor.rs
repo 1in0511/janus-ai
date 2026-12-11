@@ -20,6 +20,7 @@ pub(crate) fn show(
     edit: &mut MessageEdit,
     attachments: &[crate::domain::attachment::Attachment],
     command: bool,
+    reply: bool,
 ) -> EditAction {
     let mut action = EditAction::None;
     Frame::NONE
@@ -44,10 +45,14 @@ pub(crate) fn show(
             ui.add_space(8.);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let colors = theme::palette(ui.ctx());
-                let submit = egui::Button::new(
-                    RichText::new(t!("重新生成", "Regenerate")).color(colors.on_accent()),
-                )
-                .fill(colors.accent);
+                // A reply is only changed; a message is sent again.
+                let label = if reply {
+                    t!("保存", "Save")
+                } else {
+                    t!("重新生成", "Regenerate")
+                };
+                let submit = egui::Button::new(RichText::new(label).color(colors.on_accent()))
+                    .fill(colors.accent);
                 let valid = !edit.content.trim().is_empty() || !attachments.is_empty() || command;
                 if ui.add_enabled(valid, submit).clicked() || (valid && shortcut) {
                     action = EditAction::Submit;
