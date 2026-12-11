@@ -1,6 +1,14 @@
 use crate::inference::native::model::Api;
 use serde_json::{Value, json};
+/// A Responses reply stopped by its output limit, which goes on like any other reply cut
+/// off at that limit rather than failing.
+fn out_of_tokens(response: &Value) -> bool {
+    response.pointer("/incomplete_details/reason") == Some(&json!("max_output_tokens"))
+}
 fn error(value: &Value) -> Option<Value> {
+    if value["type"] == "response.incomplete" && out_of_tokens(&value["response"]) {
+        return None;
+    }
     value.get("error").filter(|e|!e.is_null()).cloned().or_else(||matches!(value["type"].as_str(),Some("response.failed"|"response.incomplete")).then(||json!({"message":value["response"]["error"]["message"].as_str().or_else(||value["response"]["incomplete_details"]["reason"].as_str()).unwrap_or(t!("模型响应未完成", "The model response is incomplete"))})))
 }
 fn usage(api: Api, value: &Value) -> Value {
@@ -167,6 +175,7 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
             }
             let finish = match value["status"].as_str() {
                 Some("completed") => "completed",
+                Some("incomplete") if out_of_tokens(&value) => "length",
                 Some(s) => s,
                 None => "",
             };
@@ -625,7 +634,7 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                         true
                     )])
                 }
-                "response.completed" => {
+                "response.completed" | "response.incomplete" => {
                     let response = &value["response"];
                     metrics = usage(api, response);
                     let full = complete(api, response.clone())?;
