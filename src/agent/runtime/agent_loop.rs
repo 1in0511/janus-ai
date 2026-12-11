@@ -180,6 +180,8 @@ pub(super) struct Frame {
     pub prior: Vec<Prior>,
     /// Bytes the index of earlier requests may take.
     pub index_bytes: usize,
+    /// Bytes each of the recent earlier requests, and each of their replies, may take.
+    pub recent_bytes: usize,
 }
 
 /// Split the conversation into earlier requests and the current one. The system
@@ -238,6 +240,7 @@ pub(super) fn split(prepared: &[Message], transcript: &[Message]) -> Result<Fram
         current,
         prior,
         index_bytes: INDEX_BYTES,
+        recent_bytes: INLINE_BYTES,
     })
 }
 
@@ -251,42 +254,62 @@ fn shorten(text: &str, chars: usize) -> String {
     short
 }
 
-/// Cut on a character boundary at or below `bytes`.
+/// What one character weighs against the caps below. They are in bytes at four bytes
+/// a token, and the estimate counts every non-ASCII character as one more token, so a
+/// non-ASCII character weighs its bytes plus four: a Chinese one, three bytes and about
+/// 1.75 estimated tokens, weighs seven. ASCII weighs its length, so English text, code
+/// and logs are cut exactly where a plain byte cap would cut them.
+fn char_weight(c: char) -> usize {
+    if c.is_ascii() { 1 } else { c.len_utf8() + 4 }
+}
+
+/// What `text` weighs against a cap: about four times its estimated tokens.
+fn weight(text: &str) -> usize {
+    text.len() + 4 * text.chars().filter(|c| !c.is_ascii()).count()
+}
+
+/// The longest start of `text` weighing at most `bytes`, cut on a character boundary.
 fn head(text: &str, bytes: usize) -> &str {
-    let mut end = bytes.min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
+    let mut used = 0;
+    for (i, c) in text.char_indices() {
+        used += char_weight(c);
+        if used > bytes {
+            return &text[..i];
+        }
     }
-    &text[..end]
+    text
 }
 
-/// The last `bytes` or fewer, starting on a character boundary.
+/// The longest end of `text` weighing at most `bytes`, starting on a character boundary.
 fn tail(text: &str, bytes: usize) -> &str {
-    let mut start = text.len().saturating_sub(bytes);
-    while !text.is_char_boundary(start) {
-        start += 1;
+    let mut used = 0;
+    for (i, c) in text.char_indices().rev() {
+        used += char_weight(c);
+        if used > bytes {
+            return &text[i + c.len_utf8()..];
+        }
     }
-    &text[start..]
+    text
 }
 
-/// Keep the head and the tail of `text` within about `bytes`; the middle is one
-/// `recall` away. The tail gets the larger share, because a command's errors and a
+/// Keep the head and the tail of `text` within a weight of about `bytes`; the middle is
+/// one `recall` away. The tail gets the larger share, because a command's errors and a
 /// test run's summary come last.
 fn clip(text: &str, bytes: usize, reference: &str) -> String {
-    if text.len() <= bytes {
+    if text.len() <= bytes && weight(text) <= bytes {
         return text.to_owned();
     }
     let head = head(text, bytes / 4);
-    let tail = tail(text, bytes - head.len());
+    let tail = tail(text, bytes - weight(head));
     let omitted = text.len() - head.len() - tail.len();
     format!(
         "{head}\n[... {omitted} bytes omitted; recall {{\"ref\":\"{reference}\"}} returns the full result ...]\n{tail}"
     )
 }
 
-/// A tool result as inlined into the frame, at most about `cap` bytes.
+/// A tool result as inlined into the frame, weighing at most about `cap`.
 fn inline(output: &str, reference: &str, cap: usize) -> String {
-    if output.len() <= cap {
+    if output.len() <= cap && weight(output) <= cap {
         return output.to_owned();
     }
     // A structured result keeps its shape: each long string field is clipped on its
@@ -295,12 +318,12 @@ fn inline(output: &str, reference: &str, cap: usize) -> String {
     if let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(output) {
         let mut strings: Vec<(String, usize)> = fields
             .iter()
-            .filter_map(|(key, value)| value.as_str().map(|s| (key.clone(), s.len())))
+            .filter_map(|(key, value)| value.as_str().map(|s| (key.clone(), weight(s))))
             .collect();
         strings.sort_by_key(|(_, len)| *len);
         let total: usize = strings.iter().map(|(_, len)| len).sum();
         // Shorter fields stay whole; what they leave over is shared by the longer.
-        let mut room = cap.saturating_sub(output.len().saturating_sub(total));
+        let mut room = cap.saturating_sub(weight(output).saturating_sub(total));
         let mut remaining = strings.len();
         for (key, len) in strings {
             let allowed = len.min(room / remaining);
@@ -313,7 +336,7 @@ fn inline(output: &str, reference: &str, cap: usize) -> String {
             }
         }
         let shaped = Value::Object(fields).to_string();
-        if shaped.len() <= cap + cap / 4 {
+        if weight(&shaped) <= cap + cap / 4 {
             return shaped;
         }
     }
@@ -456,10 +479,10 @@ pub(super) fn render(frame: &Frame, rounds: &[Round], folding: Folding) -> Vec<M
                 _ => shorten(&prior.request, PRIOR_CHARS),
             };
             let line = format!("[request:{i}] {text} ({outcome})");
-            if used + line.len() > frame.index_bytes && !lines.is_empty() {
+            if used + weight(&line) > frame.index_bytes && !lines.is_empty() {
                 break;
             }
-            used += line.len() + 1;
+            used += weight(&line) + 1;
             lines.push(line);
             listed = i;
         }
@@ -488,12 +511,12 @@ pub(super) fn render(frame: &Frame, rounds: &[Round], folding: Folding) -> Vec<M
         let reference = format!("request:{i}");
         messages.push(Message::text(
             Role::User,
-            clip(&prior.request, INLINE_BYTES, &reference),
+            clip(&prior.request, frame.recent_bytes, &reference),
         ));
         let mut reply = if prior.reply.trim().is_empty() {
             "[no reply]".to_owned()
         } else {
-            clip(&prior.reply, INLINE_BYTES, &reference)
+            clip(&prior.reply, frame.recent_bytes, &reference)
         };
         if !prior.tools.is_empty() {
             reply.push_str(&format!(
@@ -750,7 +773,7 @@ fn search(
     for (index, (reference, line)) in matches.into_iter().enumerate().skip(offset) {
         let line = clip(&line, 600, &reference);
         let entry = json!({"ref": reference, "line": line});
-        let size = entry.to_string().len() + 1;
+        let size = weight(&entry.to_string()) + 1;
         if used + size > page && !shown.is_empty() {
             next = Some(index);
             break;
@@ -795,9 +818,14 @@ pub(super) async fn run(
     let budget = frame_budget(settings, &tool_specs);
     // The index of earlier requests takes at most about a quarter of the frame.
     frame.index_bytes = budget.min(INDEX_BYTES);
-    // One round may take about half the budget (four bytes a token). The latest round
-    // is never folded, so this is what keeps a single huge result, or many parallel
-    // ones, from overflowing a small window.
+    // The recent requests and their replies, four messages, take at most about half the
+    // frame together; on a small window a long earlier reply would otherwise crowd out
+    // the new request. What is cut stays one `recall request:N` away.
+    frame.recent_bytes = (budget / 2).clamp(MIN_SHARE_BYTES, INLINE_BYTES);
+    // One round may take about half the budget (four bytes a token, as `weight` counts
+    // them). The latest round is never folded, so this is what keeps a single huge
+    // result, many parallel ones, or a page of dense Chinese text, from overflowing a
+    // small window.
     let round_bytes = budget * 2;
     let cap = round_bytes.clamp(MIN_INLINE_BYTES, INLINE_BYTES);
     let fixed = estimate_tokens(

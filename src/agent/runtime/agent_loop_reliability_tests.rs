@@ -13,7 +13,20 @@ fn drive_with(
     script: Vec<String>,
     transcript: Vec<Message>,
 ) -> (Result<String, String>, Vec<Value>) {
+    drive_files_with(configure, script, transcript, &[])
+}
+
+/// `drive_with` in a workspace holding `files`.
+fn drive_files_with(
+    configure: impl FnOnce(&mut Settings),
+    script: Vec<String>,
+    transcript: Vec<Message>,
+    files: &[(&str, &str)],
+) -> (Result<String, String>, Vec<Value>) {
     let root = tempfile::tempdir().unwrap();
+    for (name, content) in files {
+        std::fs::write(root.path().join(name), content).unwrap();
+    }
     let workspace = crate::workspace::Workspace::open(root.path()).unwrap();
     let tools = SessionTools::new(workspace.clone());
     let (mut settings, server) = scripted_service(
@@ -133,9 +146,6 @@ fn a_round_result_too_large_for_the_window_is_clipped_with_a_recall_reference_no
 }
 
 #[test]
-#[ignore = "demonstrates bug: on a small window the two earlier replies the frame always \
-            carries (each up to 32 KiB) are never shortened to fit, so a tiny new request \
-            fails with the context-limit error the user cannot act on"]
 fn long_earlier_replies_do_not_make_a_small_new_request_fail() {
     let reply = "这是上一轮很长的中文回答。".repeat(500);
     let transcript = vec![
@@ -154,6 +164,60 @@ fn long_earlier_replies_do_not_make_a_small_new_request_fail() {
     );
 }
 
+#[test]
+fn long_chinese_lines_read_and_recalled_fit_a_small_window() {
+    // Two lines of Chinese with no break, read in parallel and then recalled in parallel:
+    // each character estimates at about 1.75 tokens against three bytes, so caps counted
+    // in plain bytes let one round take more than the whole 32K window.
+    let line = "数据记录：用户编号、订单金额、发货城市和备注，全部写在同一行里。".repeat(400);
+    let feed: String = (1..=6).map(|i| format!("{i}:{line}\n")).collect();
+    let (result, sent) = drive_files_with(
+        window(32_768),
+        vec![
+            calls(
+                "",
+                &[
+                    ("read_file", json!({"path":"feed.txt","line_count":1})),
+                    (
+                        "read_file",
+                        json!({"path":"feed.txt","start_line":2,"line_count":1}),
+                    ),
+                ],
+            ),
+            calls(
+                "",
+                &[
+                    ("recall", json!({"ref":"tool:0","offset":4000})),
+                    ("recall", json!({"ref":"tool:1","offset":4000})),
+                ],
+            ),
+            answer("done"),
+        ],
+        vec![Message::text(Role::User, "读一下 feed.txt")],
+        &[("feed.txt", &feed)],
+    );
+    assert_eq!(
+        result.as_deref(),
+        Ok("done"),
+        "{} requests sent",
+        sent.len()
+    );
+    assert_eq!(sent.len(), 3);
+    for body in &sent {
+        let tokens = estimate_tokens(&body.to_string());
+        assert!(tokens < 32_768 - 4096, "{tokens}");
+    }
+    // Each recall page carries real text and points at the rest.
+    for page in tool_results(&sent[2]).iter().skip(2) {
+        let page: Value = serde_json::from_str(page).unwrap();
+        assert!(
+            page["content"].as_str().unwrap().chars().count() > 1000,
+            "{page}"
+        );
+        assert!(page["next_offset"].as_u64().is_some(), "{page}");
+    }
+}
+
 /// Mixed text whose characters are 1 to 4 bytes long, with combining marks and
 /// multi-codepoint emoji, and line breaks for search.
 fn mixed(repeat: usize) -> String {
@@ -170,16 +234,17 @@ fn omitted(clipped: &str) -> usize {
 #[test]
 fn head_tail_and_clip_never_split_a_character_or_lose_a_byte() {
     let text = mixed(3);
-    for bytes in 0..=text.len() + 1 {
+    let total = weight(&text);
+    for bytes in 0..=total + 1 {
         let h = head(&text, bytes);
-        assert!(h.len() <= bytes && text.starts_with(h), "head {bytes}");
-        // At most one character short of the budget.
-        assert!(bytes.min(text.len()) - h.len() < 4, "head {bytes}");
+        assert!(weight(h) <= bytes && text.starts_with(h), "head {bytes}");
+        // At most one character short of the budget; the heaviest weighs 4 + 4.
+        assert!(bytes.min(total) - weight(h) < 8, "head {bytes}");
         let t = tail(&text, bytes);
-        assert!(t.len() <= bytes && text.ends_with(t), "tail {bytes}");
-        assert!(bytes.min(text.len()) - t.len() < 4, "tail {bytes}");
+        assert!(weight(t) <= bytes && text.ends_with(t), "tail {bytes}");
+        assert!(bytes.min(total) - weight(t) < 8, "tail {bytes}");
         let clipped = clip(&text, bytes, "tool:0");
-        if text.len() <= bytes {
+        if total <= bytes {
             assert_eq!(clipped, text);
             continue;
         }
@@ -187,11 +252,55 @@ fn head_tail_and_clip_never_split_a_character_or_lose_a_byte() {
         let kept_tail = rest.split_once("...]\n").unwrap().1;
         assert!(text.starts_with(kept_head), "clip {bytes}");
         assert!(text.ends_with(kept_tail), "clip {bytes}");
+        assert!(
+            weight(kept_head) + weight(kept_tail) <= bytes,
+            "clip {bytes}"
+        );
         // Head, omitted middle and tail account for every byte of the record.
         assert_eq!(
             kept_head.len() + omitted(&clipped) + kept_tail.len(),
             text.len(),
             "clip {bytes}"
+        );
+    }
+}
+
+#[test]
+fn ascii_text_is_cut_exactly_where_a_byte_cap_cuts_it() {
+    let text = "fn main() { println!(\"{}\", 42); }\n".repeat(40);
+    for bytes in 0..=text.len() + 1 {
+        let end = bytes.min(text.len());
+        assert_eq!(head(&text, bytes), &text[..end], "head {bytes}");
+        assert_eq!(
+            tail(&text, bytes),
+            &text[text.len() - end..],
+            "tail {bytes}"
+        );
+    }
+    assert_eq!(weight(&text), text.len());
+}
+
+#[test]
+fn dense_text_is_cut_to_the_same_estimated_tokens_as_ascii() {
+    let chinese = "中文长行没有换行符，".repeat(4000);
+    let english = "x".repeat(chinese.len());
+    for cap in [4096, 32 * 1024] {
+        let tokens = |text: &str| estimate_tokens(&clip(text, cap, "tool:0"));
+        // Within a marker line of cap / 4 tokens, whatever the script.
+        assert!(
+            tokens(&chinese) <= cap / 4 + 40,
+            "{} at {cap}",
+            tokens(&chinese)
+        );
+        assert!(
+            tokens(&english) <= cap / 4 + 40,
+            "{} at {cap}",
+            tokens(&english)
+        );
+        assert!(
+            tokens(&chinese) > cap / 4 - 40,
+            "{} at {cap}",
+            tokens(&chinese)
         );
     }
 }
@@ -244,6 +353,7 @@ fn frame_with(prior: Vec<Prior>) -> Frame {
         current: Message::text(Role::User, "current"),
         prior,
         index_bytes: INDEX_BYTES,
+        recent_bytes: INLINE_BYTES,
     }
 }
 
@@ -262,7 +372,7 @@ fn read_all(reference: &str, frame: &Frame, rounds: &[Round], page: usize, start
         .unwrap();
         assert!(result.get("error").is_none(), "{result}");
         let content = result["content"].as_str().unwrap();
-        assert!(content.len() <= page);
+        assert!(weight(content) <= page);
         joined.push_str(content);
         match result["next_offset"].as_u64() {
             Some(next) => {
@@ -283,9 +393,9 @@ fn recall_pages_join_back_into_the_exact_record_at_any_page_size() {
         reply: "好的".into(),
         tools: vec![("run_command".into(), record.clone())],
     }]);
-    // Pages smaller than the widest character (4 bytes) cannot advance; the loop
-    // never pages below MIN_SHARE_BYTES, so only sizes from 4 up are meaningful.
-    for page in [4, 5, 6, 7, 11, 64, 1000, MIN_SHARE_BYTES, INLINE_BYTES] {
+    // Pages lighter than the heaviest character (4 bytes, weighing 8) cannot advance;
+    // the loop never pages below MIN_SHARE_BYTES, so only sizes from 8 up are meaningful.
+    for page in [8, 9, 11, 13, 64, 1000, MIN_SHARE_BYTES, INLINE_BYTES] {
         assert_eq!(read_all("request:0/tool:0", &frame, &[], page, 0), record);
     }
     // An offset inside a character is moved back to its start, never forward past it.
