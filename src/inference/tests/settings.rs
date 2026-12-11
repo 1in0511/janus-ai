@@ -1,17 +1,44 @@
 use super::*;
 use crate::domain::settings::{NetworkSettings, Provider, ProxyMode, ProxyScope};
-use crate::inference::Api;
+use crate::inference::{Api, TurnProgress};
 
 #[test]
-fn configured_generation_timeout_stops_a_connected_stream_without_progress() {
+fn configured_generation_idle_limit_abandons_a_heartbeat_only_stream() {
+    // Every attempt gets headers and an SSE comment, then silence: the connection is
+    // healthy and the service is reachable, but nothing is ever generated. The only
+    // thing that can end such an attempt is the idle watchdog.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
+    // Told to stop once the request has returned, so join() does not sit on the
+    // fallback deadline; without it this test spends its whole budget waiting.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let serving = Arc::clone(&stop);
     let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        read_request(&mut stream);
-        write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: heartbeat\n\n").unwrap();
-        stream.flush().unwrap();
-        thread::sleep(Duration::from_millis(1400));
+        listener.set_nonblocking(true).unwrap();
+        // Fallback only, in case the request never returns.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut served = 0usize;
+        while !serving.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    read_request(&mut stream);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: heartbeat\n\n"
+                    );
+                    let _ = stream.flush();
+                    // Hold the stream open past the 1s idle limit without generating.
+                    thread::sleep(Duration::from_millis(1200));
+                    served += 1;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5))
+                }
+                Err(_) => break,
+            }
+        }
+        served
     });
     let settings = Settings {
         connection: crate::domain::settings::ModelService {
@@ -21,16 +48,51 @@ fn configured_generation_timeout_stops_a_connected_stream_without_progress() {
         },
         requests: crate::domain::settings::RequestSettings {
             idle_seconds: 1,
-            total_seconds: 5,
+            total_seconds: 4,
             ..Default::default()
         },
         ..Default::default()
     };
     let started = Instant::now();
-    let error = run_request(stream_chat(&settings, &[], |_| {}, |_| {})).unwrap_err();
-    assert!(error.contains("连续 1 秒"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(3));
-    server.join().unwrap();
+    let mut retries = 0;
+    let outcome = run_request(super::super::request_turn(
+        &settings,
+        || crate::inference::request_body(&settings, &[]),
+        |_| {},
+        |p| {
+            if matches!(
+                p,
+                TurnProgress::Retrying { .. } | TurnProgress::Restarting { .. }
+            ) {
+                retries += 1;
+            }
+        },
+    ));
+    let error = match outcome {
+        Ok(_) => panic!("a stream that never generates must not produce a turn"),
+        Err(error) => error,
+    };
+
+    // The point of the test: the configured 1s limit is what abandons each attempt.
+    // Left at the 180s default, the first attempt would still be waiting when the
+    // total limit expired, and nothing would ever have been retried.
+    assert!(
+        retries >= 1,
+        "the idle watchdog never fired: retries={retries}, error={error}"
+    );
+    // A stalled stream may resume on a new connection, so an idle abandon is
+    // retryable (watch.rs) and the overall limit is what finally ends the request.
+    assert!(
+        error.contains("总时限") || error.contains("秒上限"),
+        "expected the overall limit to be the final cause, got {error}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(12),
+        "{:?}",
+        started.elapsed()
+    );
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(server.join().unwrap() >= 1);
 }
 
 #[test]
