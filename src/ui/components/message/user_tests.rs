@@ -118,3 +118,69 @@ fn attachments_set_only_the_width_they_need_and_keep_overflow_inside_the_bubble(
         }
     }
 }
+
+#[test]
+fn a_sent_message_can_be_copied() {
+    let context = egui::Context::default();
+    theme::apply(&context);
+    egui_extras::install_image_loaders(&context);
+    let text = "Copy me, please";
+    let frame = |events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 400.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    user_with_attachments(ui, text, &[]);
+                });
+            },
+        )
+    };
+    context.enable_accesskit();
+    let output = frame(vec![]);
+    let copy = output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.label() == Some("复制消息"))
+                .then(|| node.bounds())
+                .flatten()
+        })
+        .map(|bounds| {
+            egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.) as f32,
+                ((bounds.y0 + bounds.y1) / 2.) as f32,
+            )
+        })
+        .expect("a copy button");
+    let output = frame(vec![
+        egui::Event::PointerMoved(copy),
+        egui::Event::PointerButton {
+            pos: copy,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos: copy,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    assert!(
+        output.platform_output.commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::CopyText(copied) if copied == text)
+        )
+    );
+}

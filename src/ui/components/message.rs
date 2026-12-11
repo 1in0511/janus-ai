@@ -120,6 +120,9 @@ pub(crate) fn user_with_attachments(
         if atoms::action_button(ui, Icon::Edit, t!("编辑消息", "Edit message")).clicked() {
             edit = true;
         }
+        if !content.is_empty() {
+            atoms::copy_button(ui, content, t!("复制消息", "Copy message"));
+        }
     });
     edit
 }
