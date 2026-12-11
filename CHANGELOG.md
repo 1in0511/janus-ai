@@ -25,6 +25,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Cmd+1 … Cmd+9 (Ctrl on Windows and Linux) open the chats in the order the sidebar lists them.
 - Keyboard shortcuts listed under Settings → About.
 - A first start without a model service points to adding one.
+- A new chat without a workspace says what choosing one adds.
 
 ### Changed
 
