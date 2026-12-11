@@ -5,6 +5,7 @@ mod i18n;
 
 mod agent;
 mod app;
+mod crash;
 mod domain;
 mod inference;
 mod trace;
@@ -21,6 +22,7 @@ fn main() -> eframe::Result<()> {
     if let Some(code) = workspace::run_process_guard() {
         std::process::exit(code);
     }
+    crash::install();
     // One instance per data directory: a dev build with its own JANUS_DATA_DIR runs
     // beside the installed app, and never touches the installed app's directory.
     let Some(_instance) = platform::single_instance::acquire(&janus::paths::data_directory())

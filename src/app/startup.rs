@@ -114,6 +114,7 @@ impl JanusApp {
             confirm: None,
             unreadable,
             notice,
+            crashes: crate::crash::take_unseen(&crate::crash::directory()),
             toast: None,
             dirty: false,
             last_save: Instant::now(),

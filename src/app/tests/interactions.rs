@@ -233,3 +233,36 @@ fn a_chat_is_copied_as_markdown_from_its_sidebar_menu() {
     });
     assert!(copied, "{:?}", output.platform_output.commands);
 }
+
+#[test]
+fn crash_reports_from_an_earlier_run_are_pointed_out_until_dismissed() {
+    let mut app = app();
+    app.crashes = 1;
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                time: Some(context.input(|input| input.time) + 1. / 60.),
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let shows = |output: &egui::FullOutput| {
+        output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.job.text.starts_with("Janus 上次运行时出现内部错误")))
+    };
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    assert!(shows(&output));
+    frame(&mut app, click(&output, "关闭"));
+    assert_eq!(app.crashes, 0);
+    let output = frame(&mut app, vec![]);
+    assert!(!shows(&output));
+}

@@ -98,6 +98,8 @@ Conversations, settings and API keys are stored locally in `state.sqlite3` (keys
 
 Command homes and caches are kept apart, in `sandbox/` under `~/Library/Caches/Janus`, `%LOCALAPPDATA%\Janus` or `$XDG_CACHE_HOME/janus`, and can be deleted at any time.
 
+If Janus stops because of an internal error, it saves a report (version, system and where it stopped) in `crash-reports/` in the data folder and points it out on the next start. Nothing is sent anywhere; attach the report to an issue if you like, after checking it for anything private.
+
 ## License
 
 [Apache License 2.0](LICENSE). Third-party notices are in [`NOTICE`](NOTICE).

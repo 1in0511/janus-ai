@@ -61,6 +61,7 @@ fn app() -> JanusApp {
         confirm: None,
         unreadable: None,
         notice: None,
+        crashes: 0,
         toast: None,
         dirty: false,
         last_save: Instant::now(),

@@ -98,6 +98,8 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 
 命令的主目录和缓存单独保存在 `~/Library/Caches/Janus`、`%LOCALAPPDATA%\Janus` 或 `$XDG_CACHE_HOME/janus` 下的 `sandbox/` 中，可以随时删除。
 
+如果 Janus 因内部错误退出，会在数据目录的 `crash-reports/` 中保存一份报告（版本、系统和出错位置），并在下次启动时提示。报告不会被自动发送；愿意的话可以在检查过隐私内容后附到 issue 里。
+
 ## 许可
 
 [Apache License 2.0](LICENSE)。第三方组件的许可说明见 [`NOTICE`](NOTICE)。

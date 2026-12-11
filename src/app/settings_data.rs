@@ -66,24 +66,7 @@ impl JanusApp {
                 .or(self.unreadable.as_ref())
                 .and_then(|s| s.path.parent())
             {
-                let result = (|| {
-                    std::fs::create_dir_all(directory)
-                        .map_err(|_| t!("无法创建数据目录", "Could not create the data folder"))?;
-                    #[cfg(target_os = "macos")]
-                    let program = "/usr/bin/open";
-                    #[cfg(target_os = "windows")]
-                    let program = "explorer";
-                    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                    let program = "xdg-open";
-                    let mut child = std::process::Command::new(program)
-                        .arg(directory)
-                        .spawn()
-                        .map_err(|_| t!("无法打开数据目录", "Could not open the data folder"))?;
-                    std::thread::spawn(move || {
-                        let _ = child.wait();
-                    });
-                    Ok::<_, &str>(())
-                })();
+                let result = open_folder(directory);
                 if let Err(error) = result {
                     self.show_toast(error, true);
                 }
@@ -166,4 +149,24 @@ impl JanusApp {
             Err(error) => self.show_toast(error, true),
         }
     }
+}
+
+/// Shows `directory` in the system's file manager, creating it first.
+pub(super) fn open_folder(directory: &std::path::Path) -> Result<(), &'static str> {
+    std::fs::create_dir_all(directory)
+        .map_err(|_| t!("无法创建数据目录", "Could not create the data folder"))?;
+    #[cfg(target_os = "macos")]
+    let program = "/usr/bin/open";
+    #[cfg(target_os = "windows")]
+    let program = "explorer";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let program = "xdg-open";
+    let mut child = std::process::Command::new(program)
+        .arg(directory)
+        .spawn()
+        .map_err(|_| t!("无法打开数据目录", "Could not open the data folder"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }

@@ -94,6 +94,8 @@ pub(crate) struct JanusApp {
     /// sets it aside; nothing is saved meanwhile, so the original file stays intact.
     unreadable: Option<Store>,
     notice: Option<String>,
+    /// Crash reports written since the last start, pointed out until dismissed.
+    crashes: usize,
     toast: Option<Toast>,
     dirty: bool,
     last_save: Instant,

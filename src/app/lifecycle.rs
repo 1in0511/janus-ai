@@ -153,6 +153,9 @@ impl JanusApp {
                 );
             }
         }
+        if self.crashes > 0 {
+            self.crash_notice(context);
+        }
         if self.page == Page::Settings {
             self.settings_page(context);
         } else {
@@ -210,6 +213,43 @@ impl JanusApp {
         self.toast(context, sidebar_openness);
         if self.dirty {
             context.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+}
+
+impl JanusApp {
+    /// Points out crash reports from earlier runs until it is dismissed.
+    fn crash_notice(&mut self, context: &egui::Context) {
+        let (mut open, mut report, mut dismiss) = (false, false, false);
+        egui::TopBottomPanel::bottom("crash-notice").show(context, |ui| {
+            ui.add(
+                egui::Label::new(t!(
+                    "Janus 上次运行时出现内部错误，已保存错误报告。反馈问题时附上报告有助于修复；分享前请检查其中是否有不想公开的内容。",
+                    "Janus ran into an internal error last time and saved a report. Attaching it to an issue helps get it fixed; check it for anything private before sharing."
+                ))
+                .wrap(),
+            );
+            ui.horizontal(|ui| {
+                open = ui
+                    .button(t!("打开报告文件夹", "Open reports folder"))
+                    .clicked();
+                report = ui.button(t!("反馈问题", "Report an issue")).clicked();
+                dismiss = ui.button(t!("关闭", "Dismiss")).clicked();
+            });
+        });
+        if open {
+            if let Err(error) = super::settings_data::open_folder(&crate::crash::directory()) {
+                self.show_toast(error, true);
+            }
+        }
+        if report {
+            context.open_url(egui::OpenUrl::new_tab(concat!(
+                env!("CARGO_PKG_REPOSITORY"),
+                "/issues/new"
+            )));
+        }
+        if dismiss || report {
+            self.crashes = 0;
         }
     }
 }
