@@ -133,6 +133,21 @@ impl Workspace {
         Ok(entry)
     }
 
+    /// A directory path for `create_dir_all`, resolved like `locate` up to its deepest
+    /// level that exists, with the missing names appended unchanged.
+    pub(super) fn locate_tree(&self, dir: &Dir, relative: &str) -> Result<PathBuf, String> {
+        let path = checked(relative)?;
+        let mut existing = path.as_path();
+        let mut missing = Vec::new();
+        while !existing.as_os_str().is_empty() && dir.symlink_metadata(existing).is_err() {
+            missing.push(existing.file_name().ok_or("无效的目录路径")?);
+            existing = existing.parent().unwrap_or(Path::new(""));
+        }
+        let mut resolved = self.locate(dir, &existing.to_string_lossy(), false)?;
+        resolved.extend(missing.into_iter().rev());
+        Ok(here(&resolved).to_path_buf())
+    }
+
     pub(super) fn resolve(&self, relative: &str, allow_new: bool) -> Result<PathBuf, String> {
         let relative = validate_relative(relative)?;
         let path = self.root.join(relative);
@@ -170,6 +185,24 @@ impl Workspace {
 /// A tool path checked for form (relative, no `..`) and without `.` parts, unresolved.
 pub(super) fn checked(raw: &str) -> Result<PathBuf, String> {
     Ok(here(&clean(validate_relative(raw)?)).to_path_buf())
+}
+
+/// Refuses a resolved workspace path inside any `.git` directory, for every tool that
+/// writes, moves or deletes. Git runs what `.git/config` and `.git/hooks` name outside the
+/// sandbox the next time the user or their editor runs it, so the agent leaves git
+/// metadata to git. Reads stay allowed.
+pub(super) fn writable(path: &Path) -> Result<(), String> {
+    let git = |name: &std::ffi::OsStr| {
+        // Windows may also reach `.git` by its short name.
+        name.eq_ignore_ascii_case(".git") || (cfg!(windows) && name.eq_ignore_ascii_case("git~1"))
+    };
+    if path
+        .components()
+        .any(|part| matches!(part, Component::Normal(name) if git(name)))
+    {
+        return Err("不能用文件工具修改 .git 目录".into());
+    }
+    Ok(())
 }
 
 /// A relative path without `.` parts; empty for the root.

@@ -142,6 +142,14 @@ impl Runtime {
             .arg("--bind")
             .arg(&self.workspace)
             .arg("/workspace");
+        // Git metadata stays read-only; `.git` itself becomes a mount point, which cannot
+        // be renamed away and replaced.
+        for (mount, path) in super::git_mounts(&self.workspace) {
+            command
+                .arg(mount)
+                .arg(self.workspace.join(&path))
+                .arg(Path::new("/workspace").join(path));
+        }
         command
             .arg("--chdir")
             .arg(guest_cwd)

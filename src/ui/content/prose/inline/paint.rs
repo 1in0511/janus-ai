@@ -7,9 +7,19 @@ pub(in crate::ui::content::prose) fn follow(ui: &egui::Ui, url: &str, style: Inl
         if let Some(document) = style.document {
             document.follow(ui, target);
         }
-    } else {
+    } else if opens_externally(url) {
         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
     }
+}
+
+/// Model output chooses link targets, so only web and mail addresses go to the system.
+/// `file:`, `javascript:` and custom app schemes stay inert; the tooltip still shows them.
+fn opens_externally(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| {
+        ["http", "https", "mailto"]
+            .iter()
+            .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+    })
 }
 
 pub(super) fn paint(

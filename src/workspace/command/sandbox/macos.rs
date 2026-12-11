@@ -121,6 +121,23 @@ impl Runtime {
         runtime
             .profile
             .push_str(" (allow network-outbound (literal \"/private/var/run/mDNSResponder\"))");
+        // Git metadata stays read-only. A later rule wins and the rules name paths, not
+        // files, so a `.git` renamed away and written anew is denied all the same.
+        let guards: Vec<_> = super::git_guards(&workspace.root)
+            .into_iter()
+            .map(|(guard, path)| {
+                let path = quote(&workspace.root.join(path));
+                match guard {
+                    super::Guard::Tree => format!("(subpath {path})"),
+                    super::Guard::Pinned | super::Guard::File => format!("(literal {path})"),
+                }
+            })
+            .collect();
+        if !guards.is_empty() {
+            runtime
+                .profile
+                .push_str(&format!(" (deny file-write* {})", guards.join(" ")));
+        }
         Ok(runtime)
     }
     pub fn directory(&self) -> &Path {

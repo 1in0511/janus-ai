@@ -1,5 +1,8 @@
 use super::{files, string};
-use crate::{domain::changes::FileChange, workspace::Workspace};
+use crate::{
+    domain::changes::FileChange,
+    workspace::{Workspace, paths::writable},
+};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -18,6 +21,7 @@ pub(super) fn execute(
     for edit in edits {
         let relative = string(edit, "path")?;
         let path = workspace.locate(&dir, relative, false)?;
+        writable(&path)?;
         if let Some((_, change)) = plan.iter_mut().find(|(p, _)| *p == path) {
             change.after = files::edited(&change.after, edit)?;
         } else {

@@ -299,3 +299,78 @@ fn buffered_progress_is_published_while_a_process_is_quiet_and_still_running() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn commands_run_git_but_cannot_change_its_config_or_hooks() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let git = "git -c user.name=a -c user.email=a@b";
+    // Without a repository nothing is guarded, so git can create one.
+    let init = command(&workspace, json!({"command":"git init -q"}));
+    assert_eq!(init["exit_code"], 0, "{init}");
+    // Submodule repositories, one of them under a name with a slash.
+    for module in [".git/modules/lib", ".git/modules/vendor/tool"] {
+        fs::create_dir_all(root.join(module)).unwrap();
+        fs::write(root.join(module).join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(root.join(module).join("config"), "[core]\n").unwrap();
+    }
+    let hooks = [
+        ".git/hooks",
+        ".git/modules/lib/hooks",
+        ".git/modules/vendor/tool/hooks",
+    ];
+    let listing = |hooks: &str| -> Vec<_> {
+        let mut names: Vec<_> = fs::read_dir(root.join(hooks))
+            .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+    // The first command in a repository creates the hooks directories it guards.
+    let status = command(&workspace, json!({"command":"git status --short"}));
+    assert_eq!(status["exit_code"], 0, "{status}");
+    let before: Vec<_> = hooks.iter().map(|hooks| listing(hooks)).collect();
+    let config = fs::read(root.join(".git/config")).unwrap();
+    let mut denied = vec![
+        "echo x >> .git/config".to_owned(),
+        "echo x > .git/hooks/pre-commit".into(),
+        "mv .git .g && mkdir .git && echo > .git/config".into(),
+        "rm -rf .git/hooks".into(),
+        "mv .git/modules/lib .git/modules/old".into(),
+    ];
+    for module in ["lib", "vendor/tool"] {
+        denied.push(format!("echo x >> .git/modules/{module}/config"));
+        denied.push(format!(
+            "echo x > .git/modules/{module}/hooks/post-checkout"
+        ));
+    }
+    // Only macOS can deny a file that does not exist yet.
+    #[cfg(target_os = "macos")]
+    denied.push("echo .. > .git/commondir".into());
+    for source in denied {
+        let result = command(&workspace, json!({"command":source}));
+        assert_ne!(result["exit_code"], 0, "{source}: {result}");
+    }
+    assert_eq!(fs::read(root.join(".git/config")).unwrap(), config);
+    for (hooks, before) in hooks.iter().zip(before) {
+        assert!(root.join(hooks).is_dir(), "{hooks}");
+        assert_eq!(listing(hooks), before, "{hooks}");
+    }
+    for module in ["lib", "vendor/tool"] {
+        let config = root.join(".git/modules").join(module).join("config");
+        assert_eq!(fs::read_to_string(config).unwrap(), "[core]\n");
+    }
+    assert!(!root.join(".g").exists() && !root.join(".git/modules/old").exists());
+    assert!(!root.join(".git/commondir").exists());
+    // Reading the config and the everyday git commands still work.
+    let commit = command(
+        &workspace,
+        json!({"command":format!("cat .git/config >/dev/null && echo a > a.txt && git add a.txt && {git} commit -q -m x && {git} -c core.abbrev=12 log --oneline && git status --short")}),
+    );
+    assert_eq!(commit["exit_code"], 0, "{commit}");
+    assert!(
+        commit["stdout"].as_str().unwrap().contains(" x\n"),
+        "{commit}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}

@@ -3,7 +3,7 @@ use crate::{
     domain::changes::FileChange,
     workspace::{
         Workspace,
-        paths::{denied, here, is_entry_link},
+        paths::{denied, here, is_entry_link, writable},
     },
 };
 use cap_std::fs::{Dir, OpenOptions};
@@ -24,6 +24,10 @@ pub(super) fn execute(
     let dir = workspace.dir()?;
     let from = workspace.locate_entry(&dir, source, false)?;
     let to = workspace.locate_entry(&dir, destination, true)?;
+    writable(&to)?;
+    if name == "move_path" {
+        writable(&from)?;
+    }
     if dir.symlink_metadata(&to).is_ok() {
         return Err("目标已存在，不会覆盖".into());
     }

@@ -3,7 +3,7 @@ use crate::{
     domain::changes::FileChange,
     workspace::{
         Workspace,
-        paths::{denied, is_entry_link},
+        paths::{denied, is_entry_link, writable},
     },
 };
 use cap_std::fs::{Dir, OpenOptions};
@@ -120,6 +120,7 @@ pub(super) fn execute(
     let dir = workspace.dir()?;
     if name == "delete_file" {
         let path = workspace.locate_entry(&dir, relative, false)?;
+        writable(&path)?;
         let metadata = dir
             .symlink_metadata(&path)
             .map_err(|_| "无法读取文件信息")?;
@@ -148,6 +149,9 @@ pub(super) fn execute(
         return Ok(json!({"path":relative,"deleted":true}));
     }
     let path = workspace.locate(&dir, relative, name == "write_file")?;
+    if name != "read_file" {
+        writable(&path)?;
+    }
     let exists = match dir.metadata(&path) {
         Ok(metadata) if !metadata.is_file() => return Err("只能操作普通文件".into()),
         Ok(_) => true,

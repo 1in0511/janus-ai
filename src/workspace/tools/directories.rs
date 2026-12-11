@@ -1,7 +1,7 @@
 use super::{flag, string};
 use crate::workspace::{
     Workspace,
-    paths::{denied, is_entry_link},
+    paths::{denied, is_entry_link, writable},
 };
 use serde_json::{Value, json};
 
@@ -10,6 +10,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     let dir = workspace.dir()?;
     if name == "delete_directory" {
         let path = workspace.locate_entry(&dir, relative, false)?;
+        writable(&path)?;
         if !dir
             .symlink_metadata(&path)
             .is_ok_and(|m| m.is_dir() && !is_entry_link(&m))
@@ -26,7 +27,8 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     }
     if name == "create_directory" {
         // Every missing level is created inside the workspace.
-        let path = crate::workspace::paths::checked(relative)?;
+        let path = workspace.locate_tree(&dir, relative)?;
+        writable(&path)?;
         dir.create_dir_all(&path)
             .map_err(|error| denied(&error, &format!("创建目录失败：{error}")))?;
         return Ok(json!({"path":relative,"created":true}));

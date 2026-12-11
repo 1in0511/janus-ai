@@ -261,3 +261,111 @@ fn partial_pages_supply_arguments_for_the_same_read_capability() {
         }));
     }
 }
+
+#[test]
+fn file_tools_read_git_metadata_but_never_change_it() {
+    let root = fixture();
+    fs::create_dir_all(root.join(".git/hooks")).unwrap();
+    fs::write(root.join(".git/config"), "[core]\n").unwrap();
+    fs::write(root.join(".git/hooks/pre-commit"), "#!/bin/sh\n").unwrap();
+    fs::write(root.join("notes.txt"), "[core]\n").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let mut attempts = Vec::new();
+    // `link` reaches `.git` through a symlink, `config-link` its config.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(".git", root.join("link")).unwrap();
+        std::os::unix::fs::symlink(".git/config", root.join("config-link")).unwrap();
+        attempts.extend([
+            ("write_file", json!({"path":"config-link","content":"x"})),
+            (
+                "edit_file",
+                json!({"path":"config-link","old_text":"core","new_text":"x"}),
+            ),
+        ]);
+    }
+    let gits: &[&str] = if cfg!(unix) {
+        &[".git", "link"]
+    } else {
+        &[".git"]
+    };
+    for git in gits {
+        attempts.extend([
+            (
+                "write_file",
+                json!({"path":format!("{git}/config"),"content":"x"}),
+            ),
+            (
+                "write_file",
+                json!({"path":format!("{git}/hooks/x"),"content":"x"}),
+            ),
+            (
+                "edit_file",
+                json!({"path":format!("{git}/config"),"old_text":"core","new_text":"x"}),
+            ),
+            ("delete_file", json!({"path":format!("{git}/config")})),
+            (
+                "delete_file",
+                json!({"path":format!("{git}/hooks/pre-commit")}),
+            ),
+            (
+                "delete_directory",
+                json!({"path":format!("{git}/hooks"),"recursive":true}),
+            ),
+            (
+                "create_directory",
+                json!({"path":format!("{git}/hooks/x/deep")}),
+            ),
+            (
+                "move_path",
+                json!({"source":format!("{git}/config"),"destination":"moved"}),
+            ),
+            (
+                "move_path",
+                json!({"source":"notes.txt","destination":format!("{git}/hooks/x")}),
+            ),
+            (
+                "copy_file",
+                json!({"source":"notes.txt","destination":format!("{git}/hooks/x")}),
+            ),
+            (
+                "apply_patch",
+                json!({"edits":[{"path":format!("{git}/config"),"old_text":"core","new_text":"x"}]}),
+            ),
+        ]);
+    }
+    for (name, args) in attempts {
+        let result = workspace.execute(name, &args.to_string());
+        assert!(
+            result.output.contains("不能用文件工具修改 .git 目录") && result.change.is_none(),
+            "{name} {args}: {}",
+            result.output
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(root.join(".git/config")).unwrap(),
+        "[core]\n"
+    );
+    let hooks: Vec<_> = fs::read_dir(root.join(".git/hooks"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(hooks, ["pre-commit"]);
+    assert!(root.join("notes.txt").is_file() && !root.join("moved").exists());
+    // Any `.git` component is refused, in any case.
+    for path in ["sub/.git", "a/.GIT/b", ".Git"] {
+        assert!(crate::workspace::paths::writable(std::path::Path::new(path)).is_err());
+    }
+    assert!(crate::workspace::paths::writable(std::path::Path::new("a/.github/x.git")).is_ok());
+    // Reading stays allowed, as does copying out of `.git`.
+    let read = ok(&workspace, "read_file", json!({"path":".git/config"}));
+    assert!(read.output.contains("[core]"));
+    ok(&workspace, "list_directory", json!({"path":".git/hooks"}));
+    ok(
+        &workspace,
+        "copy_file",
+        json!({"source":".git/config","destination":"config.copy"}),
+    );
+    ok(&workspace, "create_directory", json!({"path":"docs/deep"}));
+    fs::remove_dir_all(root).unwrap();
+}

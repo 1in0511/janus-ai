@@ -72,12 +72,22 @@ impl Runtime {
                 .replace('\\', "/")
         );
         let workspace = windows_path(&self.workspace)?;
+        // Git metadata, as lines of a Bubblewrap mount and a workspace path; wsl.sh adds
+        // the mounts right after the workspace's own.
+        let guards = super::git_mounts(&self.workspace)
+            .into_iter()
+            .map(|(mount, path)| -> Result<String, String> {
+                let path = path.to_str().ok_or("工作区的 git 路径无法转换为 UTF-8")?;
+                Ok(format!("{mount} {}", path.replace('\\', "/")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         // All user arguments are shell-quoted in the wrapper. The requested
         // command is stored separately and is only read inside Bubblewrap.
         let mut runner = format!(
-            "workspace_windows={}\nworkdir={}\n",
+            "workspace_windows={}\nworkdir={}\nguards={}\n",
             quote(workspace),
-            quote(&guest_cwd)
+            quote(&guest_cwd),
+            quote(&guards.join("\n"))
         );
         runner.push_str(&format!("set -- {BUBBLEWRAP_OPTIONS}\n"));
         for (key, value) in env {

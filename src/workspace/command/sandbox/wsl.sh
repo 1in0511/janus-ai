@@ -23,6 +23,14 @@ set -- "$@" --bind "$workspace" /workspace --bind "$base/guest" /janus-tmp \
   --setenv XDG_CACHE_HOME /janus-tmp/cache --setenv CARGO_HOME /janus-tmp/home/.cargo \
   --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv LANG C.UTF-8 \
   --setenv TERM dumb --setenv PYTHONUNBUFFERED 1 --setenv GIT_TERMINAL_PROMPT 0
+# Git metadata stays read-only; `.git` itself becomes a mount point, which cannot be
+# renamed away and replaced. Each line of $guards is a mount and a workspace path.
+while IFS= read -r guard; do
+  [ -n "$guard" ] || continue
+  set -- "$@" "${guard%% *}" "$workspace/${guard#* }" "/workspace/${guard#* }"
+done <<EOF
+$guards
+EOF
 
 # A dedicated PID namespace reaps the command's descendants when bwrap exits.
 # The file lease also works if Windows terminates the wsl.exe relay abruptly.

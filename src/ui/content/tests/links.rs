@@ -134,3 +134,33 @@ fn wrapped_bare_links_work_on_every_visual_line() {
         ));
     }
 }
+
+#[test]
+fn only_web_and_mail_links_open_and_other_schemes_stay_inert() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let source = "[本地文件](file:///etc/passwd) [脚本](javascript:alert(1)) [应用](vscode://file/etc/passwd) [相对路径](docs/readme.md) [网页](https://example.com/safe) [邮件](mailto:someone@example.com)";
+    frame(&context, source, vec![]);
+    let (output, _) = frame(&context, source, vec![]);
+    for (label, expected) in [
+        ("本地文件", None),
+        ("脚本", None),
+        ("应用", None),
+        ("相对路径", None),
+        ("网页", Some("https://example.com/safe")),
+        ("邮件", Some("mailto:someone@example.com")),
+    ] {
+        let point = link_points(&output, label)[0];
+        let (clicked, _) = frame(&context, source, click(point));
+        let opened: Vec<_> = clicked
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::OutputCommand::OpenUrl(url) => Some(url.url.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(opened, Vec::from_iter(expected), "{label}");
+    }
+}

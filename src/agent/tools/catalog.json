@@ -346,7 +346,7 @@
   },
   {
     "name": "run_command",
-    "description": "Run a non-interactive /bin/sh command in the workspace OS filesystem sandbox. Supports pipelines, builds, tests, git, and network clients. working_directory is relative to the workspace (default '.'). A private HOME/TMPDIR is provided; personal files outside the workspace are denied. Streams stdout/stderr, captures at most 64 KiB per stream, and kills the process group on timeout or stop. No background sessions survive a call. Use start_process for development servers; never detach them with nohup, setsid, '&', or start_new_session. Never claim tests passed unless exit_code is zero.",
+    "description": "Run a non-interactive /bin/sh command in the workspace OS filesystem sandbox. Supports pipelines, builds, tests, git, and network clients. working_directory is relative to the workspace (default '.'). A private HOME/TMPDIR is provided; personal files outside the workspace are denied. The repository's .git/config and .git/hooks are read-only, so set one-off git options with git -c name=value instead of git config. Streams stdout/stderr, captures at most 64 KiB per stream, and kills the process group on timeout or stop. No background sessions survive a call. Use start_process for development servers; never detach them with nohup, setsid, '&', or start_new_session. Never claim tests passed unless exit_code is zero.",
     "parameters": {
       "additionalProperties": false,
       "required": [
