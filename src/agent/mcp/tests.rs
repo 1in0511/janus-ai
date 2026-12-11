@@ -94,7 +94,7 @@ fn fake(name: &str) -> McpServer {
         env: [("JANUS_FAKE_MCP", "1"), ("FAKE_TOKEN", "t0k")]
             .map(|(k, v)| (k.into(), v.into()))
             .into(),
-        disabled: false,
+        ..Default::default()
     }
 }
 
@@ -106,8 +106,10 @@ fn workspace_root() -> PathBuf {
 #[test]
 fn a_server_program_lists_its_tools_page_by_page_and_runs_them() {
     let root = workspace_root();
-    let tools =
-        run_request(async { Ok::<_, String>(connect(&root, &[fake("fake")]).await) }).unwrap();
+    let tools = run_request(async {
+        Ok::<_, String>(connect(&root, &[fake("fake")], &Default::default()).await)
+    })
+    .unwrap();
     let names: Vec<&str> = tools.iter().map(RemoteTool::name).collect();
     assert_eq!(
         names,
@@ -136,8 +138,10 @@ fn a_server_program_lists_its_tools_page_by_page_and_runs_them() {
     assert_eq!(place["result"]["roots"][0]["uri"], file_uri(&root));
 
     // A second workspace chat reuses the running server.
-    let again =
-        run_request(async { Ok::<_, String>(connect(&root, &[fake("fake")]).await) }).unwrap();
+    let again = run_request(async {
+        Ok::<_, String>(connect(&root, &[fake("fake")], &Default::default()).await)
+    })
+    .unwrap();
     assert!(Arc::ptr_eq(&again[0].server, &tools[0].server));
     stop(|r, _| r == root);
     let _ = std::fs::remove_dir_all(&root);
@@ -162,9 +166,10 @@ fn a_server_that_cannot_start_or_stops_says_why() {
         disabled: true,
         ..fake("off")
     };
-    let tools =
-        run_request(async { Ok::<_, String>(connect(&root, &[missing, quits, disabled]).await) })
-            .unwrap();
+    let tools = run_request(async {
+        Ok::<_, String>(connect(&root, &[missing, quits, disabled], &Default::default()).await)
+    })
+    .unwrap();
     assert!(tools.is_empty());
     let states = states();
     let State::Failed(missing) = &states["missing"] else {
@@ -177,9 +182,10 @@ fn a_server_that_cannot_start_or_stops_says_why() {
     // A server that stops after starting fails its calls with the reason, and is started
     // again by the next request.
     let config = fake("crashes");
-    let tools =
-        run_request(async { Ok::<_, String>(connect(&root, std::slice::from_ref(&config)).await) })
-            .unwrap();
+    let tools = run_request(async {
+        Ok::<_, String>(connect(&root, std::slice::from_ref(&config), &Default::default()).await)
+    })
+    .unwrap();
     let first = tools[0].server.clone();
     first
         .outgoing
@@ -190,9 +196,10 @@ fn a_server_that_cannot_start_or_stops_says_why() {
         .unwrap();
     let error = run_request(tools[0].call(json!({"text": "x"}))).unwrap_err();
     assert!(!error.is_empty());
-    let again =
-        run_request(async { Ok::<_, String>(connect(&root, std::slice::from_ref(&config)).await) })
-            .unwrap();
+    let again = run_request(async {
+        Ok::<_, String>(connect(&root, std::slice::from_ref(&config), &Default::default()).await)
+    })
+    .unwrap();
     assert!(!Arc::ptr_eq(&again[0].server, &first));
     assert_eq!(
         run_request(again[0].call(json!({"text": "back"}))).unwrap()["result"],
@@ -284,5 +291,181 @@ async fn a_workspace_chat_offers_and_runs_server_tools_unless_they_are_turned_of
     assert!(refused["error"].is_string());
     session.shutdown();
     stop(|r, _| r == root);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+type Seen = Arc<Mutex<Vec<(String, Value, HashMap<String, String>)>>>;
+
+/// A Streamable HTTP server for one test: every message it was sent, with its headers.
+fn fake_http() -> (String, Seen, Arc<AtomicBool>) {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let seen: Seen = Arc::default();
+    let done = Arc::new(AtomicBool::new(false));
+    let (record, finished) = (seen.clone(), done.clone());
+    std::thread::spawn(move || {
+        while !finished.load(Ordering::Relaxed) {
+            let mut stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut data = Vec::new();
+            let mut buffer = [0; 4096];
+            let (head, body) = loop {
+                let count = stream.read(&mut buffer).unwrap_or(0);
+                data.extend_from_slice(&buffer[..count]);
+                if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&data[..end]).into_owned();
+                    let length = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    while data.len() < end + 4 + length {
+                        let count = stream.read(&mut buffer).unwrap_or(0);
+                        if count == 0 {
+                            break;
+                        }
+                        data.extend_from_slice(&buffer[..count]);
+                    }
+                    break (head, data[end + 4..].to_vec());
+                }
+                if count == 0 {
+                    break (String::new(), Vec::new());
+                }
+            };
+            let verb = head.split(' ').next().unwrap_or_default().to_owned();
+            let headers: HashMap<String, String> = head
+                .lines()
+                .skip(1)
+                .filter_map(|l| l.split_once(':'))
+                .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+                .collect();
+            let message: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            record
+                .lock()
+                .unwrap()
+                .push((verb.clone(), message.clone(), headers.clone()));
+            let id = message["id"].clone();
+            let result =
+                |result: Value| json!({"jsonrpc":"2.0","id":id,"result":result}).to_string();
+            let (status, kind, extra, body) = match (verb.as_str(), message["method"].as_str()) {
+                ("DELETE", _) => ("200 OK", "text/plain", "", String::new()),
+                (_, Some("initialize")) => (
+                    "200 OK",
+                    "application/json",
+                    "Mcp-Session-Id: s-1\r\n",
+                    result(
+                        json!({"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}}, "serverInfo": {"name": "remote"}}),
+                    ),
+                ),
+                (_, Some("tools/list")) => (
+                    "200 OK",
+                    "text/event-stream",
+                    "",
+                    format!(
+                        "event: message\r\ndata: {}\r\n\r\n: keep-alive\n\ndata: {}\n\n",
+                        json!({"jsonrpc":"2.0","id":"srv-1","method":"ping"}),
+                        result(json!({"tools":[{"name":"whoami"},{"name":"expire"}]}))
+                    ),
+                ),
+                (_, Some("tools/call")) if message["params"]["name"] == "whoami" => (
+                    "200 OK",
+                    "application/json",
+                    "",
+                    result(json!({"content":[{"type":"text","text":format!(
+                        "{} {} {}",
+                        headers.get("authorization").cloned().unwrap_or_default(),
+                        headers.get("mcp-protocol-version").cloned().unwrap_or_default(),
+                        headers.get("mcp-session-id").cloned().unwrap_or_default(),
+                    )}]})),
+                ),
+                (_, Some("tools/call")) => {
+                    ("404 Not Found", "text/plain", "", "unknown session".into())
+                }
+                _ => ("202 Accepted", "text/plain", "", String::new()),
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+        }
+    });
+    (url, seen, done)
+}
+
+#[test]
+fn a_remote_server_answers_over_http_with_json_or_events_and_keeps_its_session() {
+    let root = workspace_root();
+    let (url, seen, done) = fake_http();
+    let config = McpServer {
+        name: "remote".into(),
+        url,
+        headers: [("Authorization".to_owned(), "Bearer secret".to_owned())].into(),
+        ..Default::default()
+    };
+    let connect_once = || {
+        run_request(async {
+            Ok::<_, String>(
+                connect(&root, std::slice::from_ref(&config), &Default::default()).await,
+            )
+        })
+        .unwrap()
+    };
+    let tools = connect_once();
+    let names: Vec<&str> = tools.iter().map(RemoteTool::name).collect();
+    assert_eq!(names, ["mcp__remote__whoami", "mcp__remote__expire"]);
+    let who = run_request(tools[0].call(json!({}))).unwrap();
+    assert_eq!(
+        who["result"],
+        format!("Bearer secret {PROTOCOL_VERSION} s-1")
+    );
+    {
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().any(|(_, message, headers)| {
+            message["method"] == "notifications/initialized"
+                && headers.get("mcp-session-id").map(String::as_str) == Some("s-1")
+        }));
+        assert!(
+            seen.iter()
+                .any(|(_, message, _)| message["id"] == "srv-1" && message["result"].is_object()),
+            "the server's ping was answered"
+        );
+    }
+    // A session the server forgot fails the call, and the next request starts a new one.
+    let error = run_request(tools[1].call(json!({}))).unwrap_err();
+    assert!(error.contains("404"), "{error}");
+    assert!(matches!(states()["remote"], State::Failed(_)));
+    let again = connect_once();
+    assert!(!Arc::ptr_eq(&again[0].server, &tools[0].server));
+    drop((tools, again));
+    stop(|r, _| r == root);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(verb, ..)| verb == "DELETE")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session was not ended"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    done.store(true, Ordering::Relaxed);
     let _ = std::fs::remove_dir_all(&root);
 }

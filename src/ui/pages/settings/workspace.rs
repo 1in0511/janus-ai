@@ -143,8 +143,8 @@ fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
         ui,
         t!("MCP 服务器", "MCP servers"),
         t!(
-            "工作区对话可以使用这些本地程序提供的工具；粘贴其他客户端文档里的 mcpServers 配置即可。服务器以你的身份在沙箱外运行，只添加你信任的程序。",
-            "Workspace chats can use the tools these local programs offer; paste an mcpServers configuration from any client's documentation. Servers run as you, outside the sandbox: add only programs you trust."
+            "工作区对话可以使用这些服务器提供的工具；粘贴其他客户端文档里的 mcpServers 配置即可：本地程序填 command，远程服务器填 url 和 headers。本地服务器以你的身份在沙箱外运行，只添加你信任的服务器。",
+            "Workspace chats can use the tools these servers offer; paste an mcpServers configuration from any client's documentation: a command for a local program, or a url and headers for a remote server. Local servers run as you, outside the sandbox: add only servers you trust."
         ),
     );
     let id = egui::Id::new("settings-mcp-servers");

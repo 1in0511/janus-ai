@@ -30,7 +30,7 @@
 - **Live progress**: what the model says streams as it arrives, between the tool steps it leads to, and stays if a request fails. The input box shows how much of the model's window the last call used.
 - **Plain chats too**: without a workspace the whole history is sent while it fits; once it outgrows the window, the first exchange and the newest ones are sent and the model is told how many messages were left out.
 - **Undo a reply's file changes**: whatever a reply wrote, edited, moved or deleted with the file tools can be put back from the reply, newest change first. Files changed since are left alone, and later requests are told. Changes made by shell commands are not tracked.
-- **MCP tools**: workspace chats can use the tools of local MCP servers, set up with the same `mcpServers` JSON other clients document.
+- **MCP tools**: workspace chats can use the tools of local or remote MCP servers, set up with the same `mcpServers` JSON other clients document.
 
 ## Install and build
 
@@ -85,7 +85,7 @@ Under Settings → Workspace and tools → MCP servers, paste an `mcpServers` co
 {"mcpServers": {"filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]}}}
 ```
 
-Each entry takes `command`, `args`, `env` and `disabled`. A server starts in the workspace directory the first time a workspace chat sends a request, stays running for the other chats of that workspace, and stops when it leaves the settings or Janus quits; the settings page shows whether it connected and how many tools it offers. Its tools reach the model as `mcp__<server>__<tool>`, and can be turned off with the other tool groups. Programs are found in your login shell's `PATH`. Only local (stdio) servers are supported, and they run as you, outside the command sandbox: add only programs you trust.
+A local program takes `command`, `args` and `env`; a remote server takes `url` (Streamable HTTP, usually ending in `/mcp`) and `headers`, such as `{"Authorization": "Bearer …"}`; either can be turned off with `"disabled": true`. A server starts in the workspace directory the first time a workspace chat sends a request, stays running for the other chats of that workspace, and stops when it leaves the settings or Janus quits; the settings page shows whether it connected and how many tools it offers. Its tools reach the model as `mcp__<server>__<tool>`, and can be turned off with the other tool groups. Programs are found in your login shell's `PATH`. Local servers run as you, outside the command sandbox, and remote ones receive what the model sends them: add only servers you trust. Servers that need an OAuth sign-in, or the older SSE transport, are not supported yet.
 
 ## Data location
 

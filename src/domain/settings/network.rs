@@ -58,13 +58,16 @@ impl NetworkSettings {
             self.mode
         }
     }
-    pub(crate) fn tool_environment(&self) -> Result<Vec<(OsString, OsString)>, String> {
-        let mode = if self.scope == ProxyScope::Model {
+    /// The mode for what tools reach: commands and MCP servers.
+    pub(crate) fn for_tools(&self) -> ProxyMode {
+        if self.scope == ProxyScope::Model {
             ProxyMode::Auto
         } else {
             self.mode
-        };
-        match mode {
+        }
+    }
+    pub(crate) fn tool_environment(&self) -> Result<Vec<(OsString, OsString)>, String> {
+        match self.for_tools() {
             ProxyMode::Direct => Ok(vec![
                 ("NO_PROXY".into(), "*".into()),
                 ("no_proxy".into(), "*".into()),

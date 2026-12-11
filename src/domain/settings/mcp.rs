@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
-/// A local program that speaks the Model Context Protocol on its standard input and output.
+/// A server that speaks the Model Context Protocol: a local program on its standard input
+/// and output, or a remote one over Streamable HTTP at `url`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct McpServer {
@@ -12,6 +13,10 @@ pub(crate) struct McpServer {
     pub command: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
     pub disabled: bool,
 }
 
@@ -53,18 +58,46 @@ fn server(name: &str, entry: &Value) -> Result<McpServer, String> {
     let Value::Object(entry) = entry else {
         return Err(tf!("“{name}”应为对象", "\"{name}\" should be an object"));
     };
-    if entry.contains_key("url") && !entry.contains_key("command") {
+    let kind = entry
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if kind == "sse" {
         return Err(tf!(
-            "“{name}”：暂不支持远程服务器（url），请使用本地命令（command）",
-            "\"{name}\": remote servers (url) are not supported yet; use a local command"
+            "“{name}”：暂不支持旧的 SSE 传输，请改用服务器的 Streamable HTTP 地址（通常以 /mcp 结尾）",
+            "\"{name}\": the older SSE transport is not supported; use the server's Streamable HTTP address (usually ending in /mcp)"
         ));
     }
-    let command = entry
-        .get("command")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-        .ok_or_else(|| tf!("“{name}”缺少 command", "\"{name}\" has no command"))?;
+    let text = |key: &str| {
+        entry
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (command, url) = (text("command"), text("url"));
+    match (command.is_empty(), url.is_empty()) {
+        (true, true) => {
+            return Err(tf!(
+                "“{name}”缺少 command（本地程序）或 url（远程服务器）",
+                "\"{name}\" has neither a command (local program) nor a url (remote server)"
+            ));
+        }
+        (false, false) => {
+            return Err(tf!(
+                "“{name}”只能填写 command 或 url 其中之一",
+                "\"{name}\" may have a command or a url, not both"
+            ));
+        }
+        _ => {}
+    }
+    if !url.is_empty() && !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(tf!(
+            "“{name}”的 url 应以 https:// 或 http:// 开头",
+            "\"{name}\": the url should start with https:// or http://"
+        ));
+    }
     let strings = |key: &str| -> Result<Vec<String>, String> {
         match entry.get(key) {
             None | Some(Value::Null) => Ok(Vec::new()),
@@ -84,34 +117,45 @@ fn server(name: &str, entry: &Value) -> Result<McpServer, String> {
             )),
         }
     };
-    let env = match entry.get("env") {
-        None | Some(Value::Null) => BTreeMap::new(),
-        Some(Value::Object(env)) => env
-            .iter()
-            .map(|(key, value)| match value {
-                Value::String(text) => Some((key.clone(), text.clone())),
-                Value::Number(_) | Value::Bool(_) => Some((key.clone(), value.to_string())),
-                _ => None,
-            })
-            .collect::<Option<_>>()
-            .ok_or_else(|| {
-                tf!(
-                    "“{name}”的 env 值应为字符串",
-                    "\"{name}\": env values should be strings"
-                )
-            })?,
-        Some(_) => {
-            return Err(tf!(
-                "“{name}”的 env 应为对象",
-                "\"{name}\": env should be an object"
-            ));
+    let pairs = |key: &str| -> Result<BTreeMap<String, String>, String> {
+        let invalid = || {
+            tf!(
+                "“{name}”的 {key} 应为值为字符串的对象",
+                "\"{name}\": {key} should be an object of strings"
+            )
+        };
+        match entry.get(key) {
+            None | Some(Value::Null) => Ok(BTreeMap::new()),
+            Some(Value::Object(pairs)) => pairs
+                .iter()
+                .map(|(key, value)| match value {
+                    Value::String(text) => Some((key.clone(), text.clone())),
+                    Value::Number(_) | Value::Bool(_) => Some((key.clone(), value.to_string())),
+                    _ => None,
+                })
+                .collect::<Option<_>>()
+                .ok_or_else(invalid),
+            Some(_) => Err(invalid()),
         }
     };
+    let headers = pairs("headers")?;
+    for (key, value) in &headers {
+        if reqwest::header::HeaderName::from_bytes(key.as_bytes()).is_err()
+            || reqwest::header::HeaderValue::from_str(value).is_err()
+        {
+            return Err(tf!(
+                "“{name}”的请求头 {key} 无效",
+                "\"{name}\": the header {key} is not valid"
+            ));
+        }
+    }
     Ok(McpServer {
         name: name.into(),
-        command: command.into(),
+        command,
         args: strings("args")?,
-        env,
+        env: pairs("env")?,
+        url,
+        headers,
         disabled: entry
             .get("disabled")
             .and_then(Value::as_bool)
@@ -124,7 +168,14 @@ pub(crate) fn render(servers: &[McpServer]) -> String {
     let mut map = Map::new();
     for server in servers {
         let mut entry = Map::new();
-        entry.insert("command".into(), json!(server.command));
+        if server.url.is_empty() {
+            entry.insert("command".into(), json!(server.command));
+        } else {
+            entry.insert("url".into(), json!(server.url));
+        }
+        if !server.headers.is_empty() {
+            entry.insert("headers".into(), json!(server.headers));
+        }
         if !server.args.is_empty() {
             entry.insert("args".into(), json!(server.args));
         }
@@ -148,11 +199,15 @@ mod tests {
         let servers = parse(
             r#"{"mcpServers":{
                 "files":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","."]},
-                "github":{"command":"docker","env":{"TOKEN":"x","PORT":8080},"disabled":true}
+                "github":{"command":"docker","env":{"TOKEN":"x","PORT":8080},"disabled":true},
+                "remote":{"type":"http","url":"https://example.com/mcp","headers":{"Authorization":"Bearer t"}}
             }}"#,
         )
         .unwrap();
-        assert_eq!(servers.len(), 2);
+        assert_eq!(servers.len(), 3);
+        assert_eq!(servers[2].url, "https://example.com/mcp");
+        assert_eq!(servers[2].headers["Authorization"], "Bearer t");
+        assert!(servers[2].command.is_empty());
         assert_eq!(servers[0].name, "files");
         assert_eq!(servers[0].args.len(), 3);
         assert_eq!(servers[1].env["PORT"], "8080");
@@ -171,7 +226,19 @@ mod tests {
             (r#"{"a b":{"command":"x"}}"#, "a b"),
             (r#"{"a__b":{"command":"x"}}"#, "a__b"),
             (r#"{"a":{"args":[]}}"#, "command"),
-            (r#"{"a":{"url":"https://example.com/mcp"}}"#, "url"),
+            (
+                r#"{"a":{"command":"x","url":"https://example.com/mcp"}}"#,
+                "url",
+            ),
+            (r#"{"a":{"url":"ftp://example.com/mcp"}}"#, "https://"),
+            (
+                r#"{"a":{"type":"sse","url":"https://example.com/sse"}}"#,
+                "SSE",
+            ),
+            (
+                r#"{"a":{"url":"https://e.com/mcp","headers":{"Bad Name":"x"}}}"#,
+                "Bad Name",
+            ),
             (r#"{"a":{"command":"x","args":"-y"}}"#, "args"),
             (r#"{"a":{"command":"x","env":{"K":[]}}}"#, "env"),
         ] {

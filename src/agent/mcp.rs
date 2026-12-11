@@ -5,7 +5,10 @@
 //! chats of that workspace, and stopped when it leaves the settings or Janus quits. It
 //! runs as the user, outside the command sandbox, as in other MCP clients.
 
-use crate::domain::{settings::mcp::McpServer, tool::ToolBehavior};
+use crate::domain::{
+    settings::{NetworkSettings, mcp::McpServer},
+    tool::ToolBehavior,
+};
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
@@ -85,11 +88,15 @@ static SERVERS: LazyLock<Mutex<HashMap<Key, Arc<Server>>>> = LazyLock::new(Defau
 
 /// The tools of the enabled servers, started for this workspace when first needed or
 /// again after they stopped. A server that fails is left out; the settings page says why.
-pub(crate) async fn connect(root: &Path, configs: &[McpServer]) -> Vec<RemoteTool> {
+pub(crate) async fn connect(
+    root: &Path,
+    configs: &[McpServer],
+    network: &NetworkSettings,
+) -> Vec<RemoteTool> {
     let servers: Vec<Arc<Server>> = configs
         .iter()
         .filter(|config| !config.disabled)
-        .map(|config| server(root, config))
+        .map(|config| server(root, config, network))
         .collect();
     let mut tools = Vec::new();
     let deadline = tokio::time::Instant::now() + REQUEST_WAIT;
@@ -187,7 +194,7 @@ pub(crate) fn is_remote(name: &str) -> bool {
     name.starts_with(PREFIX)
 }
 
-fn server(root: &Path, config: &McpServer) -> Arc<Server> {
+fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Server> {
     let mut servers = SERVERS.lock().unwrap();
     let key = (root.to_path_buf(), config.clone());
     if let Some(server) = servers.get(&key) {
@@ -195,22 +202,38 @@ fn server(root: &Path, config: &McpServer) -> Arc<Server> {
             return server.clone();
         }
     }
-    let config = config.clone();
-    let directory = root.to_path_buf();
-    let server = launch(config.clone(), root.to_path_buf(), move || {
-        let mut child = command(&config, &directory)
-            .spawn()
-            .map_err(|error| spawn_error(&config.command, &error))?;
-        let stdin = child.stdin.take().ok_or("stdin")?;
-        let stdout = child.stdout.take().ok_or("stdout")?;
-        let stderr = child.stderr.take().ok_or("stderr")?;
-        Ok(Connection {
-            reader: Box::new(stdout),
-            writer: Box::new(stdin),
-            stderr: Some(Box::new(stderr)),
-            child: Some(child),
+    let (config, root) = (config.clone(), root.to_path_buf());
+    let serve: Serve = if config.url.is_empty() {
+        let config = config.clone();
+        let proxy = network.tool_environment().unwrap_or_default();
+        Box::new(move |receiver, sender, shared| {
+            let directory = root.clone();
+            let connect = move || {
+                let mut child = command(&config, &directory)
+                    .envs(proxy)
+                    .spawn()
+                    .map_err(|error| spawn_error(&config.command, &error))?;
+                let stdin = child.stdin.take().ok_or("stdin")?;
+                let stdout = child.stdout.take().ok_or("stdout")?;
+                let stderr = child.stderr.take().ok_or("stderr")?;
+                Ok(Connection {
+                    reader: Box::new(stdout),
+                    writer: Box::new(stdin),
+                    stderr: Some(Box::new(stderr)),
+                    child: Some(child),
+                })
+            };
+            Box::pin(async move { serve(connect, root, receiver, sender, &shared).await })
         })
-    });
+    } else {
+        let (config, network) = (config.clone(), network.clone());
+        Box::new(move |receiver, sender, shared| {
+            Box::pin(async move {
+                http::serve(&config, &network, &root, receiver, sender, shared).await
+            })
+        })
+    };
+    let server = launch(config, serve);
     servers.insert(key, server.clone());
     server
 }
@@ -229,19 +252,26 @@ fn spawn_error(command: &str, error: &std::io::Error) -> String {
     }
 }
 
-pub(crate) struct Connection {
+struct Connection {
     pub reader: Box<dyn AsyncRead + Send + Unpin>,
     pub writer: Box<dyn AsyncWrite + Send + Unpin>,
     pub stderr: Option<Box<dyn AsyncRead + Send + Unpin>>,
     pub child: Option<tokio::process::Child>,
 }
 
+/// Runs a server's connection on its thread, given the channel the chats send on, a sender
+/// for the handshake, and the state it reports to; returns why the connection ended.
+type Serve = Box<
+    dyn FnOnce(
+            mpsc::UnboundedReceiver<Outgoing>,
+            mpsc::UnboundedSender<Outgoing>,
+            Arc<Shared>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = String>>>
+        + Send,
+>;
+
 /// Starts a server on a thread of its own, which outlives the requests that use it.
-pub(crate) fn launch(
-    config: McpServer,
-    root: PathBuf,
-    connect: impl FnOnce() -> Result<Connection, String> + Send + 'static,
-) -> Arc<Server> {
+fn launch(config: McpServer, serve: Serve) -> Arc<Server> {
     let (outgoing, receiver) = mpsc::unbounded_channel();
     let shared = Arc::new(Shared {
         state: watch::channel(State::Starting).0,
@@ -263,9 +293,7 @@ pub(crate) fn launch(
                     .enable_all()
                     .build();
                 let reason = match runtime {
-                    Ok(runtime) => {
-                        runtime.block_on(serve(connect, root, receiver, outgoing, &shared))
-                    }
+                    Ok(runtime) => runtime.block_on(serve(receiver, outgoing, shared.clone())),
                     Err(error) => error.to_string(),
                 };
                 crate::trace::event(
@@ -321,46 +349,7 @@ async fn serve(
         &root,
         shared,
     );
-    tokio::pin!(pump);
-    let started = async move {
-        // The handshake's own sender goes with it, so the channel closes once no chat holds the server.
-        let handshake = handshake;
-        let info = request(
-            &handshake,
-            "initialize",
-            json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {"roots": {"listChanged": false}},
-                "clientInfo": {"name": "Janus", "version": env!("CARGO_PKG_VERSION")},
-            }),
-            START_TIMEOUT,
-        )
-        .await?;
-        if info["capabilities"].get("tools").is_none() {
-            crate::trace::event(
-                || json!({"event":"mcp_without_tools","server":info["serverInfo"]}),
-            );
-        }
-        handshake
-            .send(Outgoing::Notification {
-                method: "notifications/initialized",
-                params: json!({}),
-            })
-            .map_err(|_| stopped())?;
-        list_tools(&handshake).await
-    };
-    let reason = tokio::select! {
-        result = started => match result {
-            Ok(tools) => {
-                let count = tools.len();
-                *shared.tools.lock().unwrap() = tools;
-                shared.state.send_replace(State::Ready { tools: count });
-                pump.await
-            }
-            Err(error) => error,
-        },
-        reason = &mut pump => reason,
-    };
+    let reason = connected(handshake, pump, shared).await;
     if let Some(child) = &mut child {
         let _ = child.start_kill();
         let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
@@ -381,6 +370,53 @@ async fn serve(
             .collect();
         format!("{reason}\n{tail}")
     }
+}
+
+/// Runs the handshake while the transport carries it, then the transport alone; returns
+/// why the connection ended.
+async fn connected(
+    handshake: mpsc::UnboundedSender<Outgoing>,
+    transport: impl std::future::Future<Output = String>,
+    shared: &Shared,
+) -> String {
+    tokio::pin!(transport);
+    tokio::select! {
+        result = start(handshake, shared) => match result {
+            Ok(()) => transport.await,
+            Err(error) => error,
+        },
+        reason = &mut transport => reason,
+    }
+}
+
+/// Introduces Janus to the server and lists its tools. The handshake's sender goes with it,
+/// so the channel closes once no chat holds the server.
+async fn start(handshake: mpsc::UnboundedSender<Outgoing>, shared: &Shared) -> Result<(), String> {
+    let info = request(
+        &handshake,
+        "initialize",
+        json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {"roots": {"listChanged": false}},
+            "clientInfo": {"name": "Janus", "version": env!("CARGO_PKG_VERSION")},
+        }),
+        START_TIMEOUT,
+    )
+    .await?;
+    if info["capabilities"].get("tools").is_none() {
+        crate::trace::event(|| json!({"event":"mcp_without_tools","server":info["serverInfo"]}));
+    }
+    handshake
+        .send(Outgoing::Notification {
+            method: "notifications/initialized",
+            params: json!({}),
+        })
+        .map_err(|_| stopped())?;
+    let tools = list_tools(&handshake).await?;
+    let count = tools.len();
+    *shared.tools.lock().unwrap() = tools;
+    shared.state.send_replace(State::Ready { tools: count });
+    Ok(())
 }
 
 /// Moves messages between the chats and the program; returns why the connection ended.
@@ -439,14 +475,7 @@ async fn pump(
         let Some(reply) = message["id"].as_u64().and_then(|id| pending.remove(&id)) else {
             continue;
         };
-        let result = match message.get("error") {
-            Some(error) => Err(error["message"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| error.to_string())),
-            None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
-        };
-        let _ = reply.send(result);
+        let _ = reply.send(outcome(&message));
     };
     // Marked before the waiting calls hear of it, so the next request starts it again.
     shared.state.send_replace(State::Failed(reason.clone()));
@@ -454,6 +483,17 @@ async fn pump(
         let _ = reply.send(Err(reason.clone()));
     }
     reason
+}
+
+/// A response's result, or its error's message.
+fn outcome(message: &Value) -> Result<Value, String> {
+    match message.get("error") {
+        Some(error) => Err(error["message"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| error.to_string())),
+        None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+    }
 }
 
 /// Answers what a server asks of the client: it may check that Janus is alive and ask
@@ -804,5 +844,6 @@ fn login_path() -> Vec<PathBuf> {
     Vec::new()
 }
 
+mod http;
 #[cfg(test)]
 mod tests;

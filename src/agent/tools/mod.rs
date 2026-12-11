@@ -217,7 +217,8 @@ impl SessionTools {
         let remote = if servers.is_empty() || !self.group_allowed("mcp") {
             Vec::new()
         } else {
-            super::mcp::connect(&self.0.workspace.root, &servers).await
+            let network = self.0.network.lock().unwrap().clone();
+            super::mcp::connect(&self.0.workspace.root, &servers, &network).await
         };
         *self.0.remote.lock().unwrap() = remote.into_iter().map(Arc::new).collect();
         let workspace = self.0.workspace.clone();
