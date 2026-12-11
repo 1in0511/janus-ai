@@ -79,6 +79,9 @@ pub(super) fn show(ui: &mut egui::Ui, status: &UpdateStatus) -> bool {
     }
     ui.add_space(24.);
 
+    shortcuts(ui);
+    ui.add_space(24.);
+
     controls::section(ui, t!("项目", "Project"), "");
     for (label, title, url) in [
         (
@@ -119,4 +122,59 @@ pub(super) fn show(ui: &mut egui::Ui, status: &UpdateStatus) -> bool {
         ui.label(RichText::new(copyright).weak());
     }
     check
+}
+
+fn shortcuts(ui: &mut egui::Ui) {
+    use egui::{Key, KeyboardShortcut, Modifiers};
+    let format = |modifiers, key| {
+        ui.ctx()
+            .format_shortcut(&KeyboardShortcut::new(modifiers, key))
+    };
+    let send = match theme::preferences(ui.ctx()).send_shortcut {
+        crate::domain::settings::SendShortcut::Enter => format(Modifiers::NONE, Key::Enter),
+        crate::domain::settings::SendShortcut::CommandEnter => {
+            format(Modifiers::COMMAND, Key::Enter)
+        }
+    };
+    let rows = [
+        (t!("发送消息", "Send a message"), send),
+        (
+            t!("新建对话", "New chat"),
+            format(Modifiers::COMMAND, Key::N),
+        ),
+        (
+            t!("搜索对话", "Search chats"),
+            format(Modifiers::COMMAND, Key::K),
+        ),
+        (
+            t!("在对话中查找", "Find in chat"),
+            format(Modifiers::COMMAND, Key::F),
+        ),
+        (
+            t!("下一个 / 上一个结果", "Next / previous result"),
+            format!(
+                "{} / {}",
+                format(Modifiers::COMMAND, Key::G),
+                format(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)
+            ),
+        ),
+        (
+            t!("打开设置", "Open settings"),
+            format(Modifiers::COMMAND, Key::Comma),
+        ),
+        (
+            t!(
+                "关闭弹出内容，或停止回复",
+                "Close what is open, or stop the reply"
+            ),
+            format(Modifiers::NONE, Key::Escape),
+        ),
+    ];
+    controls::section(ui, t!("快捷键", "Keyboard shortcuts"), "");
+    for (label, keys) in rows {
+        control_row(ui, |ui, _| {
+            ui.label(label);
+            ui.label(RichText::new(keys).weak());
+        });
+    }
 }

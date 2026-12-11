@@ -115,7 +115,7 @@ fn all_settings_groups_fit_the_content_width_and_keep_data_actions_separate_from
         (Tab::General, "阅读"),
         (Tab::Workspace, "默认指令"),
         (Tab::Data, "本地数据"),
-        (Tab::About, "开源与致谢"),
+        (Tab::About, "快捷键"),
     ] {
         context.data_mut(|data| data.insert_temp(egui::Id::new("settings-tab"), tab));
         for _ in 0..2 {
