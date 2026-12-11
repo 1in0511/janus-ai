@@ -209,19 +209,24 @@ fn file_edits_preserve_permissions_and_large_or_special_reads_fail() {
 fn windows_tool_paths_reject_device_stream_and_volume_paths() {
     let root = fixture();
     let workspace = Workspace::open(&root).unwrap();
-    for path in [
-        r"C:relative.txt",
-        r"\rooted.txt",
-        r"\\server\share\file.txt",
-        r"\\?\C:\file.txt",
-        "file.txt:hidden",
-        "NUL.txt",
-        "COM¹",
-        "dir./file.txt",
-        "dir /file.txt",
-    ] {
-        assert!(workspace.resolve(path, true).is_err(), "{path}");
-        assert!(workspace.entry(path, true).is_err(), "{path}");
+    {
+        // The Dir handle keeps the directory open, so it has to go out of scope
+        // before the fixture can be removed on Windows.
+        let dir = workspace.dir().unwrap();
+        for path in [
+            r"C:relative.txt",
+            r"\rooted.txt",
+            r"\\server\share\file.txt",
+            r"\\?\C:\file.txt",
+            "file.txt:hidden",
+            "NUL.txt",
+            "COM¹",
+            "dir./file.txt",
+            "dir /file.txt",
+        ] {
+            assert!(workspace.resolve(path, true).is_err(), "{path}");
+            assert!(workspace.locate_entry(&dir, path, true).is_err(), "{path}");
+        }
     }
     assert!(workspace.resolve("项目/COM10.txt", true).is_ok());
     fs::remove_dir_all(root).unwrap();
