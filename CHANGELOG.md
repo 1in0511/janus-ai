@@ -54,7 +54,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A new chat without a workspace says what choosing one adds.
 - A button over the conversation takes you back to the newest message after scrolling up.
 - Each reply names the model that wrote it, beside its copy and regenerate buttons; picking another model there writes the reply again with it.
-- A reply cut off at the model's output limit offers Continue beside Retry, going on from where it stopped; this includes the Responses API's `max_output_tokens` stop.
+- A reply cut off at the model's output limit offers Continue beside Retry, going on from where it stopped; this includes the Responses API's `max_output_tokens` stop. A task stopped at the limit of model rounds for one request offers Continue too, instead of only a Retry that would start it over.
 - After a chat's first reply, the model that wrote it suggests a short title for the sidebar, asked once with as little thinking as the model allows; a chat you renamed keeps your title, and editing the first message asks again.
 - The model menu has a search field once it lists more than eight models; Enter picks the first match.
 - Each reply shows how many tokens its model calls used and, when models.dev lists the model's price, about what they cost (or, for OpenRouter and similar gateways, at the prices they list); hovering shows input, cached input and output. The context figure in the message box also gives the whole chat's total.

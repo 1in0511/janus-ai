@@ -316,6 +316,35 @@ fn a_reply_cut_off_at_the_output_limit_can_go_on_and_keeps_the_draft() {
 }
 
 #[test]
+fn a_task_stopped_at_the_round_limit_can_go_on() {
+    let mut app = app();
+    let chat = &mut app.state.chats[0];
+    chat.begin("refactor everything".into());
+    chat.append_answer("Halfway there");
+    chat.finish(Some(
+        "已达到单次请求的 200 轮模型调用上限（max_rounds=200），任务未完成；点“继续”可以接着做"
+            .into(),
+    ));
+    let context = egui::Context::default();
+    theme::apply(&context);
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, vec![]);
+    let buttons: Vec<&str> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text)
+                if ["继续", "重试"].contains(&text.galley.job.text.as_str()) =>
+            {
+                Some(text.galley.job.text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(buttons, ["继续", "重试"]);
+}
+
+#[test]
 fn a_first_exchange_asks_the_service_that_answered_for_a_title_and_newer_titles_win() {
     let mut app = app();
     let (cancel, _cancelled) = oneshot::channel();

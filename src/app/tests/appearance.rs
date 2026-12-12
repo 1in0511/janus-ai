@@ -148,3 +148,36 @@ fn dark_status_colors_stay_legible() {
         assert!(lift > 3. && lift <= most as f32, "{tint:?} lifts by {lift}");
     }
 }
+
+/// A window left alone stops drawing: nothing asks for frames it does not need, which
+/// would keep the CPU awake and drain a laptop's battery.
+#[test]
+fn an_idle_window_asks_for_no_more_frames() {
+    for case in ["welcome", "settings", "chat"] {
+        let mut app = app();
+        match case {
+            "welcome" => {
+                app.state.settings.base_url.clear();
+                app.settings_draft = app.state.settings.clone();
+            }
+            "settings" => app.page = crate::ui::pages::Page::Settings,
+            _ => {
+                app.state.chats[0].begin("hello".into());
+                app.state.chats[0]
+                    .append_answer("A reply with **bold** text.\n\n```rust\nfn main() {}\n```");
+            }
+        }
+        let context = egui::Context::default();
+        theme::apply(&context);
+        // Animations and the debounced save settle within a few seconds.
+        for _ in 0..300 {
+            frame(&mut app, &context);
+        }
+        let output = frame(&mut app, &context);
+        assert_eq!(
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+            std::time::Duration::MAX,
+            "{case}"
+        );
+    }
+}

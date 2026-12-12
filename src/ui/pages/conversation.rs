@@ -307,9 +307,11 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                 RichText::new(error).color(theme::palette(ui.ctx()).error_text()),
                             );
                             ui.horizontal(|ui| {
-                                // Retrying a reply cut off at the output limit would stop
-                                // at the same place, so going on from it comes first.
-                                if error.contains("finish_reason=length")
+                                // Retrying a reply cut off at the output limit, or a task
+                                // stopped at the round limit, would stop at the same place
+                                // and redo the work, so going on from it comes first.
+                                if (error.contains("finish_reason=length")
+                                    || error.contains("max_rounds="))
                                     && ui.button(t!("继续", "Continue")).clicked()
                                 {
                                     resume = true;
