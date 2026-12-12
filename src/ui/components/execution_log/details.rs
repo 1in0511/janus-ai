@@ -66,6 +66,12 @@ fn output(
                 created.join(", ")
             ));
         }
+        if value.get("changes_unrecorded").and_then(Value::as_bool) == Some(true) {
+            ui.weak(t!(
+                "没能记录这条命令改动的文件（工作区太大、读取太慢或没有 Git），撤销时不会还原",
+                "The files this command changed could not be recorded (the workspace is too large or slow to read, or Git is missing), so undo leaves them"
+            ));
+        }
         if let Some(error) = value.get("error").and_then(Value::as_str) {
             log_text(ui, error, true);
         }

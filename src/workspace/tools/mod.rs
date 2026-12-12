@@ -94,7 +94,7 @@ impl Workspace {
         let mut changes = Vec::new();
         let result = arguments(source).and_then(|args| match name {
             "list_directory" | "create_directory" | "delete_directory" => {
-                directories::execute(self, name, &args)
+                directories::execute(self, name, &args, &mut changes)
             }
             "read_file" | "write_file" | "edit_file" | "delete_file" => {
                 files::execute(self, name, &args, &mut changes)
@@ -140,25 +140,38 @@ impl Workspace {
             .flatten();
             let mut result = super::command::run(self, &args, progress).await;
             let mut changes = Vec::new();
-            if let Some((snapshots, before)) = before {
-                let changed = tokio::task::spawn_blocking(move || {
+            let changed = match before {
+                Some((snapshots, before)) => tokio::task::spawn_blocking(move || {
                     snapshots
                         .take()
                         .map(|after| snapshots.changes(&before, &after))
-                        .unwrap_or_default()
                 })
                 .await
-                .unwrap_or_default();
-                changes = changed.changes;
-                if let Ok(output) = &mut result {
-                    let count = changes.len() + changed.created.len() + changed.untracked;
+                .ok()
+                .flatten(),
+                None => None,
+            };
+            match (changed, &mut result) {
+                (Some(changed), Ok(output)) => {
+                    let count = changed.changes.len() + changed.created.len() + changed.untracked;
                     if count > 0 {
                         output["files_changed"] = json!(count);
                     }
                     if !changed.created.is_empty() {
                         output["files_created"] = json!(changed.created);
                     }
+                    // Undo leaves new files, and those it could not keep, as they are.
+                    let left = changed.created.len() + changed.untracked;
+                    if left > 0 {
+                        output["not_undoable"] = json!(left);
+                    }
+                    changes = changed.changes;
                 }
+                (Some(changed), Err(_)) => changes = changed.changes,
+                // Too many files, too slow to read or no Git: what the command changed is
+                // not known, so undo cannot put it back.
+                (None, Ok(output)) => output["changes_unrecorded"] = json!(true),
+                (None, Err(_)) => {}
             }
             ToolResult::new(result, changes)
         } else if name == "web_search" {

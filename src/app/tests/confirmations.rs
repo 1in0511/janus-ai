@@ -213,6 +213,26 @@ fn undoing_a_reply_puts_its_files_back_once_confirmed_and_tells_the_next_request
     app.state.chats[0].messages.last_mut().unwrap().content = "Renamed it.".into();
     let reply = app.state.chats[0].messages.len() - 1;
     assert!(app.state.chats[0].can_undo(reply));
+    assert_eq!(
+        app.state.chats[0].undo_reach(reply),
+        crate::domain::UndoReach::default(),
+        "a file tool's change is all there is to undo"
+    );
+
+    // While another chat writes in the same workspace, undo waits for it.
+    let mut other = crate::domain::Chat::new(2);
+    other.set_workspace(Some(root.clone()));
+    app.state.chats.push(other);
+    let (cancel, _cancelled) = tokio::sync::oneshot::channel();
+    app.active.insert(2, Active::reply(1, cancel));
+    app.request_undo(1, reply);
+    assert!(app.confirm.is_none());
+    assert!(
+        app.toast.as_ref().is_some_and(|toast| toast.error),
+        "the user is told why"
+    );
+    app.active.remove(&2);
+    app.toast = None;
 
     // The reply offers the undo; clicking it asks first.
     let context = egui::Context::default();
@@ -437,12 +457,61 @@ fn picking_another_model_under_the_last_reply_regenerates_it_with_that_model() {
 #[test]
 fn the_undo_question_names_the_files_that_go_back() {
     let files: Vec<String> = (1..=8).map(|n| format!("src/file{n}.rs")).collect();
-    let body = crate::app::confirm::undo_body(&files);
+    let all = crate::domain::UndoReach::default();
+    let body = crate::app::confirm::undo_body(&files, &all);
     assert!(body.starts_with("它改动过的 8 个文件"), "{body}");
     assert!(body.contains("\n• src/file1.rs\n• src/file2.rs"));
     assert!(body.contains("src/file6.rs") && !body.contains("src/file7.rs"));
     assert!(body.ends_with("以及另外 2 个"), "{body}");
-    assert!(!crate::app::confirm::undo_body(&files[..2]).contains("另外"));
+    assert!(!crate::app::confirm::undo_body(&files[..2], &all).contains("另外"));
+
+    // What undo leaves is said after the files.
+    let partial = crate::domain::UndoReach {
+        from_command: true,
+        left: 3,
+        unrecorded: true,
+    };
+    let body = crate::app::confirm::undo_body(&files[..2], &partial);
+    assert!(
+        body.contains("命令运行期间你或其他程序对它们的修改也会一起还原"),
+        "{body}"
+    );
+    assert!(body.contains("另有 3 个文件的改动没有记录"), "{body}");
+    assert!(body.ends_with("这些改动不会还原。"), "{body}");
+}
+
+#[test]
+fn what_undo_cannot_reach_is_read_from_the_reply_s_steps() {
+    use crate::domain::{
+        changes::FileChange,
+        execution::{Step, StepKind, StepStatus},
+    };
+    let mut chat = crate::domain::Chat::new(1);
+    chat.begin("Build it".into());
+    chat.start_trace(4);
+    let mut command = Step::new("tool:1:0".into(), StepKind::Tool, "运行命令".into());
+    command.output = r#"{"exit_code":0,"files_changed":3,"not_undoable":2}"#.into();
+    command.changes = vec![FileChange {
+        path: "out.txt".into(),
+        before: Some("old\n".into()),
+        after: "new\n".into(),
+    }];
+    command.finish(StepStatus::Completed, "完成");
+    chat.update_step(4, command);
+    let mut blind = Step::new("tool:1:1".into(), StepKind::Tool, "运行命令".into());
+    blind.output = r#"{"exit_code":0,"changes_unrecorded":true}"#.into();
+    blind.finish(StepStatus::Completed, "完成");
+    chat.update_step(4, blind);
+    chat.messages.last_mut().unwrap().content = "Built.".into();
+    let reply = chat.messages.len() - 1;
+    assert_eq!(
+        chat.undo_reach(reply),
+        crate::domain::UndoReach {
+            from_command: true,
+            left: 2,
+            unrecorded: true,
+        }
+    );
 }
 
 #[test]

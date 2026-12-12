@@ -601,14 +601,18 @@ pub(super) fn execute(
                 }
             })
             .map_err(|_| t!("无法删除文件", "Cannot delete the file"))?;
-        if let Some(before) = before {
-            changes.push(FileChange {
+        let mut output = json!({"path":relative,"deleted":true});
+        match before {
+            Some(before) => changes.push(FileChange {
                 path: relative.into(),
                 before: Some(before),
                 after: String::new(),
-            });
+            }),
+            // A binary or large file is gone for good.
+            None if !link => output["not_undoable"] = json!(1),
+            None => {}
         }
-        return Ok(json!({"path":relative,"deleted":true}));
+        return Ok(output);
     }
     let path = match workspace.locate(&dir, relative, name == "write_file") {
         Err(error) if name == "write_file" => {

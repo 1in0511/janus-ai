@@ -156,6 +156,7 @@ fn gitlinks_are_read_from_index_versions_two_to_four() {
 }
 
 /// What git reads for `name` in a repository, if anything.
+#[cfg(unix)]
 fn setting(dir: &Path, name: &str) -> Option<String> {
     let output = Command::new("git")
         .args(["config", "--get", name])

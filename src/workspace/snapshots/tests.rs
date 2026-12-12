@@ -129,6 +129,7 @@ fn a_command_reports_the_files_it_changed_and_they_can_be_undone() {
     assert_eq!(output["exit_code"], 0, "{output}");
     assert_eq!(output["files_changed"], 3);
     assert_eq!(output["files_created"], serde_json::json!(["made.txt"]));
+    assert_eq!(output["not_undoable"], 1, "undo keeps the new file");
     let changes: Vec<_> = result
         .change
         .into_iter()

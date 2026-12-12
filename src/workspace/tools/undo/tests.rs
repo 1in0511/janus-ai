@@ -209,3 +209,49 @@ fn undo_never_writes_git_metadata_or_outside_the_workspace() {
     assert!(!root.parent().unwrap().join("outside.txt").exists());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_folder_deleted_whole_comes_back_with_its_text_files() {
+    let root = fixture();
+    fs::create_dir_all(root.join("docs/guide")).unwrap();
+    fs::write(root.join("docs/index.md"), "# Index\n").unwrap();
+    fs::write(root.join("docs/guide/start.md"), "Start here\n").unwrap();
+    fs::write(
+        root.join("docs/logo.png"),
+        [0x89, b'P', b'N', b'G', 0, 1, 2],
+    )
+    .unwrap();
+    fs::write(root.join("blob.bin"), [0u8, 1, 2, 3]).unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let result = workspace.execute(
+        "delete_directory",
+        &json!({"path":"docs/","recursive":true}).to_string(),
+    );
+    assert!(
+        result.output.contains("\"not_undoable\":1"),
+        "the image is not kept: {}",
+        result.output
+    );
+    let deleted = workspace.execute("delete_file", &json!({"path":"blob.bin"}).to_string());
+    assert!(
+        deleted.output.contains("\"not_undoable\":1"),
+        "{}",
+        deleted.output
+    );
+    assert!(!root.join("docs").exists());
+    let mut changes: Vec<_> = result.change.into_iter().collect();
+    changes.extend(result.additional_changes);
+    let mut paths: Vec<&str> = changes.iter().map(|change| change.path.as_str()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["docs/guide/start.md", "docs/index.md"]);
+    let undone = workspace.undo(&changes).unwrap();
+    assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+    assert_eq!(
+        fs::read_to_string(root.join("docs/index.md")).unwrap(),
+        "# Index\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("docs/guide/start.md")).unwrap(),
+        "Start here\n"
+    );
+}

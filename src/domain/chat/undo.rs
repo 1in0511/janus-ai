@@ -12,6 +12,18 @@ use crate::domain::{
 /// tool calls.
 pub(super) const UNDO_STEP: &str = "undo:";
 
+/// What undoing a reply cannot put back, for the question before it.
+#[derive(Default, Debug, PartialEq)]
+pub(crate) struct UndoReach {
+    /// Some changes were found by comparing the workspace before and after a command,
+    /// so they include edits made by anyone while it ran.
+    pub from_command: bool,
+    /// Changed files that were not recorded: binary, too large, new or past the limits.
+    pub left: usize,
+    /// A command ran where its changes could not be recorded at all.
+    pub unrecorded: bool,
+}
+
 impl Chat {
     /// The file changes the reply at `position` made, oldest first.
     pub(crate) fn file_changes(&self, position: usize) -> Vec<FileChange> {
@@ -23,6 +35,35 @@ impl Chat {
             .flat_map(|step| step.change.iter().chain(&step.changes))
             .cloned()
             .collect()
+    }
+
+    /// What undoing the reply at `position` leaves as it is: whether some of its changes
+    /// came from commands, which record whatever changed while they ran, by anyone, and
+    /// how many changed files it could not record, with whether a command recorded none.
+    pub(crate) fn undo_reach(&self, position: usize) -> UndoReach {
+        let mut reach = UndoReach::default();
+        for step in self
+            .traces
+            .iter()
+            .filter(|trace| trace.message == position)
+            .flat_map(|trace| &trace.steps)
+            .filter(|step| !step.id.starts_with(UNDO_STEP))
+        {
+            let Ok(output) = serde_json::from_str::<serde_json::Value>(&step.output) else {
+                continue;
+            };
+            let recorded = step.change.is_some() || !step.changes.is_empty();
+            reach.from_command |= recorded && output.get("files_changed").is_some();
+            reach.left += output
+                .get("not_undoable")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0) as usize;
+            reach.unrecorded |= output
+                .get("changes_unrecorded")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+        }
+        reach
     }
 
     /// The files put back by undoing the reply at `position`, once it has been undone.

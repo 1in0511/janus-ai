@@ -591,6 +591,7 @@ mod revisions;
 #[cfg(test)]
 mod tests;
 mod undo;
+pub(crate) use undo::UndoReach;
 
 /// Substring search that ignores ASCII letter case without copying the text; other
 /// scripts, such as Chinese, have no case to ignore.

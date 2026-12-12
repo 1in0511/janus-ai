@@ -1,11 +1,26 @@
-use super::{flag, string};
-use crate::workspace::{
-    Workspace,
-    paths::{denied, is_entry_link, writable},
+use super::{files::read_text, flag, string};
+use crate::{
+    domain::changes::FileChange,
+    workspace::{
+        Workspace,
+        paths::{denied, is_entry_link, writable},
+    },
 };
+use cap_std::fs::Dir;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 
-pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result<Value, String> {
+/// A folder deleted whole keeps at most this many of its text files for undo, and at
+/// most this many bytes of them.
+const KEPT_FILES: usize = 500;
+const KEPT_BYTES: usize = 8 << 20;
+
+pub(super) fn execute(
+    workspace: &Workspace,
+    name: &str,
+    args: &Value,
+    changes: &mut Vec<FileChange>,
+) -> Result<Value, String> {
     let relative = string(args, "path")?;
     let dir = workspace.dir()?;
     if name == "delete_directory" {
@@ -21,18 +36,35 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
             )
             .into());
         }
-        if flag(args, "recursive") {
+        let recursive = flag(args, "recursive");
+        let (kept, left) = if recursive {
+            kept_files(&dir, &path, relative)
+        } else {
+            (Vec::new(), 0)
+        };
+        let removed = if recursive {
             dir.remove_dir_all(&path)
         } else {
             dir.remove_dir(&path)
-        }
-        .map_err(|error| {
+        };
+        // A delete that stopped part way still records the files it took.
+        let failed = removed.is_err();
+        changes.extend(
+            kept.into_iter()
+                .filter(|(path, _)| !failed || dir.symlink_metadata(path).is_err())
+                .map(|(_, change)| change),
+        );
+        removed.map_err(|error| {
             tf!(
                 "删除目录失败：{error}",
                 "Failed to delete the directory: {error}"
             )
         })?;
-        return Ok(json!({"path":relative,"deleted":true}));
+        let mut output = json!({"path":relative,"deleted":true});
+        if left > 0 {
+            output["not_undoable"] = json!(left);
+        }
+        return Ok(output);
     }
     if name == "create_directory" {
         // Every missing level is created inside the workspace.
@@ -86,4 +118,51 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
         page["next_page_arguments"] = json!({"path":relative,"offset":next});
     }
     Ok(page)
+}
+
+/// The text files in the folder at `path`, as the changes deleting them makes, so undo
+/// can write them back, and how many others it holds: binary, too large or past the
+/// limits. Links are left out, as their targets are not deleted.
+fn kept_files(dir: &Dir, path: &Path, relative: &str) -> (Vec<(PathBuf, FileChange)>, usize) {
+    let mut kept = Vec::new();
+    let mut left = 0;
+    let mut bytes = 0;
+    let mut folders = vec![(
+        path.to_path_buf(),
+        relative.trim_end_matches(['/', '\\']).to_owned(),
+    )];
+    while let Some((folder, shown)) = folders.pop() {
+        let Ok(entries) = dir.read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let path: PathBuf = folder.join(&name);
+            let shown = format!("{shown}/{}", name.to_string_lossy());
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push((path, shown)),
+                Ok(kind) if kind.is_file() => {
+                    let text = (kept.len() < KEPT_FILES && bytes < KEPT_BYTES)
+                        .then(|| read_text(dir, &path).ok())
+                        .flatten();
+                    match text {
+                        Some(text) => {
+                            bytes += text.len();
+                            kept.push((
+                                path,
+                                FileChange {
+                                    path: shown,
+                                    before: Some(text),
+                                    after: String::new(),
+                                },
+                            ));
+                        }
+                        None => left += 1,
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (kept, left)
 }

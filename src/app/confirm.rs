@@ -20,6 +20,8 @@ pub(super) enum Pending {
         position: usize,
         /// The files that go back, by path.
         files: Vec<String>,
+        /// What undoing leaves as it is.
+        reach: crate::domain::UndoReach,
     },
     /// Close the window, stopping the replies being written or leaving changes that
     /// could not be saved, with the reason why.
@@ -99,6 +101,11 @@ impl JanusApp {
         if self.active.contains_key(&chat) || !found.can_undo(position) {
             return;
         }
+        if self.workspace_busy(chat) {
+            self.show_toast(workspace_busy(), true);
+            return;
+        }
+        let reach = found.undo_reach(position);
         let mut files: Vec<String> = found
             .file_changes(position)
             .into_iter()
@@ -110,12 +117,35 @@ impl JanusApp {
             chat,
             position,
             files,
+            reach,
         });
+    }
+
+    /// Whether another chat is writing a reply in the workspace of `chat`: its changes
+    /// interleave with the files undo would put back.
+    fn workspace_busy(&self, chat: u64) -> bool {
+        let workspace = |id: u64| {
+            self.state
+                .chats
+                .iter()
+                .find(|found| found.id == id)
+                .and_then(|found| found.workspace.as_deref())
+        };
+        let Some(own) = workspace(chat) else {
+            return false;
+        };
+        self.active
+            .keys()
+            .any(|&other| other != chat && workspace(other) == Some(own))
     }
 
     /// Puts back the files the reply at `position` changed, skipping any changed since.
     fn undo_changes(&mut self, chat: u64, position: usize) {
         if self.active.contains_key(&chat) {
+            return;
+        }
+        if self.workspace_busy(chat) {
+            self.show_toast(workspace_busy(), true);
             return;
         }
         let Some(index) = self.state.chats.iter().position(|found| found.id == chat) else {
@@ -193,13 +223,13 @@ impl JanusApp {
                 ),
                 t!("删除后续并继续", "Delete later turns and continue"),
             ),
-            Pending::Undo { files, .. } => (
+            Pending::Undo { files, reach, .. } => (
                 t!(
                     "撤销这条回复的文件改动？",
                     "Undo this reply's file changes?"
                 )
                 .to_owned(),
-                undo_body(files),
+                undo_body(files, reach),
                 t!("撤销改动", "Undo changes"),
             ),
             Pending::Quit { unsaved } => (
@@ -297,8 +327,17 @@ impl JanusApp {
     }
 }
 
-/// What undoing changes: how many files, and which, the first few by name.
-pub(super) fn undo_body(files: &[String]) -> String {
+/// Undo waits while another reply is being written in the same workspace.
+fn workspace_busy() -> &'static str {
+    t!(
+        "同一工作区里还有对话在运行，等它结束后再撤销",
+        "Another chat is working in this workspace; undo once it has finished"
+    )
+}
+
+/// What undoing changes: how many files, and which, the first few by name, then what
+/// it leaves as it is.
+pub(super) fn undo_body(files: &[String], reach: &crate::domain::UndoReach) -> String {
     const NAMED: usize = 6;
     let count = files.len();
     let mut body = tf!(
@@ -313,6 +352,34 @@ pub(super) fn undo_body(files: &[String]) -> String {
     if count > NAMED {
         body.push('\n');
         body.push_str(&tf!("……以及另外 {} 个", "… and {} more", count - NAMED));
+    }
+    let mut notes = Vec::new();
+    if reach.from_command {
+        notes.push(t!(
+            "其中命令改动的文件按命令前后的差别记录，命令运行期间你或其他程序对它们的修改也会一起还原。",
+            "Files a command changed were found by comparing before and after it ran, so edits you or other programs made to them meanwhile go back too."
+        )
+        .to_owned());
+    }
+    if reach.left > 0 {
+        notes.push(tf!(
+            "另有 {} 个文件的改动没有记录（新建、二进制或过大的文件），会保留现状。",
+            "{} other changed files were not recorded (new, binary or too large) and stay as they are.",
+            reach.left
+        ));
+    }
+    if reach.unrecorded {
+        notes.push(
+            t!(
+                "有命令改动的文件没能记录（工作区太大、读取太慢或没有 Git），这些改动不会还原。",
+                "The files some command changed could not be recorded (the workspace is too large or slow to read, or Git is missing), so they do not go back."
+            )
+            .to_owned(),
+        );
+    }
+    for note in notes {
+        body.push_str("\n\n");
+        body.push_str(&note);
     }
     body
 }
