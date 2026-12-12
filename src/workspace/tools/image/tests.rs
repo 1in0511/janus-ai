@@ -54,6 +54,44 @@ fn a_small_image_goes_as_it_is_and_a_large_one_is_scaled_down() {
 }
 
 #[test]
+fn a_detailed_picture_is_sent_small_enough_and_opaque_ones_as_jpeg() {
+    // Noise does not compress: as a 16-bit PNG with an alpha channel it would be many
+    // megabytes even at the side limit.
+    let mut state = 0x2545_f491_u32;
+    let mut noise = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as u16
+    };
+    let picture = image::ImageBuffer::<image::Rgba<u16>, _>::from_fn(1600, 900, |_, _| {
+        image::Rgba([noise(), noise(), noise(), u16::MAX])
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba16(picture)
+        .write_to(&mut bytes, ImageFormat::Png)
+        .unwrap();
+    let (_, media_type, width, height, scaled) = prepare(bytes.into_inner()).unwrap();
+    assert_eq!(media_type, "image/jpeg", "no pixel is see-through");
+    assert_eq!((width, height), (1600, 900));
+    assert!(scaled.is_some_and(|(width, _)| width <= MAX_SIDE));
+
+    // See-through noise stays PNG, and is made smaller until it fits.
+    let picture = image::RgbaImage::from_fn(1100, 1100, |_, _| {
+        let [a, b] = noise().to_le_bytes();
+        image::Rgba([a, b, a ^ b, 100])
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(picture)
+        .write_to(&mut bytes, ImageFormat::Png)
+        .unwrap();
+    let (sent, media_type, _, _, scaled) = prepare(bytes.into_inner()).unwrap();
+    assert_eq!(media_type, "image/png");
+    assert!(sent.len() <= MAX_SENT, "{}", sent.len());
+    assert!(scaled.is_some_and(|(width, _)| width < 1100));
+}
+
+#[test]
 fn only_images_inside_the_workspace_are_viewed() {
     let root = fixture();
     let outside = fixture();

@@ -979,8 +979,40 @@ fn only_the_latest_images_are_sent_again() {
     let last = pictures(bodies.last().unwrap());
     assert_eq!(last.len(), MAX_IMAGES);
     assert!(last[0].ends_with("[tool:2] ././chart.png"), "{last:?}");
+    assert!(last[3].contains("[tool:5] ./././././chart.png"), "{last:?}");
+    assert!(last[3].contains("2 viewed earlier in this request are not"));
+    assert!(!last[2].contains("viewed earlier"));
+}
+
+#[test]
+fn the_latest_images_are_kept_within_a_round_too() {
+    let viewed = |paths: std::ops::Range<usize>| -> Vec<(&str, Value)> {
+        paths
+            .map(|n| {
+                (
+                    "view_image",
+                    json!({"path": format!("{}chart.png", "./".repeat(n))}),
+                )
+            })
+            .collect()
+    };
+    let script = vec![
+        calls("Three first.", &viewed(0..3)),
+        calls("Two more.", &viewed(3..5)),
+        answer("Seen them."),
+    ];
+    let bodies = drive_with_picture(true, script);
+    let last = messages_of(bodies.last().unwrap())
+        .iter()
+        .filter_map(|m| m["content"][0]["text"].as_str())
+        .filter(|text| text.starts_with("The images you asked to view"))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(last.len(), 2, "{last:?}");
     assert!(
-        last[3].ends_with("[tool:5] ./././././chart.png"),
+        last[0].ends_with("[tool:1] ./chart.png, [tool:2] ././chart.png"),
         "{last:?}"
     );
+    assert!(last[1].contains("[tool:3] ./././chart.png, [tool:4] ././././chart.png"));
+    assert!(last[1].contains("1 viewed earlier"));
 }

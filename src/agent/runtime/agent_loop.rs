@@ -588,24 +588,25 @@ pub(super) fn render(frame: &Frame, rounds: &[Round], folding: Folding) -> Vec<M
     }
     // Only the latest pictures are sent again with each round.
     let mut images_left = MAX_IMAGES;
+    let mut left_out = 0;
     let mut images: Vec<Vec<&Exchange>> = rounds[folded..]
         .iter()
         .rev()
         .map(|round| {
-            round
+            let viewed: Vec<&Exchange> = round
                 .exchanges
                 .iter()
                 .filter(|exchange| exchange.image.is_some())
-                .filter(|_| {
-                    let keep = images_left > 0;
-                    images_left = images_left.saturating_sub(1);
-                    keep
-                })
-                .collect()
+                .collect();
+            let kept = viewed.len().min(images_left);
+            images_left -= kept;
+            left_out += viewed.len() - kept;
+            viewed[viewed.len() - kept..].to_vec()
         })
         .collect();
     images.reverse();
-    for (round, images) in rounds[folded..].iter().zip(images) {
+    let newest = images.iter().rposition(|images| !images.is_empty());
+    for (index, (round, images)) in rounds[folded..].iter().zip(images).enumerate() {
         messages.push(Message {
             replay: Some(Replay {
                 turn: RecordedTurn {
@@ -639,15 +640,19 @@ pub(super) fn render(frame: &Frame, rounds: &[Round], folding: Folding) -> Vec<M
                     format!("[tool:{}] {path}", exchange_index(rounds, exchange))
                 })
                 .collect();
+            let mut text = format!(
+                "The images you asked to view, in order: {}",
+                names.join(", ")
+            );
+            if left_out > 0 && newest == Some(index) {
+                text.push_str(&format!(
+                    "\n\nOnly the latest {MAX_IMAGES} images are sent; {left_out} viewed earlier \
+                     in this request are not. View one again if you need it."
+                ));
+            }
             messages.push(Message {
                 attachments: images.iter().filter_map(|e| e.image.clone()).collect(),
-                ..Message::text(
-                    Role::User,
-                    format!(
-                        "The images you asked to view, in order: {}",
-                        names.join(", ")
-                    ),
-                )
+                ..Message::text(Role::User, text)
             });
         }
     }

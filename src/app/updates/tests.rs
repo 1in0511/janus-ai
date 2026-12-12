@@ -168,3 +168,18 @@ fn checks_on_start_stay_quiet_on_failure_and_point_out_versions_not_skipped() {
     assert_eq!(numbers("1.2.3"), Some([1, 2, 3]));
     assert_eq!(numbers("v1"), None);
 }
+
+#[test]
+fn a_check_asked_for_while_the_one_on_start_runs_shows_its_failure() {
+    let (send, receive) = mpsc::channel();
+    let mut state = State {
+        status: UpdateStatus::Checking,
+        pending: Some(receive),
+        automatic: true,
+        ..Default::default()
+    };
+    state.check(&egui::Context::default(), NetworkSettings::default());
+    send.send(Err("offline".into())).unwrap();
+    state.poll();
+    assert_eq!(state.status, UpdateStatus::Failed("offline".into()));
+}

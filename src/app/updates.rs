@@ -41,6 +41,8 @@ impl State {
 
     pub(super) fn check(&mut self, context: &egui::Context, settings: NetworkSettings) {
         if self.pending.is_some() {
+            // A check Janus started is already under way: show its result here.
+            self.automatic = false;
             return;
         }
         self.automatic = false;

@@ -68,7 +68,10 @@ pub(crate) async fn search_query(
         Message::text(Role::System, QUERY_PROMPT),
         Message::text(
             Role::User,
-            format!("Conversation so far:\n{conversation}\n\nLatest message:\n{message}"),
+            format!(
+                "Today's date: {}.\n\nConversation so far:\n{conversation}\n\nLatest message:\n{message}",
+                crate::domain::date::today()
+            ),
         ),
     ];
     let turn = crate::inference::request_once(&settings, || {

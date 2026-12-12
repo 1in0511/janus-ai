@@ -257,3 +257,29 @@ fn a_search_moves_on_to_bing_when_duckduckgo_turns_it_away_or_finds_nothing() {
     );
     assert!(run("  ").unwrap_err().contains("为空"));
 }
+
+#[test]
+fn pages_read_for_a_message_do_not_follow_redirects_to_the_local_network() {
+    let address = serve(vec![(
+        "302 Found",
+        "text/html\r\nLocation: http://192.168.1.1/admin",
+        String::new(),
+    )]);
+    let network = NetworkSettings::default();
+    let url = format!("{address}/moved");
+    let error = crate::agent::run_request(read_page(&network, &url))
+        .err()
+        .unwrap();
+    assert!(error.contains("内网"), "{error}");
+    for (url, expected) in [
+        ("https://example.com/a", true),
+        ("http://localhost:3000", false),
+        ("http://printer.local", false),
+        ("http://10.0.0.8", false),
+        ("http://[fd00::1]/", false),
+        ("http://intranet/", false),
+        ("https://93.184.216.34/", true),
+    ] {
+        assert_eq!(public(&Url::parse(url).unwrap()), expected, "{url}");
+    }
+}

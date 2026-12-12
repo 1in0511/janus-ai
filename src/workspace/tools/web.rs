@@ -14,6 +14,16 @@ const PAGE_CHARS: usize = 40_000;
 const BODY_BYTES: usize = 5 << 20;
 
 pub(super) async fn fetch(network: &NetworkSettings, args: &Value) -> Result<Value, String> {
+    fetch_from(network, args, false).await
+}
+
+/// Reads a page as `fetch_url` does; with `public_only`, redirects to this computer or
+/// the local network are not followed.
+async fn fetch_from(
+    network: &NetworkSettings,
+    args: &Value,
+    public_only: bool,
+) -> Result<Value, String> {
     let address = super::string(args, "url")?;
     let url = Url::parse(address.trim())
         .ok()
@@ -23,7 +33,12 @@ pub(super) async fn fetch(network: &NetworkSettings, args: &Value) -> Result<Val
             "url should be a full http:// or https:// address"
         ))?;
     let start = args.get("start").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let mut response = client(network, &url)?
+    let client = if public_only {
+        client_with(network, &url, public_redirects())?
+    } else {
+        client(network, &url)?
+    };
+    let mut response = client
         .get(url.clone())
         .header(
             reqwest::header::ACCEPT,
@@ -112,9 +127,10 @@ pub(crate) struct Page {
     pub more: bool,
 }
 
-/// Reads the start of the page at `url` as text, as `fetch_url` does.
+/// Reads the start of the page at `url` as text, as `fetch_url` does, following
+/// redirects only to public addresses.
 pub(crate) async fn read_page(network: &NetworkSettings, url: &str) -> Result<Page, String> {
-    let output = fetch(network, &json!({ "url": url })).await?;
+    let output = fetch_from(network, &json!({ "url": url }), true).await?;
     let field = |key: &str| output[key].as_str().unwrap_or_default().to_owned();
     Ok(Page {
         title: field("title"),
@@ -134,6 +150,70 @@ fn looks_like_html(text: &str) -> bool {
 }
 
 fn client(network: &NetworkSettings, url: &Url) -> Result<reqwest::Client, String> {
+    client_with(network, url, reqwest::redirect::Policy::limited(5))
+}
+
+/// At most five redirects, none of them to this computer or the local network.
+fn public_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            attempt.error(t!("重定向次数过多", "Too many redirects"))
+        } else if !public(attempt.url()) {
+            attempt.error(LocalRedirect)
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
+/// A redirect to this computer or the local network, refused for pages read on the
+/// model's behalf.
+#[derive(Debug)]
+struct LocalRedirect;
+
+impl std::fmt::Display for LocalRedirect {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(t!(
+            "网页跳转到了本机或内网地址",
+            "The page redirected to this computer or the local network"
+        ))
+    }
+}
+
+impl std::error::Error for LocalRedirect {}
+
+/// Whether `url` names a host on the internet, not this computer or the local network:
+/// localhost, `.local` names, private, link-local and unique-local addresses, and
+/// names without a dot are not.
+pub(crate) fn public(url: &Url) -> bool {
+    use std::net::IpAddr;
+    let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
+        return false;
+    };
+    let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return false;
+    }
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            !(ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified())
+        }
+        Ok(IpAddr::V6(ip)) => {
+            let first = ip.segments()[0];
+            !(ip.is_loopback()
+                || ip.is_unspecified()
+                || first & 0xfe00 == 0xfc00
+                || first & 0xffc0 == 0xfe80)
+        }
+        Err(_) => host.contains('.'),
+    }
+}
+
+fn client_with(
+    network: &NetworkSettings,
+    url: &Url,
+    redirects: reqwest::redirect::Policy,
+) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .user_agent(concat!(
             "Mozilla/5.0 (compatible; Janus/",
@@ -142,7 +222,7 @@ fn client(network: &NetworkSettings, url: &Url) -> Result<reqwest::Client, Strin
         ))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(60))
-        .redirect(reqwest::redirect::Policy::limited(5));
+        .redirect(redirects);
     let loopback = url.host_str().is_some_and(|host| {
         host.eq_ignore_ascii_case("localhost")
             || host
@@ -175,7 +255,13 @@ fn describe(error: &reqwest::Error) -> String {
     if error.is_timeout() {
         t!("请求超时", "The request timed out").into()
     } else if error.is_redirect() {
-        t!("重定向次数过多", "Too many redirects").into()
+        let local = std::error::Error::source(error)
+            .is_some_and(|source| source.downcast_ref::<LocalRedirect>().is_some());
+        if local {
+            LocalRedirect.to_string()
+        } else {
+            t!("重定向次数过多", "Too many redirects").into()
+        }
     } else if error.is_connect() {
         t!(
             "无法连接，请检查地址、网络和代理",

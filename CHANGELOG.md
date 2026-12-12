@@ -55,6 +55,11 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Pictures `view_image` sends are made small enough for providers' size limits: opaque ones go as 8-bit JPEG, and large ones are scaled down further until they fit.
+- With more pictures viewed than a request carries, the newest ones are sent, and the model is told how many earlier ones were left out.
+- Pages read for a message or a web search no longer follow redirects to this computer or the local network, and search results pointing there are skipped.
+- A search query written from a follow-up knows today's date.
+- Checking for updates from Settings → About while the check on start is still running shows its result there.
 - A single line break in a reply starts a new line, so poems and addresses keep their shape and two lines of Chinese no longer run together with a space.
 - `AGENTS.md` and skill files that link with an absolute path to a file in their own folder load again.
 - Command snapshots start over by themselves when Git's index can no longer be updated (a stopped Git, a file that became a folder, an unreadable file), instead of stopping for a day; they keep to Janus's own Git settings and are readable only by the user.

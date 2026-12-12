@@ -12,8 +12,11 @@ const MAX_FILE: u64 = 20 << 20;
 const MAX_PIXELS: u64 = 40_000_000;
 /// The longer side is scaled down to this: about what models look at anyway.
 const MAX_SIDE: u32 = 1568;
-/// A picture within the side limit is sent as it is up to this size.
+/// A picture within the side limit is sent as it is up to this size, and none is sent
+/// larger unless it is already small.
 const MAX_SENT: usize = 3 << 20;
+/// A picture is not made smaller than this to fit the size limit.
+const MIN_SIDE: u32 = 256;
 
 pub(super) fn view(workspace: &Workspace, args: &Value) -> Result<(Value, Attachment), String> {
     let relative = super::string(args, "path")?;
@@ -97,36 +100,54 @@ fn prepare(bytes: Vec<u8>) -> Result<Prepared, String> {
     if width.max(height) <= MAX_SIDE && bytes.len() <= MAX_SENT {
         return Ok((bytes, media_type, width, height, None));
     }
-    let picture = reader()
+    let mut picture = reader()
         .decode()
         .map_err(|_| t!("图片文件损坏", "The image file is corrupted"))?;
-    let picture = if width.max(height) > MAX_SIDE {
-        picture.resize(MAX_SIDE, MAX_SIDE, FilterType::Triangle)
-    } else {
-        picture
-    };
-    let (sent_width, sent_height) = (picture.width(), picture.height());
-    // Pictures with transparency stay PNG; the rest go as JPEG, much smaller.
-    let (format, media_type) = if picture.color().has_alpha() {
-        (ImageFormat::Png, "image/png")
-    } else {
-        (ImageFormat::Jpeg, "image/jpeg")
-    };
-    let picture = match format {
-        ImageFormat::Jpeg => DynamicImage::ImageRgb8(picture.to_rgb8()),
-        _ => picture,
-    };
-    let mut sent = std::io::Cursor::new(Vec::new());
-    picture
-        .write_to(&mut sent, format)
-        .map_err(|_| t!("无法编码图片", "Could not encode the image"))?;
-    Ok((
-        sent.into_inner(),
-        media_type,
-        width,
-        height,
-        Some((sent_width, sent_height)),
-    ))
+    if width.max(height) > MAX_SIDE {
+        picture = picture.resize(MAX_SIDE, MAX_SIDE, FilterType::Triangle);
+    }
+    // Pictures that really have see-through parts stay PNG; the rest go as JPEG, much
+    // smaller. Both are 8 bits a channel, whatever the file held.
+    let transparent =
+        picture.color().has_alpha() && picture.to_rgba8().pixels().any(|pixel| pixel[3] < 255);
+    loop {
+        let (format, media_type, encoded) = if transparent {
+            (
+                ImageFormat::Png,
+                "image/png",
+                DynamicImage::ImageRgba8(picture.to_rgba8()),
+            )
+        } else {
+            (
+                ImageFormat::Jpeg,
+                "image/jpeg",
+                DynamicImage::ImageRgb8(picture.to_rgb8()),
+            )
+        };
+        let mut sent = std::io::Cursor::new(Vec::new());
+        encoded
+            .write_to(&mut sent, format)
+            .map_err(|_| t!("无法编码图片", "Could not encode the image"))?;
+        let sent = sent.into_inner();
+        let (sent_width, sent_height) = (picture.width(), picture.height());
+        // Services refuse pictures over a few megabytes: a detailed one is made
+        // smaller until it fits.
+        if sent.len() <= MAX_SENT || sent_width.max(sent_height) <= MIN_SIDE {
+            let scaled = (sent_width, sent_height) != (width, height);
+            return Ok((
+                sent,
+                media_type,
+                width,
+                height,
+                scaled.then_some((sent_width, sent_height)),
+            ));
+        }
+        picture = picture.resize(
+            sent_width * 3 / 4,
+            sent_height * 3 / 4,
+            FilterType::Triangle,
+        );
+    }
 }
 
 #[cfg(test)]

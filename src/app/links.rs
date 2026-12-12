@@ -6,10 +6,10 @@ use crate::{
     agent::Event,
     domain::attachment::{Attachment, MAX_ATTACHMENTS},
     storage::attachments::{self, Repository},
-    workspace::tools::{Found, Page, find, read_page},
+    workspace::tools::{Found, Page, find, public, read_page},
 };
 use reqwest::Url;
-use std::{net::IpAddr, time::Duration};
+use std::time::Duration;
 
 /// Pages read for one message at most.
 const MAX_LINKS: usize = 3;
@@ -99,6 +99,7 @@ impl JanusApp {
                         results
                             .iter()
                             .map(|result| result.url.clone())
+                            .filter(|url| Url::parse(url).is_ok_and(|url| public(&url)))
                             .filter(|url| !links.contains(url))
                             .take(SEARCH_PAGES),
                     );
@@ -238,7 +239,7 @@ pub(super) fn links(text: &str) -> Vec<String> {
         if found.iter().any(|seen| seen == link) {
             continue;
         }
-        if Url::parse(link).is_ok_and(|url| remote(&url)) {
+        if Url::parse(link).is_ok_and(|url| public(&url)) {
             found.push(link.to_owned());
             if found.len() == MAX_LINKS {
                 break;
@@ -308,31 +309,6 @@ fn trim(mut link: &str) -> &str {
             return link;
         }
         link = trimmed;
-    }
-}
-
-/// Whether `url` leads somewhere other than this computer or its private network: a
-/// local address in a message is usually being talked about, not shared.
-fn remote(url: &Url) -> bool {
-    let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
-        return false;
-    };
-    let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
-        return false;
-    }
-    match host.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => {
-            !(ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified())
-        }
-        Ok(IpAddr::V6(ip)) => {
-            let first = ip.segments()[0];
-            !(ip.is_loopback()
-                || ip.is_unspecified()
-                || first & 0xfe00 == 0xfc00
-                || first & 0xffc0 == 0xfe80)
-        }
-        Err(_) => host.contains('.'),
     }
 }
 
