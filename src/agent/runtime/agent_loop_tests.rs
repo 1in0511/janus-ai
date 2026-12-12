@@ -468,6 +468,7 @@ fn rereading_the_same_result_points_to_search() {
         call("read_file", json!({"path":"a.txt"})),
         call("recall", json!({"ref":"tool:0"})),
         call("recall", json!({"ref":"tool:0","offset":0})),
+        call("recall", json!({"ref":"tool:0","offset":3})),
         answer("done"),
     ];
     let (result, sent) = drive(
@@ -483,6 +484,9 @@ fn rereading_the_same_result_points_to_search() {
         second["hint"].as_str().unwrap().contains("query"),
         "{second}"
     );
+    // Reading on from another offset is paging, not rereading.
+    let next: Value = serde_json::from_str(&tool_results(&sent[4]).pop().unwrap()).unwrap();
+    assert!(next.get("hint").is_none(), "{next}");
 }
 
 #[test]

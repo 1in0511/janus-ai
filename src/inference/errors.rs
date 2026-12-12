@@ -270,7 +270,8 @@ pub(super) async fn http_error(response: reqwest::Response, secrets: &Secrets) -
             &serde_json::json!({"status":status.as_u16(),"body":sanitized}),
         );
         if value["context_limit"] == true {
-            message.push_str(" [context_length_exceeded]");
+            message.push(' ');
+            message.push_str(CONTEXT_LIMIT_TAG);
         }
         value["message"].as_str().map(|s| error_detail(s, secrets))
     };
@@ -280,6 +281,10 @@ pub(super) async fn http_error(response: reqwest::Response, secrets: &Secrets) -
     }
     message
 }
+
+/// Ends the message of an error the service gave because the request was too long for
+/// the model.
+pub(crate) const CONTEXT_LIMIT_TAG: &str = "[context_length_exceeded]";
 
 fn redact(value: &Value, secrets: &Secrets) -> Value {
     match value {

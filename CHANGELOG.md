@@ -91,6 +91,11 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A large tool result after a long request no longer ends the task with "exceeds the model's context limit" after the tool already ran: each round's results now share what the request, recent exchanges and index leave of the window, not half of all of it, and when even that does not fit the latest results are clipped harder, the rest one `recall` away. A model whose window is not detected (32K assumed) hit this with a 400-line read after a long message.
+- When the service itself refuses a round as too long, Janus counts a quarter more from then on and sends the round once more with every earlier round folded, instead of ending the task. Claude's wording ("input length and `max_tokens` exceed context limit") is recognised.
+- Claude models that think adaptively are sent `max_tokens` 32,000, and that much of the window is now kept for the answer, so the request no longer goes over the window by the difference.
+- `recall` with a query shows a long matching line around the match, not its two ends: a match in the middle of a long Chinese paragraph or a minified line used to be cut out of the very line found for it.
+- Reading a long result page by page with `recall` no longer gets the hint to stop rereading it: only reading the same part again does.
 - Reading the pages a message links to, or searching the web for it, can be stopped with Escape or the Stop button beside "Reading from the web…": the message stays in the field and goes without them when sent. Sending used to be locked for up to a minute while a slow site timed out.
 - Interrupt and send now interrupts when the message links a page or web search is on: the reply used to go on while the pages were read, the message waited for it, and was dropped if it ended in an error.
 - Files dropped or pasted while a message's pages are read go with that message, as they do with a message waiting for a reply; they used to arrive in the empty field after it went.

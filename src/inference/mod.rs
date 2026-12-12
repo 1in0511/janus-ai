@@ -16,6 +16,8 @@ mod usage;
 mod watch;
 
 pub(crate) use codec::provider_profile;
+pub(crate) use errors::CONTEXT_LIMIT_TAG;
+pub(crate) use native::requested_output;
 
 pub(crate) use models::{CATALOG_URL, cached_contexts, enrich_models};
 pub(crate) use models::{fetch_models, test_connection};

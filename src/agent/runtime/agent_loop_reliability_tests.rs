@@ -30,9 +30,13 @@ fn drive_files_with(
     let workspace = crate::workspace::Workspace::open(root.path()).unwrap();
     let tools = SessionTools::new(workspace.clone());
     let (mut settings, server) = scripted_service(
+        // A body starting `400:` is a refusal of the request with that body.
         script
             .iter()
-            .map(|b| ("200 OK", "application/json", b.as_str()))
+            .map(|b| match b.strip_prefix("400:") {
+                Some(body) => ("400 Bad Request", "application/json", body),
+                None => ("200 OK", "application/json", b.as_str()),
+            })
             .collect(),
     );
     set_protocol(&mut settings, inference::Api::Chat);
@@ -572,4 +576,139 @@ fn the_tool_results_of_a_stopped_request_stay_reachable_in_the_next_request() {
 fn the_tool_results_of_a_failed_request_stay_reachable_in_the_next_request() {
     let (chat, written) = interrupted_request(Some("模型连接提前结束"));
     assert_interrupted_request_is_reachable(&chat, &written);
+}
+
+#[test]
+fn a_large_read_after_a_long_request_is_clipped_to_the_room_left_not_the_window() {
+    // The request takes over half of a 32K window; a 400-line read of long lines
+    // then has to fit in what is left, or the task dies after its tool already ran.
+    let request = "长请求".repeat(2_500);
+    let file: String = (0..1_500)
+        .map(|i| format!("{i:05} {}\n", "x".repeat(130)))
+        .collect();
+    let (result, sent) = drive_files_with(
+        window(32_768),
+        vec![
+            call("read_file", json!({"path":"big.txt","line_count":400})),
+            answer("read"),
+        ],
+        vec![Message::text(Role::User, request)],
+        &[("big.txt", file.as_str())],
+    );
+    assert_eq!(result.unwrap(), "read");
+    assert_eq!(sent.len(), 2);
+    let shown = tool_results(&sent[1]).pop().unwrap();
+    assert!(shown.contains("bytes omitted"), "{}", shown.len());
+}
+
+#[test]
+fn the_latest_round_clipped_harder_keeps_its_results_reachable() {
+    let record = mixed(200);
+    let call = ToolCall {
+        index: 0,
+        id: "c0".into(),
+        name: "read_file".into(),
+        arguments: r#"{"path":"日本語.txt"}"#.into(),
+    };
+    let mut rounds = vec![Round::new(
+        0,
+        None,
+        String::new(),
+        None,
+        Vec::new(),
+        vec![Exchange::new(0, call, record.clone(), 16_384)],
+    )];
+    let before = rounds[0].inline_tokens;
+    assert!(rounds[0].shrink());
+    let shown = rounds[0].exchanges[0].shown.clone();
+    assert!(rounds[0].inline_tokens < before);
+    assert!(weight(&shown) <= 16_384 / 2 + 200, "{}", weight(&shown));
+    assert!(shown.contains(r#"recall {"ref":"tool:0"}"#), "{shown}");
+    // Down to the floor, and then no further.
+    while rounds[0].shrink() {}
+    assert!(weight(&rounds[0].exchanges[0].shown) < 2 * MIN_CLIP_BYTES + 200);
+    let frame = frame_with(Vec::new());
+    assert_eq!(read_all("tool:0", &frame, &rounds, 1024, 0), record);
+}
+
+#[test]
+fn a_search_shows_the_match_in_a_long_line_not_only_its_ends() {
+    let paragraph = format!(
+        "{}关键配置项是端口八零八零{}",
+        "这是一个很长的中文段落，用来描述系统的行为和各种细节。".repeat(8),
+        "各种细节和注意事项都写在这里，读者需要仔细阅读。".repeat(8)
+    );
+    let long_ascii = format!("{}NEEDLE_İX{}", "a".repeat(900), "b".repeat(900));
+    let call = ToolCall {
+        index: 0,
+        id: "c0".into(),
+        name: "run_command".into(),
+        arguments: r#"{"command":"cat notes.txt"}"#.into(),
+    };
+    let rounds = vec![Round::new(
+        0,
+        None,
+        String::new(),
+        None,
+        Vec::new(),
+        vec![Exchange::new(
+            0,
+            call,
+            format!("{paragraph}\n{long_ascii}\n"),
+            4096,
+        )],
+    )];
+    let frame = frame_with(Vec::new());
+    for (query, expected) in [
+        ("端口八零八零", "关键配置项是端口八零八零"),
+        ("needle_i̇x", "NEEDLE_İX"),
+    ] {
+        let found: Value = serde_json::from_str(&recall(
+            &json!({ "query": query }).to_string(),
+            &frame,
+            &rounds,
+            &[],
+            4096,
+        ))
+        .unwrap();
+        let line = found["matches"][0]["line"].as_str().unwrap();
+        assert!(line.contains(expected), "{query}: {line}");
+        assert!(weight(line) < 900, "{}", weight(line));
+        assert!(line.contains("bytes before") && line.contains(r#"recall {"ref":"tool:0"}"#));
+    }
+}
+
+#[test]
+fn a_round_the_service_finds_too_long_goes_once_more_folded_and_clipped() {
+    let too_long = r#"400:{"type":"error","error":{"type":"invalid_request_error","message":"input length and `max_tokens` exceed context limit: 30000 + 8192 > 32768"}}"#;
+    let file: String = (0..400)
+        .map(|i| format!("{i:05} {}\n", "x".repeat(60)))
+        .collect();
+    let files = [("big.txt", file.as_str())];
+    let (result, sent) = drive_files_with(
+        window(32_768),
+        vec![
+            call("read_file", json!({"path":"big.txt"})),
+            too_long.into(),
+            answer("done"),
+        ],
+        vec![Message::text(Role::User, "read big.txt")],
+        &files,
+    );
+    assert_eq!(result.unwrap(), "done");
+    assert_eq!(sent.len(), 3);
+    assert!(sent[2].to_string().len() <= sent[1].to_string().len());
+    // Refused again, the round is not sent a third time.
+    let (result, sent) = drive_files_with(
+        window(32_768),
+        vec![
+            call("read_file", json!({"path":"big.txt"})),
+            too_long.into(),
+            too_long.into(),
+        ],
+        vec![Message::text(Role::User, "read big.txt")],
+        &files,
+    );
+    assert!(result.unwrap_err().contains("context_length_exceeded"));
+    assert_eq!(sent.len(), 3);
 }

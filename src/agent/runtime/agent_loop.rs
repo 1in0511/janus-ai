@@ -39,6 +39,9 @@ pub(super) const INLINE_BYTES: usize = 32 * 1024;
 const MIN_INLINE_BYTES: usize = 4096;
 /// Nor below this when many parallel calls share one round.
 const MIN_SHARE_BYTES: usize = 1024;
+/// The shortest a result of the latest round is clipped to when nothing else is left
+/// to fold.
+const MIN_CLIP_BYTES: usize = 256;
 /// Bytes of a folded round's own text kept beside its labels.
 const NOTE_BYTES: usize = 2048;
 /// Model calls per request: a guard against a runaway loop, not a working budget. The
@@ -82,6 +85,7 @@ const MAX_IMAGES: usize = 4;
 
 /// One tool call and its result, as executed this request.
 pub(super) struct Exchange {
+    index: usize,
     pub call: ToolCall,
     pub output: String,
     /// The result as inlined into the frame.
@@ -103,6 +107,7 @@ impl Exchange {
         };
         let label = label(index, &call, &output);
         Self {
+            index,
             call,
             output,
             shown,
@@ -138,29 +143,57 @@ impl Round {
         output: Vec<Value>,
         exchanges: Vec<Exchange>,
     ) -> Self {
-        let mut inline_tokens = estimate_tokens(&text)
-            + reasoning.as_deref().map_or(0, estimate_tokens)
-            + output
-                .iter()
-                .map(|o| estimate_tokens(&o.to_string()))
-                .sum::<usize>();
         let mut folded_tokens = note(index, &text).map_or(0, |note| estimate_tokens(&note) + 2);
         for exchange in &exchanges {
-            inline_tokens += estimate_tokens(&exchange.call.arguments)
-                + estimate_tokens(&exchange.shown)
-                + 16
-                + exchange.image.as_ref().map_or(0, |_| IMAGE_TOKENS);
             folded_tokens += estimate_tokens(&exchange.label) + 1;
         }
-        Self {
+        let mut round = Self {
             origin,
             text,
             reasoning,
             output,
             exchanges,
-            inline_tokens,
+            inline_tokens: 0,
             folded_tokens,
+        };
+        round.inline_tokens = round.measure_inline();
+        round
+    }
+
+    fn measure_inline(&self) -> usize {
+        let mut tokens = estimate_tokens(&self.text)
+            + self.reasoning.as_deref().map_or(0, estimate_tokens)
+            + self
+                .output
+                .iter()
+                .map(|o| estimate_tokens(&o.to_string()))
+                .sum::<usize>();
+        for exchange in &self.exchanges {
+            tokens += estimate_tokens(&exchange.call.arguments)
+                + estimate_tokens(&exchange.shown)
+                + 16
+                + exchange.image.as_ref().map_or(0, |_| IMAGE_TOKENS);
         }
+        tokens
+    }
+
+    /// Clips the results to half the weight of the longest one shown, for a frame that
+    /// does not fit even with every earlier round folded: the latest round never folds,
+    /// and what is cut stays one `recall` away. Returns whether anything got shorter.
+    fn shrink(&mut self) -> bool {
+        let longest = self.exchanges.iter().map(|e| weight(&e.shown)).max();
+        let cap = longest.unwrap_or(0) / 2;
+        if cap < MIN_CLIP_BYTES {
+            return false;
+        }
+        for exchange in &mut self.exchanges {
+            if weight(&exchange.shown) > cap {
+                let reference = format!("tool:{}", exchange.index);
+                exchange.shown = clip(&exchange.output, cap, &reference);
+            }
+        }
+        self.inline_tokens = self.measure_inline();
+        true
     }
 }
 
@@ -786,9 +819,9 @@ fn recall(
         "content": page,
         "next_offset": (start + page.len() < text.len()).then_some(start + page.len()),
     });
-    // Rereading the same result again and again is how a long task runs out of rounds
-    // (a measured run recalled each part up to a dozen times); a search gets the facts
-    // in one call.
+    // Rereading the same part of a result again and again is how a long task runs out
+    // of rounds (a measured run recalled each part up to a dozen times); a search gets
+    // the facts in one call. Reading on, page by page, is not rereading.
     let before = rounds
         .iter()
         .flat_map(|r| &r.exchanges)
@@ -796,7 +829,9 @@ fn recall(
         .filter(|e| e.call.name == "recall")
         .filter(|e| {
             let args: Value = serde_json::from_str(&e.call.arguments).unwrap_or(Value::Null);
-            args["ref"] == reference && args.get("query").is_none_or(Value::is_null)
+            args["ref"] == reference
+                && args.get("query").is_none_or(Value::is_null)
+                && args["offset"].as_u64().unwrap_or(0) as usize == offset
         })
         .count();
     if before > 0 {
@@ -808,6 +843,49 @@ fn recall(
         ));
     }
     result.to_string()
+}
+
+/// A long matching line cut to a weight of about `bytes` around its first match of
+/// `needle` (lowercase), so that the match itself shows; clipping it at both ends would
+/// often cut out the very text searched for.
+fn around(line: &str, needle: &str, bytes: usize, reference: &str) -> String {
+    if line.len() <= bytes && weight(line) <= bytes {
+        return line.to_owned();
+    }
+    let Some(at) = find_lowercase(line, needle) else {
+        return clip(line, bytes, reference);
+    };
+    let before = tail(&line[..at], bytes / 4);
+    let rest = head(&line[at..], bytes.saturating_sub(weight(before)));
+    let (start, end) = (at - before.len(), at + rest.len());
+    let mut shown = String::new();
+    if start > 0 {
+        shown.push_str(&format!("[... {start} bytes before ...] "));
+    }
+    shown.push_str(before);
+    shown.push_str(rest);
+    if end < line.len() {
+        shown.push_str(&format!(
+            " [... {} bytes after; recall {{\"ref\":\"{reference}\"}} returns the full result ...]",
+            line.len() - end
+        ));
+    }
+    shown
+}
+
+/// Where `needle`, in lowercase, first occurs in `line` ignoring case, as a byte offset
+/// into `line`. Lowercasing can change a character's length, so the offset is mapped
+/// back character by character.
+fn find_lowercase(line: &str, needle: &str) -> Option<usize> {
+    let mut lowered = String::with_capacity(line.len());
+    let mut starts = Vec::new();
+    for (i, c) in line.char_indices() {
+        starts.push((lowered.len(), i));
+        lowered.extend(c.to_lowercase());
+    }
+    let at = lowered.find(needle)?;
+    let k = starts.partition_point(|(lower, _)| *lower <= at);
+    Some(starts.get(k.checked_sub(1)?)?.1)
 }
 
 /// The lines of a tool result as a reader sees them: a JSON result's string fields
@@ -888,7 +966,7 @@ fn search(
     let mut used = 0;
     let mut next = None;
     for (index, (reference, line)) in matches.into_iter().enumerate().skip(offset) {
-        let line = clip(&line, 600, &reference);
+        let line = around(&line, &needle, 600, &reference);
         let entry = json!({"ref": reference, "line": line});
         let size = weight(&entry.to_string()) + 1;
         if used + size > page && !shown.is_empty() {
@@ -943,18 +1021,21 @@ pub(super) async fn run(
     // frame together; on a small window a long earlier reply would otherwise crowd out
     // the new request. What is cut stays one `recall request:N` away.
     frame.recent_bytes = (budget / 2).clamp(MIN_SHARE_BYTES, INLINE_BYTES);
-    // One round may take about half the budget (four bytes a token, as `weight` counts
-    // them). The latest round is never folded, so this is what keeps a single huge
-    // result, many parallel ones, or a page of dense Chinese text, from overflowing a
-    // small window.
-    let round_bytes = budget * 2;
-    let cap = round_bytes.clamp(MIN_INLINE_BYTES, INLINE_BYTES);
     // Pictures and documents on the request count as the model counts them, not as
     // the text of their data.
     let fixed = body_tokens(&inference::request_body(
         settings,
         &render(&frame, &[], Folding::default()),
     ));
+    // One round may take about half the budget (four bytes a token, as `weight` counts
+    // them), and no more than three quarters of what the request, the recent exchanges
+    // and the index leave. The latest round is never folded, so this is what keeps a
+    // single huge result, many parallel ones, or a page of dense Chinese text, from
+    // overflowing a small window after a long request.
+    let round_bytes = (budget * 2)
+        .min(budget.saturating_sub(fixed) * 3)
+        .max(MIN_INLINE_BYTES);
+    let cap = round_bytes.clamp(MIN_INLINE_BYTES, INLINE_BYTES);
     let mut rounds: Vec<Round> = Vec::new();
     let mut folding = Folding::default();
     let mut calls = 0;
@@ -965,8 +1046,8 @@ pub(super) async fn run(
     let mut scale = super::super::context::calibration(settings);
     for round in 1..=MAX_ROUNDS {
         let last = round == MAX_ROUNDS;
-        let body_for = |folding: Folding| {
-            let mut messages = render(&frame, &rounds, folding);
+        let body_for = |rounds: &[Round], folding: Folding| {
+            let mut messages = render(&frame, rounds, folding);
             if last {
                 messages.push(Message::text(Role::User, WRAP_UP));
             } else if round == MAX_ROUNDS - 1 {
@@ -984,14 +1065,24 @@ pub(super) async fn run(
         // The check uses the same calibration as `scale`.
         let fits = |body: &Value| super::super::context::validate_packet(settings, body);
         folding = fold(fixed, &rounds, folding, (budget as f64 * scale) as usize);
-        let (mut body, mut count) = body_for(folding);
-        let estimate = match fits(&body) {
+        let (mut body, mut count) = body_for(&rounds, folding);
+        let mut estimate = match fits(&body) {
             Ok(estimate) => estimate,
-            // Fold everything that may fold and try once more before giving up.
+            // Fold everything that may fold, then clip the latest round's results
+            // harder, before giving up.
             Err(_) if !rounds.is_empty() => {
                 folding = fold_all(&rounds);
-                (body, count) = body_for(folding);
-                fits(&body)?
+                loop {
+                    (body, count) = body_for(&rounds, folding);
+                    match fits(&body) {
+                        Ok(estimate) => break estimate,
+                        Err(error) => {
+                            if !rounds.last_mut().is_some_and(Round::shrink) {
+                                return Err(error);
+                            }
+                        }
+                    }
+                }
             }
             Err(error) => return Err(error),
         };
@@ -1001,7 +1092,37 @@ pub(super) async fn run(
                    "budget":budget,"scale":scale,"frame_bytes":body.to_string().len()})
         });
         reporter.model_started(round);
-        let result = stream_round(settings, &body, reporter, reply).await;
+        let mut result = stream_round(settings, &body, reporter, reply).await;
+        // The service counted more than estimated, as a lockfile or minified code after
+        // a frame of prose can make it: from now on a quarter more is counted, and the
+        // round goes once more with every earlier round folded and the latest clipped
+        // to fit.
+        if result
+            .as_ref()
+            .is_err_and(|error| error.contains(inference::CONTEXT_LIMIT_TAG))
+            && !rounds.is_empty()
+        {
+            let counted = (estimate as f64 / scale) as usize;
+            super::super::context::calibrate(settings, estimate, counted + counted / 4);
+            scale = super::super::context::calibration(settings);
+            folding = fold_all(&rounds);
+            let refit = loop {
+                (body, count) = body_for(&rounds, folding);
+                match fits(&body) {
+                    Ok(estimate) => break Some(estimate),
+                    Err(_) if rounds.last_mut().is_some_and(Round::shrink) => {}
+                    Err(_) => break None,
+                }
+            };
+            if let Some(refit) = refit {
+                estimate = refit;
+                crate::trace::event(
+                    || json!({"event":"loop_refit","round":round,"messages":count,"scale":scale}),
+                );
+                reporter.model_started(round);
+                result = stream_round(settings, &body, reporter, reply).await;
+            }
+        }
         let mut turn = result?;
         if let Some(actual) = turn.usage.input_tokens().filter(|&n| n > 0) {
             super::super::context::calibrate(settings, estimate, actual as usize);

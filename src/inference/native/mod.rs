@@ -4,4 +4,9 @@ pub(super) mod discovery;
 pub(super) mod model;
 pub(super) mod provider;
 pub(super) mod reasoning;
+
+/// The output tokens a request to `service` asks for beyond the usual, if any.
+pub(crate) fn requested_output(service: &crate::domain::settings::ModelService) -> Option<u32> {
+    reasoning::apply::requested_output(&model::ModelService::from(service).policy())
+}
 pub(super) mod wire;

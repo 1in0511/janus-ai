@@ -241,3 +241,36 @@ fn a_model_that_counts_fewer_tokens_than_estimated_gets_more_of_its_window() {
     assert_eq!(calibration(&settings), 0.5);
     assert!(fit(&settings, messages.clone(), None).len() < before);
 }
+
+#[test]
+fn the_room_kept_for_the_answer_is_what_the_request_asks_for() {
+    use crate::domain::{
+        Settings,
+        settings::{ModelService, Provider, ReasoningEffort},
+    };
+    let service = |provider, model: &str, window| {
+        let mut settings = Settings {
+            connection: ModelService {
+                provider,
+                model: model.into(),
+                context_window_tokens: window,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        settings
+            .reasoning
+            .insert(model.into(), ReasoningEffort::High);
+        settings
+    };
+    // Claude thinking adaptively is sent max_tokens 32,000, and the service refuses
+    // input that leaves less than that.
+    let claude = service(Provider::Anthropic, "claude-opus-5", 200_000);
+    assert_eq!(input_limit(&claude), 200_000 - 32_000);
+    let mut limited = claude;
+    limited.max_output_tokens = Some(6000);
+    assert_eq!(input_limit(&limited), 200_000 - 6000);
+    // Others keep the usual reserve.
+    let other = service(Provider::OpenAi, "gpt-4o", 128_000);
+    assert_eq!(input_limit(&other), 128_000 - 8192);
+}

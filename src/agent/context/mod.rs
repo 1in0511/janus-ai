@@ -19,9 +19,15 @@ use serde_json::Value;
 /// reserved for its output.
 pub(in crate::agent) fn input_limit(settings: &Settings) -> usize {
     let window = settings.context_window() as usize;
-    let reserve = settings
-        .max_output_tokens
-        .map_or((window / 4).min(8192), |v| v as usize);
+    // As much as the request asks for: Claude thinking adaptively is given 32K.
+    let reserve = settings.max_output_tokens.map_or_else(
+        || {
+            let usual = (window / 4).min(8192);
+            inference::requested_output(&settings.connection)
+                .map_or(usual, |n| usual.max(n as usize))
+        },
+        |v| v as usize,
+    );
     let input = settings
         .detected_context()
         .and_then(|v| v.input)

@@ -819,6 +819,7 @@ pub(crate) fn http_error(args: &Value) -> Value {
         "input token count exceeds",
         "too many input tokens",
         "exceeds the maximum number of tokens",
+        "exceed context limit",
         "上下文长度超",
         "上下文窗口超",
     ]

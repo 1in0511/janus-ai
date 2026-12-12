@@ -53,6 +53,30 @@ fn unsigned_tool_round(body: &Value) -> bool {
         })
 }
 
+/// The output tokens a request asks for, with no limit set, when thinking needs more
+/// than the usual: Claude's thinking counts toward `max_tokens`, so `apply` raises it.
+/// The context check leaves this much of the window for the answer, as the service
+/// refuses input and `max_tokens` that together exceed it.
+pub(crate) fn requested_output(settings: &Settings) -> Option<u32> {
+    use ReasoningKind::*;
+    if settings.max_output_tokens.is_some() || settings.api() != Api::Anthropic {
+        return None;
+    }
+    let profile = super::profile(settings)?;
+    let effort = profile.select(settings.reasoning.get(&settings.model).copied());
+    if effort == ReasoningEffort::Off {
+        return None;
+    }
+    match profile.kind {
+        AnthropicAdaptive => Some(super::ANTHROPIC_MAX_TOKENS),
+        AnthropicBudget => Some(
+            (profile.budget_tokens(effort, settings) + super::ANTHROPIC_REPLY_TOKENS)
+                .min(super::ANTHROPIC_MAX_TOKENS),
+        ),
+        _ => None,
+    }
+}
+
 pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
     use ReasoningKind::*;
     let Some(profile) = super::profile(settings) else {
