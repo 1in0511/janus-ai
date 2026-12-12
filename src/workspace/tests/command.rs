@@ -209,9 +209,23 @@ fn sandbox_denies_outside_reads_writes_and_symlink_escapes() {
                 "SHLVL",
                 "_"
             ]
-            .contains(&key),
+            .contains(&key)
+                || cfg!(target_os = "linux") && ["USER", "LOGNAME"].contains(&key),
             "unexpected inherited variable: {key}"
         );
+    }
+    // Tools that look up the current user by id find one, and only that one.
+    #[cfg(target_os = "linux")]
+    {
+        let user = command(
+            &workspace,
+            json!({"command":"id -un && echo \"$USER\" && wc -l < /etc/passwd"}),
+        );
+        assert_eq!(user["exit_code"], 0, "{user}");
+        let lines: Vec<&str> = user["stdout"].as_str().unwrap().lines().collect();
+        assert_eq!(lines.len(), 3, "{user}");
+        assert_eq!(lines[0], lines[1], "{user}");
+        assert_eq!(lines[2].trim(), "1", "{user}");
     }
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(outside).unwrap();
