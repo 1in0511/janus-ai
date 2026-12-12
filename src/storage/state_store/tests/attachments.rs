@@ -104,3 +104,38 @@ fn an_unreadable_database_is_set_aside_with_its_attachments_and_saving_starts_ov
     );
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn a_picture_too_large_for_a_service_is_kept_smaller_and_others_as_they_are() {
+    let store = store();
+    let repository = Repository::new(&store.path);
+    let png = |width: u32, height: u32| {
+        let picture = image::RgbImage::from_fn(width, height, |x, y| {
+            image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8])
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        picture
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    };
+    // A panorama wider than Claude takes.
+    let wide = png(9000, 40);
+    let mut kept = repository.add_bytes("wide.png", &wide).unwrap();
+    assert_eq!(kept.media_type, "image/jpeg");
+    crate::storage::attachments::hydrate(&mut kept).unwrap();
+    let (width, height) =
+        image::ImageReader::new(std::io::Cursor::new(kept.data.unwrap().to_vec()))
+            .with_guessed_format()
+            .unwrap()
+            .into_dimensions()
+            .unwrap();
+    assert!(width <= 1568 && height >= 1, "{width}x{height}");
+    // An ordinary screenshot stays exactly as it was.
+    let small = png(800, 600);
+    let mut kept = repository.add_bytes("small.png", &small).unwrap();
+    assert_eq!(kept.media_type, "image/png");
+    crate::storage::attachments::hydrate(&mut kept).unwrap();
+    assert_eq!(kept.data.as_deref(), Some(small.as_slice()));
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}

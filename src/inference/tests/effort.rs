@@ -234,3 +234,22 @@ fn a_claude_thinking_budget_leaves_the_reply_its_own_room() {
     assert_eq!(body["max_tokens"], 6000);
     assert_eq!(body["thinking"]["budget_tokens"], 6000 - 1024);
 }
+
+#[test]
+fn adaptive_claude_thinking_has_room_beside_the_reply() {
+    // Thinking counts toward max_tokens, so the default for no thinking would cut off
+    // a reply after a long think.
+    let settings = configured(Provider::Anthropic, "claude-opus-5", Effort::High);
+    let body = request_body(&settings, &[], Api::Anthropic);
+    assert_eq!(body["thinking"]["type"], "adaptive");
+    assert_eq!(body["max_tokens"], 32_000);
+    let mut limited = settings;
+    limited.max_output_tokens = Some(6000);
+    assert_eq!(
+        request_body(&limited, &[], Api::Anthropic)["max_tokens"],
+        6000
+    );
+    // With thinking off, where a model allows it, the plain default stays.
+    let off = configured(Provider::Anthropic, "claude-opus-4-6", Effort::Off);
+    assert_eq!(request_body(&off, &[], Api::Anthropic)["max_tokens"], 8192);
+}

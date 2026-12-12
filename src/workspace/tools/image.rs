@@ -67,6 +67,22 @@ pub(crate) fn picture(bytes: Vec<u8>, name: String) -> Result<(Attachment, Value
     Ok((attachment, size))
 }
 
+/// A picture the user attaches, made smaller when a service would refuse it as it is:
+/// Claude takes no picture over a few megabytes or 8000 pixels a side. Others are kept
+/// as they are, at full detail.
+pub(crate) fn sendable(bytes: &[u8]) -> Result<Option<(Vec<u8>, &'static str)>, String> {
+    let side = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .map_or(0, |(width, height)| width.max(height));
+    if bytes.len() <= MAX_SENT && side < 8000 {
+        return Ok(None);
+    }
+    let (sent, media_type, ..) = prepare(bytes.to_vec())?;
+    Ok(Some((sent, media_type)))
+}
+
 /// The picture as it is sent: its bytes, media type, size, and the size it was scaled
 /// to, if it was.
 type Prepared = (Vec<u8>, &'static str, u32, u32, Option<(u32, u32)>);

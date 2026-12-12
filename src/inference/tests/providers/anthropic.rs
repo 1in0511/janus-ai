@@ -154,3 +154,32 @@ fn fragmented_claude_thinking_stays_out_of_prose_and_tokens_remain_real() {
         Some("输入 23 tokens · 输出 31 tokens")
     );
 }
+
+#[test]
+fn a_claude_tool_call_without_arguments_is_called_with_an_empty_object() {
+    // Claude streams an empty first delta even for a tool that takes no parameters.
+    let events = vec![
+        json!({"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":0}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu-1","name":"list_processes","input":{}}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}),
+        json!({"type":"message_stop"}),
+    ];
+    let stream = sse(&events);
+    let (mut settings, server) = scripted_service(vec![("200 OK", "text/event-stream", &stream)]);
+    set_protocol(&mut settings, Api::Anthropic);
+    settings.model = "claude-fixture".into();
+    let body =
+        crate::inference::protocol::request_body(&settings, &[Message::text(Role::User, "hi")]);
+    let turn = run_request(crate::inference::request_turn(
+        &settings,
+        || body.clone(),
+        |_| {},
+        |_| {},
+    ))
+    .unwrap();
+    assert_eq!(turn.calls.len(), 1);
+    assert_eq!(turn.calls[0].arguments, "{}");
+    server.join().unwrap();
+}

@@ -82,6 +82,21 @@ impl Repository {
                 Err(error) => return Err(error),
             },
         };
+        // A picture too large for a service to take is kept smaller.
+        let scaled;
+        let (bytes, media_type) = match media_type
+            .starts_with("image/")
+            .then(|| crate::workspace::tools::image::sendable(bytes))
+            .transpose()
+            .map_err(|error| tf!("{}：{}", "{}: {}", name, error))?
+            .flatten()
+        {
+            Some((smaller, kind)) => {
+                scaled = smaller;
+                (scaled.as_slice(), kind)
+            }
+            None => (bytes, media_type),
+        };
         fs::create_dir_all(&self.directory).map_err(|_| {
             t!(
                 "无法创建附件目录",

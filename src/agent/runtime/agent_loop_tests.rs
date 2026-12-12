@@ -151,6 +151,39 @@ fn a_short_task_keeps_every_result_inline_including_parallel_calls() {
 }
 
 #[test]
+fn a_picture_on_the_request_does_not_fold_its_rounds() {
+    // A 400 KB screenshot is about 533 KB of base64: counted as text it would take
+    // more than the whole frame, and every round would fold at once.
+    use base64::Engine;
+    let mut picture = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+        .unwrap();
+    picture.resize(400_000, 0);
+    let mut request = Message::text(Role::User, "fix what the screenshot shows");
+    request
+        .attachments
+        .push(crate::domain::attachment::Attachment {
+            id: "shot".into(),
+            name: "shot.png".into(),
+            media_type: "image/png".into(),
+            byte_len: 400_000,
+            path: None,
+            data: Some(picture.into()),
+        });
+    let script = vec![
+        call("read_file", json!({"path":"a.txt"})),
+        call("read_file", json!({"path":"a.txt","start_line":2})),
+        call("list_directory", json!({"path":"."})),
+        answer("done"),
+    ];
+    let (result, sent) = drive(script, vec![request], &[("a.txt", "one\ntwo\n")]);
+    assert_eq!(result.unwrap(), "done");
+    let last = &sent[3];
+    assert!(labels(last).is_none(), "{:?}", labels(last));
+    assert_eq!(tool_results(last).len(), 3);
+}
+
+#[test]
 fn parallel_calls_share_one_round_so_it_fits_a_small_window() {
     // Six parallel 400-line reads, about 75 KiB together: more than the default 32K
     // window holds. The latest round is never folded, so its results must shrink to

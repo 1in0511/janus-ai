@@ -9,8 +9,30 @@ fn error(value: &Value) -> Option<Value> {
     if value["type"] == "response.incomplete" && out_of_tokens(&value["response"]) {
         return None;
     }
+    // The Responses stream's own error event carries its code and message at the top.
+    if value["type"] == "error" && value.get("error").is_none_or(Value::is_null) {
+        return Some(json!({
+            "message": value["message"].as_str().unwrap_or(t!("模型服务返回错误", "The model service returned an error")),
+            "code": value["code"],
+        }));
+    }
     value.get("error").filter(|e|!e.is_null()).cloned().or_else(||matches!(value["type"].as_str(),Some("response.failed"|"response.incomplete")).then(||json!({"message":value["response"]["error"]["message"].as_str().or_else(||value["response"]["incomplete_details"]["reason"].as_str()).unwrap_or(t!("模型响应未完成", "The model response is incomplete"))})))
 }
+/// An id for a tool call its service gave none: unique across rounds and runs, as a
+/// conversation later replayed to Claude must not repeat one.
+fn call_id(service: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    static RUN: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    let run = RUN.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    });
+    format!("{service}_{run:x}_{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 fn usage(api: Api, value: &Value) -> Value {
     match api {
         Api::Ollama => {
@@ -248,7 +270,7 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
                         f["id"]
                             .as_str()
                             .map(|s| json!(s))
-                            .unwrap_or_else(|| json!(format!("gemini_{i}"))),
+                            .unwrap_or_else(|| json!(call_id("gemini"))),
                         f["name"].clone(),
                         json!(
                             f.get("args")
@@ -281,7 +303,7 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
                         c["id"]
                             .as_str()
                             .map(|s| json!(s))
-                            .unwrap_or_else(|| json!(format!("ollama_{i}"))),
+                            .unwrap_or_else(|| json!(call_id("ollama"))),
                         c["function"]["name"].clone(),
                         json!(
                             c["function"]
@@ -554,7 +576,7 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                             f["id"]
                                 .as_str()
                                 .map(|s| json!(s))
-                                .unwrap_or_else(|| json!(format!("gemini_{next}"))),
+                                .unwrap_or_else(|| json!(call_id("gemini"))),
                             f["name"].clone(),
                             json!(
                                 f.get("args")
@@ -713,7 +735,7 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                                 c["id"]
                                     .as_str()
                                     .map(|s| json!(s))
-                                    .unwrap_or_else(|| json!(format!("ollama_{i}"))),
+                                    .unwrap_or_else(|| json!(call_id("ollama"))),
                                 c["function"]["name"].clone(),
                                 json!(
                                     c["function"]

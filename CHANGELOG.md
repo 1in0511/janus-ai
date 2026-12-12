@@ -89,6 +89,16 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Claude calling a tool that takes no parameters, such as `list_processes` or many MCP tools, no longer fails the turn as an incomplete tool call: Claude streams no arguments for it, which now count as `{}`.
+- Claude models that think adaptively (Opus 4.6 and later, Sonnet 5, Haiku 5.5) get up to 32,000 output tokens when no limit is set, as thinking counts toward it; a long think no longer cuts off the reply and its tool calls at 8,192.
+- A round that only called tools, replayed to Claude or Gemini without their own blocks, as after switching models or services, no longer sends an empty text block, which they refuse.
+- Parallel Gemini calls to the same function each get their own answer; the second no longer answers to the first call's id.
+- Tool calls Gemini or Ollama give no id get one no other round has, so a conversation later replayed to Claude does not repeat ids.
+- A Responses stream's `error` event in its documented form shows its message, and an overloaded server is retried, instead of "the connection ended early".
+- Pictures attached to a message that a service would refuse as they are, over 3 MiB or 8,000 pixels a side, are kept scaled down; others stay as they were.
+- In workspace chats, a picture or PDF on the request no longer counts as the text of its data when the frame is sized, which folded every earlier round of the request at once; pictures the model viewed count the same in folding as in the size check.
+- In workspace chats, a saved prompt sent with nothing typed beside it keeps its place in later requests, with its reply and tool results.
+- On small windows, when the request, the recent exchanges and the index take more than half the frame, folding leaves the rounds half of the room left instead of folding all of them at once.
 - Pictures in chats no longer stay in memory for the rest of the run: one not drawn for 30 seconds is released and loads again, in the room it had, when it comes back into view. egui keeps every decoded picture at full size, even behind a small attachment thumbnail, so going through chats with photos or screenshots could take gigabytes.
 - An API address that answers with a web page, such as a website, a sign-in page or a gateway's start page, is now reported as such, with the page's title and a hint to check the address, instead of looking like a dropped connection and being retried; listing models and testing the connection say the same.
 - A 404 from an address with no version in its path, as when `/v1` was left off an OpenAI-compatible base URL, says that it usually ends in `/v1`.

@@ -49,3 +49,20 @@ fn commands_without_arguments_still_reach_the_model() {
     assert_eq!(context[1].content, "保留原意，润色以下文本：\n");
     assert!(chat.restart_from(0, "").is_some());
 }
+
+#[test]
+fn a_saved_prompt_sent_without_text_stays_with_its_reply_in_a_workspace_chat() {
+    let mut chat = Chat::new(1);
+    chat.set_workspace(Some(crate::workspace::fixture()));
+    chat.begin("你好".into());
+    chat.append_answer("你好！");
+    chat.finish(None);
+    chat.begin_command(String::new(), Some(command()));
+    chat.append_answer("润色好了。");
+    chat.finish(None);
+    let context = chat.begin("继续".into());
+    let texts: Vec<&str> = context.iter().map(|m| m.content.as_str()).collect();
+    assert!(texts.contains(&"保留原意，润色以下文本：\n"), "{texts:?}");
+    assert!(texts.contains(&"润色好了。"), "{texts:?}");
+    std::fs::remove_dir_all(chat.workspace.take().unwrap()).unwrap();
+}

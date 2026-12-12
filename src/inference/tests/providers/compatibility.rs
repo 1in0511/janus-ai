@@ -134,3 +134,47 @@ fn openrouter_reasoning_details_merge_by_index_without_exposing_signatures() {
         ));
     }
 }
+
+#[test]
+fn a_replayed_round_that_only_called_tools_sends_no_blank_text() {
+    use crate::domain::transcript::{RecordedCall, RecordedTurn, Replay};
+    let settings = crate::domain::Settings {
+        connection: crate::domain::settings::ModelService {
+            model: "fixture".into(),
+            base_url: "https://api.example.com/v1".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // Written by another model, so its own blocks are not sent back.
+    let mut round = Message::text(Role::Assistant, "");
+    round.replay = Some(Replay {
+        turn: RecordedTurn {
+            origin: Some("another-model".into()),
+            text: String::new(),
+            calls: vec![RecordedCall {
+                index: 0,
+                id: "call_1".into(),
+                name: "web_search".into(),
+                arguments: r#"{"query":"janus"}"#.into(),
+            }],
+            output: vec![json!({"janus_provider_output":[{"type":"text","text":"x"}]})],
+            reasoning: None,
+        },
+        results: vec!["found".into()],
+    });
+    let messages = [
+        Message::text(Role::User, "search"),
+        round,
+        Message::text(Role::Assistant, "  "),
+        Message::text(Role::User, "next"),
+    ];
+    for api in [Api::Anthropic, Api::Gemini] {
+        let body = support::request_body(&settings, &messages, api);
+        let text = body.to_string();
+        assert!(!text.contains(r#""text":"""#), "{api:?}: {text}");
+        assert!(!text.contains(r#""text":"  ""#), "{api:?}: {text}");
+        assert!(text.contains("web_search"), "{api:?}: {text}");
+        assert!(text.contains("found"), "{api:?}: {text}");
+    }
+}

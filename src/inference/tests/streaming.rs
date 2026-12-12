@@ -185,3 +185,21 @@ fn an_event_of_megabytes_arriving_in_pieces_is_read_whole() {
     assert!(decoder.done);
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
+
+#[test]
+fn a_responses_error_event_says_what_went_wrong() {
+    // The documented shape: code and message at the top of the event.
+    let mut decoder = Decoder::new(crate::inference::Api::Responses);
+    decoder
+        .feed(b"data: {\"type\":\"error\",\"code\":\"server_is_overloaded\",\"message\":\"The server is overloaded.\",\"param\":null,\"sequence_number\":2}\n\n")
+        .unwrap();
+    assert_eq!(decoder.error.as_deref(), Some("The server is overloaded."));
+    assert!(decoder.error_transient);
+    // The nested shape seen from some services.
+    let mut decoder = Decoder::new(crate::inference::Api::Responses);
+    decoder
+        .feed(b"data: {\"type\":\"error\",\"error\":{\"code\":\"invalid_prompt\",\"message\":\"Bad prompt.\"}}\n\n")
+        .unwrap();
+    assert_eq!(decoder.error.as_deref(), Some("Bad prompt."));
+    assert!(!decoder.error_transient);
+}

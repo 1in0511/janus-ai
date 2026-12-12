@@ -155,3 +155,79 @@ fn gemini_non_streaming_rpc_omits_openai_stream_fields_from_the_wire_body() {
     assert!(payload.get("stream").is_none());
     assert!(payload.get("stream_options").is_none());
 }
+
+#[test]
+fn parallel_gemini_calls_to_one_function_are_each_answered() {
+    use crate::domain::transcript::{RecordedCall, RecordedTurn, Replay};
+    let mut settings = support::codec_settings(Api::Gemini);
+    settings.model = "gemini-3-fixture".into();
+    let call = |id: &str, path: &str| RecordedCall {
+        index: 0,
+        id: id.into(),
+        name: "read_file".into(),
+        arguments: json!({"path":path}).to_string(),
+    };
+    // With the ids Gemini gave its calls, and without them.
+    for ids in [true, false] {
+        let block = |id: &str, path: &str| {
+            let mut call = json!({"name":"read_file","args":{"path":path}});
+            if ids {
+                call["id"] = json!(id);
+            }
+            json!({"functionCall":call,"thoughtSignature":format!("sig-{path}")})
+        };
+        let mut round = Message::text(Role::Assistant, "");
+        round.replay = Some(Replay {
+            turn: RecordedTurn {
+                origin: Some(crate::inference::protocol::origin(&settings)),
+                text: String::new(),
+                calls: vec![call("g-1", "a.txt"), call("g-2", "b.txt")],
+                output: vec![
+                    json!({"janus_provider_output":[block("g-1","a.txt"), block("g-2","b.txt")]}),
+                ],
+                reasoning: None,
+            },
+            results: vec!["A".into(), "B".into()],
+        });
+        let messages = [Message::text(Role::User, "read both"), round];
+        let body = support::request_body(&settings, &messages, Api::Gemini);
+        let contents = body["contents"].as_array().unwrap();
+        let calls = &contents[1]["parts"];
+        assert_eq!(calls.as_array().unwrap().len(), 2, "{body}");
+        let responses = contents[2]["parts"].as_array().unwrap();
+        assert_eq!(responses.len(), 2, "{body}");
+        for (response, (id, result)) in responses.iter().zip([("g-1", "A"), ("g-2", "B")]) {
+            assert_eq!(response["functionResponse"]["response"]["result"], result);
+            if ids {
+                assert_eq!(response["functionResponse"]["id"], id, "{body}");
+            }
+        }
+    }
+}
+
+#[test]
+fn calls_gemini_gives_no_id_get_one_no_other_round_has() {
+    let value = json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":"list_directory","args":{"path":"."}}}]},"finishReason":"STOP"}]});
+    let stream = sse(&[value]);
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let (mut settings, server) =
+            scripted_service(vec![("200 OK", "text/event-stream", &stream)]);
+        settings.provider = Provider::Gemini;
+        settings.model = "gemini-fixture".into();
+        settings.base_url = settings.base_url.trim_end_matches("/v1").into();
+        let body =
+            crate::inference::protocol::request_body(&settings, &[Message::text(Role::User, "hi")]);
+        let turn = run_request(crate::inference::request_turn(
+            &settings,
+            || body.clone(),
+            |_| {},
+            |_| {},
+        ))
+        .unwrap();
+        ids.push(turn.calls[0].id.clone());
+        server.join().unwrap();
+    }
+    assert!(ids[0].starts_with("gemini_"), "{ids:?}");
+    assert_ne!(ids[0], ids[1]);
+}

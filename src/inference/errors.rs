@@ -48,6 +48,8 @@ pub(super) fn transient(value: &Value) -> bool {
                     | "internal_server_error"
                     | "rate_limit_error"
                     | "rate_limit_exceeded"
+                    | "server_is_overloaded"
+                    | "slow_down"
                     | "service_unavailable"
                     | "unavailable"
                     | "resource_exhausted"

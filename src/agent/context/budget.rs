@@ -1,6 +1,8 @@
 use serde_json::Value;
 
 pub(super) const MAX_REQUEST_BYTES: usize = 33_554_432;
+/// What a picture is taken to cost, in every estimate of a request's size.
+pub(in crate::agent) const IMAGE_TOKENS: usize = 4096;
 
 /// Approximation, not a tokenizer. Non-ASCII text receives extra headroom;
 /// server-reported input usage calibrates subsequent requests in the same run.
@@ -41,9 +43,9 @@ fn binary_size(value: &Value, key: Option<&str>) -> (usize, usize) {
             (
                 text.len(),
                 if pdf {
-                    (text.len() / 1024).max(4096)
+                    (text.len() / 1024).max(IMAGE_TOKENS)
                 } else {
-                    4096
+                    IMAGE_TOKENS
                 },
             )
         }
@@ -59,7 +61,7 @@ fn binary_size(value: &Value, key: Option<&str>) -> (usize, usize) {
                     (
                         chars,
                         if pdf && key == "data" {
-                            (chars / 1024).max(4096)
+                            (chars / 1024).max(IMAGE_TOKENS)
                         } else {
                             tokens
                         },

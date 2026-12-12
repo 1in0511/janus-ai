@@ -110,7 +110,7 @@ impl Turn {
         Ok(())
     }
 
-    pub(super) fn validate(self) -> Result<Self> {
+    pub(super) fn validate(mut self) -> Result<Self> {
         match self.finish_reason.as_deref() {
             Some("context_window_exceeded") => {
                 return Err(
@@ -139,6 +139,13 @@ impl Turn {
                 return Err(t!("模型返回了旧版 function_call，当前需要 tool_calls 格式，未执行本轮工具；请检查模型服务的工具调用兼容性。", "The model returned a legacy function_call but the tool_calls format is required, so no tools were run this turn; check the service's tool call compatibility.").into());
             }
             _ => {}
+        }
+        // A call to a tool that takes no parameters may stream no arguments at all, as
+        // Claude does with an empty first delta.
+        for call in &mut self.calls {
+            if call.arguments.trim().is_empty() {
+                call.arguments = "{}".into();
+            }
         }
         if self.calls.iter().any(|call| {
             call.id.is_empty()

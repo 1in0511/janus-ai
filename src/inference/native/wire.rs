@@ -51,11 +51,18 @@ pub(crate) fn path(service: &ModelService, api: Api, suffix: &str) -> String {
     format!("{prefix}{suffix}")
 }
 fn parts(content: &Value, role: &Value, api: Api) -> Result<Vec<Value>, String> {
-    let parts = if let Some(text) = content.as_str() {
+    let mut parts = if let Some(text) = content.as_str() {
         vec![json!({"type":"text","text":text})]
     } else {
         content.as_array().cloned().unwrap_or_default()
     };
+    // Claude and Gemini refuse blank text, which a round that only called tools has when
+    // it is replayed without the provider's own blocks, as after switching models.
+    if matches!(api, Api::Anthropic | Api::Gemini) {
+        parts.retain(|part| {
+            part["type"] != "text" || part["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+        });
+    }
     parts.into_iter().map(|part|Ok(match part["type"].as_str(){
         Some("text")=>match api {Api::Responses=>json!({"type":if role=="assistant"{"output_text"}else{"input_text"},"text":part["text"]}),Api::Gemini=>json!({"text":part["text"]}),_=>part},
         Some("image_url"|"file")=>{
@@ -276,11 +283,26 @@ pub(crate) fn request(
                     opaque
                 };
                 if let Some(calls) = calls {
+                    // Each call answers to its own block: by id where Gemini gave one,
+                    // otherwise the next unanswered block of that name, so parallel calls
+                    // to one function keep apart.
+                    let mut used = Vec::new();
                     for call in calls {
-                        let original = blocks.iter().find_map(|b| {
-                            b.get("functionCall")
-                                .filter(|f| f["name"] == call["function"]["name"])
-                        });
+                        let position = blocks
+                            .iter()
+                            .position(|b| {
+                                b["functionCall"]
+                                    .get("id")
+                                    .is_some_and(|id| id == &call["id"])
+                            })
+                            .or_else(|| {
+                                blocks.iter().enumerate().position(|(index, b)| {
+                                    !used.contains(&index)
+                                        && b["functionCall"]["name"] == call["function"]["name"]
+                                })
+                            });
+                        used.extend(position);
+                        let original = position.map(|index| &blocks[index]["functionCall"]);
                         let native=original.cloned().unwrap_or_else(||json!({"name":call["function"]["name"],"args":serde_json::from_str::<Value>(call["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or_default()}));
                         names.insert(
                             call["id"].as_str().unwrap_or_default().to_owned(),

@@ -34,6 +34,14 @@ pub(in crate::agent) fn estimate_tokens(text: &str) -> usize {
     budget::text_tokens(text)
 }
 
+/// Approximate input tokens of a request body, with pictures and documents counted as
+/// the model counts them rather than as the text of their base64 data.
+pub(in crate::agent) fn body_tokens(body: &Value) -> usize {
+    request_size(body).tokens
+}
+
+pub(in crate::agent) use budget::IMAGE_TOKENS;
+
 /// Reject a request body the model could not accept, and return its estimated
 /// input tokens.
 pub(super) fn validate_packet(settings: &Settings, body: &Value) -> Result<usize, String> {

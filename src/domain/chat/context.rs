@@ -128,13 +128,15 @@ impl Chat {
                 } else {
                     None
                 };
-                // A request of attachments alone still pairs with its reply.
+                // A request of attachments alone, or of a saved prompt with nothing typed
+                // beside it, still pairs with its reply.
                 let sent_files = message.role == Role::User && !message.attachments.is_empty();
                 if message.role == Role::System
                     || (message.content.is_empty()
                         && Some(index) != last
                         && replay.is_none()
-                        && !sent_files)
+                        && !sent_files
+                        && !self.commands.contains_key(&index))
                 {
                     continue;
                 }

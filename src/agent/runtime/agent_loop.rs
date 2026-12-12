@@ -19,7 +19,7 @@ use super::Reply;
 use crate::{
     agent::{
         SessionTools,
-        context::{estimate_tokens, input_limit},
+        context::{IMAGE_TOKENS, body_tokens, estimate_tokens, input_limit},
         reporter::Reporter,
         tools::Interaction,
     },
@@ -79,8 +79,6 @@ step you recommend.";
 /// Pictures from `view_image` that stay in the frame at once, the latest ones; older
 /// ones are left to their labels.
 const MAX_IMAGES: usize = 4;
-/// What a picture is taken to cost in the frame.
-const IMAGE_TOKENS: usize = 1600;
 
 /// One tool call and its result, as executed this request.
 pub(super) struct Exchange {
@@ -413,7 +411,7 @@ pub(super) struct Folding {
 const TERSE_TOKENS: usize = 64;
 
 /// How far to fold for the next call. Neither count shrinks within a request, and once
-/// the frame is over budget it folds down to three quarters of it, so the rounds that
+/// the frame is over budget it folds down to about three quarters of it, so the rounds that
 /// follow append to an unchanged prefix instead of shifting it every round. Rounds fold
 /// to labels first; only when labels and notes alone overflow do the oldest go terse,
 /// which bounds the frame however many rounds a task takes. The latest round is always
@@ -433,10 +431,14 @@ pub(super) fn fold(fixed: usize, rounds: &[Round], previous: Folding, budget: us
             terse: t,
         };
     }
-    while k + 1 < rounds.len() && total(k, t) > budget * 3 / 4 {
+    // Three quarters of the budget, or, when the request, the recent exchanges and the
+    // index already take more than half of it, half of the room left for the rounds;
+    // a target the rounds cannot reach would fold every one of them at once.
+    let target = (budget * 3 / 4).max(fixed + budget.saturating_sub(fixed) / 2);
+    while k + 1 < rounds.len() && total(k, t) > target {
         k += 1;
     }
-    while t < k && total(k, t) > budget * 3 / 4 {
+    while t < k && total(k, t) > target {
         t += 1;
     }
     Folding {
@@ -947,9 +949,12 @@ pub(super) async fn run(
     // small window.
     let round_bytes = budget * 2;
     let cap = round_bytes.clamp(MIN_INLINE_BYTES, INLINE_BYTES);
-    let fixed = estimate_tokens(
-        &inference::request_body(settings, &render(&frame, &[], Folding::default())).to_string(),
-    );
+    // Pictures and documents on the request count as the model counts them, not as
+    // the text of their data.
+    let fixed = body_tokens(&inference::request_body(
+        settings,
+        &render(&frame, &[], Folding::default()),
+    ));
     let mut rounds: Vec<Round> = Vec::new();
     let mut folding = Folding::default();
     let mut calls = 0;

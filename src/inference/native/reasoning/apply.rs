@@ -28,6 +28,11 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
                 if effort != ReasoningEffort::On {
                     body["output_config"] = json!({"effort":effort.value()});
                 }
+                // Thinking counts toward max_tokens, and the model decides how much it
+                // thinks; without a limit set, it gets the room a budget would.
+                if settings.max_output_tokens.is_none() {
+                    body["max_tokens"] = json!(super::ANTHROPIC_MAX_TOKENS);
+                }
             } else {
                 let budget = profile.budget_tokens(effort, settings);
                 body["thinking"] = json!({"type":"enabled","budget_tokens":budget});
