@@ -179,8 +179,8 @@ pub(crate) async fn read_page(network: &NetworkSettings, url: &str) -> Result<Pa
 
 /// The body as text in the charset it is in: a byte-order mark's, else the one the
 /// server names, else one a `<meta>` names near the start of the page, else UTF-8 (or,
-/// when it is not valid UTF-8 and nothing was named, GBK or Windows-1252 if it reads as
-/// either).
+/// when it is not valid UTF-8 and nothing was named, GBK, Big5, Shift-JIS, EUC-KR or
+/// Windows-1252 if it reads as one of them).
 fn body_text(body: &[u8], kind: &str) -> String {
     if let Some(rest) = body.strip_prefix(b"\xef\xbb\xbf") {
         return String::from_utf8_lossy(rest).into_owned();

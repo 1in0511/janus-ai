@@ -68,7 +68,7 @@ impl Repository {
             }
             _ => match validate(name, bytes) {
                 Ok(media_type) => (bytes, media_type),
-                // Text in GBK, UTF-16 or Windows-1252, as Excel and Notepad on Windows
+                // Text in GBK, Big5, Shift-JIS, EUC-KR, UTF-16 or Windows-1252, as Excel and Notepad on Windows
                 // often save it, is kept as UTF-8.
                 Err(error) if std::str::from_utf8(bytes).is_err() && !not_text(name, bytes) => {
                     match crate::platform::encoding::decode(bytes) {

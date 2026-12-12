@@ -223,6 +223,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A PDF with a stray line or byte order mark before its header can be attached.
 - Dates and times in Excel workbooks reach the model as `2024-03-15`, `13:30` or `2024-03-15 13:30`, as their cells show them, instead of serial numbers such as 45366; lengths of time (`[h]:mm`) as hours, and 1904 workbooks too.
 - Chinese, Japanese and Korean PDFs whose fonts use a predefined GBK, GB2312, Big Five, Shift-JIS, EUC-JP or UHC encoding and carry no Unicode map give their text instead of nothing.
+- Text files in Big5, Shift-JIS, EUC-JP or EUC-KR, as Excel in Taiwan, Hong Kong, Japan and Korea saves CSV files, are read in their encoding instead of as GBK or Western text, or refused; each encoding is tried and the one whose characters read most like its language is kept, so text that reads like none of them is refused rather than garbled.
 
 ### Release
 

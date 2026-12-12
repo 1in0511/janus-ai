@@ -816,7 +816,7 @@
   },
   {
     "name": "read_file",
-    "description": "Read text with line numbers (UTF-8; GBK and UTF-16 files are decoded and say so). Defaults to 200 lines, at most 400 lines/64 KiB per call and 1 MiB per file; a line over 48 KiB is cut short. line_endings: 'crlf' marks Windows line endings, which the lines are shown without. PDF, Word, Excel and PowerPoint files (up to 50 MiB) are read as their text: PDFs with [Page n] lines between pages, workbooks as comma-separated rows numbered as in Excel.",
+    "description": "Read text with line numbers (UTF-8; GBK, Big5, Shift-JIS, EUC-KR and UTF-16 files are decoded and say so). Defaults to 200 lines, at most 400 lines/64 KiB per call and 1 MiB per file; a line over 48 KiB is cut short. line_endings: 'crlf' marks Windows line endings, which the lines are shown without. PDF, Word, Excel and PowerPoint files (up to 50 MiB) are read as their text: PDFs with [Page n] lines between pages, workbooks as comma-separated rows numbered as in Excel.",
     "parameters": {
       "additionalProperties": false,
       "required": [

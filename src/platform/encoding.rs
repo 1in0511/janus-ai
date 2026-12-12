@@ -1,9 +1,24 @@
 //! Text in the encodings Windows and older tools still write: UTF-16 with a byte-order
-//! mark, GB18030 (which covers GBK and GB2312), decoded with the system's own
-//! converter, and Windows-1252, which Western European Windows uses.
+//! mark; GB18030 (which covers GBK and GB2312), Big Five, Shift-JIS, EUC-KR and EUC-JP,
+//! decoded with the system's own converter; and Windows-1252, which Western European
+//! Windows uses.
+
+/// Encodings to try for text with bytes above ASCII, by the label `charset` knows them
+/// by and the name reported for them, in the order that wins a tie.
+const LEGACY: [(&str, &str); 6] = [
+    ("gb18030", "GB18030"),
+    ("big5", "Big5"),
+    ("shift_jis", "Shift-JIS"),
+    ("euc-kr", "EUC-KR"),
+    ("euc-jp", "EUC-JP"),
+    ("windows-1252", "Windows-1252"),
+];
+
+/// How much of a file is enough to tell its encoding.
+const SAMPLE: usize = 64 * 1024;
 
 /// The text of `bytes` that are not UTF-8, and the encoding it was in; `None` when
-/// they are not valid text in any of these either.
+/// they are not valid text in any of these either, or read like none of them.
 pub(crate) fn decode(bytes: &[u8]) -> Option<(String, &'static str)> {
     if let Some(units) = bytes.strip_prefix(&[0xff, 0xfe]) {
         return utf16(units, u16::from_le_bytes).map(|text| (text, "UTF-16"));
@@ -15,40 +30,136 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(String, &'static str)> {
         return None;
     }
     let readable = |text: &String| !text.chars().any(|c| c.is_control() && !c.is_whitespace());
-    if chinese(bytes)
-        && let Some(text) = gb18030(bytes).filter(readable)
+    // The encodings are told apart on the first lines; a line break is never part of
+    // a character in any of them.
+    let sample = match bytes
+        .get(SAMPLE..)
+        .and_then(|rest| rest.iter().position(|&b| b == b'\n'))
     {
-        return Some((text, "GB18030"));
-    }
-    windows_1252(bytes)
-        .filter(readable)
-        .map(|text| (text, "Windows-1252"))
+        Some(end) => &bytes[..SAMPLE + end],
+        None => bytes,
+    };
+    let mut scored: Vec<_> = LEGACY
+        .iter()
+        .filter_map(|&(label, name)| {
+            let text = strict(sample, label).filter(readable)?;
+            let score = likeness(&text, label);
+            // GBK is what most such files are in, and a list of rare characters in it
+            // can read about as well in another encoding; that one has to read better.
+            let preferred = if label == "gb18030" { 0.25 } else { 0.0 };
+            (score > 0.0).then_some((score + preferred, label, name))
+        })
+        .collect();
+    // Highest first; the sort is stable, so a tie keeps the order above.
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().find_map(|(_, label, name)| {
+        let text = if sample.len() == bytes.len() {
+            strict(sample, label)
+        } else {
+            strict(bytes, label).filter(readable)
+        }?;
+        Some((text, name))
+    })
 }
 
-/// Whether two-byte characters look like Chinese in GBK rather than accented letters
-/// in a Western encoding, which GBK would also take: Chinese characters and
-/// punctuation have both bytes high, while "é" followed by a letter pairs a high byte
-/// with a low one.
-fn chinese(bytes: &[u8]) -> bool {
-    let (mut pairs, mut mixed) = (0usize, 0usize);
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] < 0x80 {
-            at += 1;
+/// `bytes` in the charset `label`, failing at any byte that is not valid there.
+fn strict(bytes: &[u8], label: &str) -> Option<String> {
+    if label == "windows-1252" {
+        return windows_1252(bytes);
+    }
+    let (name, page) = charset(label)?;
+    #[cfg(unix)]
+    {
+        let _ = page;
+        convert(bytes, name, false)
+    }
+    #[cfg(windows)]
+    {
+        let _ = name;
+        convert(bytes, page, false)
+    }
+}
+
+/// How much `text`, read as `label`, looks like the language that encoding is for: the
+/// average over its first characters past ASCII, from 3 for the most common ones down
+/// to -1 for ones such text hardly has, such as private-use characters, kana in Chinese
+/// or accented letters away from any other letter. Text read in the wrong encoding is
+/// valid but mostly rare characters.
+fn likeness(text: &str, label: &str) -> f64 {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut total, mut count) = (0i64, 0i64);
+    for (at, &c) in chars.iter().enumerate() {
+        if c.is_ascii() {
             continue;
         }
-        match bytes.get(at + 1) {
-            // A four-byte GB18030 sequence: high, digit, high, digit.
-            Some(0x30..=0x39) => at += 4,
-            Some(&trail) => {
-                pairs += 1;
-                mixed += usize::from(trail < 0x80);
-                at += 2;
-            }
-            None => return false,
+        if count == 20_000 {
+            break;
         }
+        count += 1;
+        total += if label == "windows-1252" {
+            let before = at.checked_sub(1).map(|at| chars[at]);
+            western(c, before, chars.get(at + 1).copied())
+        } else {
+            east_asian(c, label)
+        };
     }
-    mixed * 5 <= pairs
+    if count == 0 {
+        return 0.0;
+    }
+    total as f64 / count as f64
+}
+
+/// The most common Chinese characters, as written in mainland China and in Taiwan and
+/// Hong Kong, which Japanese shares many of.
+const COMMON_HAN: &str = "的一是不了在人有我他这个们中来上大为和国地到以说时要就出会可也你对生能而子\
+    那得于着下自之年过发后作里用道行所然家种事成方多经么去法学如都同现当没动面起看定天分还进好小部其\
+    些主样理心她本前开但因只从想实日军者意无力它与长把机十民第公此已工使情明性知全三又关点正业外将两\
+    高间由问很最重并物手应战向头文体政美相见被利什二等产或新己制身果加西斯月话合回特代内信表化老给世\
+    位次度门任常先海通教儿原东声提立及比员解水名真论处走义各入几口认条平系气题活更别打女变四神总何电\
+    数安少报才结反受目太量再感建务做接必场件计管期市直资命山金指许统区保至形社便空决治展科司五基這們\
+    來為國說時會對發後過裡麼經學現當沒動還進樣開從實與長機無關點業將兩間問應戰頭體見產話內給門東聲員\
+    論處義幾認條係氣題變總電數報結務場計資許統區決稱價錢買賣據傳號請";
+
+/// The most common Hangul syllables.
+const COMMON_HANGUL: &str = "이다는의에고하가을를지로서한기사도리자아대수일그어시나정인으있것해적부상들게\
+    주보장전과요라만구우제했던면성국내원회학세동관여야중연까말신무은니경위운실생공문화비소개계마저방할\
+    및거습업미오각용년월등통결발점명후체물선단바함산행금영터와";
+
+fn east_asian(c: char, label: &str) -> i64 {
+    let japanese = matches!(label, "shift_jis" | "euc-jp");
+    let korean = label == "euc-kr";
+    match c {
+        // Ideographic and full-width punctuation, letters and digits, dashes and quotes.
+        '\u{3000}'..='\u{303f}' | '\u{ff01}'..='\u{ff5e}' | '\u{2010}'..='\u{2027}' => 1,
+        '\u{2030}'..='\u{205e}' => 1,
+        '\u{3040}'..='\u{30ff}' if japanese => 3,
+        // Half-width katakana, which older Japanese data such as bank transfer files
+        // is written in, but which Chinese text read as Shift-JIS is also full of.
+        '\u{ff61}'..='\u{ff9f}' if japanese => 1,
+        '\u{ac00}'..='\u{d7a3}' if korean => 1 + 2 * i64::from(COMMON_HANGUL.contains(c)),
+        // Hanja and lone jamo are rare in Korean today.
+        '\u{3130}'..='\u{318f}' | '\u{4e00}'..='\u{9fff}' if korean => 0,
+        '\u{4e00}'..='\u{9fff}' => 1 + 2 * i64::from(COMMON_HAN.contains(c)),
+        // Accented letters, circled numbers, Roman numerals, box drawing and shapes.
+        '\u{a0}'..='\u{ff}' | '\u{2160}'..='\u{217f}' | '\u{2460}'..='\u{24ff}' => 0,
+        '\u{2500}'..='\u{25ff}' => 0,
+        _ => -1,
+    }
+}
+
+/// Accented letters in Western text sit beside other letters; symbols stand alone.
+fn western(c: char, before: Option<char>, after: Option<char>) -> i64 {
+    let letter = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic());
+    let ascii = |c: Option<char>| c.is_none_or(|c| c.is_ascii());
+    if c.is_alphabetic() && (letter(before) || letter(after)) {
+        2
+    } else if c.is_alphabetic() && ascii(before) && ascii(after)
+        || "“”‘’–—…•€™°«»¿¡©®·§¶±×÷µ£¥¢½¼¾²³¹ºª\u{a0}".contains(c)
+    {
+        1
+    } else {
+        -1
+    }
 }
 
 /// Windows-1252, as Western European versions of Windows write text; bytes it leaves
@@ -129,11 +240,6 @@ fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
         .ok()
 }
 
-#[cfg(unix)]
-fn gb18030(bytes: &[u8]) -> Option<String> {
-    convert(bytes, c"GB18030", false)
-}
-
 /// `bytes` from the charset `from` through iconv; with `lossy`, a byte iconv cannot
 /// convert becomes U+FFFD, and otherwise it fails the whole conversion.
 #[cfg(unix)]
@@ -198,11 +304,6 @@ fn convert(bytes: &[u8], from: &std::ffi::CStr, lossy: bool) -> Option<String> {
     }
     out.truncate(out.len() - output_left);
     String::from_utf8(out).ok()
-}
-
-#[cfg(windows)]
-fn gb18030(bytes: &[u8]) -> Option<String> {
-    convert(bytes, 54936, false)
 }
 
 /// `bytes` from the code page `page`; with `lossy`, bytes not valid there become U+FFFD,
@@ -274,6 +375,67 @@ mod tests {
         // Control characters and bytes Windows-1252 leaves out are no text.
         assert_eq!(decode(b"\xe9\x01\x02"), None);
         assert_eq!(decode(b"caf\xe9 \x81"), None);
+    }
+
+    #[test]
+    fn big5_shift_jis_and_korean_text_is_told_from_gbk() {
+        let cases: [(&[u8], &str, &str); 9] = [
+            (
+                b"\xa6W\xba\xd9,\xbc\xc6\xb6q\r\n\xc4\xab\xaaG,3",
+                "名稱,數量\r\n蘋果,3",
+                "Big5",
+            ),
+            (
+                b"\xc1c\xc5\xe9\xa4\xa4\xa4\xe5\xaa\xba\xa4\xba\xaee",
+                "繁體中文的內容",
+                "Big5",
+            ),
+            (
+                b"\x96\xbc\x91O,\x90\x94\x97\xca\r\n\x82\xe8\x82\xf1\x82\xb2,3",
+                "名前,数量\r\nりんご,3",
+                "Shift-JIS",
+            ),
+            (
+                b"\x93\xfa\x96{\x8c\xea\x82\xcc\x83e\x83L\x83X\x83g",
+                "日本語のテキスト",
+                "Shift-JIS",
+            ),
+            (
+                b"\xcc\xbe\xc1\xb0,\xbf\xf4\xce\xcc\r\n\xa4\xea\xa4\xf3\xa4\xb4,3",
+                "名前,数量\r\nりんご,3",
+                "EUC-JP",
+            ),
+            (
+                b"\xc0\xcc\xb8\xa7,\xbc\xf6\xb7\xae\r\n\xbb\xe7\xb0\xfa,3",
+                "이름,수량\r\n사과,3",
+                "EUC-KR",
+            ),
+            (
+                b"\xc7\xd1\xb1\xb9\xbe\xee \xc5\xd8\xbd\xba\xc6\xae\xc0\xd4\xb4\xcf\xb4\xd9",
+                "한국어 텍스트입니다",
+                "EUC-KR",
+            ),
+            (
+                b"\xbf\xcd\xbb\xa7\xc3\xfb\xb5\xa5\xa3\xba\xd5\xc5\xc8\xfd\xa1\xa2\xc0\xee\xcb\xc4",
+                "客户名单：张三、李四",
+                "GB18030",
+            ),
+            (
+                b"na\xefve caf\xe9 \xe0 la carte",
+                "naïve café à la carte",
+                "Windows-1252",
+            ),
+        ];
+        for (bytes, text, name) in cases {
+            assert_eq!(decode(bytes), Some((text.into(), name)), "{text}");
+        }
+        // Past the first lines, the whole file is still read in the encoding they show.
+        let mut long = b"\xd6\xd0\xce\xc4\n".repeat(20_000);
+        long.extend(b"\xa8\xa6");
+        let (text, name) = decode(&long).unwrap();
+        assert_eq!((text.chars().count(), name), (60_001, "GB18030"));
+        // Bytes that are valid in some encoding but read like none of them are refused.
+        assert_eq!(decode(b"\x82 \x89 \x82"), None);
     }
 
     #[test]
