@@ -268,7 +268,12 @@ fn a_setting_turned_off_leaves_the_rest_of_the_file_byte_for_byte() {
     assert!(!sweep(&root, &baseline, false).is_empty());
     let now = fs::read(&path).unwrap();
     assert!(now.starts_with(&held), "{}", String::from_utf8_lossy(&now));
-    assert_eq!(setting(&root, "core.fsmonitor"), None);
+    let disabled = format!("{DISABLED_SETTING}fsmonitor = ./run.sh\n");
+    assert!(
+        now.ends_with(disabled.as_bytes()),
+        "{}",
+        String::from_utf8_lossy(&now)
+    );
 }
 
 #[test]
