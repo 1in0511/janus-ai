@@ -108,14 +108,13 @@ impl Renderer<'_> {
                     CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or("text"),
                     CodeBlockKind::Indented => "text",
                 };
+                let source = tree::text(&node.children);
                 let response = ui.scope(|ui| {
-                    super::code(
-                        ui,
-                        &tree::text(&node.children),
-                        language,
-                        None,
-                        self.preview,
-                    )
+                    if style.stream.is_some() {
+                        super::code_block::streaming_code(ui, &source, language, self.preview)
+                    } else {
+                        super::code(ui, &source, language, None, self.preview)
+                    }
                 });
                 if let Some(stream) = style.stream {
                     stream.block_tail(response.response.rect);

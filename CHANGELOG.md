@@ -81,6 +81,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 ### Fixed
 
 - A code block over about 100 KB in a reply shows without highlighting, instead of holding up the window for seconds when it is first drawn (a 2 MB block took about 5 s).
+- A long code block streaming into a reply is highlighted in parts, so the parts already complete are not highlighted again with every piece of text: streaming a 100 KB block now takes about 3 s of drawing in all instead of 17 s, and no frame more than about 30 ms instead of 140 ms. The finished reply is highlighted whole.
 - A reply nested thousands of levels deep (quotes, lists or emphasis) no longer overflows the stack and aborts Janus, again each time the chat holding it is opened; past 32 levels its text is shown as plain lines.
 - MCP tools in chats without a workspace: a model that refuses tools is answered without them, and Janus remembers this for that model; the system message no longer tells the model that no tools are connected when they are; when a request outgrows the context window, older history goes first, then older tool results, and the newest result is shortened rather than left out; empty replies between tool rounds are no longer sent again.
 - Pictures from MCP tools: a failed call no longer promises a picture; base64 with line breaks, a `data:` prefix, missing padding or the URL-safe alphabet is read; a picture over 20 MiB is refused before it is decoded, and decoding no longer holds up other requests; a picture already sent is described as such when the chat continues.

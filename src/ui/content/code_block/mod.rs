@@ -18,6 +18,56 @@ use std::sync::Arc;
 /// Code longer than this shows without highlighting: highlighting a large block holds up
 /// the window for seconds the first time it is drawn (about 2 s per MiB).
 const MAX_HIGHLIGHTED_BYTES: usize = 100_000;
+/// While a reply streams, its code is highlighted in parts of about this many lines, each
+/// ending at a blank line where one comes. The parts before the last are the same from
+/// frame to frame and come from the cache, so a block is not highlighted again in full
+/// for every piece of text that arrives. A finished reply is highlighted whole, since a
+/// string or comment running across a cut is coloured wrongly after it.
+const HIGHLIGHT_PART_LINES: usize = 64;
+
+fn highlighted_in_parts(
+    ui: &egui::Ui,
+    theme: &egui_extras::syntax_highlighting::CodeTheme,
+    text: &str,
+    language: &str,
+) -> egui::text::LayoutJob {
+    // Parts are cut from the start of the text, so a part, once complete, stays the same
+    // as more text arrives after it.
+    let mut parts = Vec::new();
+    let (mut start, mut at, mut lines) = (0, 0, 0);
+    while let Some(newline) = text[at..].find('\n') {
+        let end = at + newline + 1;
+        lines += 1;
+        let blank = text[at..end].trim().is_empty();
+        if lines >= HIGHLIGHT_PART_LINES * 4 || (lines >= HIGHLIGHT_PART_LINES && blank) {
+            parts.push(&text[start..end]);
+            (start, lines) = (end, 0);
+        }
+        at = end;
+    }
+    if start < text.len() || parts.is_empty() {
+        parts.push(&text[start..]);
+    }
+    let mut job = egui::text::LayoutJob::default();
+    for part in parts {
+        let offset = job.text.len();
+        let part = egui_extras::syntax_highlighting::highlight(
+            ui.ctx(),
+            ui.style(),
+            theme,
+            part,
+            language,
+        );
+        job.text.push_str(&part.text);
+        job.sections
+            .extend(part.sections.into_iter().map(|mut section| {
+                section.byte_range =
+                    section.byte_range.start + offset..section.byte_range.end + offset;
+                section
+            }));
+    }
+    job
+}
 
 pub(crate) fn code(
     ui: &mut egui::Ui,
@@ -28,7 +78,20 @@ pub(crate) fn code(
 ) {
     let language = normalize_language(language);
     let diff = (language == "diff").then(|| Diff::from_patch(source.into()));
-    code_block(ui, source, &language, path, diff.as_ref(), preview);
+    code_block(ui, source, &language, path, diff.as_ref(), preview, false);
+}
+
+/// A code block in a reply still arriving: highlighted in parts, so the parts already
+/// complete are not highlighted again with every piece of text.
+pub(crate) fn streaming_code(
+    ui: &mut egui::Ui,
+    source: &str,
+    language: &str,
+    preview: &mut Option<PreviewRequest>,
+) {
+    let language = normalize_language(language);
+    let diff = (language == "diff").then(|| Diff::from_patch(source.into()));
+    code_block(ui, source, &language, None, diff.as_ref(), preview, true);
 }
 
 pub(crate) fn file_change(
@@ -44,6 +107,7 @@ pub(crate) fn file_change(
         Some(&change.path),
         Some(&diff),
         preview,
+        false,
     );
 }
 
@@ -63,6 +127,7 @@ fn code_block(
     path: Option<&str>,
     diff: Option<&Diff>,
     preview: &mut Option<PreviewRequest>,
+    streaming: bool,
 ) {
     let label = path.unwrap_or(language);
     let request = preview_request(language, source, label);
@@ -192,6 +257,8 @@ fn code_block(
                         ui.visuals().text_color(),
                         wrap_width,
                     )
+                } else if streaming {
+                    highlighted_in_parts(ui, &theme, text, highlight_language)
                 } else {
                     egui_extras::syntax_highlighting::highlight(
                         ui.ctx(),
