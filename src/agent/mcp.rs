@@ -232,6 +232,12 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
             };
             Box::pin(async move { serve(connect, root, receiver, sender, &shared).await })
         })
+    } else if config.sse {
+        let (config, network) = (config.clone(), network.clone());
+        Box::new(move |receiver, sender, shared| {
+            let connect = move || sse::connect(&config, &network);
+            Box::pin(async move { serve(connect, root, receiver, sender, &shared).await })
+        })
     } else {
         let (config, network) = (config.clone(), network.clone());
         Box::new(move |receiver, sender, shared| {
@@ -366,6 +372,9 @@ async fn serve(
     let detail = stderr.lock().unwrap().trim().to_owned();
     if detail.is_empty() {
         reason
+    } else if child.is_none() {
+        // Not a program: what the connection said is the whole story.
+        detail
     } else {
         let tail: String = detail
             .chars()
@@ -878,5 +887,6 @@ fn login_path() -> Vec<PathBuf> {
 
 mod http;
 pub(crate) mod oauth;
+mod sse;
 #[cfg(test)]
 mod tests;

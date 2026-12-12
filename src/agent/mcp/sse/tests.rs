@@ -1,0 +1,275 @@
+use super::*;
+use crate::agent::{
+    mcp::{PROTOCOL_VERSION, RemoteTool, State, connect, states, stop},
+    run_request,
+};
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+#[test]
+fn events_become_one_message_a_line_and_endpoints_stay_on_the_site() {
+    let mut events = Events::default();
+    let mut lines = events.take(b"event: endpoint\r\ndata: /messages?s=1\r\n\r\n: comment\n\nda");
+    lines.extend(events.take(b"ta: {\"a\":\ndata: 1}\n\nevent: other\ndata: {}\n\n"));
+    lines.extend(events.take(b"event: message\ndata: [1, 2]\n\n"));
+    assert_eq!(
+        lines,
+        [
+            format!("{ENDPOINT}/messages?s=1"),
+            "{\"a\":1}".into(),
+            "[1,2]".into()
+        ]
+    );
+    let stream = "https://a.example/mcp/sse";
+    assert_eq!(
+        resolve(stream, "/messages?s=1").as_deref(),
+        Some("https://a.example/messages?s=1")
+    );
+    assert_eq!(
+        resolve(stream, "messages").as_deref(),
+        Some("https://a.example/mcp/messages")
+    );
+    assert_eq!(resolve(stream, "https://b.example/messages"), None);
+    assert_eq!(resolve(stream, "http://a.example/messages"), None);
+}
+
+/// What the fake server below was sent, and the stream it answers on.
+#[derive(Default)]
+struct Fake {
+    posted: Mutex<Vec<(Value, HashMap<String, String>)>>,
+    stream: Mutex<Option<std::net::TcpStream>>,
+    done: AtomicBool,
+}
+
+impl Fake {
+    fn send(&self, event: &str) {
+        if let Some(stream) = &mut *self.stream.lock().unwrap() {
+            let _ = stream.write_all(event.as_bytes());
+            let _ = stream.flush();
+        }
+    }
+}
+
+/// A server on the older transport: the event stream at `/sse`, which names `endpoint`
+/// for messages; with `close` it ends the stream after saying where.
+fn fake_sse(endpoint: &'static str, close: bool) -> (String, Arc<Fake>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/sse", listener.local_addr().unwrap());
+    let fake = Arc::new(Fake::default());
+    let shared = fake.clone();
+    std::thread::spawn(move || {
+        while !shared.done.load(Ordering::Relaxed) {
+            let Ok((stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let shared = shared.clone();
+            std::thread::spawn(move || answer(stream, &shared, endpoint, close));
+        }
+    });
+    (url, fake)
+}
+
+fn answer(mut stream: std::net::TcpStream, fake: &Fake, endpoint: &str, close: bool) {
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut data = Vec::new();
+    let mut buffer = [0; 4096];
+    let (head, body) = loop {
+        let count = stream.read(&mut buffer).unwrap_or(0);
+        data.extend_from_slice(&buffer[..count]);
+        if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&data[..end]).into_owned();
+            let length = head
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            while data.len() < end + 4 + length {
+                let count = stream.read(&mut buffer).unwrap_or(0);
+                if count == 0 {
+                    break;
+                }
+                data.extend_from_slice(&buffer[..count]);
+            }
+            break (head, data[end + 4..].to_vec());
+        }
+        if count == 0 {
+            return;
+        }
+    };
+    let headers: HashMap<String, String> = head
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+        .collect();
+    if head.starts_with("GET /sse ") {
+        assert_eq!(headers["accept"], "text/event-stream");
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n: hello\n\nevent: endpoint\ndata: {endpoint}\n\n"
+        );
+        if close {
+            return;
+        }
+        *fake.stream.lock().unwrap() = stream.try_clone().ok();
+        while !fake.done.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        return;
+    }
+    let message: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let status = match message["params"]["name"].as_str() {
+        Some("broken") => "500 Internal Server Error",
+        _ => "202 Accepted",
+    };
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    drop(stream);
+    fake.posted
+        .lock()
+        .unwrap()
+        .push((message.clone(), headers.clone()));
+    if status != "202 Accepted" {
+        return;
+    }
+    let id = message["id"].clone();
+    let result = |result: Value| json!({"jsonrpc":"2.0","id":id,"result":result}).to_string();
+    match message["method"].as_str() {
+        Some("initialize") => fake.send(&format!(
+            "event: message\ndata: {}\n\n",
+            result(json!({"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}}, "serverInfo": {"name": "old"}}))
+        )),
+        Some("tools/list") => {
+            // A request of the server's own first, then the answer over two lines,
+            // arriving in two pieces.
+            fake.send(&format!(
+                "event: message\ndata: {}\n\n",
+                json!({"jsonrpc":"2.0","id":"srv-1","method":"ping"})
+            ));
+            let answer = result(json!({"tools":[{"name":"whoami"},{"name":"broken"}]}));
+            let (first, second) = answer.split_at(answer.find("\"result\"").unwrap());
+            fake.send(&format!("data: {first}\ndata: {}", &second[..5]));
+            std::thread::sleep(Duration::from_millis(30));
+            fake.send(&format!("{}\n\n", &second[5..]));
+        }
+        Some("tools/call") => fake.send(&format!(
+            "data: {}\n\n",
+            result(json!({"content":[{"type":"text","text":
+                headers.get("authorization").cloned().unwrap_or_default()}]}))
+        )),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_server_on_the_older_transport_lists_and_runs_its_tools() {
+    let root = crate::workspace::fixture().canonicalize().unwrap();
+    let (url, fake) = fake_sse("/messages?session=abc", false);
+    let config = McpServer {
+        name: "old".into(),
+        url,
+        headers: [("Authorization".to_owned(), "Bearer secret".to_owned())].into(),
+        sse: true,
+        ..Default::default()
+    };
+    let tools = run_request(async {
+        Ok::<_, String>(connect(&root, std::slice::from_ref(&config), &Default::default()).await)
+    })
+    .unwrap();
+    let names: Vec<&str> = tools.iter().map(RemoteTool::name).collect();
+    assert_eq!(
+        names,
+        ["mcp__old__whoami", "mcp__old__broken"],
+        "{:?}",
+        states()
+    );
+    let who = run_request(tools[0].call(json!({}))).unwrap();
+    assert_eq!(who["result"], "Bearer secret");
+    // A message the server will not take is answered at once, not waited on.
+    let started = std::time::Instant::now();
+    let error = run_request(tools[1].call(json!({}))).unwrap_err();
+    assert!(error.contains("HTTP 500"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    {
+        let posted = fake.posted.lock().unwrap();
+        assert!(
+            posted
+                .iter()
+                .any(|(message, _)| message["id"] == "srv-1" && message["result"].is_object()),
+            "the server's ping was answered"
+        );
+        assert!(
+            posted
+                .iter()
+                .any(|(message, _)| message["method"] == "notifications/initialized")
+        );
+    }
+    drop(tools);
+    stop(|r, _| r == root);
+    fake.done.store(true, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_stream_that_ends_or_points_elsewhere_says_why() {
+    let root = crate::workspace::fixture().canonicalize().unwrap();
+    let check = |name: &str, endpoint: &'static str, close: bool, expected: &[&str]| {
+        let (url, fake) = fake_sse(endpoint, close);
+        let config = McpServer {
+            name: name.into(),
+            url,
+            sse: true,
+            ..Default::default()
+        };
+        let tools = run_request(async {
+            Ok::<_, String>(
+                connect(&root, std::slice::from_ref(&config), &Default::default()).await,
+            )
+        })
+        .unwrap();
+        assert!(tools.is_empty());
+        // The reason is filled in a moment after the connection is marked failed.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let State::Failed(error) = &states()[name] else {
+                panic!("{:?}", states()[name]);
+            };
+            if expected.iter().any(|expected| error.contains(expected)) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{name}: {error}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        fake.done.store(true, Ordering::Relaxed);
+    };
+    check(
+        "elsewhere",
+        "http://example.com/messages",
+        false,
+        &["same site", "同一站点"],
+    );
+    check(
+        "ended",
+        "/messages",
+        true,
+        &["closed the event stream", "关闭了事件流"],
+    );
+    stop(|r, _| r == root);
+    let _ = std::fs::remove_dir_all(&root);
+}

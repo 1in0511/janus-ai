@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 /// A server that speaks the Model Context Protocol: a local program on its standard input
-/// and output, or a remote one over Streamable HTTP at `url`.
+/// and output, or a remote one over Streamable HTTP (or the older HTTP+SSE) at `url`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct McpServer {
@@ -17,6 +17,9 @@ pub(crate) struct McpServer {
     pub url: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
+    /// The older HTTP+SSE transport at `url`, rather than Streamable HTTP.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sse: bool,
     pub disabled: bool,
 }
 
@@ -62,12 +65,6 @@ fn server(name: &str, entry: &Value) -> Result<McpServer, String> {
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if kind == "sse" {
-        return Err(tf!(
-            "“{name}”：暂不支持旧的 SSE 传输，请改用服务器的 Streamable HTTP 地址（通常以 /mcp 结尾）",
-            "\"{name}\": the older SSE transport is not supported; use the server's Streamable HTTP address (usually ending in /mcp)"
-        ));
-    }
     let text = |key: &str| {
         entry
             .get(key)
@@ -149,6 +146,9 @@ fn server(name: &str, entry: &Value) -> Result<McpServer, String> {
             ));
         }
     }
+    // The older transport, named as such or, as other clients assume, by an address
+    // ending in /sse.
+    let sse = !url.is_empty() && (kind == "sse" || (kind.is_empty() && sse_address(&url)));
     Ok(McpServer {
         name: name.into(),
         command,
@@ -156,11 +156,17 @@ fn server(name: &str, entry: &Value) -> Result<McpServer, String> {
         env: pairs("env")?,
         url,
         headers,
+        sse,
         disabled: entry
             .get("disabled")
             .and_then(Value::as_bool)
             .unwrap_or(false),
     })
+}
+
+/// Whether `url` looks like the older transport's: its path ends in `/sse`.
+fn sse_address(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| url.path().trim_end_matches('/').ends_with("/sse"))
 }
 
 /// The servers in the form `parse` reads, for editing.
@@ -171,6 +177,11 @@ pub(crate) fn render(servers: &[McpServer]) -> String {
         if server.url.is_empty() {
             entry.insert("command".into(), json!(server.command));
         } else {
+            if server.sse {
+                entry.insert("type".into(), json!("sse"));
+            } else if sse_address(&server.url) {
+                entry.insert("type".into(), json!("http"));
+            }
             entry.insert("url".into(), json!(server.url));
         }
         if !server.headers.is_empty() {
@@ -213,6 +224,14 @@ mod tests {
         assert_eq!(servers[1].env["PORT"], "8080");
         assert!(servers[1].disabled);
         assert_eq!(parse(&render(&servers)).unwrap(), servers);
+        assert!(!servers[2].sse);
+        // The older SSE transport: named, or by an address ending in /sse.
+        let older = parse(
+            r#"{"a":{"type":"sse","url":"https://e.com/events"},"b":{"url":"https://e.com/sse/"},"c":{"type":"http","url":"https://e.com/sse"}}"#,
+        )
+        .unwrap();
+        assert!(older[0].sse && older[1].sse && !older[2].sse);
+        assert_eq!(parse(&render(&older)).unwrap(), older);
         // The wrapper may be left out, and nothing at all means no servers.
         assert_eq!(parse(r#"{"a":{"command":"x"}}"#).unwrap()[0].command, "x");
         assert!(parse("  ").unwrap().is_empty());
@@ -231,10 +250,6 @@ mod tests {
                 "url",
             ),
             (r#"{"a":{"url":"ftp://example.com/mcp"}}"#, "https://"),
-            (
-                r#"{"a":{"type":"sse","url":"https://example.com/sse"}}"#,
-                "SSE",
-            ),
             (
                 r#"{"a":{"url":"https://e.com/mcp","headers":{"Bad Name":"x"}}}"#,
                 "Bad Name",
