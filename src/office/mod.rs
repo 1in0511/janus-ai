@@ -12,7 +12,7 @@ pub(crate) mod tests;
 mod xml;
 pub(crate) mod zip;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
 use xml::{Token, attribute, local, tokens, unescape};
 use zip::Archive;
 
@@ -147,7 +147,48 @@ fn word(archive: &Archive, budget: usize) -> Option<String> {
             }
         }
     }
+    let lines = margins(archive, &headings, budget.saturating_sub(out.len()));
+    if !lines.is_empty() {
+        out.push_str("\n\n## Headers and footers\n");
+        out.push_str(&lines.join("\n"));
+    }
     Some(tidy(&out))
+}
+
+/// The lines of a Word document's headers and footers, each once, such as its title,
+/// company or confidentiality marking; page numbers are left out.
+fn margins(archive: &Archive, headings: &HashMap<String, usize>, budget: usize) -> Vec<String> {
+    static PAGE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(page|p\.|第)?\s*\d+\s*(页|頁)?\s*((of|/|共)\s*\d+\s*(页|頁)?)?$")
+            .expect("valid pattern")
+    });
+    let mut parts: Vec<String> = relationships(archive, "word/document.xml")
+        .into_values()
+        .filter(|(kind, _)| kind.ends_with("/header") || kind.ends_with("/footer"))
+        .map(|(_, target)| target)
+        .collect();
+    // Headers before footers, each in its file's order.
+    parts.sort_by_key(|part| (part.contains("footer"), part.len(), part.clone()));
+    parts.dedup();
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = 0;
+    for part in parts {
+        let Some(xml) = archive.text(&part) else {
+            continue;
+        };
+        let text = paragraphs(tokens(&xml), headings, budget, &mut Vec::new());
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || PAGE.is_match(line) || lines.iter().any(|seen| seen == line) {
+                continue;
+            }
+            used += line.len() + 1;
+            if used > budget {
+                return lines;
+            }
+            lines.push(line.to_owned());
+        }
+    }
+    lines
 }
 
 /// The footnotes, endnotes and comments of a Word document by part and ID, such as

@@ -260,6 +260,41 @@ fn word_notes_and_comments_follow_the_text_numbered_where_they_are_referred_to()
 }
 
 #[test]
+fn word_headers_and_footers_follow_once_without_page_numbers() {
+    let document = format!(
+        r#"<w:document {W}><w:body><w:p><w:r><w:t>Body text.</w:t></w:r></w:p>
+        <w:sectPr><w:headerReference w:type="default" r:id="rId8"/><w:headerReference w:type="first" r:id="rId9"/>
+        <w:footerReference w:type="default" r:id="rId10"/></w:sectPr></w:body></w:document>"#
+    );
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>
+        <Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/>
+        <Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
+        <Relationship Id="rId11" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+        </Relationships>"#;
+    let header =
+        |text: &str| format!(r#"<w:hdr {W}><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:hdr>"#);
+    let footer = format!(
+        r#"<w:ftr {W}><w:p><w:r><w:t>Page </w:t></w:r><w:fldSimple w:instr="PAGE"><w:r><w:t>3</w:t></w:r></w:fldSimple><w:r><w:t> of 9</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Acme Ltd — Confidential</w:t></w:r></w:p></w:ftr>"#
+    );
+    let file = zip(
+        &[
+            ("word/document.xml", &document),
+            ("word/_rels/document.xml.rels", rels),
+            ("word/header1.xml", &header("Quarterly report")),
+            ("word/header2.xml", &header("Quarterly report")),
+            ("word/footer1.xml", &footer),
+        ],
+        &[],
+    );
+    assert_eq!(
+        text(Kind::Word, &file, usize::MAX).unwrap(),
+        "Body text.\n\n## Headers and footers\nQuarterly report\nAcme Ltd — Confidential"
+    );
+}
+
+#[test]
 fn files_are_told_apart_and_damaged_ones_refused() {
     assert_eq!(kind("Report.DOCX"), Some(Kind::Word));
     assert_eq!(kind("budget.xlsm"), Some(Kind::Excel));
