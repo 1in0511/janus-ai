@@ -41,6 +41,23 @@ pub(crate) struct Composer<'a> {
     pub spend: Option<super::message::Spend>,
 }
 
+/// A note for a draft with pictures to a model that, by the catalog that lists what
+/// models read, does not take them.
+fn picture_note(
+    settings: &crate::domain::Settings,
+    attachments: &[crate::domain::attachment::Attachment],
+) -> Option<String> {
+    let model = &settings.model;
+    (attachments.iter().any(|file| file.is_image())
+        && settings.model_images(model) == Some(false))
+    .then(|| {
+        tf!(
+            "{model} 不接受图片输入，这条消息可能会被服务拒绝；可以换一个支持图片的模型",
+            "{model} does not take image input, so the service may refuse this message; pick a model that does"
+        )
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct Action {
     pub send: bool,
@@ -225,6 +242,9 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                     super::attachments::show(ui, props.attachments, true)
                 }).inner;
                 if let Some(label) = props.attaching { ui.horizontal(|ui| { ui.spinner(); ui.weak(label); }); }
+                if let Some(note) = picture_note(props.settings, props.attachments) {
+                    ui.add(egui::Label::new(egui::RichText::new(note).small().weak()).wrap());
+                }
                 let edit = crate::ui::layout::scroll::show(
                     ui,
                     ("composer-text", props.chat),

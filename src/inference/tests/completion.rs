@@ -211,3 +211,54 @@ fn a_not_found_from_an_address_without_a_version_suggests_adding_v1() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn a_refused_request_with_pictures_says_the_model_may_not_take_them() {
+    use crate::domain::model::{ContextSource, ModelContext};
+    use base64::Engine;
+    let png = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+        .unwrap();
+    let picture = crate::domain::attachment::Attachment {
+        name: "photo.png".into(),
+        media_type: "image/png".into(),
+        byte_len: png.len() as u64,
+        data: Some(png.into()),
+        ..Default::default()
+    };
+    for (pictures, takes_images, noted) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        let message = Message {
+            replay: None,
+            role: Role::User,
+            content: "what is this".into(),
+            reasoning_content: None,
+            attachments: if pictures {
+                vec![picture.clone()]
+            } else {
+                Vec::new()
+            },
+        };
+        let (mut settings, server) = scripted_service(vec![(
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"Invalid content"}}"#,
+        )]);
+        settings.model = "text-only-fixture".into();
+        if takes_images {
+            let mut context = ModelContext::new(128000, None, ContextSource::ModelsDev).unwrap();
+            context.images = Some(true);
+            settings
+                .model_contexts
+                .insert("text-only-fixture".into(), context);
+        }
+        let messages = std::slice::from_ref(&message);
+        let error = run_request(stream_chat(&settings, messages, |_| {}, |_| {})).unwrap_err();
+        assert!(error.contains("HTTP 400"), "{error}");
+        assert_eq!(error.contains("可能不支持图片输入"), noted, "{error}");
+        server.join().unwrap();
+    }
+}

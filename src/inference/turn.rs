@@ -236,11 +236,18 @@ async fn attempt_turn(
         let status = response.status();
         let retry_after = super::recovery::retry_after(response.headers());
         let error = http_error(response, &settings.api_key).await;
+        let explained = |status: u16, mut error: String| {
+            if let Some(hint) = super::errors::picture_hint(settings, &body, status) {
+                error.push('\n');
+                error.push_str(&hint);
+            }
+            error
+        };
         let wire = codec.retry(settings, &body, status.as_u16(), &error)?;
         let Some(wire) = wire else {
             return Err(super::recovery::Failure::http(
                 status.as_u16(),
-                error,
+                explained(status.as_u16(), error),
                 retry_after,
             ));
         };
@@ -249,9 +256,10 @@ async fn attempt_turn(
         if !response.status().is_success() {
             let status = response.status().as_u16();
             let retry_after = super::recovery::retry_after(response.headers());
+            let error = http_error(response, &settings.api_key).await;
             return Err(super::recovery::Failure::http(
                 status,
-                http_error(response, &settings.api_key).await,
+                explained(status, error),
                 retry_after,
             ));
         }

@@ -433,3 +433,43 @@ fn the_at_list_keeps_its_choice_takes_clicks_and_leaves_shift_alone() {
     run(&mut text, vec![press(false)]);
     assert_eq!(text, "请看@c/view333.rs ");
 }
+
+#[test]
+fn a_draft_with_pictures_is_noted_only_for_a_model_known_not_to_take_them() {
+    use crate::domain::{
+        attachment::Attachment,
+        model::{ContextSource, ModelContext},
+    };
+    let file = |name: &str, media_type: &str| Attachment {
+        name: name.into(),
+        media_type: media_type.into(),
+        ..Default::default()
+    };
+    let (picture, text) = (
+        file("photo.png", "image/png"),
+        file("notes.txt", "text/plain"),
+    );
+    let mut settings = Settings {
+        connection: crate::domain::settings::ModelService {
+            model: "text-only".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // Models no catalog knows are not noted: the service says so if it refuses.
+    assert_eq!(
+        picture_note(&settings, std::slice::from_ref(&picture)),
+        None
+    );
+    for (images, noted) in [(Some(false), true), (Some(true), false), (None, false)] {
+        let mut context = ModelContext::new(128000, None, ContextSource::ModelsDev).unwrap();
+        context.images = images;
+        settings.model_contexts.insert("text-only".into(), context);
+        let note = picture_note(&settings, &[text.clone(), picture.clone()]);
+        assert_eq!(note.is_some(), noted, "{images:?}");
+        if let Some(note) = note {
+            assert!(note.contains("text-only 不接受图片输入"), "{note}");
+        }
+        assert_eq!(picture_note(&settings, std::slice::from_ref(&text)), None);
+    }
+}

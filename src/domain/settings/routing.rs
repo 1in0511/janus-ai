@@ -38,9 +38,13 @@ impl Settings {
 
     /// Whether `model` is known to take images.
     pub(crate) fn model_takes_images(&self, model: &str) -> bool {
+        self.model_images(model) == Some(true)
+    }
+
+    /// Whether `model` takes images, from the first service that knows.
+    pub(crate) fn model_images(&self, model: &str) -> Option<bool> {
         self.services()
             .find_map(|service| service.model_contexts.get(model)?.images)
-            == Some(true)
     }
 
     pub(crate) fn model_services(&self, model: &str) -> Vec<&ModelService> {

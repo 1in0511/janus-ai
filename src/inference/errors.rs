@@ -131,6 +131,31 @@ async fn head(mut response: reqwest::Response) -> Vec<u8> {
     bytes
 }
 
+/// A note for a refused request that carried pictures to a model not known to take
+/// them, which is the most common reason; services seldom say so plainly, and
+/// OpenRouter answers 404.
+pub(super) fn picture_hint(
+    settings: &crate::domain::Settings,
+    body: &Value,
+    status: u16,
+) -> Option<String> {
+    let refused = matches!(status, 400 | 404 | 415 | 422 | 500);
+    let pictures = body["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .any(|part| part["type"] == "image_url");
+    (refused && pictures && !settings.model_takes_images(&settings.model)).then(|| {
+        tf!(
+            "这条请求带有图片，而 {} 可能不支持图片输入：可以换一个支持图片的模型，或移除图片后再发。",
+            "This request carried pictures, and {} may not take image input: pick a model that does, or remove the pictures and send again.",
+            settings.model
+        )
+    })
+}
+
 /// A hint for a 404 from an address with no version in its path, as when `/v1` was left
 /// off an OpenAI-compatible base URL.
 fn missing_version(url: &reqwest::Url) -> Option<&'static str> {
