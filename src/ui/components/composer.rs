@@ -58,6 +58,25 @@ fn picture_note(
     })
 }
 
+/// Whether the composer shows the prompts or files that match what is typed, with the
+/// keyboard in it: Escape then closes the list rather than stopping the reply.
+pub(crate) fn suggestions_id() -> egui::Id {
+    egui::Id::new("composer-suggestions")
+}
+
+/// Set for the composer to close its list.
+fn dismiss_id() -> egui::Id {
+    egui::Id::new("composer-dismiss-suggestions")
+}
+
+/// Closes the list of prompts or files the composer shows.
+pub(crate) fn dismiss_suggestions(context: &egui::Context) {
+    context.data_mut(|data| {
+        data.insert_temp(suggestions_id(), false);
+        data.insert_temp(dismiss_id(), true);
+    });
+}
+
 #[derive(Default)]
 pub(crate) struct Action {
     pub send: bool,
@@ -107,11 +126,20 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                 let command_send = preferences.send_shortcut
                     == crate::domain::settings::SendShortcut::CommandEnter;
                 let focused = ui.memory(|m| m.has_focus(edit_id));
+                // Escape closes the list below until the message changes.
+                let dismissed_id = edit_id.with("dismissed");
+                if ui.data_mut(|data| data.remove_temp::<bool>(dismiss_id()).is_some()) {
+                    ui.data_mut(|data| data.insert_temp(dismissed_id, props.text.to_owned()));
+                }
+                let dismissed = ui
+                    .data(|data| data.get_temp::<String>(dismissed_id))
+                    .is_some_and(|text| text == *props.text);
                 // `/` and part of a name lists the saved prompts that match; the arrows
                 // move through them and Enter or Tab takes one instead of sending.
                 let matches = props
                     .text
                     .strip_prefix('/')
+                    .filter(|_| !dismissed)
                     .filter(|query| !query.contains(char::is_whitespace))
                     .map(|query| prompt_matches(props.prompts, query))
                     .unwrap_or_default();
@@ -124,7 +152,10 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                             && range.primary.index == props.text.chars().count()
                     });
                 // Not only while focused: a click on a row takes the focus first.
-                let mention = (props.workspace.is_some() && at_end && matches.is_empty())
+                let mention = (props.workspace.is_some()
+                    && at_end
+                    && matches.is_empty()
+                    && !dismissed)
                     .then(|| mention(props.text))
                     .flatten();
                 action.wants_files = mention.is_some();
@@ -135,6 +166,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                 let mut pick_file = None;
                 let choice_id = edit_id.with("prompt-choice");
                 let listed = matches.len().max(files.len());
+                ui.data_mut(|data| data.insert_temp(suggestions_id(), focused && listed > 0));
                 let mut choice = ui
                     .data(|data| data.get_temp::<usize>(choice_id))
                     .unwrap_or(0)

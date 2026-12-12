@@ -180,6 +180,13 @@ fn a_message_can_wait_for_the_reply_and_goes_out_when_it_finishes() {
     app.state.chats.push(Chat::new(2));
     app.state.selected = Some(2);
     app.focus_input = false;
+    // An earlier message being edited stays open when it goes.
+    app.editing = Some(crate::ui::components::message_editor::MessageEdit {
+        chat: 1,
+        position: 0,
+        content: "Original, reworded".into(),
+        focus: false,
+    });
     (app.emit)(Event::Delta {
         chat: 1,
         request: 9,
@@ -193,6 +200,10 @@ fn a_message_can_wait_for_the_reply_and_goes_out_when_it_finishes() {
     app.events();
     assert!(app.send_after.is_empty());
     assert_eq!(app.active[&1].request, 10);
+    assert_eq!(
+        app.editing.as_ref().map(|edit| edit.content.as_str()),
+        Some("Original, reworded")
+    );
     assert!(
         !app.focus_input,
         "the chat in view keeps the cursor where it was"
@@ -677,4 +688,58 @@ fn the_read_only_button_shows_in_workspace_chats_and_turns_read_only_on_and_off(
         find(&output).is_none(),
         "chats without a workspace change nothing"
     );
+}
+
+#[test]
+fn pages_read_for_a_message_wait_for_a_reply_started_meanwhile() {
+    let mut app = app();
+    app.state.chats[0].draft = "what does https://example.com/a say?".into();
+    app.links_reading
+        .insert(1, "what does https://example.com/a say?".into());
+    app.attachments_loading.insert(1);
+    // Regenerated while the page was read.
+    let mut cancelled = running(&mut app);
+    app.links_read(
+        1,
+        vec!["https://example.com/a".into()],
+        Vec::new(),
+        Vec::new(),
+    );
+    assert!(matches!(
+        cancelled.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    assert_eq!(app.active[&1].request, 9);
+    assert!(app.send_after.contains(&1), "it goes when the reply ends");
+}
+
+#[test]
+fn files_dropped_while_pages_are_read_are_added_after() {
+    let mut app = app();
+    let directory = attach_store(&mut app);
+    std::fs::create_dir_all(&directory).unwrap();
+    let note = directory.join("note.txt");
+    std::fs::write(&note, "hello").unwrap();
+    app.attachments_loading.insert(1);
+    let context = egui::Context::default();
+    let _ = context.run(
+        egui::RawInput {
+            dropped_files: vec![egui::DroppedFile {
+                path: Some(note),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        |context| app.dropped_attachments(context),
+    );
+    assert!(app.state.chats[0].draft_attachments.is_empty());
+    app.links_read(1, Vec::new(), Vec::new(), Vec::new());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.state.chats[0].draft_attachments.is_empty() && std::time::Instant::now() < until {
+        app.events();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(app.state.chats[0].draft_attachments[0].name, "note.txt");
+    assert!(app.waiting_inputs.is_empty());
+    std::fs::remove_dir_all(directory).unwrap();
 }

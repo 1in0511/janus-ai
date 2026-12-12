@@ -4,9 +4,28 @@ use crate::{
 };
 
 impl JanusApp {
+    /// Sends `text` from the message field of the chat in view. An earlier message being
+    /// edited there is closed once it goes; messages sent on their own, after a reply or
+    /// the pages they link to, leave an edit open.
     pub(super) fn start(&mut self, text: String) {
         if let Some(id) = self.state.selected {
+            let started = self
+                .state
+                .chats
+                .iter()
+                .find(|chat| chat.id == id)
+                .map(|chat| chat.messages.len());
             self.start_in(id, text);
+            let sent = self
+                .state
+                .chats
+                .iter()
+                .find(|chat| chat.id == id)
+                .map(|chat| chat.messages.len())
+                != started;
+            if sent && self.editing.as_ref().is_some_and(|edit| edit.chat == id) {
+                self.editing = None;
+            }
         }
     }
 
@@ -35,7 +54,8 @@ impl JanusApp {
             && (!settings
                 .services()
                 .any(|service| settings.service_available(service))
-                || settings.selected_model().trim().is_empty())
+                || settings.selected_model().trim().is_empty()
+                || self.next_route().is_none())
         {
             self.show_toast(
                 t!(
@@ -75,9 +95,6 @@ impl JanusApp {
         let command = chat.draft_command.take();
         chat.begin_command(text, command);
         chat.draft.clear();
-        if self.editing.as_ref().is_some_and(|edit| edit.chat == id) {
-            self.editing = None;
-        }
         self.start_request(id);
     }
 

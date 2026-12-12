@@ -8,7 +8,7 @@ use crate::{
 use eframe::egui;
 use std::path::PathBuf;
 
-enum Input {
+pub(super) enum Input {
     File(PathBuf),
     Bytes(String, Vec<u8>),
     Clipboard(arboard::ImageData<'static>),
@@ -72,14 +72,22 @@ impl JanusApp {
     }
 
     fn add_attachments(&mut self, inputs: Vec<Input>) {
+        if let Some(id) = self.state.selected {
+            self.add_attachments_to(id, inputs);
+        }
+    }
+
+    /// Adds `inputs` to the draft of chat `id`; while files or linked pages are still
+    /// being read for it, they wait their turn.
+    fn add_attachments_to(&mut self, chat: u64, inputs: Vec<Input>) {
         if inputs.is_empty() {
             return;
         }
-        let Some(index) = self.current_index() else {
+        let Some(index) = self.state.chats.iter().position(|c| c.id == chat) else {
             return;
         };
-        let chat = self.state.chats[index].id;
         if !self.attachments_loading.insert(chat) {
+            self.waiting_inputs.entry(chat).or_default().extend(inputs);
             return;
         }
         let existing = self.state.chats[index].draft_attachments.clone();
@@ -152,9 +160,17 @@ impl JanusApp {
         });
     }
 
+    /// Starts on what was dropped or pasted in chat `id` while it was busy reading.
+    pub(super) fn add_waiting_attachments(&mut self, id: u64) {
+        if let Some(inputs) = self.waiting_inputs.remove(&id) {
+            self.add_attachments_to(id, inputs);
+        }
+    }
+
     pub(super) fn attachments_added(&mut self, id: u64, result: Result<Vec<Attachment>, String>) {
         self.attachments_loading.remove(&id);
         self.add_loaded(id, result);
+        self.add_waiting_attachments(id);
         // A message waiting for the reply that finished meanwhile goes now.
         self.send_waiting(id);
     }

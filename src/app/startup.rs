@@ -83,6 +83,7 @@ impl JanusApp {
             settings_workspace: None,
             data_busy: false,
             attachments_loading: Default::default(),
+            waiting_inputs: Default::default(),
             links_reading: Default::default(),
             links_read: Default::default(),
             send_after: Default::default(),

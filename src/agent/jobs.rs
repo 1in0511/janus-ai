@@ -67,64 +67,75 @@ pub(crate) fn spawn_request(
     let (cancel, mut cancelled) = oneshot::channel();
     thread::spawn(move || {
         let emit = &events.emit;
-        let result = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(runtime) => runtime.block_on(async {
-                let cancellation = janus::core::Cancellation::default();
-                let generate = async {
-                    let reply = |reply| {
-                        emit(match reply {
-                            Reply::Text(text) => Event::Delta {
+        // A panic while the request runs still ends it, so the chat is not left waiting
+        // for a reply that will never finish; the crash report says why.
+        let run = std::panic::AssertUnwindSafe(|| {
+            match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime.block_on(async {
+                    let cancellation = janus::core::Cancellation::default();
+                    let generate = async {
+                        let reply = |reply| {
+                            emit(match reply {
+                                Reply::Text(text) => Event::Delta {
+                                    chat,
+                                    request,
+                                    text,
+                                },
+                                Reply::Retract(bytes) => Event::Retract {
+                                    chat,
+                                    request,
+                                    bytes,
+                                },
+                            })
+                        };
+                        let steps = |step| {
+                            emit(Event::Step {
                                 chat,
                                 request,
-                                text,
-                            },
-                            Reply::Retract(bytes) => Event::Retract {
-                                chat,
-                                request,
-                                bytes,
-                            },
-                        })
-                    };
-                    let steps = |step| {
-                        emit(Event::Step {
+                                step,
+                            })
+                        };
+                        let interaction = super::tools::Interaction {
                             chat,
                             request,
-                            step,
-                        })
+                            emit: emit.clone(),
+                        };
+                        Session {
+                            settings: &settings,
+                            messages: &messages,
+                            workspace: workspace.as_ref(),
+                            tools: tools.as_ref(),
+                            interaction: Some(&interaction),
+                        }
+                        .run(reply, steps, &cancellation)
+                        .await
                     };
-                    let interaction = super::tools::Interaction {
-                        chat,
-                        request,
-                        emit: emit.clone(),
-                    };
-                    Session {
-                        settings: &settings,
-                        messages: &messages,
-                        workspace: workspace.as_ref(),
-                        tools: tools.as_ref(),
-                        interaction: Some(&interaction),
+                    let generate = crate::trace::TASK.scope((chat, request), generate);
+                    tokio::pin!(generate);
+                    tokio::select! {
+                        biased;
+                        // The run stops the processes this request started; those of
+                        // earlier requests keep running.
+                        _ = &mut cancelled => {
+                            cancellation.cancel();
+                            generate.await
+                        },
+                        result = &mut generate => result,
                     }
-                    .run(reply, steps, &cancellation)
-                    .await
-                };
-                let generate = crate::trace::TASK.scope((chat, request), generate);
-                tokio::pin!(generate);
-                tokio::select! {
-                    biased;
-                    // The run stops the processes this request started; those of
-                    // earlier requests keep running.
-                    _ = &mut cancelled => {
-                        cancellation.cancel();
-                        generate.await
-                    },
-                    result = &mut generate => result,
-                }
-            }),
-            Err(_) => Err(t!("无法启动请求线程", "Could not start the request thread").into()),
-        };
+                }),
+                Err(_) => Err(t!("无法启动请求线程", "Could not start the request thread").into()),
+            }
+        });
+        let result = std::panic::catch_unwind(run).unwrap_or_else(|_| {
+            Err(t!(
+                "Janus 内部出错，请求已停止；崩溃报告已保存在数据目录的 crash-reports 中",
+                "Janus ran into an internal error and stopped the request; a crash report was saved in crash-reports in the data folder"
+            )
+            .into())
+        });
         emit(Event::Finished {
             chat,
             request,

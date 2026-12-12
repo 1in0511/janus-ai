@@ -296,6 +296,17 @@ impl DerefMut for Settings {
         &mut self.connection
     }
 }
+/// The tool groups a read-only chat goes without: those that change files, run commands
+/// or call MCP servers.
+pub(crate) const READ_ONLY_GROUPS: [&str; 6] = [
+    "file-editor",
+    "file-organizer",
+    "file-delete",
+    "terminal",
+    "authoring",
+    "mcp",
+];
+
 impl Settings {
     /// Adds what one chat asks for after the default instructions, so both reach the
     /// model as one set of instructions.
@@ -314,14 +325,7 @@ impl Settings {
     /// Leave a workspace request only the tools that read and look things up, and tell
     /// the model so.
     pub(crate) fn make_read_only(&mut self) {
-        for group in [
-            "file-editor",
-            "file-organizer",
-            "file-delete",
-            "terminal",
-            "authoring",
-            "mcp",
-        ] {
+        for group in READ_ONLY_GROUPS {
             self.disabled_tool_groups.insert(group.into());
         }
         let note = "This chat is in read-only mode: the tools that change files, run \

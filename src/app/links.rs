@@ -206,8 +206,12 @@ impl JanusApp {
             );
         }
         if pending.as_deref() == Some(draft.as_str()) {
-            self.start_in(id, draft);
+            // A reply started meanwhile, such as one regenerated, is not cut off: the
+            // message goes after it, and in a chat out of view only if it can.
+            self.send_after.insert(id);
+            self.send_waiting(id);
         }
+        self.add_waiting_attachments(id);
     }
 }
 

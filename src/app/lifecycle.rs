@@ -6,8 +6,8 @@ use std::time::Duration;
 
 impl JanusApp {
     /// Escape closes the innermost thing open: a dialog, the chat search, a popup, the
-    /// find bar, the settings page, a message being edited, and last the running request
-    /// of the selected chat.
+    /// composer's list of prompts or files, the find bar, the settings page, a message
+    /// being edited, and last the running request of the selected chat.
     pub(super) fn escape(&mut self, context: &egui::Context) {
         if !context.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             return;
@@ -23,6 +23,13 @@ impl JanusApp {
             self.focus_input = true;
         } else if context.memory(|memory| memory.any_popup_open()) {
             context.memory_mut(|memory| memory.close_popup());
+        } else if self.page == Page::Chat
+            && context.data(|data| {
+                data.get_temp::<bool>(crate::ui::components::composer::suggestions_id())
+                    .unwrap_or(false)
+            })
+        {
+            crate::ui::components::composer::dismiss_suggestions(context);
         } else if self.page == Page::Chat && self.find.take().is_some() {
             self.focus_input = true;
         } else if self.page != Page::Chat {

@@ -425,6 +425,7 @@ impl JanusApp {
             let on = !self.state.settings.preferences.read_only;
             self.state.settings.preferences.read_only = on;
             self.settings_draft.preferences.read_only = on;
+            self.refresh_tool_groups();
             self.dirty = true;
         }
         if action.toggle_queue {
@@ -558,16 +559,16 @@ impl JanusApp {
                         self.editing = None;
                         self.focus_input = true;
                     } else {
-                        self.request_restart(position, content, true);
+                        self.request_restart(position, content, true, None);
                     }
                 }
             }
             conversation::Action::Restart(position, content) => {
-                self.request_restart(position, content, false)
+                self.request_restart(position, content, false, None)
             }
+            // The model is chosen only once the restart goes ahead.
             conversation::Action::RestartWith(position, content, model) => {
-                self.choose_model(model);
-                self.request_restart(position, content, false)
+                self.request_restart(position, content, false, Some(model))
             }
             conversation::Action::UndoChanges(position) => self.request_undo(id, position),
             conversation::Action::Branch(position) => {

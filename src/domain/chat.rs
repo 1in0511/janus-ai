@@ -209,6 +209,8 @@ impl Chat {
         self.messages.is_empty()
             && self.workspace.is_none()
             && self.draft.is_empty()
+            && self.draft_attachments.is_empty()
+            && self.draft_command.is_none()
             && self.instructions.is_empty()
     }
 

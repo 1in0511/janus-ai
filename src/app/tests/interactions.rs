@@ -1178,21 +1178,28 @@ fn long_chat_instructions_keep_save_on_screen_and_the_dialog_closes_with_its_cha
 
 #[test]
 fn a_chat_with_only_instructions_stays_listed_and_is_not_reused() {
-    let mut app = app();
-    app.new_chat();
-    let id = app.state.selected.unwrap();
-    assert_ne!(id, 1);
-    let chat = app.state.chats.iter_mut().find(|c| c.id == id).unwrap();
-    chat.instructions = "Play a pirate.".into();
-    assert!(
-        crate::ui::layout::sidebar::listed(&app.state.chats, None)
-            .iter()
-            .any(|chat| chat.id == id)
-    );
-    app.state.selected = Some(1);
-    app.new_chat();
-    assert_ne!(app.state.selected, Some(id));
-    assert_ne!(app.state.selected, Some(1));
+    // Nor one holding only an attachment.
+    for attachment in [false, true] {
+        let mut app = app();
+        app.new_chat();
+        let id = app.state.selected.unwrap();
+        assert_ne!(id, 1);
+        let chat = app.state.chats.iter_mut().find(|c| c.id == id).unwrap();
+        if attachment {
+            chat.draft_attachments.push(Default::default());
+        } else {
+            chat.instructions = "Play a pirate.".into();
+        }
+        assert!(
+            crate::ui::layout::sidebar::listed(&app.state.chats, None)
+                .iter()
+                .any(|chat| chat.id == id)
+        );
+        app.state.selected = Some(1);
+        app.new_chat();
+        assert_ne!(app.state.selected, Some(id));
+        assert_ne!(app.state.selected, Some(1));
+    }
 }
 
 #[test]

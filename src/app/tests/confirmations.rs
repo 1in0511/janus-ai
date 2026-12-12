@@ -48,7 +48,7 @@ fn deleting_a_chat_waits_for_confirmation_and_escape_cancels_it() {
 fn restarting_before_later_exchanges_waits_for_confirmation() {
     let mut app = app();
     exchanges(&mut app, 3);
-    app.request_restart(2, "edited".into(), true);
+    app.request_restart(2, "edited".into(), true, None);
     match &app.confirm {
         Some(Pending::Restart {
             position, later, ..
@@ -59,6 +59,19 @@ fn restarting_before_later_exchanges_waits_for_confirmation() {
     assert_eq!(app.state.chats[0].messages.len(), 6);
     assert_eq!(app.state.chats[0].messages[2].content, "question 1");
     assert!(app.active.is_empty());
+
+    // Regenerating with another model chooses it only once confirmed.
+    let chosen = app.state.settings.chat_model.clone();
+    app.confirm = None;
+    app.request_restart(2, "question 1".into(), false, Some("other-model".into()));
+    assert!(app.confirm.is_some());
+    app.confirm = None;
+    assert_eq!(app.state.settings.chat_model, chosen, "cancelled");
+    app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
+    app.request_restart(2, "question 1".into(), false, Some("other-model".into()));
+    app.confirm_pending();
+    assert_eq!(app.state.settings.chat_model, "other-model");
+    app.stop(1);
 }
 
 #[test]
@@ -67,7 +80,7 @@ fn redoing_the_latest_exchange_needs_no_confirmation() {
     // Nothing listens here: the restarted request fails at once and is stopped below.
     app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
     exchanges(&mut app, 2);
-    app.request_restart(2, "question 1 again".into(), false);
+    app.request_restart(2, "question 1 again".into(), false, None);
     assert!(app.confirm.is_none());
     assert_eq!(app.state.chats[0].messages[2].content, "question 1 again");
     assert!(app.active.contains_key(&1));
@@ -313,7 +326,7 @@ fn an_earlier_edit_can_go_to_a_new_chat_and_leave_the_original_whole() {
     // Nothing listens here: the restarted request fails at once and is stopped below.
     app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
     exchanges(&mut app, 3);
-    app.request_restart(2, "question 1, edited".into(), true);
+    app.request_restart(2, "question 1, edited".into(), true, None);
     let context = egui::Context::default();
     theme::apply(&context);
     let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
@@ -692,4 +705,57 @@ fn imported_settings_replace_the_current_ones_once_confirmed() {
     assert!(app.confirm.is_none());
     assert!(app.toast.as_ref().is_some_and(|toast| toast.error));
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn escape_closes_the_prompt_list_before_it_stops_the_reply() {
+    let mut app = app();
+    app.state.settings.prompts = vec![crate::domain::settings::SavedPrompt {
+        name: "translate".into(),
+        prompt: "Translate into English: {{input}}".into(),
+    }];
+    app.state.chats[0].draft = "/tr".into();
+    app.focus_input = true;
+    let (cancel, mut cancelled) = oneshot::channel();
+    app.active.insert(1, Active::reply(1, cancel));
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        let _ = context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        );
+    };
+    let escape = || {
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]
+    };
+    let listed = || {
+        context.data(|data| {
+            data.get_temp::<bool>(crate::ui::components::composer::suggestions_id())
+                .unwrap_or(false)
+        })
+    };
+    frame(&mut app, Vec::new());
+    frame(&mut app, Vec::new());
+    assert!(listed());
+    frame(&mut app, escape());
+    frame(&mut app, Vec::new());
+    assert!(!listed(), "the list is closed");
+    assert!(cancelled.try_recv().is_err(), "the reply goes on");
+    assert!(app.active.contains_key(&1));
+    frame(&mut app, escape());
+    assert!(cancelled.try_recv().is_ok());
 }

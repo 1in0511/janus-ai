@@ -13,6 +13,8 @@ pub(super) enum Pending {
         content: String,
         later: usize,
         edited: bool,
+        /// The model to regenerate with, chosen once this is confirmed.
+        model: Option<String>,
     },
     /// Put back the files the reply at `position` changed.
     Undo {
@@ -70,7 +72,13 @@ impl JanusApp {
     /// Restart from the user message at `position`. Redoing the latest exchange runs at
     /// once, as it always has; restarting further back would delete every exchange after
     /// it, so the user confirms that first.
-    pub(super) fn request_restart(&mut self, position: usize, content: String, edited: bool) {
+    pub(super) fn request_restart(
+        &mut self,
+        position: usize,
+        content: String,
+        edited: bool,
+        model: Option<String>,
+    ) {
         let Some(index) = self.current_index() else {
             return;
         };
@@ -82,6 +90,9 @@ impl JanusApp {
             .filter(|message| message.role == Role::User)
             .count();
         if later == 0 {
+            if let Some(model) = model {
+                self.choose_model(model);
+            }
             self.restart_message(position, &content);
         } else {
             self.confirm = Some(Pending::Restart {
@@ -90,6 +101,7 @@ impl JanusApp {
                 content,
                 later,
                 edited,
+                model,
             });
         }
     }
@@ -285,9 +297,13 @@ impl JanusApp {
                 chat,
                 position,
                 content,
+                model,
                 ..
             } => {
                 if self.state.selected == Some(chat) {
+                    if let Some(model) = model {
+                        self.choose_model(model);
+                    }
                     self.restart_message(position, &content);
                 }
             }
@@ -303,9 +319,13 @@ impl JanusApp {
             chat,
             position,
             content,
+            model,
             ..
         } = pending
         {
+            if let Some(model) = model.filter(|_| self.state.selected == Some(chat)) {
+                self.choose_model(model);
+            }
             // Restarting runs in whatever chat is selected, so only once the copy is.
             if self.state.selected == Some(chat)
                 && self.request_ready()

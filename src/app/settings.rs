@@ -155,6 +155,29 @@ impl JanusApp {
         }
     }
 
+    /// Switches off, for each chat's tools, the groups the settings switch off and, in a
+    /// read-only workspace chat, those that change things. A running request's tools
+    /// look them up at every call, so a change applies to it at once.
+    pub(super) fn refresh_tool_groups(&self) {
+        let settings = &self.state.settings;
+        for (id, session) in &self.tool_sessions {
+            let mut groups = settings.disabled_tool_groups.clone();
+            let workspace = self
+                .state
+                .chats
+                .iter()
+                .any(|chat| chat.id == *id && chat.workspace.is_some());
+            if workspace && settings.preferences.read_only {
+                groups.extend(
+                    crate::domain::settings::READ_ONLY_GROUPS
+                        .iter()
+                        .map(|group| group.to_string()),
+                );
+            }
+            session.set_disabled(&groups);
+        }
+    }
+
     pub(super) fn save_settings(&mut self) {
         if self.settings_changed_at.take().is_none() {
             return;
@@ -226,14 +249,12 @@ impl JanusApp {
             })
             || next.network != self.state.settings.network;
         if next != self.state.settings {
-            for session in self.tool_sessions.values() {
-                session.set_disabled(&next.disabled_tool_groups);
-            }
             if next.mcp_servers != self.state.settings.mcp_servers {
                 crate::agent::mcp::retain(&next.mcp_servers);
             }
             self.settings_draft = next.clone();
             self.state.settings = next;
+            self.refresh_tool_groups();
             if discovery_changed {
                 self.invalidate_models();
             }

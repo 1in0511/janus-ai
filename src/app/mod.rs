@@ -95,6 +95,8 @@ pub(crate) struct JanusApp {
     settings_workspace: Option<crate::ui::pages::settings::WorkspaceInstructions>,
     data_busy: bool,
     attachments_loading: std::collections::HashSet<u64>,
+    /// Files dropped or pasted in a chat while it was reading others, by chat.
+    waiting_inputs: std::collections::HashMap<u64, Vec<attachments::Input>>,
     /// Chats whose message waits for the pages it links to, with the message as sent.
     links_reading: HashMap<u64, String>,
     /// The links already read for each chat's next message.

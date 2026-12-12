@@ -329,3 +329,49 @@ fn a_read_only_workspace_chat_offers_only_the_tools_that_read() {
     assert!(names.iter().any(|name| name == "write_file"));
     assert!(!system.contains("read-only mode"));
 }
+
+#[test]
+fn saving_settings_keeps_a_read_only_chat_s_tools_off_and_the_button_turns_them_on() {
+    use crate::inference::{
+        Api,
+        tests::support::{service, set_protocol},
+    };
+    use std::time::{Duration, Instant};
+    let root = tempfile::tempdir().unwrap();
+    let (endpoint, server) = service(
+        "200 OK",
+        r#"{"choices":[{"message":{"content":"looked"},"finish_reason":"stop"}]}"#,
+        1,
+    );
+    let mut app = app();
+    app.state.settings.base_url = endpoint.base_url.clone();
+    set_protocol(&mut app.state.settings, Api::Chat);
+    app.state.settings.preferences.read_only = true;
+    app.state.chats[0].set_workspace(Some(root.path().canonicalize().unwrap()));
+    let id = app.state.chats[0].id;
+    app.start("how does this work?".into());
+    let until = Instant::now() + Duration::from_secs(5);
+    while !app.active.is_empty() && Instant::now() < until {
+        app.events();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    server.join().unwrap();
+    let offers = |app: &JanusApp, name: &str| {
+        app.tool_sessions[&id]
+            .definitions()
+            .iter()
+            .any(|tool| tool["name"] == name)
+    };
+    assert!(offers(&app, "read_file") && !offers(&app, "write_file"));
+    // Any other setting saved meanwhile leaves them off.
+    app.settings_draft = app.state.settings.clone();
+    app.settings_draft.instructions = "Be brief.".into();
+    app.settings_changed_at = Some(Instant::now());
+    app.save_settings();
+    assert_eq!(app.state.settings.instructions, "Be brief.");
+    assert!(!offers(&app, "write_file") && !offers(&app, "run_command"));
+    // Turned off, the tools come back at once.
+    app.state.settings.preferences.read_only = false;
+    app.refresh_tool_groups();
+    assert!(offers(&app, "write_file"));
+}

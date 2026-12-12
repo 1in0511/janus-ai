@@ -210,6 +210,13 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Exporting chats no longer fails as a whole when their attachments pass 40 MiB or one of them can no longer be read: attachments up to 160 MiB are included and the rest left out, with a note saying how many, and the export may be up to 256 MiB. Importing such a backup keeps the attachments it does not hold in their messages, as no longer available, and says how many.
 - An attachment that is gone from an earlier message, such as one left out of a backup or deleted from the data folder, no longer stops every later request in the chat: it goes to the model as a note saying it is no longer available.
 - Searches, file globs and the `@` file list follow the `.gitignore` files of folders inside the workspace too, each for what is below its folder, as Git does, so a package's own build output in a monorepo is skipped like the root's.
+- Read-only holds for a request already running: saving any setting no longer gives it back the tools that change files and run commands, and the eye button takes them away, or gives them back, at once.
+- Escape closes the list of saved prompts or files under the message field instead of stopping the reply being written; pressed again, it stops it.
+- Files dropped or pasted while others are still being added, or while a message's links are read, are added after them instead of being dropped without a word.
+- A message sent after the reply, or after the pages it links to, no longer closes an earlier message being edited; and pages that arrive while a regenerated reply is being written no longer cut it off: the message goes after it.
+- "Regenerate with" another model chooses that model only once the confirmation is accepted; cancelled, the model stays as it was.
+- A new chat holding only attachments or a saved prompt stays in the list and is not reused for the next new chat.
+- A request that runs into an internal error ends with a message pointing to the crash report, instead of leaving the chat waiting until Stop.
 
 ### Release
 
