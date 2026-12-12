@@ -3,8 +3,8 @@
 //! Office files are ZIP archives of XML. Word documents keep their headings, lists
 //! and tables (as Markdown-like lines); workbooks become one block of comma-separated
 //! rows per sheet, numbered as in Excel; presentations give each slide's text and
-//! speaker notes in the order they are shown; Word footnotes and endnotes follow the
-//! document, numbered where they are referred to.
+//! speaker notes in the order they are shown; Word footnotes, endnotes and comments
+//! follow the document, numbered where they are referred to.
 
 mod dates;
 #[cfg(test)]
@@ -130,18 +130,28 @@ fn word(archive: &Archive, budget: usize) -> Option<String> {
     let mut out = paragraphs(tokens(&document), &headings, budget, &mut references);
     if !references.is_empty() {
         let notes = notes(archive, &headings, budget.saturating_sub(out.len()));
-        out.push_str("\n\n## Notes\n");
-        for (number, key) in references.iter().enumerate() {
-            if let Some(note) = notes.get(key) {
-                out.push_str(&format!("[{}] {}\n", number + 1, note.trim()));
+        for (title, comments) in [("Notes", false), ("Comments", true)] {
+            let listed: Vec<_> = references
+                .iter()
+                .filter(|(kind, _)| (*kind == "comment") == comments)
+                .enumerate()
+                .filter_map(|(number, key)| Some((number + 1, notes.get(key)?)))
+                .collect();
+            if listed.is_empty() {
+                continue;
+            }
+            out.push_str(&format!("\n\n## {title}\n"));
+            let mark = if comments { "C" } else { "" };
+            for (number, note) in listed {
+                out.push_str(&format!("[{mark}{number}] {}\n", note.trim()));
             }
         }
     }
     Some(tidy(&out))
 }
 
-/// The footnotes and endnotes of a Word document by part and ID, such as
-/// `("footnote", "2")`.
+/// The footnotes, endnotes and comments of a Word document by part and ID, such as
+/// `("footnote", "2")`; each comment starts with its author's name.
 fn notes(
     archive: &Archive,
     headings: &HashMap<String, usize>,
@@ -149,11 +159,11 @@ fn notes(
 ) -> HashMap<(&'static str, String), String> {
     let mut notes = HashMap::new();
     let mut used = 0;
-    for kind in ["footnote", "endnote"] {
+    for kind in ["footnote", "endnote", "comment"] {
         let Some(xml) = archive.text(&format!("word/{kind}s.xml")) else {
             continue;
         };
-        let mut note: Option<(String, Vec<Token>)> = None;
+        let mut note: Option<(String, String, Vec<Token>)> = None;
         for token in tokens(&xml) {
             match &token {
                 Token::Open {
@@ -162,24 +172,26 @@ fn notes(
                     empty: false,
                 } if local(name) == kind => {
                     let id = attribute(attributes, "w:id").unwrap_or_default();
-                    note = Some((id.into_owned(), Vec::new()));
+                    let author = attribute(attributes, "w:author").unwrap_or_default();
+                    note = Some((id.into_owned(), author.into_owned(), Vec::new()));
                     continue;
                 }
                 Token::Close(name) if local(name) == kind => {
-                    if let Some((id, inner)) = note.take() {
+                    if let Some((id, author, inner)) = note.take() {
                         let text =
                             paragraphs(inner.into_iter(), headings, budget - used, &mut Vec::new());
                         used = (used + text.len()).min(budget);
-                        notes.insert(
-                            (kind, id),
-                            text.split_whitespace().collect::<Vec<_>>().join(" "),
-                        );
+                        let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if !author.is_empty() {
+                            text = format!("{author}: {text}");
+                        }
+                        notes.insert((kind, id), text);
                     }
                     continue;
                 }
                 _ => {}
             }
-            if let Some((_, inner)) = &mut note {
+            if let Some((.., inner)) = &mut note {
                 inner.push(token);
             }
         }
@@ -188,8 +200,8 @@ fn notes(
 }
 
 /// The text of Word paragraphs and tables, with Markdown-like headings, lists and
-/// tables; footnote and endnote references become `[1]`, numbered in order through
-/// `references`.
+/// tables; footnote and endnote references become `[1]` and comments `[C1]`, numbered
+/// in order through `references`.
 fn paragraphs<'a>(
     tokens: impl Iterator<Item = Token<'a>>,
     headings: &HashMap<String, usize>,
@@ -244,7 +256,14 @@ fn paragraphs<'a>(
                     };
                     let id = attribute(attributes, "w:id").unwrap_or_default();
                     references.push((kind, id.into_owned()));
-                    out.push_str(&format!("[{}]", references.len()));
+                    let number = references.iter().filter(|(kind, _)| *kind != "comment");
+                    out.push_str(&format!("[{}]", number.count()));
+                }
+                "commentReference" => {
+                    let id = attribute(attributes, "w:id").unwrap_or_default();
+                    references.push(("comment", id.into_owned()));
+                    let number = references.iter().filter(|(kind, _)| *kind == "comment");
+                    out.push_str(&format!("[C{}]", number.count()));
                 }
                 "tr" => out.push('|'),
                 "tc" => {

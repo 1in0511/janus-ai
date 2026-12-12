@@ -222,11 +222,12 @@ fn presentations_follow_their_slide_list_and_keep_speaker_notes() {
 }
 
 #[test]
-fn word_footnotes_and_endnotes_follow_the_text_numbered_where_they_are_referred_to() {
+fn word_notes_and_comments_follow_the_text_numbered_where_they_are_referred_to() {
     let document = format!(
         r#"<w:document {W}><w:body>
         <w:p><w:r><w:t>Sales rose</w:t></w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="2"/></w:r>
-          <w:r><w:t xml:space="preserve"> in spring</w:t></w:r><w:r><w:endnoteReference w:id="1"/></w:r><w:r><w:t>.</w:t></w:r></w:p>
+          <w:commentRangeStart w:id="0"/><w:r><w:t xml:space="preserve"> in spring</w:t></w:r><w:commentRangeEnd w:id="0"/>
+          <w:r><w:commentReference w:id="0"/></w:r><w:r><w:endnoteReference w:id="1"/></w:r><w:r><w:t>.</w:t></w:r></w:p>
         </w:body></w:document>"#
     );
     let footnotes = format!(
@@ -239,17 +240,22 @@ fn word_footnotes_and_endnotes_follow_the_text_numbered_where_they_are_referred_
     let endnotes = format!(
         r#"<w:endnotes {W}><w:endnote w:id="1"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t>Source: survey</w:t></w:r></w:p></w:endnote></w:endnotes>"#
     );
+    let comments = format!(
+        r#"<w:comments {W}><w:comment w:id="0" w:author="Li &amp; Co" w:initials="L"><w:p><w:r><w:annotationRef/></w:r><w:r><w:t>Which spring?</w:t></w:r></w:p></w:comment></w:comments>"#
+    );
     let file = zip(
         &[
             ("word/document.xml", &document),
             ("word/footnotes.xml", &footnotes),
             ("word/endnotes.xml", &endnotes),
+            ("word/comments.xml", &comments),
         ],
         &[],
     );
     assert_eq!(
         text(Kind::Word, &file, usize::MAX).unwrap(),
-        "Sales rose[1] in spring[2].\n\n## Notes\n[1] Unaudited figures. See the annex.\n[2] Source: survey"
+        "Sales rose[1] in spring[C1][2].\n\n## Notes\n[1] Unaudited figures. See the annex.\n\
+         [2] Source: survey\n\n## Comments\n[C1] Li & Co: Which spring?"
     );
 }
 
