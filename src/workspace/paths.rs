@@ -81,14 +81,20 @@ impl Workspace {
         } else {
             shell
         };
-        let network = if self.network.offline_commands {
+        // Commands in Windows PowerShell cannot be kept off the network.
+        let network = if self.network.offline_commands && !self.network.native_commands() {
             " Commands have no network access: only servers they start on this computer (localhost) are reachable, so do not try to download or install anything."
         } else {
             ""
         };
+        // Without the `\\?\` of a canonical Windows path, as the user and programs write it.
+        let root = self.root.display().to_string();
+        let root = match root.strip_prefix(r"\\?\") {
+            Some(rest) if !rest.starts_with("UNC") => rest.to_owned(),
+            _ => root,
+        };
         format!(
-            "You are an interactive assistant. Answer in the user's language. Your workspace is {}. Paths and command working directories are relative to this workspace.{shell}{network}",
-            self.root.display(),
+            "You are an interactive assistant. Answer in the user's language. Your workspace is {root}. Paths and command working directories are relative to this workspace.{shell}{network}",
         )
     }
 

@@ -40,8 +40,7 @@ async fn live_unavailable_wsl_is_shared_between_shell_tools() {
     assert!(
         fixture
             .session
-            .0
-            .shell_health
+            .shell_health()
             .get()
             .is_some_and(Result::is_err)
     );
@@ -301,4 +300,79 @@ async fn calls_wait_for_the_users_go_ahead_and_a_decline_runs_nothing() {
         assert_eq!(described(name).contains("PowerShell"), cfg!(windows));
     }
     fixture.session.set_network(&Default::default());
+}
+
+/// Through the session, as the model calls it: PowerShell starts, every command asks
+/// with no way to allow the rest of the request, and input to a process asks too.
+#[cfg(windows)]
+#[tokio::test]
+async fn commands_in_powershell_start_and_ask_every_time() {
+    use crate::domain::question::{Answer, QuestionPrompt, QuestionReply};
+    let fixture = Fixture::new();
+    fixture
+        .session
+        .set_network(&crate::domain::settings::NetworkSettings {
+            commands_without_wsl: true,
+            ..Default::default()
+        });
+    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+    let interaction = Interaction {
+        chat: 1,
+        request: 1,
+        emit: Arc::new(move |event| {
+            if let Event::Question { prompt, reply, .. } = event {
+                send.send((prompt, reply)).unwrap();
+            }
+        }),
+    };
+    let allow = |(prompt, reply): (QuestionPrompt, oneshot::Sender<QuestionReply>)| {
+        let question = &prompt.questions[0];
+        assert_eq!(question.options.len(), 2, "{:?}", question.options);
+        reply
+            .send(QuestionReply {
+                skipped: false,
+                answers: vec![Answer {
+                    id: question.id.clone(),
+                    selected: vec![question.options[0].clone()],
+                    text: String::new(),
+                }],
+            })
+            .unwrap();
+        question.question.clone()
+    };
+    for round in 0..2 {
+        let arguments = json!({"command": format!("Write-Output 'round {round}'")}).to_string();
+        let (result, asked) = tokio::join!(
+            fixture
+                .session
+                .execute("run_command", &arguments, Some(&interaction), |_| {}),
+            async { allow(receive.recv().await.unwrap()) },
+        );
+        assert!(asked.contains("Write-Output"), "{asked}");
+        let result: Value = serde_json::from_str(&result.output).unwrap();
+        assert_eq!(result["exit_code"], 0, "{result}");
+        assert_eq!(
+            result["stdout"].as_str().unwrap().trim(),
+            format!("round {round}")
+        );
+    }
+    let arguments =
+        json!({"command": "$line = [Console]::In.ReadLine(); Write-Output \"got $line\""})
+            .to_string();
+    let (started, _) = tokio::join!(
+        fixture
+            .session
+            .execute("start_process", &arguments, Some(&interaction), |_| {}),
+        async { allow(receive.recv().await.unwrap()) },
+    );
+    let started: Value = serde_json::from_str(&started.output).unwrap();
+    let id = started["session_id"].as_str().unwrap().to_owned();
+    let arguments = json!({"session_id": id, "input": "hi\n", "close_stdin": true}).to_string();
+    let (_, asked) = tokio::join!(
+        fixture
+            .session
+            .execute("send_process_input", &arguments, Some(&interaction), |_| {}),
+        async { allow(receive.recv().await.unwrap()) },
+    );
+    assert!(asked.contains("hi"), "{asked}");
 }

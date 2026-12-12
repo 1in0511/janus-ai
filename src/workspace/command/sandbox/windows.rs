@@ -47,31 +47,60 @@ impl Runtime {
 
 /// Runs a command as a Windows PowerShell 5.1 script, which every Windows 10 and 11
 /// has, in the workspace folder with the user's own environment. There is no sandbox:
-/// the command can reach whatever the user can, which is why each one asks first.
+/// the command can reach whatever the user can, which is why each one asks first, and
+/// keeping commands off the network is not possible here.
 pub(crate) struct Native {
     directory: tempfile::TempDir,
     executable: PathBuf,
 }
 
-/// Put before a command: output in UTF-8, which Janus reads, rather than the console's
-/// code page; no progress bars, which only slow a command whose output nobody watches.
-const PRELUDE: &str = concat!(
+/// What PowerShell is started with, before it reads the command: output and input in
+/// UTF-8, which Janus reads, rather than the console's code page (Python is asked for
+/// UTF-8 too); no progress bars, which only slow a command nobody watches; no git
+/// prompts for a password, which would wait on a console nobody sees.
+///
+/// The command is turned into a script block rather than run as a script file, so that
+/// an error in it is reported in UTF-8 with its own line numbers, `param` and `using`
+/// work at its top, and a policy that allows only signed scripts does not stop it.
+const LAUNCHER: &str = concat!(
     "$janusUtf8 = New-Object System.Text.UTF8Encoding $false\r\n",
     "try { [Console]::OutputEncoding = $janusUtf8 } catch {}\r\n",
     "try { [Console]::InputEncoding = $janusUtf8 } catch {}\r\n",
     "$OutputEncoding = $janusUtf8\r\n",
     "$ProgressPreference = 'SilentlyContinue'\r\n",
+    "$env:PYTHONUTF8 = '1'\r\n",
+    "$env:GIT_TERMINAL_PROMPT = '0'\r\n",
+    "try { $janusBlock = [ScriptBlock]::Create([IO.File]::ReadAllText('{script}', $janusUtf8)) }\r\n",
+    "catch { [Console]::Error.WriteLine($_.Exception.GetBaseException().Message); exit 1 }\r\n",
+    "try { & $janusBlock } catch { [Console]::Error.WriteLine(($_ | Out-String).Trim()); exit 1 }\r\n",
+    "exit 0\r\n",
 );
-/// Put after a command: a script ends with exit code 0 however its last command ended,
-/// so a failing last command passes on its own code, or 1 for a failed cmdlet.
-const TRAILER: &str = "\r\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } exit 1 }\r\n";
+/// Put after a command, which ends with the exit code of its last statement: the last
+/// program's own code, 1 for a failed cmdlet, and 0 when the only complaint is a program
+/// writing to a redirected stderr (`2>&1`), which Windows PowerShell counts as a failure
+/// even when the program succeeded.
+const TRAILER: &str = concat!(
+    "\r\n\r\n$janusSucceeded = $?\r\n",
+    "$janusCode = Get-Variable LASTEXITCODE -Scope Global -ValueOnly -ErrorAction Ignore\r\n",
+    "if (-not $janusSucceeded) {\r\n",
+    "    if ($janusCode) { exit $janusCode }\r\n",
+    "    if ($Error.Count -gt 0 -and \"$($Error[0].FullyQualifiedErrorId)\" -like 'NativeCommandError*') { exit 0 }\r\n",
+    "    exit 1\r\n",
+    "}\r\n",
+    "exit 0\r\n",
+);
 
 impl Native {
     fn new(workspace: &Workspace) -> Result<Self, String> {
-        if workspace.network.offline_commands {
+        // cmd.exe, which batch files and npm scripts run in, cannot start in a network
+        // folder: it falls back to the Windows folder.
+        if plain_path(&workspace.root)
+            .to_str()
+            .is_none_or(|path| path.starts_with(r"\\"))
+        {
             return Err(t!(
-                "不使用 WSL 时无法让命令断网：请在“设置 → 工作区与工具”中允许命令联网，或改回在 WSL 中运行命令",
-                "Commands cannot be kept off the network without WSL: allow commands to use the network under Settings → Workspace and tools, or run commands in WSL again"
+                "不使用 WSL 时，工作区需要位于本机磁盘上，不能是网络文件夹",
+                "Without WSL, the workspace must be on a local drive, not a network folder"
             )
             .into());
         }
@@ -109,27 +138,33 @@ impl Native {
         cwd: &Path,
         env: &Environment,
     ) -> Result<tokio::process::Command, String> {
-        let script = self.directory.path().join("command.ps1");
-        // With its byte order mark, Windows PowerShell reads the script as UTF-8 rather
-        // than in the system's code page.
-        let text = format!("\u{feff}{PRELUDE}{source}{TRAILER}");
-        fs::write(&script, text).map_err(|_| {
+        use base64::Engine;
+        let script = plain_path(&self.directory.path().join("command.ps1"));
+        fs::write(&script, format!("{source}{TRAILER}")).map_err(|_| {
             t!(
                 "无法准备工作区命令",
                 "Could not prepare the workspace command"
             )
         })?;
+        let script = script.to_str().ok_or(t!(
+            "临时目录的路径不是有效的 Unicode",
+            "The temporary folder's path is not valid Unicode"
+        ))?;
+        let launcher = LAUNCHER.replace("{script}", &script.replace('\'', "''"));
+        let utf16: Vec<u8> = launcher.encode_utf16().flat_map(u16::to_le_bytes).collect();
         let mut command = tokio::process::Command::new(&self.executable);
         command
             .args([
                 "-NoLogo",
                 "-NoProfile",
                 "-NonInteractive",
+                // For the scripts the command runs itself, such as npm's npm.ps1, which
+                // the default policy on Windows would refuse.
                 "-ExecutionPolicy",
                 "Bypass",
-                "-File",
+                "-EncodedCommand",
             ])
-            .arg(&script)
+            .arg(base64::engine::general_purpose::STANDARD.encode(utf16))
             .current_dir(plain_path(cwd))
             .envs(env)
             .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -137,12 +172,18 @@ impl Native {
     }
 }
 
-/// `path` without the `\\?\` prefix that canonical paths have, which programs given it as
-/// their folder do not all understand; kept for network paths, which need it.
-fn plain_path(path: &Path) -> PathBuf {
-    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
-        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
-        _ => path.to_owned(),
+/// `path` as Windows programs expect it: `C:\…` rather than the `\\?\C:\…` canonical
+/// paths have, and `\\server\share\…` rather than `\\?\UNC\server\share\…`.
+pub(crate) fn plain_path(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_owned();
+    };
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{share}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_owned()
     }
 }
 

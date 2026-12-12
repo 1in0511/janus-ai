@@ -92,13 +92,45 @@ fn without_wsl_commands_run_in_powershell_and_keep_their_exit_code() {
     let result = run_command(&workspace, "cmd /c exit 3; Write-Output after", ".");
     assert_eq!(result["exit_code"], 0, "{result}");
 
-    // Without WSL commands cannot be kept off the network, so they do not run.
+    // A program that writes to a redirected stderr and succeeds has succeeded.
+    let result = run_command(&workspace, "cmd /c \"echo warned 1>&2 & exit 0\" 2>&1", ".");
+    assert_eq!(result["exit_code"], 0, "{result}");
+    let result = run_command(&workspace, "cmd /c \"echo warned 1>&2 & exit 4\" 2>&1", ".");
+    assert_eq!(result["exit_code"], 4, "{result}");
+    // A command that does not parse says why, readably, with its own line numbers.
+    let result = run_command(
+        &workspace,
+        "Write-Output '错误'\nWrite-Output a && Write-Output b",
+        ".",
+    );
+    assert_eq!(result["exit_code"], 1, "{result}");
+    let stderr = result["stderr"].as_str().unwrap();
+    assert!(
+        stderr.contains("&&") && stderr.contains("line:2"),
+        "{result}"
+    );
+    // `param` at the top works, as in a script of its own.
+    let result = run_command(
+        &workspace,
+        "param($name = 'p')\nWrite-Output \"hello $name\"",
+        ".",
+    );
+    assert_eq!(
+        result["stdout"].as_str().unwrap().trim(),
+        "hello p",
+        "{result}"
+    );
+
+    // Commands cannot be kept off the network here: the choice is kept for WSL and
+    // the model is not told otherwise.
     workspace.network.offline_commands = true;
-    let args = json!({"command": "Write-Output never"}).to_string();
-    let result =
-        run_request(async { Ok(workspace.execute_async("run_command", &args, |_| {}).await) })
-            .unwrap();
-    assert!(result.output.contains("WSL"), "{}", result.output);
+    assert!(!workspace.instructions().contains("no network access"));
+    let result = run_command(&workspace, "Write-Output online", ".");
+    assert_eq!(
+        result["stdout"].as_str().unwrap().trim(),
+        "online",
+        "{result}"
+    );
     workspace.network.offline_commands = false;
 
     // A process started for the conversation reads its input as UTF-8 too.

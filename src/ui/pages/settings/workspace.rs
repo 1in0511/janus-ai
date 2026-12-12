@@ -150,15 +150,14 @@ pub(super) fn show(
         ))
         .changed()
     {
-        if draft.network.commands_without_wsl {
-            draft.network.offline_commands = false;
-        }
         changed = true;
     }
-    let mut online = !draft.network.offline_commands;
+    // Commands in PowerShell always reach the network; the choice is kept for WSL.
+    let native = draft.network.native_commands();
+    let mut online = !draft.network.offline_commands || native;
     if ui
         .add_enabled(
-            !draft.network.native_commands(),
+            !native,
             egui::Checkbox::new(&mut online, t!("命令可以联网", "Commands can use the network")),
         )
         .on_hover_text(t!(

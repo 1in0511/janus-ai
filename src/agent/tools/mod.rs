@@ -30,7 +30,9 @@ struct Inner {
     connectors_only: bool,
     workspace: Workspace,
     terminals: TerminalManager,
-    shell_health: tokio::sync::OnceCell<Result<(), String>>,
+    /// Whether commands can start, found by the first one: in the sandbox, and in
+    /// Windows PowerShell where the user chose it.
+    shell_health: [tokio::sync::OnceCell<Result<(), String>>; 2],
     network: Mutex<crate::domain::settings::NetworkSettings>,
     disabled: Mutex<std::collections::BTreeSet<String>>,
     knowledge: Mutex<crate::workspace::knowledge::Knowledge>,
@@ -50,7 +52,7 @@ struct Inner {
 /// What `run_command` is described as where commands run in Windows PowerShell.
 const NATIVE_RUN_COMMAND: &str = "Run a non-interactive Windows PowerShell 5.1 script on the user's Windows computer, without a sandbox; the user approves each one first. working_directory is relative to the workspace (default '.'). Use PowerShell syntax: ';' or 'if ($?) { ... }' instead of '&&', $env:NAME for environment variables, and Windows paths; cmd.exe built-ins need 'cmd /c'. Supports pipelines, builds, tests, git, and network clients found on the user's PATH. Streams stdout/stderr and captures at most 64 KiB per stream: when there is more, the first 16 KiB and the end are kept with a note of how much was left out between them. The exit code is the last command's. Kills the process tree on timeout or stop. Use start_process for development servers; never detach them with Start-Process or Start-Job. Never claim tests passed unless exit_code is zero.";
 /// What `start_process` is described as where commands run in Windows PowerShell.
-const NATIVE_START_PROCESS: &str = "Start a persistent Windows PowerShell 5.1 script on the user's Windows computer, without a sandbox (the user approves it first), in this conversation's workspace, with piped stdin/stdout/stderr (not a console). It survives model replies and tool calls, but stops when Janus exits or restarts. Use for dev servers or interactive line-based programs; bind servers to 127.0.0.1. Do not detach with Start-Process or Start-Job. Up to 8 active sessions per conversation.";
+const NATIVE_START_PROCESS: &str = "Start a persistent Windows PowerShell 5.1 script on the user's Windows computer, without a sandbox (the user approves it first), in this conversation's workspace, with piped stdin/stdout/stderr (not a console). It survives model replies and tool calls, but stops when Janus exits or restarts. Use for dev servers or interactive line-based programs; bind servers to 127.0.0.1. Read input with [Console]::In.ReadLine(), not Read-Host, which fails without a console. Do not detach with Start-Process or Start-Job. Up to 8 active sessions per conversation.";
 
 /// Tools through which sandboxed commands run, now or in the background.
 const COMMAND_TOOLS: [&str; 6] = [
@@ -127,27 +129,39 @@ impl SessionTools {
     pub(crate) fn set_images(&self, images: bool) {
         self.0.images.store(images, Ordering::Relaxed);
     }
+    /// Whether commands run in Windows PowerShell, outside any sandbox.
+    fn native_commands(&self) -> bool {
+        self.0.network.lock().unwrap().native_commands()
+    }
+    /// Whether this call runs or feeds a command outside any sandbox; such a call asks
+    /// every time, even in a request the user allowed everything for.
+    fn unsandboxed(&self, name: &str) -> bool {
+        matches!(name, "run_command" | "start_process" | "send_process_input")
+            && self.native_commands()
+    }
+    fn shell_health(&self) -> &tokio::sync::OnceCell<Result<(), String>> {
+        &self.0.shell_health[usize::from(self.native_commands())]
+    }
     /// Whether this call waits for the user's go-ahead before it runs.
     pub(crate) fn needs_approval(&self, name: &str, request: Option<u64>) -> bool {
         // MCP tools their server marks as changing nothing run without asking.
         let remote =
             super::mcp::is_remote(name) && !self.remote(name).is_some_and(|tool| tool.read_only());
         let command = matches!(name, "run_command" | "start_process") || remote;
-        // Commands outside any sandbox always ask.
-        let unsandboxed = matches!(name, "run_command" | "start_process")
-            && self.0.network.lock().unwrap().native_commands();
-        let needed = unsandboxed
-            || match *self.0.approval.lock().unwrap() {
-                Approval::Never => false,
-                Approval::Commands => command,
-                Approval::Changes => {
-                    command
-                        || matches!(
-                            catalog::group(name),
-                            Some("file-editor" | "file-organizer" | "file-delete" | "authoring")
-                        )
-                }
-            };
+        if self.unsandboxed(name) {
+            return true;
+        }
+        let needed = match *self.0.approval.lock().unwrap() {
+            Approval::Never => false,
+            Approval::Commands => command,
+            Approval::Changes => {
+                command
+                    || matches!(
+                        catalog::group(name),
+                        Some("file-editor" | "file-organizer" | "file-delete" | "authoring")
+                    )
+            }
+        };
         needed && (request.is_none() || *self.0.trusted_request.lock().unwrap() != request)
     }
     /// Asks the user whether a call may run, with what it would do.
@@ -181,16 +195,20 @@ impl SessionTools {
             detail.truncate(cut);
             detail.push('…');
         }
-        let options = [
-            t!("允许", "Allow"),
-            t!("本次请求中都允许", "Allow for this request"),
-            t!("拒绝", "Decline"),
-        ];
+        let allow = t!("允许", "Allow");
+        let for_request = t!("本次请求中都允许", "Allow for this request");
+        let decline = t!("拒绝", "Decline");
+        // A call outside any sandbox cannot be allowed for the rest of the request.
+        let options: Vec<&str> = if self.unsandboxed(name) {
+            vec![allow, decline]
+        } else {
+            vec![allow, for_request, decline]
+        };
         let prompt = QuestionPrompt {
             questions: vec![Question {
                 id: "approval".into(),
                 question: format!("{label}\n\n{detail}"),
-                options: options.map(String::from).into(),
+                options: options.iter().map(|option| option.to_string()).collect(),
                 multiple: false,
             }],
             approval: true,
@@ -215,8 +233,8 @@ impl SessionTools {
             .and_then(|answer| answer.selected.first())
             .filter(|_| !answer.skipped);
         match choice.map(String::as_str) {
-            Some(choice) if choice == options[0] => Ok(()),
-            Some(choice) if choice == options[1] => {
+            Some(choice) if choice == allow => Ok(()),
+            Some(choice) if choice == for_request && options.contains(&for_request) => {
                 *self.0.trusted_request.lock().unwrap() = Some(i.request);
                 Ok(())
             }
@@ -228,7 +246,7 @@ impl SessionTools {
             return false;
         }
         if matches!(name, "start_process" | "run_command")
-            && self.0.shell_health.get().is_some_and(Result::is_err)
+            && self.shell_health().get().is_some_and(Result::is_err)
         {
             return false;
         }
@@ -339,10 +357,12 @@ impl SessionTools {
         if matches!(name, "start_process" | "run_command")
             && !self.0.disabled.lock().unwrap().contains("terminal")
         {
+            // Probed as commands now run, which the settings of this request decide.
+            let mut workspace = self.0.workspace.clone();
+            workspace.network = self.0.network.lock().unwrap().clone();
             if let Err(reason) = self
-                .0
-                .shell_health
-                .get_or_init(|| probe_shell(&self.0.workspace))
+                .shell_health()
+                .get_or_init(|| probe_shell(&workspace))
                 .await
             {
                 return ToolResult::new(Err(reason.clone()), Vec::new());
@@ -546,7 +566,9 @@ impl SessionTools {
 mod tests;
 
 async fn probe_shell(workspace: &Workspace) -> Result<(), String> {
+    let native = workspace.network.native_commands();
     let backend = match std::env::consts::OS {
+        "windows" if native => "Windows PowerShell",
         "windows" => "WSL2/Bubblewrap",
         "linux" => "Bubblewrap",
         "macos" => "sandbox-exec",
@@ -556,13 +578,13 @@ async fn probe_shell(workspace: &Workspace) -> Result<(), String> {
     // It changes no files, so it needs no snapshots around it.
     let mut workspace = workspace.clone();
     workspace.snapshots = None;
-    let result = workspace
-        .execute_async(
-            "run_command",
-            r#"{"command":"printf janus-shell-ready","timeout_ms":10000}"#,
-            |_| {},
-        )
-        .await;
+    // Windows PowerShell has no printf, and can take a while to start the first time.
+    let probe = if native {
+        r#"{"command":"[Console]::Out.Write('janus-shell-ready')","timeout_ms":60000}"#
+    } else {
+        r#"{"command":"printf janus-shell-ready","timeout_ms":10000}"#
+    };
+    let result = workspace.execute_async("run_command", probe, |_| {}).await;
     let response: Value = serde_json::from_str(&result.output)
         .map_err(|_| t!("沙箱探测结果无效", "Invalid sandbox probe result"))?;
     let ready = response["exit_code"] == 0
@@ -580,9 +602,15 @@ async fn probe_shell(workspace: &Workspace) -> Result<(), String> {
         .map(str::trim)
         .find(|s| !s.is_empty())
         .unwrap_or(t!("缺少启动确认", "Missing startup confirmation"));
+    let detail = detail.chars().take(350).collect::<String>();
+    if native {
+        return Err(tf!(
+            "Windows PowerShell 无法运行命令：{detail}。修复后重新打开工作区。",
+            "Windows PowerShell cannot run commands: {detail}. Fix it and reopen the workspace."
+        ));
+    }
     Err(tf!(
-        "{backend} 沙箱不可用：{}。修复后重新打开工作区。",
-        "The {backend} sandbox is unavailable: {}. Fix it and reopen the workspace.",
-        detail.chars().take(350).collect::<String>()
+        "{backend} 沙箱不可用：{detail}。修复后重新打开工作区。",
+        "The {backend} sandbox is unavailable: {detail}. Fix it and reopen the workspace."
     ))
 }
