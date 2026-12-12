@@ -52,8 +52,8 @@ fn read_small(dir: &Dir, path: &Path) -> Result<Vec<u8>, String> {
 fn text(bytes: Vec<u8>) -> Result<String, String> {
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
         return Err(t!(
-            "文件是 UTF-16 编码，可用 run_command 配合 iconv 读取或转换",
-            "The file is UTF-16 encoded; read or convert it with run_command and iconv"
+            "文件是 UTF-16 编码，可用 run_command 读取，或把它转换为 UTF-8",
+            "The file is UTF-16 encoded; read it with run_command, or convert it to UTF-8"
         )
         .into());
     }
@@ -61,7 +61,7 @@ fn text(bytes: Vec<u8>) -> Result<String, String> {
         return Err(t!("文件包含二进制数据", "The file contains binary data").into());
     }
     String::from_utf8(bytes).map_err(|_| {
-        t!("文件不是 UTF-8 文本（可能是 GBK 等其他编码），可用 run_command 配合 iconv 读取或转换", "The file is not UTF-8 text (it may use another encoding such as GBK); read or convert it with run_command and iconv")
+        t!("文件不是 UTF-8 文本（可能是 GBK 等其他编码），可用 run_command 读取，或把它转换为 UTF-8", "The file is not UTF-8 text (it may use another encoding such as GBK); read it with run_command, or convert it to UTF-8")
             .into()
     })
 }
@@ -727,7 +727,7 @@ pub(super) fn execute(
         if let Some(encoding) = encoding {
             page["encoding"] = json!(encoding);
             page["note"] = json!(format!(
-                "Decoded from {encoding}. edit_file and write_file work in UTF-8: convert the file first (for example with iconv) if it must keep {encoding}."
+                "Decoded from {encoding}. edit_file and write_file work in UTF-8: convert the file with a command first if it must keep {encoding}."
             ));
         }
         let next = start.saturating_add(content.len() as u64);

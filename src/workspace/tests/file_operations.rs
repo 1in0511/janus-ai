@@ -419,7 +419,7 @@ fn crlf_files_are_edited_as_read_and_keep_their_line_endings() {
     assert!(refused.output.contains("UTF-16"), "{}", refused.output);
     fs::write(root.join("gbk.txt"), [0xC4, 0xE3, 0xBA, 0xC3]).unwrap();
     let refused = workspace.execute("read_file", &json!({"path":"gbk.txt"}).to_string());
-    assert!(refused.output.contains("iconv"), "{}", refused.output);
+    assert!(refused.output.contains("UTF-8"), "{}", refused.output);
     fs::remove_dir_all(root).unwrap();
 }
 

@@ -375,4 +375,14 @@ async fn commands_in_powershell_start_and_ask_every_time() {
         async { allow(receive.recv().await.unwrap()) },
     );
     assert!(asked.contains("hi"), "{asked}");
+    // Back in WSL, input to this session's processes still asks.
+    fixture.session.set_network(&Default::default());
+    let arguments = json!({"session_id": id, "input": "again\n"}).to_string();
+    let (_, asked) = tokio::join!(
+        fixture
+            .session
+            .execute("send_process_input", &arguments, Some(&interaction), |_| {}),
+        async { allow(receive.recv().await.unwrap()) },
+    );
+    assert!(asked.contains("again"), "{asked}");
 }

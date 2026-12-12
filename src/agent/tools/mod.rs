@@ -44,6 +44,9 @@ struct Inner {
     images: std::sync::atomic::AtomicBool,
     /// The request whose calls the user allowed all at once.
     trusted_request: Mutex<Option<u64>>,
+    /// Whether a process was started in Windows PowerShell, outside any sandbox; input
+    /// to the session's processes then asks even once commands run in WSL again.
+    native_process: std::sync::atomic::AtomicBool,
     closed: watch::Sender<bool>,
     /// Git settings and hooks that run programs, as they were before the first command.
     git_baseline: std::sync::OnceLock<git_guard::Baseline>,
@@ -94,6 +97,7 @@ impl SessionTools {
             approval: Mutex::default(),
             images: Default::default(),
             trusted_request: Mutex::default(),
+            native_process: Default::default(),
             closed: watch::channel(false).0,
             git_baseline: std::sync::OnceLock::new(),
             workspace,
@@ -136,8 +140,13 @@ impl SessionTools {
     /// Whether this call runs or feeds a command outside any sandbox; such a call asks
     /// every time, even in a request the user allowed everything for.
     fn unsandboxed(&self, name: &str) -> bool {
-        matches!(name, "run_command" | "start_process" | "send_process_input")
-            && self.native_commands()
+        match name {
+            "run_command" | "start_process" => self.native_commands(),
+            "send_process_input" => {
+                self.native_commands() || self.0.native_process.load(Ordering::Relaxed)
+            }
+            _ => false,
+        }
     }
     fn shell_health(&self) -> &tokio::sync::OnceCell<Result<(), String>> {
         &self.0.shell_health[usize::from(self.native_commands())]
@@ -383,6 +392,9 @@ impl SessionTools {
         };
         if let Err(error) = self.approve(name, &args, interaction).await {
             return ToolResult::new(Err(error), Vec::new());
+        }
+        if name == "start_process" && self.native_commands() {
+            self.0.native_process.store(true, Ordering::Relaxed);
         }
         if let Some(result) =
             self.0
