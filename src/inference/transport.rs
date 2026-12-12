@@ -190,8 +190,8 @@ impl Unreachable {
                 "Could not find {host}. Check the API URL, the network and the proxy."
             ),
             Self::Certificate(detail) => tf!(
-                "{host} 的证书未通过验证（{detail}）。请检查 API 地址；如果代理会解密 HTTPS 流量，也请检查代理。",
-                "The certificate of {host} was not accepted ({detail}). Check the API URL, and the proxy if it inspects HTTPS traffic."
+                "{host} 的证书未通过验证（{detail}）。请检查 API 地址；如果公司网络或代理会解密 HTTPS 流量，可以在 设置 → 模型服务 → 网络代理 → 额外信任的根证书 中选择它的根证书文件。",
+                "The certificate of {host} was not accepted ({detail}). Check the API URL; if a company network or proxy inspects HTTPS traffic, choose its root certificate under Settings → Model services → Network proxy → Extra trusted root certificates."
             ),
             Self::Other(detail) => {
                 let mut message: String = t!(
