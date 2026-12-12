@@ -18,6 +18,8 @@ pub(crate) struct Composer<'a> {
     /// Whether workspace chats only read, in a workspace chat.
     pub read_only: Option<bool>,
     pub workspace: Option<&'a Path>,
+    /// The folders other chats worked in, newest first, offered by the workspace button.
+    pub recent_workspaces: &'a [std::path::PathBuf],
     /// What this chat asks of the model on top of the default instructions.
     pub instructions: &'a str,
     /// The saved prompts `/` offers, and the name of the one picked for this message.
@@ -262,7 +264,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                         action.attach = atoms::circle_button(ui, Icon::Attach, t!("添加图片或文件", "Add images or files"), 32.).clicked();
                     });
                     ui.add_enabled_ui(!props.busy, |ui| {
-                        action.workspace = workspace_picker::show(ui, props.workspace);
+                        action.workspace = workspace_picker::show(ui, props.workspace, props.recent_workspaces);
                     });
                     action.instructions = instructions_button(ui, props.instructions).clicked();
                     if let Some(on) = props.web_search {

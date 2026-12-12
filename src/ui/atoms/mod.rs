@@ -23,7 +23,7 @@ pub(crate) use appearance::appearance;
 pub(crate) use bottom_sheet::BottomSheet;
 pub(crate) use brand_option::BrandOption;
 pub(crate) use buttons::{action_button, circle_button, icon_button, nav_button};
-pub(crate) use context_menu::{MenuItem, context_menu};
+pub(crate) use context_menu::{MenuItem, context_menu, menu_below};
 pub(crate) use copy_button::{copy_action, copy_button};
 pub(crate) use disclosure::{animated_body, openness, openness_with_duration};
 pub(crate) use dropdown::{Dropdown, DropdownItem};

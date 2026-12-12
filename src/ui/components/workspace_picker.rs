@@ -1,14 +1,22 @@
 use crate::ui::atoms::{self, Icon, MenuItem, TooltipExt};
 use eframe::egui;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Action {
     Choose,
     Clear,
+    /// One of the folders other chats worked in.
+    Open(PathBuf),
 }
 
-pub(crate) fn show(ui: &mut egui::Ui, workspace: Option<&Path>) -> Option<Action> {
+/// The chat's folder, with a click offering the `recent` folders other chats used,
+/// newest first, or the folder dialog straight away when there are none.
+pub(crate) fn show(
+    ui: &mut egui::Ui,
+    workspace: Option<&Path>,
+    recent: &[PathBuf],
+) -> Option<Action> {
     let mut action = None;
     ui.spacing_mut().item_spacing.x = 2.;
     let label = workspace
@@ -39,8 +47,32 @@ pub(crate) fn show(ui: &mut egui::Ui, workspace: Option<&Path>) -> Option<Action
             .frame(false)
             .truncate(),
     );
-    if response.clicked() {
-        action = Some(Action::Choose);
+    if recent.is_empty() {
+        if response.clicked() {
+            action = Some(Action::Choose);
+        }
+    } else {
+        let names: Vec<String> = recent.iter().map(|path| folder_name(path)).collect();
+        let paths: Vec<String> = recent
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        let items: Vec<MenuItem<'_>> = names
+            .iter()
+            .zip(&paths)
+            .map(|(name, path)| MenuItem::new(name, Icon::Folder).hint(path))
+            .chain(std::iter::once(MenuItem::new(
+                t!("选择其他文件夹…", "Choose another folder…"),
+                Icon::New,
+            )))
+            .collect();
+        match atoms::menu_below(ui, &response, &items, 240.) {
+            Some(index) if index < recent.len() => {
+                action = Some(Action::Open(recent[index].clone()))
+            }
+            Some(_) => action = Some(Action::Choose),
+            None => {}
+        }
     }
     let tooltip = workspace
         .map(|path| path.display().to_string())
@@ -78,4 +110,10 @@ pub(crate) fn show(ui: &mut egui::Ui, workspace: Option<&Path>) -> Option<Action
         action = Some(Action::Clear);
     }
     action
+}
+
+fn folder_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
 }

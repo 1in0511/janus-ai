@@ -1438,3 +1438,41 @@ fn a_local_lm_studio_is_set_up_as_an_openai_compatible_service() {
     assert!(!app.needs_service());
     assert_eq!(app.local_server, None);
 }
+
+#[test]
+fn the_workspace_button_offers_the_folders_other_chats_used() {
+    let first = crate::workspace::fixture();
+    let second = crate::workspace::fixture();
+    let mut app = app();
+    app.state.chats[0].draft.clear();
+    let mut older = Chat::new(2);
+    older.set_workspace(Some(first.clone()));
+    older.updated_at = 10;
+    let mut newer = Chat::new(3);
+    newer.set_workspace(Some(second.clone()));
+    newer.updated_at = 20;
+    let mut same = Chat::new(4);
+    same.set_workspace(Some(first.clone()));
+    same.updated_at = 5;
+    app.state.chats.extend([older, newer, same]);
+    assert_eq!(app.recent_workspaces(0), [second.clone(), first.clone()]);
+    // A chat's own folder is not offered again.
+    assert_eq!(app.recent_workspaces(1), std::slice::from_ref(&second));
+
+    let context = egui::Context::default();
+    theme::apply(&context);
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, vec![]);
+    chat_frame(&mut app, &context, click(&output, "选择工作区"));
+    // The menu opens instead of the folder dialog.
+    let name = second.file_name().unwrap().to_string_lossy().into_owned();
+    let output = chat_frame(&mut app, &context, vec![]);
+    assert!(app.state.chats[0].workspace.is_none());
+    chat_frame(&mut app, &context, click(&output, &name));
+    assert_eq!(
+        app.state.chats[0].workspace.as_deref(),
+        Some(Workspace::open(&second).unwrap().root.as_path())
+    );
+    std::fs::remove_dir_all(first).unwrap();
+    std::fs::remove_dir_all(second).unwrap();
+}

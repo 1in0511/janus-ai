@@ -246,6 +246,7 @@ impl JanusApp {
         let settings = self.composer_settings(self.state.chats[index].id);
         let models = self.state.settings.model_names();
         let dialog_open = self.dialog_open();
+        let recent_workspaces = self.recent_workspaces(index);
         let chat = &mut self.state.chats[index];
         let id = chat.id;
         let busy = self.active.contains_key(&id);
@@ -280,6 +281,7 @@ impl JanusApp {
                             None
                         },
                         workspace: chat.workspace.as_deref(),
+                        recent_workspaces: &recent_workspaces,
                         web_search: chat
                             .workspace
                             .is_none()
@@ -404,6 +406,10 @@ impl JanusApp {
                 self.choose_workspace();
                 ui.ctx().request_repaint();
             }
+            Some(workspace_picker::Action::Open(path)) => {
+                self.change_workspace(Some(&path));
+                ui.ctx().request_repaint();
+            }
             None => {}
         }
         if action.stop {
@@ -430,6 +436,27 @@ impl JanusApp {
         if action.send {
             self.start(self.state.chats[index].draft.clone());
         }
+    }
+
+    /// The folders the other chats work in, most recently used first, at most six; the
+    /// chat at `index` has its own folder left out.
+    pub(super) fn recent_workspaces(&self, index: usize) -> Vec<std::path::PathBuf> {
+        let current = self.state.chats[index].workspace.as_ref();
+        let mut used: Vec<(u64, &std::path::PathBuf)> = Vec::new();
+        for chat in &self.state.chats {
+            let Some(workspace) = chat.workspace.as_ref().filter(|w| Some(*w) != current) else {
+                continue;
+            };
+            match used.iter_mut().find(|(_, path)| *path == workspace) {
+                Some((at, _)) => *at = (*at).max(chat.updated_at),
+                None => used.push((chat.updated_at, workspace)),
+            }
+        }
+        used.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        used.into_iter()
+            .take(6)
+            .map(|(_, path)| path.clone())
+            .collect()
     }
 
     /// Makes `model` the one new requests use, as picking it in the message field does.

@@ -7,6 +7,7 @@ pub(crate) struct MenuItem<'a> {
     icon: Icon,
     enabled: bool,
     destructive: bool,
+    hint: Option<&'a str>,
 }
 
 impl<'a> MenuItem<'a> {
@@ -16,7 +17,14 @@ impl<'a> MenuItem<'a> {
             icon,
             enabled: true,
             destructive: false,
+            hint: None,
         }
+    }
+
+    /// Shown while the pointer rests on the item, such as the full path it stands for.
+    pub(crate) fn hint(mut self, hint: &'a str) -> Self {
+        self.hint = Some(hint);
+        self
     }
 
     pub(crate) fn enabled(mut self, enabled: bool) -> Self {
@@ -76,6 +84,40 @@ pub(crate) fn context_menu(ui: &Ui, response: &Response, items: &[MenuItem<'_>])
     selected
 }
 
+/// A menu that a click on `response` opens below it, `width` wide, and a second
+/// click or a click elsewhere closes; the index of the item picked.
+pub(crate) fn menu_below(
+    ui: &Ui,
+    response: &Response,
+    items: &[MenuItem<'_>],
+    width: f32,
+) -> Option<usize> {
+    let id = response.id.with("menu-below");
+    if response.clicked() {
+        ui.memory_mut(|memory| memory.toggle_popup(id));
+    }
+    let mut selected = None;
+    egui::popup::popup_below_widget(
+        ui,
+        id,
+        response,
+        egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 2.;
+            for (index, item) in items.iter().enumerate() {
+                if row(ui, item).clicked() {
+                    selected = Some(index);
+                }
+            }
+        },
+    );
+    if selected.is_some() {
+        ui.memory_mut(|memory| memory.close_popup());
+    }
+    selected
+}
+
 fn row(ui: &mut Ui, item: &MenuItem<'_>) -> Response {
     ui.add_enabled_ui(item.enabled, |ui| {
         let response = ui.add_sized(
@@ -107,14 +149,22 @@ fn row(ui: &mut Ui, item: &MenuItem<'_>) -> Response {
             color,
             16.,
         );
-        ui.painter().text(
-            response.rect.left_center() + egui::vec2(30., 0.),
-            egui::Align2::LEFT_CENTER,
-            item.label,
+        let mut label = egui::text::LayoutJob::simple_singleline(
+            item.label.to_owned(),
             egui::FontId::proportional(theme::menu_font_size(ui.ctx())),
             color,
         );
-        response
+        label.wrap = egui::text::TextWrapping::truncate_at_width(response.rect.width() - 38.);
+        let label = ui.painter().layout_job(label);
+        ui.painter().galley(
+            response.rect.left_center() + egui::vec2(30., -label.size().y / 2.),
+            label,
+            color,
+        );
+        match item.hint {
+            Some(hint) => response.on_hover_text(hint),
+            None => response,
+        }
     })
     .inner
 }
