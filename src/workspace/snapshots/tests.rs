@@ -32,7 +32,9 @@ fn changes_between_snapshots_are_text_file_changes_byte_for_byte() {
     fs::remove_file(root.join("gone.md")).unwrap();
     fs::write(root.join("src/新文件.rs"), "fn main() {}\n").unwrap();
     fs::write(root.join("ignored.log"), "noise").unwrap();
-    fs::write(root.join("picture.bin"), [0xff, 0x00, 0xfd]).unwrap();
+    // Git may see a change of contents only by the size on Windows, where its
+    // timestamps are coarse.
+    fs::write(root.join("picture.bin"), [0xff, 0x00, 0xfd, 0x00]).unwrap();
     fs::write(root.join("nul.txt"), "pla\0in").unwrap();
     #[cfg(unix)]
     {

@@ -18,7 +18,8 @@ pub(super) enum Pending {
     Undo {
         chat: u64,
         position: usize,
-        files: usize,
+        /// The files that go back, by path.
+        files: Vec<String>,
     },
 }
 
@@ -78,7 +79,7 @@ impl JanusApp {
         self.confirm = Some(Pending::Undo {
             chat,
             position,
-            files: files.len(),
+            files,
         });
     }
 
@@ -168,10 +169,7 @@ impl JanusApp {
                     "Undo this reply's file changes?"
                 )
                 .to_owned(),
-                tf!(
-                    "它改动过的 {files} 个文件会恢复到改动前的内容；之后又被修改过的文件会保留原样。",
-                    "The {files} files it changed go back to what they held before. Files changed since are left as they are."
-                ),
+                undo_body(files),
                 t!("撤销改动", "Undo changes"),
             ),
         };
@@ -228,4 +226,24 @@ impl JanusApp {
             self.confirmed(pending);
         }
     }
+}
+
+/// What undoing changes: how many files, and which, the first few by name.
+pub(super) fn undo_body(files: &[String]) -> String {
+    const NAMED: usize = 6;
+    let count = files.len();
+    let mut body = tf!(
+        "它改动过的 {count} 个文件会恢复到改动前的内容；之后又被修改过的文件会保留原样。",
+        "The {count} files it changed go back to what they held before. Files changed since are left as they are."
+    );
+    body.push('\n');
+    for file in files.iter().take(NAMED) {
+        body.push_str("\n• ");
+        body.push_str(file);
+    }
+    if count > NAMED {
+        body.push('\n');
+        body.push_str(&tf!("……以及另外 {} 个", "… and {} more", count - NAMED));
+    }
+    body
 }

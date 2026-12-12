@@ -250,7 +250,7 @@ fn undoing_a_reply_puts_its_files_back_once_confirmed_and_tells_the_next_request
         &context,
         vec![egui::Event::PointerMoved(pos), press(true), press(false)],
     );
-    assert!(matches!(app.confirm, Some(Pending::Undo { files: 1, .. })));
+    assert!(matches!(&app.confirm, Some(Pending::Undo { files, .. }) if files == &["main.rs"]));
     let edited = std::fs::read_to_string(root.join("main.rs")).unwrap();
     assert_eq!(
         edited, "fn start() {}\n",
@@ -432,4 +432,15 @@ fn picking_another_model_under_the_last_reply_regenerates_it_with_that_model() {
         .collect();
     assert_eq!(contents, ["question 0", ""]);
     app.stop(1);
+}
+
+#[test]
+fn the_undo_question_names_the_files_that_go_back() {
+    let files: Vec<String> = (1..=8).map(|n| format!("src/file{n}.rs")).collect();
+    let body = crate::app::confirm::undo_body(&files);
+    assert!(body.starts_with("它改动过的 8 个文件"), "{body}");
+    assert!(body.contains("\n• src/file1.rs\n• src/file2.rs"));
+    assert!(body.contains("src/file6.rs") && !body.contains("src/file7.rs"));
+    assert!(body.ends_with("以及另外 2 个"), "{body}");
+    assert!(!crate::app::confirm::undo_body(&files[..2]).contains("另外"));
 }
