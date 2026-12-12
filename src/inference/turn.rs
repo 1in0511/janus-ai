@@ -257,6 +257,12 @@ async fn attempt_turn(
         }
     }
     progress(TurnProgress::Connected);
+    // A wrong address often reaches a website, a login page or a gateway's start page,
+    // which answers 200 with HTML; read as a stream it only looked like a dropped
+    // connection, and was retried.
+    if super::errors::is_web_page(response.headers()) {
+        return Err(super::errors::web_page_error(response).await.into());
+    }
     let is_json = codec.framing == crate::inference::wire_types::Framing::Json
         || response
             .headers()

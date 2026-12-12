@@ -76,7 +76,62 @@ pub(super) fn error_detail(message: &str, key: &str) -> String {
     detail
 }
 
-pub(super) async fn http_error(mut response: reqwest::Response, key: &str) -> String {
+/// Whether a response is a web page rather than anything a model API sends.
+pub(super) fn is_web_page(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.to_ascii_lowercase().contains("text/html"))
+}
+
+/// What to say when the API address answered with a web page, naming the page.
+pub(super) async fn web_page_error(response: reqwest::Response) -> String {
+    let bytes = head(response).await;
+    let page = String::from_utf8_lossy(&bytes);
+    let title = page_title(&page)
+        .map(|title| tf!("（“{title}”）", " (“{title}”)"))
+        .unwrap_or_default();
+    tf!(
+        "API 地址返回的是一个网页{title}，不是模型接口的响应。请检查 API 地址：OpenAI 兼容的服务通常以 /v1 结尾；如果网络要先登录或经过代理，请先完成。",
+        "The API address returned a web page{title}, not a response from a model API. Check the API address: OpenAI-compatible services usually end in /v1. If the network needs you to sign in or go through a proxy, do that first."
+    )
+}
+
+/// The text of a page's `<title>`, tidied and cut short.
+fn page_title(page: &str) -> Option<String> {
+    let lower = page.to_ascii_lowercase();
+    let start = lower.find("<title")?;
+    let start = start + lower[start..].find('>')? + 1;
+    let end = start + lower[start..].find("</title")?;
+    let title = page[start..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = title.chars();
+    let mut short: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        short.push('…');
+    }
+    (!short.is_empty()).then_some(short)
+}
+
+/// The first 16 KiB of a response body, or what arrived of it within 10 seconds.
+async fn head(mut response: reqwest::Response) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while let Ok(Some(chunk)) = response.chunk().await {
+            let count = (16_384 - bytes.len()).min(chunk.len());
+            bytes.extend_from_slice(&chunk[..count]);
+            if bytes.len() == 16_384 {
+                break;
+            }
+        }
+    })
+    .await;
+    bytes
+}
+
+pub(super) async fn http_error(response: reqwest::Response, key: &str) -> String {
     let status = response.status();
     let hint = match status.as_u16() {
         401 | 403 => t!(
@@ -103,17 +158,7 @@ pub(super) async fn http_error(mut response: reqwest::Response, key: &str) -> St
         "The model service returned HTTP {}: {hint}",
         status.as_u16()
     );
-    let mut bytes = Vec::new();
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while let Ok(Some(chunk)) = response.chunk().await {
-            let count = (16_384 - bytes.len()).min(chunk.len());
-            bytes.extend_from_slice(&chunk[..count]);
-            if bytes.len() == 16_384 {
-                break;
-            }
-        }
-    })
-    .await;
+    let bytes = head(response).await;
     let body = String::from_utf8_lossy(&bytes);
     let raw = serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| {
         if body.trim_start().starts_with('<') {

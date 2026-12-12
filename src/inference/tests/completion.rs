@@ -164,3 +164,27 @@ fn stream_closed_before_a_terminal_marker_does_not_execute_prepared_tools() {
     server.join().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn an_address_that_answers_with_a_web_page_is_named_and_not_retried() {
+    let page = "<!doctype html><html><head>\n<TITLE>  Example   Gateway </TITLE></head><body><h1>Welcome</h1></body></html>";
+    for streaming in [true, false] {
+        let (mut settings, server) =
+            scripted_service(vec![("200 OK", "text/html; charset=utf-8", page)]);
+        settings.model = "web-page-fixture".into();
+        if !streaming {
+            settings.provider = crate::domain::settings::Provider::Ollama;
+        }
+        let error = run_request(stream_chat(&settings, &[], |_| {}, |_| {})).unwrap_err();
+        assert!(
+            error.contains("返回的是一个网页") && error.contains("“Example Gateway”"),
+            "{error}"
+        );
+        assert_eq!(server.join().unwrap().len(), 1, "a web page is not retried");
+    }
+    // Listing the models, as the connection test does, says the same.
+    let (settings, server) = scripted_service(vec![("200 OK", "text/html", page)]);
+    let error = run_request(crate::inference::fetch_models(&settings)).unwrap_err();
+    assert!(error.contains("返回的是一个网页"), "{error}");
+    server.join().unwrap();
+}

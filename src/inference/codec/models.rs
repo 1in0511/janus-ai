@@ -55,6 +55,8 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
                 }
             }
             return Err(http_error(response, &settings.api_key).await);
+        } else if crate::inference::errors::is_web_page(response.headers()) {
+            return Err(crate::inference::errors::web_page_error(response).await);
         } else {
             super::decode(super::native::discovery::response(
                 &codec.connection,
