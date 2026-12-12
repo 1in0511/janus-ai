@@ -134,3 +134,23 @@ pub fn choose_attachments() -> Result<Vec<PathBuf>, String> {
             .collect()
     }
 }
+
+/// A message the user has to see before anything else happens, as why Janus could not
+/// start; nothing is done when this is not the main thread.
+pub fn alert(title: &str, message: &str) {
+    use objc2::{class, msg_send, msg_send_id, rc::Retained, runtime::AnyObject};
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    // SAFETY: NSApplication and NSAlert are used through their public selectors, on the
+    // main thread; the alert is retained until it is closed.
+    unsafe {
+        let application: Retained<AnyObject> =
+            msg_send_id![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![&*application, activateIgnoringOtherApps: true];
+        let alert: Retained<AnyObject> = msg_send_id![class!(NSAlert), new];
+        let _: () = msg_send![&*alert, setMessageText: &*NSString::from_str(title)];
+        let _: () = msg_send![&*alert, setInformativeText: &*NSString::from_str(message)];
+        let _: isize = msg_send![&*alert, runModal];
+    }
+}

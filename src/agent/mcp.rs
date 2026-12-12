@@ -1218,9 +1218,12 @@ fn clip(text: String) -> String {
 fn command(config: &McpServer, root: &Path) -> tokio::process::Command {
     let path = crate::platform::login::search_path();
     let mut command = tokio::process::Command::new(program(&config.command, &path));
+    // What a profile exports, as JAVA_HOME or a token, reaches the server as it does
+    // when Janus is opened from a terminal; the server's own settings come last.
     command
         .args(&config.args)
         .current_dir(working_directory(config, root))
+        .envs(crate::platform::login::missing_variables())
         .env("PATH", &path)
         .envs(&config.env)
         .stdin(std::process::Stdio::piped())

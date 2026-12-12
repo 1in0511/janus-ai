@@ -10,15 +10,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+static ENVIRONMENT: OnceLock<HashMap<String, String>> = OnceLock::new();
+
 /// The login shell's environment, read once. Empty while it cannot be read, which is
-/// tried again a minute later: a slow profile or a busy computer at start-up should not
-/// leave the whole session without the user's tools.
+/// tried again a minute later in the background: a slow profile or a busy computer at
+/// start-up should not leave the whole session without the user's tools, nor keep a
+/// command waiting on the profile each time.
 pub(crate) fn environment() -> &'static HashMap<String, String> {
-    static ENVIRONMENT: OnceLock<HashMap<String, String>> = OnceLock::new();
     static FAILED: Mutex<Option<Instant>> = Mutex::new(None);
     static EMPTY: OnceLock<HashMap<String, String>> = OnceLock::new();
     if let Some(environment) = ENVIRONMENT.get() {
         return environment;
+    }
+    // Windows programs get the user's environment however they are opened.
+    if cfg!(not(unix)) {
+        return EMPTY.get_or_init(HashMap::new);
     }
     let mut failed = FAILED
         .lock()
@@ -26,13 +32,35 @@ pub(crate) fn environment() -> &'static HashMap<String, String> {
     if let Some(environment) = ENVIRONMENT.get() {
         return environment;
     }
-    if failed.is_none_or(|at| at.elapsed() > Duration::from_secs(60)) {
-        match read() {
+    match *failed {
+        // The first reading is waited for.
+        None => match read() {
             Some(environment) => return ENVIRONMENT.get_or_init(|| environment),
             None => *failed = Some(Instant::now()),
+        },
+        Some(at) if at.elapsed() > Duration::from_secs(60) => {
+            *failed = Some(Instant::now());
+            let _ = std::thread::Builder::new()
+                .name("login-environment".into())
+                .spawn(|| {
+                    if let Some(environment) = read() {
+                        let _ = ENVIRONMENT.set(environment);
+                    }
+                });
         }
+        Some(_) => {}
     }
     EMPTY.get_or_init(HashMap::new)
+}
+
+/// The variables of the login shell that this process lacks, as when it was opened from
+/// the Finder or a desktop launcher, for programs it starts as the user's own, such as
+/// MCP servers; not those that only describe the shell itself.
+pub(crate) fn missing_variables() -> impl Iterator<Item = (&'static String, &'static String)> {
+    environment().iter().filter(|(name, _)| {
+        !matches!(name.as_str(), "PWD" | "OLDPWD" | "SHLVL" | "_" | "PATH")
+            && std::env::var_os(name).is_none()
+    })
 }
 
 /// Reads the login shell's environment in the background, so that the first command or
@@ -80,25 +108,54 @@ pub(crate) fn path_entries() -> Vec<PathBuf> {
 }
 
 /// The PATH programs Janus starts itself are found in: the folders of `path_entries`
-/// that exist.
+/// that exist. Kept once the login shell has been read; until then it is worked out
+/// again each time, so a reading that comes later still adds the user's tools.
 pub(crate) fn search_path() -> OsString {
     static PATH: OnceLock<OsString> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let paths = path_entries().into_iter().filter(|path| path.is_dir());
-        std::env::join_paths(paths).unwrap_or_default()
-    })
-    .clone()
+    if let Some(path) = PATH.get() {
+        return path.clone();
+    }
+    let paths = path_entries().into_iter().filter(|path| path.is_dir());
+    let path = std::env::join_paths(paths).unwrap_or_default();
+    match ENVIRONMENT.get().is_some() || cfg!(not(unix)) {
+        true => PATH.get_or_init(|| path).clone(),
+        false => path,
+    }
+}
+
+/// The login shell's environment; with a shell that cannot be read, as one that takes
+/// other options or prints no PATH, the system's own login profile.
+#[cfg(unix)]
+fn read() -> Option<HashMap<String, String>> {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|shell| !shell.is_empty())
+        .unwrap_or_else(|| "/bin/sh".into());
+    read_from(&shell).or_else(|| (shell != "/bin/sh").then(|| read_from("/bin/sh")).flatten())
 }
 
 #[cfg(unix)]
-fn read() -> Option<HashMap<String, String>> {
+fn read_from(shell: &str) -> Option<HashMap<String, String>> {
     use std::{io::Read, os::unix::process::CommandExt};
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let marker = "__JANUS_ENV__";
-    let print = format!("printf '{marker}'; env -0; printf '{marker}'");
-    let mut command = std::process::Command::new(&shell);
+    let name = std::path::Path::new(shell)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    // Nushell has an `env` of its own; `^` runs the program.
+    let env = if name == "nu" { "^env" } else { "env" };
+    let print = format!("printf '{marker}'; {env} -0; printf '{marker}'");
+    let arguments: &[&str] = match name {
+        // csh and tcsh take -l only alone; -c reads their rc files.
+        "csh" | "tcsh" => &["-c"],
+        // PowerShell takes -Login only first.
+        "pwsh" | "pwsh-preview" => &["-l", "-c"],
+        _ => &["-i", "-l", "-c"],
+    };
+    let mut command = std::process::Command::new(shell);
     command
-        .args(["-i", "-l", "-c", &print])
+        .args(arguments)
+        .arg(&print)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
@@ -138,7 +195,11 @@ fn read() -> Option<HashMap<String, String>> {
     }
     let _ = child.wait();
     let text = text?;
-    (text.matches(marker).count() >= 2).then(|| parse(&text, marker))
+    // A shell that failed before printing the environment, or printed none, is not
+    // taken as one with no variables at all.
+    (text.matches(marker).count() >= 2)
+        .then(|| parse(&text, marker))
+        .filter(|environment| environment.contains_key("PATH"))
 }
 
 #[cfg(not(unix))]
@@ -166,6 +227,16 @@ mod tests {
         let environment = super::read().expect("the login shell's environment");
         assert!(environment.contains_key("PATH"), "{environment:?}");
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn shells_that_take_other_options_are_read_too() {
+        // tcsh refuses -l beside other options.
+        let environment = super::read_from("/bin/tcsh").expect("tcsh's environment");
+        assert!(environment.contains_key("PATH"), "{environment:?}");
+        // A shell that prints nothing is not taken for an empty environment.
+        assert!(super::read_from("/usr/bin/true").is_none());
     }
 
     #[test]

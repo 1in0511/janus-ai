@@ -29,7 +29,15 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(String, &'static str)> {
     if bytes.contains(&0) || bytes.is_ascii() {
         return None;
     }
-    let readable = |text: &String| !text.chars().any(|c| c.is_control() && !c.is_whitespace());
+    if let Some(text) = nearly_utf8(bytes) {
+        return Some((text, "UTF-8"));
+    }
+    // Escape, bell and backspace are part of coloured terminal output, as in a saved log.
+    let readable = |text: &String| {
+        !text
+            .chars()
+            .any(|c| c.is_control() && !c.is_whitespace() && !matches!(c, '\x1b' | '\x07' | '\x08'))
+    };
     // The encodings are told apart on the first lines; a line break is never part of
     // a character in any of them.
     let sample = match bytes
@@ -62,22 +70,91 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(String, &'static str)> {
     })
 }
 
+/// UTF-8 with a few bytes that are not, read with those bytes as U+FFFD: a character cut
+/// off at the end, as a log still being written or a sample cut at a byte count leaves
+/// it, or a stray byte from another encoding in text that is otherwise UTF-8. Text in the
+/// other encodings holds few valid UTF-8 characters past ASCII among many that are not.
+fn nearly_utf8(bytes: &[u8]) -> Option<String> {
+    let (mut wide, mut bad) = (0usize, 0usize);
+    let mut chunks = bytes.utf8_chunks().peekable();
+    while let Some(chunk) = chunks.next() {
+        wide += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
+        let invalid = chunk.invalid();
+        let cut_off = chunks.peek().is_none()
+            && std::str::from_utf8(invalid).is_err_and(|error| error.error_len().is_none());
+        if !invalid.is_empty() && !cut_off {
+            bad += 1;
+        }
+    }
+    (wide > 0 && wide >= 8 * bad).then(|| String::from_utf8_lossy(bytes).into_owned())
+}
+
 /// `bytes` in the charset `label`, failing at any byte that is not valid there.
 fn strict(bytes: &[u8], label: &str) -> Option<String> {
     if label == "windows-1252" {
         return windows_1252(bytes);
     }
     let (name, page) = charset(label)?;
+    let text = system(bytes, name, page, false);
+    // Windows writes the euro sign in GBK as the single byte 0x80, which GB18030 leaves
+    // out, and in Big5 as A3 E1, which not every iconv's Big5 has.
+    let euro: &[u8] = match label {
+        "gb18030" => b"\x80",
+        "big5" => b"\xa3\xe1",
+        _ => return text,
+    };
+    if text.is_none() && bytes.windows(euro.len()).any(|window| window == euro) {
+        return with_euro(bytes, euro, name, page);
+    }
+    text
+}
+
+/// `bytes` through the system's converter: iconv by `name`, or Windows by code page.
+fn system(bytes: &[u8], name: &'static std::ffi::CStr, page: u32, lossy: bool) -> Option<String> {
     #[cfg(unix)]
     {
         let _ = page;
-        convert(bytes, name, false)
+        convert(bytes, name, lossy)
     }
     #[cfg(windows)]
     {
         let _ = name;
-        convert(bytes, page, false)
+        convert(bytes, page, lossy)
     }
+}
+
+/// Text holding the euro sign as `euro` where a character starts, read in the charset
+/// between them. Characters in GBK and Big5 take two bytes from a lead byte past 0x80,
+/// and GB18030's four-byte ones have a digit second.
+fn with_euro(
+    bytes: &[u8],
+    euro: &[u8],
+    name: &'static std::ffi::CStr,
+    page: u32,
+) -> Option<String> {
+    let mut text = String::new();
+    let (mut start, mut at) = (0, 0);
+    while at < bytes.len() {
+        if bytes[at..].starts_with(euro) {
+            text.push_str(&system(&bytes[start..at], name, page, false)?);
+            text.push('€');
+            at += euro.len();
+            start = at;
+            continue;
+        }
+        at += match bytes[at] {
+            0x81..=0xfe if bytes.get(at + 1).is_some_and(u8::is_ascii_digit) => 4,
+            0x81..=0xfe => 2,
+            _ => 1,
+        };
+    }
+    text.push_str(&system(
+        &bytes[start.min(bytes.len())..],
+        name,
+        page,
+        false,
+    )?);
+    Some(text)
 }
 
 /// How much `text`, read as `label`, looks like the language that encoding is for: the
@@ -184,16 +261,7 @@ fn windows_1252(bytes: &[u8]) -> Option<String> {
 pub(crate) fn decode_labeled(bytes: &[u8], label: &str) -> Option<String> {
     let label = label.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
     let (name, page) = charset(&label)?;
-    #[cfg(unix)]
-    {
-        let _ = page;
-        convert(bytes, name, true)
-    }
-    #[cfg(windows)]
-    {
-        let _ = name;
-        convert(bytes, page, true)
-    }
+    system(bytes, name, page, true)
 }
 
 /// The system's name for a charset and its Windows code page, by the labels pages use.
@@ -436,6 +504,42 @@ mod tests {
         assert_eq!((text.chars().count(), name), (60_001, "GB18030"));
         // Bytes that are valid in some encoding but read like none of them are refused.
         assert_eq!(decode(b"\x82 \x89 \x82"), None);
+    }
+
+    #[test]
+    fn nearly_utf8_text_euro_signs_and_coloured_logs_are_read() {
+        // A log cut off inside its last character is still UTF-8.
+        let mut cut = "中文日志\n第二行".as_bytes().to_vec();
+        cut.pop();
+        assert_eq!(
+            decode(&cut),
+            Some(("中文日志\n第二\u{fffd}".into(), "UTF-8"))
+        );
+        // So is UTF-8 text with one stray Latin-1 byte in it.
+        let mut stray = "Résumé: café crème, brûlée à la française, élève"
+            .as_bytes()
+            .to_vec();
+        stray.extend(b" \xe9t\xe9");
+        let (text, name) = decode(&stray).unwrap();
+        assert_eq!(name, "UTF-8");
+        assert!(text.starts_with("Résumé: café crème"), "{text}");
+        // A Latin-1 file with no UTF-8 in it is still read as Windows-1252.
+        assert_eq!(decode(b"caf\xe9"), Some(("café".into(), "Windows-1252")));
+        // Coloured output saved in GBK.
+        assert_eq!(
+            decode(b"\x1b[31m\xd6\xd0\xce\xc4\x1b[0m"),
+            Some(("\x1b[31m中文\x1b[0m".into(), "GB18030"))
+        );
+        // The euro sign as Windows writes it in GBK, beside a character whose second
+        // byte is also 0x80, and in Big5.
+        assert_eq!(
+            decode(b"\xbc\xdb\xb8\xf1\xb1\xed\x80100 \x81\x80"),
+            Some(("价格表€100 亐".into(), "GB18030"))
+        );
+        assert_eq!(
+            decode(b"\xbb\xf9\xae\xe6\xaa\xed\xa3\xe1100"),
+            Some(("價格表€100".into(), "Big5"))
+        );
     }
 
     #[test]

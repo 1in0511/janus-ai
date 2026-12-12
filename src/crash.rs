@@ -33,6 +33,13 @@ pub(crate) fn install() {
     }));
 }
 
+/// Saves why the window could not open: that is no panic, and an app opened from the
+/// Finder or a launcher has nowhere to print it.
+pub(crate) fn startup_failed(error: &str) -> io::Result<PathBuf> {
+    let report = report("main", &format!("Janus could not start: {error}"), "(none)");
+    write(&directory(), &report, now())
+}
+
 fn now() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

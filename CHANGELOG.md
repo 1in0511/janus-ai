@@ -134,6 +134,15 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - Commands in one workspace no longer wait while a large workspace is being snapshotted for another chat.
   - Turning off a setting a command added to a Git config keeps the rest of the file byte for byte, instead of replacing characters in another encoding, such as a Latin-1 name.
   - A command that ends just before its time limit, while its last output is still being read, is no longer reported as having run too long.
+- Text and platform:
+  - A UTF-8 file with a character cut off at the end, as a log still being written leaves it, or with a stray byte from another encoding, is read as UTF-8 with those bytes replaced, instead of being refused or read as GBK or Windows-1252 nonsense.
+  - GBK and Big5 text with the euro sign as Windows writes it is read, and so are logs in GBK and other legacy encodings that hold terminal colour codes.
+  - Korean text shows on macOS and Windows, where the interface fonts have no Hangul.
+  - Fonts take a fraction of the memory on macOS (the Chinese system font is no longer read whole twice and copied again), and half on Linux and Windows.
+  - The HTML preview on macOS stays on its page: a link, a refresh or a script can no longer load another address inside Janus, as on Linux and Windows.
+  - A login shell profile that could not be read at start-up is read again later without making commands wait, and MCP servers then find the tools it puts on the PATH; tcsh, csh, PowerShell and Nushell login shells are read too.
+  - MCP servers get the variables the login shell exports, such as `JAVA_HOME`, also when Janus is opened from the Finder or a launcher.
+  - If the window cannot open, Janus says why and saves a report, and opening it again on Linux or Windows while it runs says it is already running, instead of doing nothing.
 - A request the service finds too long for the model is folded and sent again also when it says so inside its answer, as OpenAI's Responses API and Claude's context-window stop do, and in the words Kimi, Qwen, GLM and Grok use; what the round began to say is taken back first.
 - An empty answer, as Gemini sometimes gives after tool results, Gemini's malformed function calls and tool calls whose arguments are not JSON are asked for once more; DeepSeek's "server busy" stop is tried again. Out of credit (OpenAI's `insufficient_quota`) or a day's Gemini quota is said at once instead of after half a minute of retries, and the wait Gemini asks for after a per-minute limit is kept.
 - Large requests, as messages with big attachments, have time to be sent on a slow connection before the wait for an answer runs out, instead of timing out and being sent again.

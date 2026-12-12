@@ -1,12 +1,24 @@
 #[cfg(target_os = "macos")]
 pub use super::macos::{
-    choose_attachments, choose_directory, choose_export, choose_import, choose_open, choose_save,
+    alert, choose_attachments, choose_directory, choose_export, choose_import, choose_open,
+    choose_save,
 };
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod desktop {
     use rfd::FileDialog;
     use std::path::{Path, PathBuf};
+
+    /// A message the user has to see before anything else happens, as why Janus could
+    /// not start.
+    pub(crate) fn alert(title: &str, message: &str) {
+        let _ = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title(title)
+            .set_description(message)
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+    }
 
     pub(crate) fn choose_directory(current: Option<&Path>) -> Result<Option<PathBuf>, String> {
         let mut dialog = FileDialog::new().set_title(t!("选择工作区", "Choose workspace"));

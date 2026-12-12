@@ -30,7 +30,12 @@ fn main() -> eframe::Result<()> {
     let Some(_instance) = platform::single_instance::acquire(&janus::paths::data_directory())
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?
     else {
-        eprintln!("{}", t!("Janus 已在运行。", "Janus is already running."));
+        let running = t!("Janus 已在运行。", "Janus is already running.");
+        eprintln!("{running}");
+        // macOS brings the running app forward itself; a launcher elsewhere starts a
+        // second copy, which would otherwise end without a word.
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        platform::dialogs::alert(ui::identity::NAME, running);
         return Ok(());
     };
     let smoke = std::env::args_os().skip(1).any(|arg| arg == "--smoke-ui");
@@ -62,7 +67,7 @@ fn main() -> eframe::Result<()> {
         centered: true,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         ui::identity::NAME,
         options,
         Box::new(move |cc| {
@@ -85,5 +90,21 @@ fn main() -> eframe::Result<()> {
             }
             Ok(Box::new(app))
         }),
-    )
+    );
+    if let Err(error) = &result {
+        let error = error.to_string();
+        let message = match crash::startup_failed(&error) {
+            Ok(path) => tf!(
+                "{}\n\n详情已保存到 {}",
+                "{}\n\nThe details were saved to {}",
+                error,
+                path.display()
+            ),
+            Err(_) => error,
+        };
+        if !smoke {
+            platform::dialogs::alert(t!("Janus 无法启动", "Janus could not start"), &message);
+        }
+    }
+    result
 }

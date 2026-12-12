@@ -820,9 +820,12 @@ pub(super) fn execute(
         }
         if let Some(encoding) = encoding {
             page["encoding"] = json!(encoding);
-            page["note"] = json!(format!(
-                "Decoded from {encoding}. edit_file and write_file work in UTF-8: convert the file with a command first if it must keep {encoding}."
-            ));
+            page["note"] = json!(match encoding {
+                "UTF-8" => "A few bytes are not valid UTF-8, such as a character cut off at the end, and are shown as U+FFFD; edit_file and write_file would not keep them.".to_owned(),
+                _ => format!(
+                    "Decoded from {encoding}. edit_file and write_file work in UTF-8: convert the file with a command first if it must keep {encoding}."
+                ),
+            });
         }
         let next = start.saturating_add(content.len() as u64);
         if next <= lines.len() as u64 {

@@ -4,7 +4,14 @@ use core_foundation::{
     url::CFURL,
 };
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
-use std::{ffi::c_void, io, ptr};
+use std::{
+    collections::HashMap,
+    ffi::c_void,
+    io,
+    path::{Path, PathBuf},
+    ptr,
+    sync::{Mutex, OnceLock},
+};
 
 #[link(name = "CoreText", kind = "framework")]
 unsafe extern "C" {
@@ -46,11 +53,22 @@ fn system_fonts() -> io::Result<FontDefinitions> {
     ] {
         fonts.font_data.insert(name.into(), data.into());
     }
+    // Hangul, which neither the system font nor PingFang has.
+    for (name, face) in [
+        ("macos-korean", "AppleSDGothicNeo-Regular"),
+        ("macos-korean-strong", "AppleSDGothicNeo-Bold"),
+    ] {
+        if let Some(data) = covering(face, "한국어 텍스트") {
+            fonts.font_data.insert(name.into(), data.into());
+        }
+    }
+    let korean = |name: &str| fonts.font_data.contains_key(name).then(|| name.to_owned());
     for (family, primary) in [
         (FontFamily::Proportional, "macos-ui"),
         (FontFamily::Monospace, "macos-monospace"),
     ] {
         let mut names = vec![primary.into(), "macos-cjk".into()];
+        names.extend(korean("macos-korean"));
         names.extend(
             fonts.families[&family]
                 .iter()
@@ -60,6 +78,7 @@ fn system_fonts() -> io::Result<FontDefinitions> {
         fonts.families.insert(family, names);
     }
     let mut strong_names = vec!["macos-ui-strong".into(), "macos-cjk-strong".into()];
+    strong_names.extend(korean("macos-korean-strong"));
     strong_names.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
     fonts.families.insert(
         FontFamily::Name(crate::ui::theme::STRONG_FONT_FAMILY.into()),
@@ -98,6 +117,22 @@ fn cjk_font(candidates: [&str; 2], minimum_weight: u16) -> io::Result<FontData> 
     ))
 }
 
+/// The face named `name` when it draws every character of `sample`; CoreText gives
+/// another font for a name it does not have.
+fn covering(name: &str, sample: &str) -> Option<FontData> {
+    let data = named_font(name).and_then(|font| font_data(&font)).ok()?;
+    let face = ttf_parser::Face::parse(&data.font, data.index).ok()?;
+    sample
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .all(|character| {
+            face.glyph_index(character)
+                .and_then(|glyph| face.glyph_bounding_box(glyph))
+                .is_some()
+        })
+        .then_some(data)
+}
+
 fn take_created(object: CFTypeRef) -> io::Result<CFType> {
     if object.is_null() {
         return Err(io::Error::other("macOS could not resolve a system font"));
@@ -125,11 +160,11 @@ fn font_data(font: &CFType) -> io::Result<FontData> {
         .downcast::<CFString>()
         .ok_or_else(|| io::Error::other("macOS system font has no PostScript name"))?
         .to_string();
-    let bytes = std::fs::read(path)?;
-    let face_count = ttf_parser::fonts_in_collection(&bytes).unwrap_or(1);
+    let bytes = file_bytes(&path)?;
+    let face_count = ttf_parser::fonts_in_collection(bytes).unwrap_or(1);
     let index = (0..face_count)
         .find(|&index| {
-            ttf_parser::Face::parse(&bytes, index).is_ok_and(|face| {
+            ttf_parser::Face::parse(bytes, index).is_ok_and(|face| {
                 face.names().into_iter().any(|entry| {
                     entry.name_id == ttf_parser::name_id::POST_SCRIPT_NAME
                         && (entry.to_string().as_deref() == Some(name.as_str())
@@ -139,9 +174,50 @@ fn font_data(font: &CFType) -> io::Result<FontData> {
         })
         .or_else(|| (face_count == 1).then_some(0))
         .ok_or_else(|| io::Error::other(format!("system font face not found: {name}")))?;
-    let mut data = FontData::from_owned(bytes);
+    // Borrowed, the data is not copied again for each size and pixel density.
+    let mut data = FontData::from_static(bytes);
     data.index = index;
     Ok(data)
+}
+
+/// A font file, mapped once for the life of the program: PingFang alone is about 80 MB,
+/// and only the glyphs drawn are ever read in. CoreText maps the same system files,
+/// which are replaced, never rewritten in place, when the system updates them.
+fn file_bytes(path: &Path) -> io::Result<&'static [u8]> {
+    use std::os::fd::AsRawFd;
+    static FILES: OnceLock<Mutex<HashMap<PathBuf, &'static [u8]>>> = OnceLock::new();
+    let mut files = FILES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(bytes) = files.get(path) {
+        return Ok(bytes);
+    }
+    let file = std::fs::File::open(path)?;
+    let length = usize::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
+    if length == 0 {
+        return Err(io::Error::other("macOS system font file is empty"));
+    }
+    // SAFETY: a private read-only mapping of an open file, of its whole length; it is
+    // never unmapped, and stays valid once the descriptor is closed.
+    let address = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            length,
+            libc::PROT_READ,
+            libc::MAP_PRIVATE,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    let bytes: &'static [u8] = if address == libc::MAP_FAILED {
+        Box::leak(std::fs::read(path)?.into_boxed_slice())
+    } else {
+        // SAFETY: the mapping holds `length` readable bytes for the rest of the program.
+        unsafe { std::slice::from_raw_parts(address.cast::<u8>(), length) }
+    };
+    files.insert(path.to_path_buf(), bytes);
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -158,7 +234,7 @@ mod tests {
         ] {
             let names = &fonts.families[&family];
             assert!(names[0].starts_with("macos-"));
-            for character in "发送消息 Janus 123".chars() {
+            for character in "发送消息 Janus 123 한국어".chars() {
                 assert!(
                     names.iter().any(|name| {
                         let data = &fonts.font_data[name];
@@ -194,7 +270,7 @@ mod tests {
                 FontFamily::Monospace,
                 FontFamily::Name(crate::ui::theme::STRONG_FONT_FAMILY.into()),
             ] {
-                for character in "新对话设置发送消息Janus123".chars() {
+                for character in "新对话设置发送消息Janus123한국어".chars() {
                     let galley = fonts.layout_no_wrap(
                         character.to_string(),
                         egui::FontId::new(15., family.clone()),
