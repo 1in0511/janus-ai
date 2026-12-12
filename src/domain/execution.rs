@@ -140,6 +140,92 @@ pub(crate) fn spend<'a>(
     any.then_some((total, cost))
 }
 
+/// What model calls used in one month.
+#[derive(Debug, PartialEq)]
+pub(crate) struct MonthSpend {
+    pub year: i64,
+    pub month: i64,
+    pub calls: usize,
+    pub usage: Usage,
+    /// What the calls of priced models cost.
+    pub cost: f64,
+    /// Some calls were to models without a known price.
+    pub unpriced: bool,
+    /// Each model's share, the most expensive first, then the most used.
+    pub models: Vec<ModelSpend>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct ModelSpend {
+    pub model: String,
+    pub calls: usize,
+    pub usage: Usage,
+    pub cost: Option<f64>,
+}
+
+/// What the model calls among `steps` used, month by month (UTC), newest first.
+pub(crate) fn monthly<'a>(
+    steps: impl IntoIterator<Item = &'a Step>,
+    price: impl Fn(&str) -> Option<crate::domain::model::Price>,
+) -> Vec<MonthSpend> {
+    let mut rates = std::collections::HashMap::new();
+    let mut months: std::collections::BTreeMap<(i64, i64), Vec<ModelSpend>> = Default::default();
+    for step in steps {
+        let Some(used) = step.usage else {
+            continue;
+        };
+        let model = step.model.as_deref().unwrap_or_default();
+        let rate = *rates
+            .entry(model.to_owned())
+            .or_insert_with(|| price(model));
+        let (year, month, _) = super::date::civil((step.started_at / 1000 / 86_400) as i64);
+        let models = months.entry((year, month)).or_default();
+        let at = match models.iter().position(|entry| entry.model == model) {
+            Some(at) => at,
+            None => {
+                models.push(ModelSpend {
+                    model: model.into(),
+                    calls: 0,
+                    usage: Usage::default(),
+                    cost: rate.map(|_| 0.),
+                });
+                models.len() - 1
+            }
+        };
+        let entry = &mut models[at];
+        entry.calls += 1;
+        entry.usage += used;
+        if let (Some(cost), Some(rate)) = (&mut entry.cost, rate) {
+            *cost += rate.cost(&used);
+        }
+    }
+    months
+        .into_iter()
+        .rev()
+        .map(|((year, month), mut models)| {
+            models.sort_by(|a, b| {
+                b.cost
+                    .unwrap_or(0.)
+                    .total_cmp(&a.cost.unwrap_or(0.))
+                    .then((b.usage.input + b.usage.output).cmp(&(a.usage.input + a.usage.output)))
+            });
+            let mut usage = Usage::default();
+            for model in &models {
+                usage += model.usage;
+            }
+            MonthSpend {
+                year,
+                month,
+                calls: models.iter().map(|model| model.calls).sum(),
+                usage,
+                cost: models.iter().filter_map(|model| model.cost).sum(),
+                unpriced: models.iter().any(|model| model.cost.is_none()),
+                models,
+            }
+        })
+        .collect()
+}
+
 fn is_zero(value: &u64) -> bool {
     *value == 0
 }
@@ -244,4 +330,71 @@ pub(crate) struct Trace {
     pub message: usize,
     pub request: u64,
     pub steps: Vec<Step>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::model::Price;
+
+    #[test]
+    fn usage_adds_up_by_month_and_model() {
+        let step = |model: &str, at: &str, input, cached, output| {
+            let mut step = Step::new("model".into(), StepKind::Model, "Model".into());
+            step.model = (!model.is_empty()).then(|| model.to_owned());
+            step.usage = Some(Usage {
+                input,
+                cached,
+                output,
+            });
+            // Milliseconds at noon UTC on a day given as YYYY-MM-DD.
+            let days = (0..30_000)
+                .find(|&days| crate::domain::date::date(days) == at)
+                .unwrap();
+            step.started_at = (days as u64 * 86_400 + 43_200) * 1000;
+            step
+        };
+        let mut tool = Step::new("tool".into(), StepKind::Tool, "Tool".into());
+        tool.started_at = 0;
+        let steps = [
+            step("cheap", "2026-11-30", 1_000_000, 0, 0),
+            step("dear", "2026-12-01", 1_000_000, 500_000, 100_000),
+            step("cheap", "2026-12-12", 2_000_000, 0, 0),
+            step("cheap", "2026-12-31", 0, 0, 1_000_000),
+            step("unknown", "2026-12-05", 7, 0, 3),
+            step("", "2026-12-05", 1, 0, 1),
+            tool,
+        ];
+        let months = monthly(&steps, |model| match model {
+            "cheap" => Some(Price {
+                input: 1.,
+                output: 2.,
+                cache_read: None,
+            }),
+            "dear" => Some(Price {
+                input: 10.,
+                output: 20.,
+                cache_read: Some(1.),
+            }),
+            _ => None,
+        });
+        assert_eq!(months.len(), 2);
+        let december = &months[0];
+        assert_eq!((december.year, december.month), (2026, 12));
+        assert_eq!(december.calls, 5);
+        assert_eq!(december.usage.input, 3_000_008);
+        assert_eq!(december.usage.output, 1_100_004);
+        assert!(december.unpriced);
+        // dear: 5 + 0.5 + 2 = 7.5; cheap: 2 + 2 = 4.
+        assert!((december.cost - 11.5).abs() < 1e-9);
+        let names: Vec<_> = december.models.iter().map(|m| m.model.as_str()).collect();
+        assert_eq!(names, ["dear", "cheap", "unknown", ""]);
+        assert_eq!(december.models[1].calls, 2);
+        assert_eq!(december.models[2].cost, None);
+        let november = &months[1];
+        assert_eq!((november.year, november.month), (2026, 11));
+        assert!(!november.unpriced);
+        assert!((november.cost - 1.).abs() < 1e-9);
+        assert!(monthly(&[], |_| None).is_empty());
+    }
 }

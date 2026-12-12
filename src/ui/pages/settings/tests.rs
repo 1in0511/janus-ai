@@ -109,6 +109,36 @@ fn all_settings_groups_fit_the_content_width_and_keep_data_actions_separate_from
         image_bytes: 0,
         conversations: 2,
         busy: false,
+        usage: vec![crate::domain::execution::MonthSpend {
+            year: 2026,
+            month: 12,
+            calls: 3,
+            usage: crate::domain::execution::Usage {
+                input: 1_200_000,
+                cached: 800_000,
+                output: 35_000,
+            },
+            cost: 1.5,
+            unpriced: true,
+            models: vec![
+                crate::domain::execution::ModelSpend {
+                    model: "a-model-with-a-rather-long-name-from-some-provider/v2".into(),
+                    calls: 2,
+                    usage: crate::domain::execution::Usage {
+                        input: 1_200_000,
+                        cached: 800_000,
+                        output: 35_000,
+                    },
+                    cost: Some(1.5),
+                },
+                crate::domain::execution::ModelSpend {
+                    model: String::new(),
+                    calls: 1,
+                    usage: Default::default(),
+                    cost: None,
+                },
+            ],
+        }],
     };
     for (tab, label) in [
         (Tab::Services, "API 根地址"),

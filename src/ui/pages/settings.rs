@@ -58,6 +58,13 @@ pub(crate) struct DataInfo {
     pub image_bytes: usize,
     pub conversations: usize,
     pub busy: bool,
+    /// What model calls used, month by month; filled in only while the Data tab is open.
+    pub usage: Vec<crate::domain::execution::MonthSpend>,
+}
+
+/// Whether the settings page shows the Data tab, the only one that needs `DataInfo::usage`.
+pub(crate) fn showing_data(context: &egui::Context) -> bool {
+    context.data(|data| data.get_temp::<Tab>(egui::Id::new("settings-tab"))) == Some(Tab::Data)
 }
 
 pub(crate) struct WorkspaceInstructions {

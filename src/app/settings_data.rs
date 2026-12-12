@@ -50,6 +50,18 @@ impl JanusApp {
             image_bytes,
             conversations: self.state.chats.len(),
             busy: self.data_busy,
+            usage: if crate::ui::pages::settings::showing_data(context) {
+                crate::domain::execution::monthly(
+                    self.state
+                        .chats
+                        .iter()
+                        .flat_map(|chat| &chat.traces)
+                        .flat_map(|trace| &trace.steps),
+                    |model| self.state.settings.model_price(model),
+                )
+            } else {
+                Vec::new()
+            },
         }
     }
 

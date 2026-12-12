@@ -1,4 +1,8 @@
 use super::{DataAction, DataInfo, controls};
+use crate::{
+    domain::execution::{ModelSpend, MonthSpend},
+    ui::components::{composer::compact_tokens, message::dollars},
+};
 use eframe::egui::{self, RichText};
 
 pub(super) fn size(bytes: u64) -> String {
@@ -39,6 +43,8 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
     {
         action = Some(DataAction::OpenDirectory);
     }
+    ui.add_space(24.);
+    usage(ui, &info.usage);
     ui.add_space(24.);
     controls::section(
         ui,
@@ -82,4 +88,101 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
         action = Some(DataAction::ClearImages);
     }
     action
+}
+
+fn usage(ui: &mut egui::Ui, months: &[MonthSpend]) {
+    controls::section(
+        ui,
+        t!("用量", "Usage"),
+        t!(
+            "所有对话的模型调用按月（UTC）统计。费用按 models.dev 的价格估算，以服务商账单为准。",
+            "Model calls in all chats, by month (UTC). Costs are estimated from models.dev prices; the provider's bill is what counts."
+        ),
+    );
+    if months.is_empty() {
+        ui.label(RichText::new(t!("还没有用量记录。", "No usage recorded yet.")).weak());
+        return;
+    }
+    for (index, spend) in months.iter().enumerate() {
+        egui::CollapsingHeader::new(month_line(spend))
+            .id_salt(("usage-month", spend.year, spend.month))
+            .default_open(index == 0)
+            .show(ui, |ui| {
+                for model in &spend.models {
+                    ui.add(egui::Label::new(model_line(model)).wrap());
+                }
+            });
+    }
+}
+
+fn month_line(spend: &MonthSpend) -> String {
+    let month = if crate::i18n::english() {
+        const NAMES: [&str; 12] = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        let name = NAMES[(spend.month.clamp(1, 12) - 1) as usize];
+        format!("{name} {}", spend.year)
+    } else {
+        format!("{} 年 {} 月", spend.year, spend.month)
+    };
+    let mut line = tf!(
+        "{} · {} 次调用 · {} tokens",
+        "{} · {} calls · {} tokens",
+        month,
+        spend.calls,
+        compact_tokens(spend.usage.input + spend.usage.output)
+    );
+    if spend.models.iter().any(|model| model.cost.is_some()) {
+        line += &format!(" · {}", dollars(spend.cost));
+        if spend.unpriced {
+            line += t!(
+                "（不含价格未知的模型）",
+                " (without models of unknown price)"
+            );
+        }
+    }
+    line
+}
+
+fn model_line(model: &ModelSpend) -> String {
+    let name = if model.model.is_empty() {
+        t!("未知模型", "Unknown model")
+    } else {
+        &model.model
+    };
+    let usage = &model.usage;
+    let input = if usage.cached > 0 {
+        tf!(
+            "输入 {}（缓存 {}）",
+            "input {} ({} cached)",
+            compact_tokens(usage.input),
+            compact_tokens(usage.cached)
+        )
+    } else {
+        tf!("输入 {}", "input {}", compact_tokens(usage.input))
+    };
+    let cost = match model.cost {
+        Some(cost) => dollars(cost),
+        None => t!("价格未知", "price unknown").into(),
+    };
+    tf!(
+        "{} · {} 次 · {} · 输出 {} · {}",
+        "{} · {} calls · {} · output {} · {}",
+        name,
+        model.calls,
+        input,
+        compact_tokens(usage.output),
+        cost
+    )
 }
