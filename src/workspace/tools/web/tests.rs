@@ -174,9 +174,9 @@ fn searching_asks_the_endpoint_and_reports_a_refusal() {
         let network = network.clone();
         let endpoint = format!("{address}/html/");
         let args = json!({ "query": query });
-        crate::agent::run_request(
-            async move { search::search_at(&network, &endpoint, &args).await },
-        )
+        crate::agent::run_request(async move {
+            search::search_at(&network, search::Engine::DuckDuckGo, &endpoint, &args).await
+        })
     };
     let found = run("rust egui").unwrap();
     assert_eq!(found["query"], "rust egui");
@@ -185,4 +185,75 @@ fn searching_asks_the_endpoint_and_reports_a_refusal() {
     assert!(run("again").unwrap_err().contains("HTTP 202"));
     assert!(run("again").unwrap_err().contains("fetch_url"));
     assert!(run("   ").unwrap_err().contains("为空"));
+}
+
+const BING_RESULTS: &str = r#"<ol id="b_results">
+<li class="b_ad"><h2><a href="https://www.bing.com/aclick?ld=x&amp;u=a1aHR0cHM6Ly9zaG9wLmV4YW1wbGU">Buy now</a></h2></li>
+<li class="b_algo" data-id iid=SERP.1><div class="b_tpcn"><a class="tilk" href="https://www.bing.com/ck/a?!&amp;&amp;p=1&amp;u=a1aHR0cHM6Ly93d3cuZWd1aS5ycy8&amp;ntb=1"><div class="tptt">egui.rs</div></a></div><h2><a target="_blank" href="https://www.bing.com/ck/a?!&amp;&amp;p=1&amp;u=a1aHR0cHM6Ly93d3cuZWd1aS5ycy8&amp;ntb=1" h="ID=SERP,1"><strong>egui</strong> - An immediate mode GUI</a></h2><div class="b_caption"><p class="b_lineclamp2"><span class="news_dt">Oct 21, 2025</span>&nbsp;&#0183;&#32;egui is <strong>simple</strong> &amp; fast.</p></div></li>
+<li class="b_algo"><h2><a href="https://cn.bing.com/ck/a?p=2&amp;u=a1aHR0cHM6Ly9naXRodWIuY29tL2VtaWxrL2VndWk_dGFiPXJlYWRtZQ&amp;ntb=1">emilk/egui</a></h2></li>
+<li class="b_algo"><h2><a href="https://docs.rs/egui/latest/egui/">egui - Rust</a></h2></li>
+<li class="b_algo"><h2><a href="/images/search?q=egui">Images of egui</a></h2></li>
+<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1aHR0cHM6Ly93d3cuZWd1aS5ycy8">egui again</a></h2></li>
+<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1bm90IGJhc2U2NA!!">Broken</a></h2></li>
+</ol>"#;
+
+#[test]
+fn bing_results_decode_their_addresses_and_leave_out_ads_and_bing_pages() {
+    let results = search::bing_results(BING_RESULTS);
+    assert_eq!(
+        results,
+        [
+            json!({"title":"egui - An immediate mode GUI","url":"https://www.egui.rs/",
+                "snippet":"Oct 21, 2025 · egui is simple & fast."}),
+            json!({"title":"emilk/egui","url":"https://github.com/emilk/egui?tab=readme","snippet":""}),
+            json!({"title":"egui - Rust","url":"https://docs.rs/egui/latest/egui/","snippet":""}),
+        ]
+    );
+}
+
+#[test]
+fn a_search_moves_on_to_bing_when_duckduckgo_turns_it_away_or_finds_nothing() {
+    let challenge = "<html><div class=\"anomaly-modal\">Are you a robot?</div></html>";
+    let address = serve(vec![
+        ("200 OK", "text/html", challenge.into()),
+        ("200 OK", "text/html; charset=utf-8", BING_RESULTS.into()),
+        (
+            "200 OK",
+            "text/html",
+            "<html><body>No results.</body></html>".into(),
+        ),
+        ("200 OK", "text/html; charset=utf-8", BING_RESULTS.into()),
+        ("200 OK", "text/html; charset=utf-8", RESULTS.into()),
+        ("503 Service Unavailable", "text/html", String::new()),
+        ("200 OK", "text/html", "<html></html>".into()),
+    ]);
+    let run = |query: &str| {
+        let network = NetworkSettings::default();
+        let engines = [
+            (search::Engine::DuckDuckGo, format!("{address}/html/")),
+            (search::Engine::Bing, format!("{address}/search")),
+        ];
+        let args = json!({ "query": query });
+        crate::agent::run_request(async move {
+            let engines = engines
+                .each_ref()
+                .map(|(engine, url)| (*engine, url.as_str()));
+            search::search_with(&network, &engines, &args).await
+        })
+    };
+    for _ in 0..2 {
+        let (engine, found) = run("egui").unwrap();
+        assert_eq!(engine, search::Engine::Bing);
+        assert_eq!(found["engine"], "Bing");
+        assert_eq!(found["results"][0]["url"], "https://www.egui.rs/");
+    }
+    let (engine, found) = run("egui").unwrap();
+    assert_eq!(engine, search::Engine::DuckDuckGo);
+    assert_eq!(found["count"], 2);
+    let (engine, found) = run("nothing at all").unwrap();
+    assert_eq!(
+        (engine, found["count"].as_u64()),
+        (search::Engine::Bing, Some(0))
+    );
+    assert!(run("  ").unwrap_err().contains("为空"));
 }
