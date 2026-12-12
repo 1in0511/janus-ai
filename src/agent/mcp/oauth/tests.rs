@@ -476,3 +476,15 @@ fn a_refused_refresh_is_not_tried_again_by_every_waiting_request() {
     assert_eq!(tried.load(Ordering::Relaxed), 1);
     keep(url, None).unwrap();
 }
+
+#[test]
+fn sign_ins_that_cannot_be_read_are_not_taken_for_none() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("mcp-auth.json");
+    assert!(read_saved(&path).unwrap().is_empty(), "missing is none yet");
+    // A file that cannot be read now, here a folder in its place, is an error, so that
+    // the next sign-in does not write over the others.
+    std::fs::create_dir(&path).unwrap();
+    assert!(read_saved(&path).is_err());
+    assert!(path.is_dir());
+}

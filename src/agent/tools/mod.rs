@@ -235,15 +235,7 @@ impl SessionTools {
         } else {
             format!("{} · {}", display.label, display.chip)
         };
-        let mut detail = serde_json::to_string_pretty(args).unwrap_or_default();
-        if detail.len() > 3000 {
-            let cut = (0..=3000)
-                .rev()
-                .find(|&i| detail.is_char_boundary(i))
-                .unwrap_or(0);
-            detail.truncate(cut);
-            detail.push('…');
-        }
+        let detail = approval_detail(args);
         let allow = t!("允许", "Allow");
         let for_request = t!("本次请求中都允许", "Allow for this request");
         let decline = t!("拒绝", "Decline");
@@ -291,10 +283,14 @@ impl SessionTools {
         }
     }
     fn allowed(&self, name: &str) -> bool {
-        if self.0.connectors_only && !super::mcp::is_remote(name) {
+        if matches!(name, "start_process" | "run_command") && self.shell_failed() {
             return false;
         }
-        if matches!(name, "start_process" | "run_command") && self.shell_failed() {
+        self.offered(name)
+    }
+    /// Whether this session offers the tool at all, whether or not commands start.
+    fn offered(&self, name: &str) -> bool {
+        if self.0.connectors_only && !super::mcp::is_remote(name) {
             return false;
         }
         catalog::group(name).is_some_and(|group| !self.0.disabled.lock().unwrap().contains(group))
@@ -434,6 +430,21 @@ impl SessionTools {
                 Vec::new(),
             );
         }
+        // A call to a tool not offered, as one a model saw earlier in the chat, does
+        // nothing: in a chat without a workspace a command tool would otherwise start
+        // guarding the Git repositories of the temporary folder it runs in.
+        let unavailable = || {
+            ToolResult::new(
+                Err(tf!(
+                    "工作区工具不可用：{name}",
+                    "Workspace tool unavailable: {name}"
+                )),
+                Vec::new(),
+            )
+        };
+        if !self.offered(name) {
+            return unavailable();
+        }
         if COMMAND_TOOLS.contains(&name) {
             self.0
                 .git_baseline
@@ -450,13 +461,7 @@ impl SessionTools {
             }
         }
         if !self.allowed(name) {
-            return ToolResult::new(
-                Err(tf!(
-                    "工作区工具不可用：{name}",
-                    "Workspace tool unavailable: {name}"
-                )),
-                Vec::new(),
-            );
+            return unavailable();
         }
         let args = match crate::workspace::tools::arguments(source) {
             Ok(args) => args,
@@ -652,6 +657,43 @@ impl SessionTools {
 
 #[cfg(test)]
 mod tests;
+
+/// What an approval shows of a call: each argument, its text as it reads rather than
+/// escaped, so a command's lines show as lines. A very long call keeps its start and its
+/// end, where a harmful part could otherwise hide past a cut.
+fn approval_detail(args: &Value) -> String {
+    const SHOWN: usize = 24_000;
+    let detail = match args.as_object() {
+        Some(fields) => fields
+            .iter()
+            .map(|(key, value)| match value {
+                Value::String(text) if text.contains('\n') => format!("{key}:\n{text}"),
+                Value::String(text) => format!("{key}: {text}"),
+                other => format!("{key}: {other}"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        None => serde_json::to_string_pretty(args).unwrap_or_default(),
+    };
+    if detail.len() <= SHOWN {
+        return detail;
+    }
+    let mut head = SHOWN * 3 / 4;
+    while !detail.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = detail.len() - SHOWN / 4;
+    while !detail.is_char_boundary(tail) {
+        tail += 1;
+    }
+    tf!(
+        "{}\n\n[… 中间省略 {} 字节 …]\n\n{}",
+        "{}\n\n[… {} bytes left out here …]\n\n{}",
+        &detail[..head],
+        tail - head,
+        &detail[tail..]
+    )
+}
 
 async fn probe_shell(workspace: &Workspace) -> Result<(), String> {
     let native = workspace.network.native_commands();

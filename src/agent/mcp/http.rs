@@ -183,7 +183,9 @@ pub(super) async fn serve(
                     // that reaches it before `notifications/initialized`.
                     Outgoing::Notification { method, params } => {
                         let message = json!({"jsonrpc": "2.0", "method": method, "params": params});
-                        let _ = endpoint.post(&message).await;
+                        // Bounded, so that a stalled one, such as a cancellation sent
+                        // over a connection gone quiet, holds up nothing after it.
+                        let _ = tokio::time::timeout(QUIET_WAIT, endpoint.post(&message)).await;
                     }
                 }
             }
@@ -330,7 +332,7 @@ impl Endpoint {
         if status.is_success() {
             return Ok(response);
         }
-        let body = response.text().await.unwrap_or_default();
+        let body = error_body(response).await;
         let body: String = body.trim().chars().take(300).collect();
         let error = match status {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => tf!(
@@ -477,6 +479,19 @@ pub(super) fn loopback(url: &reqwest::Url) -> bool {
     })
 }
 
+/// How long a notification or the body of a refusal is waited for.
+pub(super) const QUIET_WAIT: Duration = Duration::from_secs(30);
+
+/// The start of what a server said with a refusal, or nothing if it does not finish
+/// saying it soon.
+pub(super) async fn error_body(response: reqwest::Response) -> String {
+    tokio::time::timeout(QUIET_WAIT, response.text())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default()
+}
+
 /// A client for requests to `url`, through the proxy the settings give tools unless `url`
 /// is on this computer, following redirects as `redirect` says.
 pub(super) fn client_following(
@@ -487,6 +502,9 @@ pub(super) fn client_following(
     let mut builder = reqwest::Client::builder()
         .user_agent(concat!("Janus/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
+        // A connection left half open, as when the computer slept or changed networks,
+        // is found out rather than waited on for as long as a call may take.
+        .tcp_keepalive(Duration::from_secs(30))
         .redirect(redirect);
     let loopback = reqwest::Url::parse(url)
         .ok()

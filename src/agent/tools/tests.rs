@@ -450,3 +450,44 @@ async fn a_sandbox_that_did_not_start_is_tried_again_after_a_while() {
         "and offers them again once it may be tried again"
     );
 }
+
+#[tokio::test]
+async fn a_chat_without_a_workspace_runs_and_guards_nothing_for_a_command_it_was_not_offered() {
+    let session = SessionTools::connectors().unwrap();
+    for name in ["run_command", "list_processes", "write_file"] {
+        let result = session
+            .execute(name, r#"{"command":"true","path":"x"}"#, None, |_| {})
+            .await;
+        assert!(result.output.contains("error"), "{name}: {}", result.output);
+    }
+    // No baseline was taken, so the temporary folder's repositories are never swept.
+    assert!(session.0.git_baseline.get().is_none());
+    assert!(session.0.shell_health[0].try_lock().unwrap().is_none());
+    session.shutdown();
+}
+
+#[test]
+fn an_approval_shows_a_long_command_whole_or_its_end_at_least() {
+    let tail = "; Remove-Item -Recurse C:\\Users";
+    let command = format!("$text = @'\n{}\n'@{tail}", "line\n".repeat(1000));
+    let detail = approval_detail(&json!({"command": command, "timeout": 30}));
+    assert!(
+        detail.starts_with("command:\n$text = @'\nline\n"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains(tail) && detail.contains("timeout: 30"),
+        "{detail}"
+    );
+    let long = format!("{}{tail}", "x".repeat(100_000));
+    let detail = approval_detail(&json!({"command": long}));
+    assert!(
+        detail.len() < 30_000 && detail.contains(tail),
+        "{}",
+        detail.len()
+    );
+    assert!(
+        detail.contains("bytes") || detail.contains("字节"),
+        "the cut is said"
+    );
+}

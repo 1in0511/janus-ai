@@ -224,7 +224,7 @@ async fn open(access: &Access) -> Result<reqwest::Response, String> {
     if status.is_success() {
         return Ok(response);
     }
-    let body = response.text().await.unwrap_or_default();
+    let body = super::http::error_body(response).await;
     let body: String = body.trim().chars().take(300).collect();
     Err(match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => tf!(
@@ -273,7 +273,7 @@ async fn post(
             Ok(response) if response.status().is_success() => continue,
             Ok(response) => {
                 let status = response.status();
-                let body = response.text().await.unwrap_or_default();
+                let body = super::http::error_body(response).await;
                 let body: String = body.trim().chars().take(300).collect();
                 let reason = match body.is_empty() {
                     true => format!("HTTP {}", status.as_u16()),

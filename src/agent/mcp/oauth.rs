@@ -58,27 +58,41 @@ fn file() -> PathBuf {
 /// The tokens of every server signed in to, by server address, as last read or written.
 static SAVED: LazyLock<Mutex<Option<BTreeMap<String, Tokens>>>> = LazyLock::new(Mutex::default);
 
-fn with_saved<T>(work: impl FnOnce(&mut BTreeMap<String, Tokens>) -> T) -> T {
+fn with_saved<T>(
+    work: impl FnOnce(&mut BTreeMap<String, Tokens>) -> Result<T, String>,
+) -> Result<T, String> {
     let mut saved = SAVED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let saved = saved.get_or_insert_with(|| {
-        let path = file();
-        let Ok(bytes) = std::fs::read(&path) else {
-            return BTreeMap::new();
-        };
-        serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+    if saved.is_none() {
+        *saved = Some(read_saved(&file())?);
+    }
+    work(saved.as_mut().expect("read above"))
+}
+
+/// The sign-ins saved in `path`; none when it does not exist yet.
+fn read_saved(path: &std::path::Path) -> Result<BTreeMap<String, Tokens>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| {
             // Set aside rather than written over, so other servers' sign-ins are not lost.
-            let _ = std::fs::rename(&path, path.with_extension("json.unreadable"));
+            let _ = std::fs::rename(path, path.with_extension("json.unreadable"));
             BTreeMap::new()
-        })
-    });
-    work(saved)
+        })),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        // Read again next time, and never written over meanwhile: a file that a backup or
+        // antivirus program holds for a moment has other servers' sign-ins in it.
+        Err(error) => Err(tf!(
+            "无法读取已保存的 MCP 登录信息：{error}",
+            "Could not read the saved MCP sign-ins: {error}"
+        )),
+    }
 }
 
 /// The tokens kept for the server at `url`.
 pub(crate) fn saved(url: &str) -> Option<Tokens> {
-    with_saved(|saved| saved.get(url).cloned())
+    with_saved(|saved| Ok(saved.get(url).cloned()))
+        .ok()
+        .flatten()
 }
 
 /// Keeps `tokens` for the server at `url`, or forgets them.

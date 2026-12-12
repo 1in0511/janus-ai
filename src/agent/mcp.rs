@@ -446,10 +446,23 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
         Box::new(move |receiver, sender, shared| {
             let directory = root.clone();
             let connect = move || {
-                let mut child = command(&config, &directory)
-                    .envs(proxy)
-                    .spawn()
-                    .map_err(|error| spawn_error(&config.command, &error))?;
+                let mut child =
+                    command(&config, &directory)
+                        .envs(proxy)
+                        .spawn()
+                        .map_err(|error| {
+                            let folder = working_directory(&config, &directory);
+                            if folder.is_dir() {
+                                spawn_error(&config.command, &error)
+                            } else {
+                                tf!(
+                                    "“{}”的工作目录 {} 不存在",
+                                    "The working folder {} of \"{}\" does not exist",
+                                    config.name,
+                                    folder.display()
+                                )
+                            }
+                        })?;
                 let stdin = child.stdin.take().ok_or("stdin")?;
                 let stdout = child.stdout.take().ok_or("stdout")?;
                 let stderr = child.stderr.take().ok_or("stderr")?;
@@ -666,8 +679,26 @@ async fn serve(
     );
     let reason = connected(handshake, pump, shared).await;
     if let Some(child) = &mut child {
-        let _ = child.start_kill();
-        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        #[cfg(unix)]
+        let group = child.id();
+        // Its input is closed by now: a server that ends then has a moment to finish.
+        if tokio::time::timeout(Duration::from_secs(2), child.wait())
+            .await
+            .is_err()
+        {
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        }
+        // What it started in its group ends too, such as the server npx or uvx ran, or
+        // the browser that server opened.
+        #[cfg(unix)]
+        if let Some(group) = group.and_then(|pid| i32::try_from(pid).ok()) {
+            // SAFETY: the program was started in a group of its own, whose id is its pid;
+            // a negative pid signals that group.
+            unsafe {
+                libc::kill(-group, libc::SIGKILL);
+            }
+        }
     }
     // Give the reader a moment to take in what the program said on its way out.
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1012,15 +1043,18 @@ impl Server {
             }
         }
         if self.shared.stale.swap(false, Ordering::Relaxed) {
-            let tools = list_tools(&self.outgoing).await.inspect_err(|_| {
-                // Listed again next time; the change is not forgotten.
-                self.shared.stale.store(true, Ordering::Relaxed);
-            })?;
-            let count = tools.len();
-            *self.shared.tools.lock().unwrap() = tools;
-            self.shared
-                .state
-                .send_replace(State::Ready { tools: count });
+            match tokio::time::timeout_at(deadline, list_tools(&self.outgoing)).await {
+                Ok(Ok(tools)) => {
+                    let count = tools.len();
+                    *self.shared.tools.lock().unwrap() = tools;
+                    self.shared
+                        .state
+                        .send_replace(State::Ready { tools: count });
+                }
+                // The tools listed before are offered meanwhile, and the change is not
+                // forgotten: they are listed again next time.
+                _ => self.shared.stale.store(true, Ordering::Relaxed),
+            }
         }
         Ok(())
     }
@@ -1184,17 +1218,9 @@ fn clip(text: String) -> String {
 fn command(config: &McpServer, root: &Path) -> tokio::process::Command {
     let path = crate::platform::login::search_path();
     let mut command = tokio::process::Command::new(program(&config.command, &path));
-    let base = match root.as_os_str().is_empty() {
-        true => unrooted_directory(),
-        false => plain(root),
-    };
-    let directory = match config.cwd.trim() {
-        "" => base,
-        cwd => base.join(cwd),
-    };
     command
         .args(&config.args)
-        .current_dir(directory)
+        .current_dir(working_directory(config, root))
         .env("PATH", &path)
         .envs(&config.env)
         .stdin(std::process::Stdio::piped())
@@ -1203,7 +1229,23 @@ fn command(config: &McpServer, root: &Path) -> tokio::process::Command {
         .kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
+    // A group of its own, so the server a launcher such as npx or uvx starts, and what
+    // that server starts, as a browser, end with it.
+    #[cfg(unix)]
+    command.process_group(0);
     command
+}
+
+/// The folder a server's program starts in: its `cwd`, from the workspace.
+fn working_directory(config: &McpServer, root: &Path) -> PathBuf {
+    let base = match root.as_os_str().is_empty() {
+        true => unrooted_directory(),
+        false => plain(root),
+    };
+    match config.cwd.trim() {
+        "" => base,
+        cwd => base.join(cwd),
+    }
 }
 
 /// Where a server for chats without a workspace starts: an empty folder of Janus's own,

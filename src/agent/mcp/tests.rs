@@ -26,9 +26,22 @@ fn fake_server() {
         raw.flush().unwrap();
     }
     let bare = std::env::var_os("FAKE_NO_TOOLS").is_some();
+    // A process of its own that outlives its input, as a browser a server opened.
+    #[cfg(unix)]
+    if let Some(file) = std::env::var_os("FAKE_CHILD_PID_FILE") {
+        // Never waited for: it is meant to outlive this server.
+        #[allow(clippy::zombie_processes)]
+        let child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        std::fs::write(file, child.id().to_string()).unwrap();
+    }
     eprintln!("fake server log line");
     let mut roots = Value::Null;
     let mut cancelled = Vec::new();
+    // Once its tools changed, listing them fails.
+    let mut changed = false;
     for line in stdin.lock().lines() {
         let Ok(message) = serde_json::from_str::<Value>(&line.unwrap()) else {
             continue;
@@ -41,7 +54,7 @@ fn fake_server() {
                 "capabilities": if bare { json!({"prompts": {}}) } else { json!({"tools": {"listChanged": true}}) },
                 "serverInfo": {"name": "fake", "version": "1"},
             }))),
-            Some("tools/list") if bare => write(
+            Some("tools/list") if bare || changed => write(
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}),
             ),
             Some("notifications/initialized") => {
@@ -64,6 +77,11 @@ fn fake_server() {
                 let result = match message["params"]["name"].as_str() {
                     // Never answers, until the client gives up on it.
                     Some("echo") if arguments["text"] == "wait" => continue,
+                    Some("echo") if arguments["text"] == "change" => {
+                        changed = true;
+                        write(json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}));
+                        json!({"content": [{"type": "text", "text": "changed"}]})
+                    }
                     Some("echo") if arguments["text"] == "picture" => {
                         use base64::Engine as _;
                         let mut png = std::io::Cursor::new(Vec::new());
@@ -248,12 +266,28 @@ fn a_server_that_cannot_start_or_stops_says_why() {
         disabled: true,
         ..fake("off")
     };
+    // On Unix a working folder that is not there fails as a missing program would.
+    let elsewhere = McpServer {
+        cwd: "no-such-folder".into(),
+        ..fake("elsewhere")
+    };
     let tools = run_request(async {
-        Ok::<_, String>(connect(&root, &[missing, quits, disabled], &Default::default()).await)
+        Ok::<_, String>(
+            connect(
+                &root,
+                &[missing, quits, disabled, elsewhere],
+                &Default::default(),
+            )
+            .await,
+        )
     })
     .unwrap();
     assert!(tools.is_empty());
     let states = states();
+    let State::Failed(elsewhere) = &states["elsewhere"] else {
+        panic!("{:?}", states["elsewhere"]);
+    };
+    assert!(elsewhere.contains("no-such-folder"), "{elsewhere}");
     let State::Failed(missing) = &states["missing"] else {
         panic!("{:?}", states["missing"]);
     };
@@ -820,4 +854,54 @@ fn a_message_that_never_ends_stops_the_connection_instead_of_filling_memory() {
     .unwrap();
     assert_eq!(reason, too_large());
     assert!(matches!(&*shared.state.borrow(), State::Failed(error) if *error == reason));
+}
+
+#[test]
+fn a_server_whose_new_tool_list_fails_keeps_offering_the_tools_it_had() {
+    let root = workspace_root();
+    let config = fake("changing");
+    let offer = || {
+        run_request(async {
+            Ok::<_, String>(
+                connect(&root, std::slice::from_ref(&config), &Default::default()).await,
+            )
+        })
+        .unwrap()
+    };
+    let tools = offer();
+    assert_eq!(tools.len(), 3);
+    let changed = run_request(tools[0].run(json!({"text": "change"}))).unwrap();
+    assert_eq!(changed["result"], "changed");
+    let names: Vec<String> = offer().iter().map(|t| t.name().to_owned()).collect();
+    assert_eq!(names.len(), 3, "the tools listed before stay: {names:?}");
+    stop(|r, _| r == root);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_server_program_started_ends_with_it() {
+    let root = workspace_root();
+    let file = root.join("child.pid");
+    let mut config = fake("parent");
+    config
+        .env
+        .insert("FAKE_CHILD_PID_FILE".into(), file.display().to_string());
+    let tools = run_request(async {
+        Ok::<_, String>(connect(&root, std::slice::from_ref(&config), &Default::default()).await)
+    })
+    .unwrap();
+    assert_eq!(tools.len(), 3);
+    let pid: i32 = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+    // SAFETY: signal 0 only asks whether the process exists.
+    let alive = || unsafe { libc::kill(pid, 0) } == 0;
+    assert!(alive());
+    drop(tools);
+    stop(|r, _| r == root);
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while alive() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!alive(), "the server's own process outlived it");
+    let _ = std::fs::remove_dir_all(&root);
 }
