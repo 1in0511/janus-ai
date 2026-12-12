@@ -7,22 +7,25 @@ use std::{
     io::Read,
 };
 
-/// Most bytes one stream may inflate to, and all streams together, so a small file
-/// cannot expand without end.
+/// Most bytes one stream may inflate to, and all streams together (filtered or not),
+/// so a small file cannot expand without end.
 const STREAM_BYTES: usize = 32 * 1024 * 1024;
 const TOTAL_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PAGES: usize = 5000;
 
 pub(super) struct Document {
     objects: HashMap<u32, Object>,
+    /// Where each object read directly from the file starts, so a revision packed in
+    /// a later object stream can replace it.
+    offsets: HashMap<u32, usize>,
     /// Trailer dictionaries and cross-reference stream dictionaries, in file order.
     trailers: Vec<Dict>,
-    inflated: Cell<usize>,
+    decoded: Cell<usize>,
 }
 
-pub(super) struct Page {
-    pub contents: Object,
-    pub resources: Dict,
+pub(super) struct Page<'d> {
+    pub contents: &'d Object,
+    pub resources: Option<&'d Dict>,
 }
 
 impl Document {
@@ -32,8 +35,9 @@ impl Document {
     pub(super) fn parse(data: &[u8]) -> Self {
         let mut document = Self {
             objects: HashMap::new(),
+            offsets: HashMap::new(),
             trailers: Vec::new(),
-            inflated: Cell::new(0),
+            decoded: Cell::new(0),
         };
         let pattern = regex::bytes::Regex::new(
             r"(\d{1,10})[ \t\r\n\f\x00]+\d{1,5}[ \t\r\n\f\x00]+obj\b|trailer\b",
@@ -69,6 +73,7 @@ impl Document {
             }
             if let Some(number) = number {
                 document.objects.insert(number, object);
+                document.offsets.insert(number, whole.start());
             }
             at = parser.at.max(whole.end());
         }
@@ -76,20 +81,23 @@ impl Document {
         document
     }
 
+    /// Objects packed in object streams, in file order: an object stream written by a
+    /// later save replaces what an earlier part of the file says, and the reverse.
     fn unpack_object_streams(&mut self) {
-        let containers: Vec<(Dict, Vec<u8>)> = self
+        let mut containers: Vec<(usize, Dict, Vec<u8>)> = self
             .objects
-            .values()
-            .filter_map(|object| match object {
+            .iter()
+            .filter_map(|(number, object)| match object {
                 Object::Stream(dict, raw)
                     if dict.get(b"Type".as_slice()).and_then(Object::name) == Some(b"ObjStm") =>
                 {
-                    Some((dict.clone(), raw.clone()))
+                    Some((self.offsets[number], dict.clone(), raw.clone()))
                 }
                 _ => None,
             })
             .collect();
-        for (dict, raw) in containers {
+        containers.sort_by_key(|(offset, ..)| *offset);
+        for (container, dict, raw) in containers {
             let Some(data) = self.decode(&dict, &raw) else {
                 continue;
             };
@@ -106,9 +114,13 @@ impl Document {
                 }
             }
             for (number, offset) in entries {
+                if self.offsets.get(&number).is_some_and(|&at| at > container) {
+                    continue;
+                }
                 let mut parser = Parser::new(&data, first.saturating_add(offset));
                 if let Some(object) = parser.object() {
-                    self.objects.entry(number).or_insert(object);
+                    self.objects.insert(number, object);
+                    self.offsets.insert(number, container);
                 }
             }
         }
@@ -150,25 +162,25 @@ impl Document {
                 .collect(),
             _ => Vec::new(),
         };
-        let mut data = raw.to_vec();
+        let budget = TOTAL_BYTES.saturating_sub(self.decoded.get());
+        if budget == 0 {
+            return None;
+        }
+        let mut data = raw[..raw.len().min(budget)].to_vec();
         for filter in filters {
             data = match filter {
-                b"FlateDecode" | b"Fl" => {
-                    let budget = TOTAL_BYTES.saturating_sub(self.inflated.get());
-                    let inflated = inflate(&data, budget.min(STREAM_BYTES));
-                    self.inflated.set(self.inflated.get() + inflated.len());
-                    inflated
-                }
+                b"FlateDecode" | b"Fl" => inflate(&data, budget.min(STREAM_BYTES)),
                 b"ASCIIHexDecode" | b"AHx" => hex_stream(&data),
                 b"ASCII85Decode" | b"A85" => ascii85(&data),
                 _ => return None,
             };
         }
+        self.decoded.set(self.decoded.get() + data.len());
         Some(data)
     }
 
     /// The pages in order, each with the resources it uses or inherits.
-    pub(super) fn pages(&self) -> Vec<Page> {
+    pub(super) fn pages(&self) -> Vec<Page<'_>> {
         let root = self
             .trailers
             .iter()
@@ -208,13 +220,13 @@ impl Document {
         pages
     }
 
-    fn walk(
-        &self,
-        node: &Object,
-        inherited: Option<&Dict>,
+    fn walk<'d>(
+        &'d self,
+        node: &'d Object,
+        inherited: Option<&'d Dict>,
         depth: usize,
         seen: &mut HashSet<*const Object>,
-        pages: &mut Vec<Page>,
+        pages: &mut Vec<Page<'d>>,
     ) {
         let Some(dict) = node.dict() else {
             return;
@@ -233,15 +245,10 @@ impl Document {
         }
     }
 
-    fn page(&self, dict: &Dict, inherited: Option<&Dict>) -> Page {
+    fn page<'d>(&'d self, dict: &'d Dict, inherited: Option<&'d Dict>) -> Page<'d> {
         Page {
-            contents: self.get(dict, b"Contents").clone(),
-            resources: self
-                .get(dict, b"Resources")
-                .dict()
-                .or(inherited)
-                .cloned()
-                .unwrap_or_default(),
+            contents: self.get(dict, b"Contents"),
+            resources: self.get(dict, b"Resources").dict().or(inherited),
         }
     }
 

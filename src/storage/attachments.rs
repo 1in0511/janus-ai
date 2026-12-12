@@ -57,27 +57,29 @@ impl Repository {
     }
 
     pub(crate) fn add_bytes(&self, name: &str, bytes: &[u8]) -> Result<Attachment, String> {
-        // Word, Excel and PowerPoint files are kept as their text, which every model reads.
-        let converted;
-        let bytes = match crate::office::kind(name) {
-            Some(kind) => {
-                converted = crate::office::text(kind, bytes, MAX_TEXT_BYTES - 1024)
+        let text;
+        let (bytes, media_type) = match crate::office::kind(name) {
+            // Word, Excel and PowerPoint files are kept as their text, which every model
+            // reads. One already kept that way, as in a backup, is text as it is.
+            Some(kind) if bytes.starts_with(b"PK\x03\x04") => {
+                text = crate::office::text(kind, bytes, MAX_TEXT_BYTES - 1024)
                     .map_err(|error| tf!("{}：{}", "{}: {}", name, error))?;
-                converted.as_bytes()
+                (text.as_bytes(), text_type(name, text.as_bytes())?)
             }
-            None => bytes,
-        };
-        // Text in GBK or UTF-16, as Excel and Notepad on Windows often save it, is kept
-        // as UTF-8.
-        let decoded;
-        let (bytes, media_type) = match validate(name, bytes) {
-            Ok(media_type) => (bytes, media_type),
-            Err(error) => match crate::platform::encoding::decode(bytes) {
-                Some((text, _)) => {
-                    decoded = text;
-                    (decoded.as_bytes(), validate(name, decoded.as_bytes())?)
+            _ => match validate(name, bytes) {
+                Ok(media_type) => (bytes, media_type),
+                // Text in GBK, UTF-16 or Windows-1252, as Excel and Notepad on Windows
+                // often save it, is kept as UTF-8.
+                Err(error) if std::str::from_utf8(bytes).is_err() && !not_text(name, bytes) => {
+                    match crate::platform::encoding::decode(bytes) {
+                        Some((decoded, _)) => {
+                            text = decoded;
+                            (text.as_bytes(), text_type(name, text.as_bytes())?)
+                        }
+                        None => return Err(error),
+                    }
                 }
-                None => return Err(error),
+                Err(error) => return Err(error),
             },
         };
         fs::create_dir_all(&self.directory).map_err(|_| {
@@ -213,6 +215,8 @@ fn validate(name: &str, bytes: &[u8]) -> Result<&'static str, String> {
             image::ImageFormat::Png => "image/png",
             image::ImageFormat::Jpeg => "image/jpeg",
             image::ImageFormat::WebP => "image/webp",
+            // Some formats are known by two letters, as "P2" or "BM" may start a text.
+            _ if text_type(name, bytes).is_ok() => return text_type(name, bytes),
             _ => {
                 return Err(t!(
                     "图片目前支持 PNG、JPEG 和 WebP",
@@ -245,6 +249,25 @@ fn validate(name: &str, bytes: &[u8]) -> Result<&'static str, String> {
             "{name} 是旧版 Office 格式，无法读取；请在 Office 中另存为 .docx、.xlsx、.pptx 或 PDF 后再添加",
             "{name} is in an old Office format that cannot be read; save it as .docx, .xlsx, .pptx or PDF in Office and add that"
         ));
+    }
+    text_type(name, bytes)
+}
+
+/// Whether `bytes` are a picture, a PDF, an old Office file or too long, rather than
+/// text in an encoding other than UTF-8.
+fn not_text(name: &str, bytes: &[u8]) -> bool {
+    bytes.is_empty()
+        || bytes.len() > 2 * MAX_TEXT_BYTES
+        || image::guess_format(bytes).is_ok()
+        || bytes.starts_with(b"%PDF-")
+        || crate::office::legacy(name)
+}
+
+/// The type of `bytes` as text: UTF-8 within the size limit, with no control
+/// characters but white space.
+fn text_type(name: &str, bytes: &[u8]) -> Result<&'static str, String> {
+    if bytes.is_empty() {
+        return Err(tf!("{name} 是空文件", "{name} is empty"));
     }
     if bytes.len() > MAX_TEXT_BYTES {
         return Err(tf!(

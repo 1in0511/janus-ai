@@ -10,9 +10,13 @@ use std::{collections::HashMap, rc::Rc};
 type Matrix = [f64; 6];
 
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-/// Operators run for one page, its forms included, so a crafted page cannot run for ever.
-const MAX_OPERATORS: usize = 2_000_000;
+/// Objects read from content streams for the whole document, forms included, so a
+/// crafted file cannot run for ever; real documents use a small part of it.
+const MAX_OBJECTS: usize = 50_000_000;
 const MAX_FORM_DEPTH: usize = 8;
+/// Forms drawn in the whole document: enough for a logo on every page, not for a form
+/// that draws itself again and again.
+const MAX_FORM_CALLS: usize = 100_000;
 
 fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
     [
@@ -51,13 +55,26 @@ struct Run {
     tm: Matrix,
     tlm: Matrix,
     last: Option<Pen>,
-    operators: usize,
     unmapped: usize,
+    /// How much text the page may give; reading stops past it.
+    limit: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum FontKey {
+    Object(u32),
+    Inline(usize),
 }
 
 pub(super) struct Reader<'d> {
     document: &'d Document,
-    fonts: HashMap<u32, Rc<Font>>,
+    fonts: HashMap<FontKey, Rc<Font>>,
+    /// Forms decoded once however often pages draw them.
+    forms: HashMap<u32, Rc<Vec<u8>>>,
+    /// Objects still to be read in this document.
+    work: usize,
+    /// Forms still to be drawn in this document.
+    calls: usize,
     /// Codes shown with no text to give, as with a font that has no ToUnicode map.
     pub unmapped: usize,
 }
@@ -67,11 +84,15 @@ impl<'d> Reader<'d> {
         Self {
             document,
             fonts: HashMap::new(),
+            forms: HashMap::new(),
+            work: MAX_OBJECTS,
+            calls: MAX_FORM_CALLS,
             unmapped: 0,
         }
     }
 
-    pub(super) fn page(&mut self, page: &Page) -> String {
+    /// The text of `page`, about `limit` bytes at most.
+    pub(super) fn page(&mut self, page: &Page<'_>, limit: usize) -> String {
         let mut run = Run {
             out: String::new(),
             state: Graphics {
@@ -87,11 +108,12 @@ impl<'d> Reader<'d> {
             tm: IDENTITY,
             tlm: IDENTITY,
             last: None,
-            operators: 0,
             unmapped: 0,
+            limit,
         };
-        let data = self.document.content(&page.contents);
-        self.run(&mut run, &data, &page.resources, 0);
+        let data = self.document.content(page.contents);
+        let empty = Dict::default();
+        self.run(&mut run, &data, page.resources.unwrap_or(&empty), 0);
         self.unmapped += run.unmapped;
         tidy(&run.out)
     }
@@ -100,6 +122,10 @@ impl<'d> Reader<'d> {
         let mut parser = Parser::new(data, 0);
         let mut operands: Vec<Object> = Vec::new();
         while let Some(object) = parser.object() {
+            if self.work == 0 || run.out.len() > run.limit {
+                return;
+            }
+            self.work -= 1;
             let Object::Operator(operator) = object else {
                 if operands.len() >= 64 {
                     operands.clear();
@@ -107,10 +133,6 @@ impl<'d> Reader<'d> {
                 operands.push(object);
                 continue;
             };
-            run.operators += 1;
-            if run.operators > MAX_OPERATORS {
-                return;
-            }
             let number = |index: usize| operands.get(index).and_then(Object::number).unwrap_or(0.0);
             let matrix = || std::array::from_fn::<f64, 6, _>(number);
             match operator.as_slice() {
@@ -168,7 +190,8 @@ impl<'d> Reader<'d> {
                         run.state = state;
                     }
                 }
-                b"Do" if depth < MAX_FORM_DEPTH => {
+                b"Do" if depth < MAX_FORM_DEPTH && self.calls > 0 => {
+                    self.calls -= 1;
                     if let Some(name) = operands.first().and_then(Object::name) {
                         self.form(run, resources, name, depth);
                     }
@@ -185,14 +208,25 @@ impl<'d> Reader<'d> {
         let Some(xobjects) = document.get(resources, b"XObject").dict() else {
             return;
         };
-        let Object::Stream(dict, raw) = document.get(xobjects, name) else {
+        let Some(entry) = xobjects.get(name) else {
+            return;
+        };
+        let Object::Stream(dict, raw) = document.resolve(entry) else {
             return;
         };
         if document.get(dict, b"Subtype").name() != Some(b"Form") {
             return;
         }
-        let Some(data) = document.decode(dict, raw) else {
-            return;
+        let data = match entry {
+            Object::Ref(number) => match self.forms.get(number) {
+                Some(data) => data.clone(),
+                None => {
+                    let data = Rc::new(document.decode(dict, raw).unwrap_or_default());
+                    self.forms.insert(*number, data.clone());
+                    data
+                }
+            },
+            _ => Rc::new(document.decode(dict, raw).unwrap_or_default()),
         };
         let matrix = document
             .get(dict, b"Matrix")
@@ -213,14 +247,15 @@ impl<'d> Reader<'d> {
         let fonts = document.get(resources, b"Font").dict()?;
         let entry = fonts.get(name)?;
         let dict = document.resolve(entry).dict()?;
-        // Fonts in the file are read once; one written out in a page's resources is
-        // read each time it is picked.
-        let Object::Ref(number) = entry else {
-            return Some(Rc::new(Font::load(document, dict)));
+        // Each font is read once, by its object or, written out in a page's resources,
+        // by where its dictionary is.
+        let key = match entry {
+            Object::Ref(number) => FontKey::Object(*number),
+            _ => FontKey::Inline(std::ptr::from_ref(dict) as usize),
         };
         Some(
             self.fonts
-                .entry(*number)
+                .entry(key)
                 .or_insert_with(|| Rc::new(Font::load(document, dict)))
                 .clone(),
         )
@@ -250,6 +285,9 @@ impl Run {
         };
         let size = self.state.size;
         for (code, length) in font.codes(bytes) {
+            if self.out.len() > self.limit {
+                return;
+            }
             let place = multiply(&self.tm, &self.state.ctm);
             let height = place[2].hypot(place[3]) * size.abs();
             let run = place[0].hypot(place[1]);

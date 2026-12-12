@@ -51,10 +51,13 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
         .to_owned()
     };
     let archive = Archive::open(bytes).ok_or_else(unreadable)?;
+    // Reading stops a little past the limit, whatever the file holds: a few kilobytes
+    // of XML can repeat one long text in every cell.
+    let budget = limit.saturating_add(64 << 10);
     let text = match kind {
-        Kind::Word => word(&archive),
-        Kind::Excel => excel(&archive),
-        Kind::PowerPoint => slides(&archive),
+        Kind::Word => word(&archive, budget),
+        Kind::Excel => excel(&archive, budget),
+        Kind::PowerPoint => slides(&archive, budget),
     }
     .ok_or_else(unreadable)?;
     // Word keeps page breaks, field marks and the like as control characters.
@@ -74,9 +77,8 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
         cut -= 1;
     }
     Ok(format!(
-        "{}\n\n[The text stops here; the rest of the file, {} more bytes, is left out.]",
-        &text[..cut],
-        text.len() - cut
+        "{}\n\n[The text stops here; the rest of the file is left out.]",
+        &text[..cut]
     ))
 }
 
@@ -118,13 +120,28 @@ fn heading_styles(archive: &Archive) -> HashMap<String, usize> {
     levels
 }
 
-fn word(archive: &Archive) -> Option<String> {
+fn word(archive: &Archive, budget: usize) -> Option<String> {
     let document = archive.text("word/document.xml")?;
     let headings = heading_styles(archive);
     let mut out = String::new();
     let (mut run, mut text) = (false, false);
     let mut cells = 0usize;
+    // Word writes each text box twice, as DrawingML and as a VML fallback for old
+    // readers; only the first is read.
+    let mut fallback = 0usize;
     for token in tokens(&document) {
+        match &token {
+            Token::Open { name, empty, .. } if local(name) == "Fallback" => {
+                fallback += usize::from(!empty);
+                continue;
+            }
+            Token::Close(name) if local(name) == "Fallback" => {
+                fallback = fallback.saturating_sub(1);
+                continue;
+            }
+            _ if fallback > 0 => continue,
+            _ => {}
+        }
         match token {
             Token::Open {
                 name,
@@ -166,7 +183,12 @@ fn word(archive: &Archive) -> Option<String> {
                 "tbl" => out.push('\n'),
                 _ => {}
             },
-            Token::Text(content) if text => out.push_str(&unescape(content)),
+            Token::Text(content) if text => {
+                out.push_str(&unescape(content));
+                if out.len() > budget {
+                    break;
+                }
+            }
             Token::Text(_) => {}
         }
     }
@@ -199,8 +221,9 @@ fn tidy(text: &str) -> String {
 }
 
 /// The text of shared strings, by index, leaving out phonetic guides.
-fn shared_strings(archive: &Archive) -> Vec<String> {
+fn shared_strings(archive: &Archive, budget: usize) -> Vec<String> {
     let mut strings = Vec::new();
+    let mut held = 0;
     let Some(xml) = archive.text("xl/sharedStrings.xml") else {
         return strings;
     };
@@ -220,7 +243,15 @@ fn shared_strings(archive: &Archive) -> Vec<String> {
                 "rPh" => phonetic = false,
                 _ => {}
             },
-            Token::Text(content) if text && !phonetic => current.push_str(&unescape(content)),
+            Token::Text(content) if text && !phonetic => {
+                let content = unescape(content);
+                held += content.len();
+                current.push_str(&content);
+                if held > budget {
+                    strings.push(std::mem::take(&mut current));
+                    break;
+                }
+            }
             Token::Text(_) => {}
         }
     }
@@ -323,17 +354,23 @@ fn csv(value: &str) -> String {
 /// every row.
 const MAX_COLUMNS: usize = 256;
 
-fn excel(archive: &Archive) -> Option<String> {
-    let strings = shared_strings(archive);
+fn excel(archive: &Archive, budget: usize) -> Option<String> {
+    let strings = shared_strings(archive, budget);
     let sheets = sheets(archive);
     if sheets.is_empty() {
         return None;
     }
     let mut out = String::new();
     for (name, entry) in sheets {
+        if out.len() > budget {
+            break;
+        }
         let Some(xml) = archive.text(&entry) else {
             continue;
         };
+        // What the rows read so far hold, counted as they are read: a cell can repeat
+        // a long shared string any number of times.
+        let mut held = out.len();
         let mut rows: Vec<(String, Vec<String>)> = Vec::new();
         let mut row = (String::new(), Vec::<String>::new());
         let mut cell: Option<(Option<usize>, String)> = None;
@@ -379,11 +416,16 @@ fn excel(archive: &Archive) -> Option<String> {
                             _ => std::mem::take(&mut value),
                         };
                         let place = place.unwrap_or(row.1.len());
+                        held += shown.len() + 1;
                         if place < MAX_COLUMNS {
                             if row.1.len() <= place {
                                 row.1.resize(place + 1, String::new());
                             }
                             row.1[place] = shown;
+                        }
+                        if held > budget {
+                            rows.push(std::mem::take(&mut row));
+                            break;
                         }
                     }
                     "row" => {
@@ -416,7 +458,7 @@ fn excel(archive: &Archive) -> Option<String> {
             };
             let cells: Vec<String> = cells.iter().map(|value| csv(value)).collect();
             out.push_str(&format!("{number},{}\n", cells.join(",")));
-            if out.len() > 64 * 1024 * 1024 {
+            if out.len() > budget {
                 break;
             }
         }
@@ -425,7 +467,7 @@ fn excel(archive: &Archive) -> Option<String> {
     Some(out)
 }
 
-fn slides(archive: &Archive) -> Option<String> {
+fn slides(archive: &Archive, budget: usize) -> Option<String> {
     let mut names: Vec<_> = archive
         .names()
         .filter(|name| {
@@ -441,6 +483,9 @@ fn slides(archive: &Archive) -> Option<String> {
     names.sort_by_key(|name| number_in(name));
     let mut out = String::new();
     for (index, name) in names.iter().enumerate() {
+        if out.len() > budget {
+            break;
+        }
         out.push_str(&format!("## Slide {}\n", index + 1));
         let Some(xml) = archive.text(name) else {
             continue;
@@ -459,7 +504,12 @@ fn slides(archive: &Archive) -> Option<String> {
                     "p" => slide.push('\n'),
                     _ => {}
                 },
-                Token::Text(content) if text => slide.push_str(&unescape(content)),
+                Token::Text(content) if text => {
+                    slide.push_str(&unescape(content));
+                    if out.len() + slide.len() > budget {
+                        break;
+                    }
+                }
                 Token::Text(_) => {}
             }
         }

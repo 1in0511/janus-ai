@@ -178,7 +178,7 @@ fn files_are_told_apart_and_damaged_ones_refused() {
     );
     let cut = text(Kind::Word, &zip(&[("word/document.xml", &long)], &[]), 100).unwrap();
     assert!(cut.starts_with(&"字".repeat(33)), "{cut}");
-    assert!(cut.ends_with("201 more bytes, is left out.]"), "{cut}");
+    assert!(cut.ends_with("the rest of the file is left out.]"), "{cut}");
     assert_eq!(
         (column("A1"), column("AB12"), column("12")),
         (Some(0), Some(27), None)
@@ -187,4 +187,60 @@ fn files_are_told_apart_and_damaged_ones_refused() {
         (column_name(0), column_name(27), column_name(701)),
         ("A".into(), "AB".into(), "ZZ".into())
     );
+}
+
+#[test]
+fn small_files_that_expand_to_a_lot_stop_at_the_limit() {
+    let started = std::time::Instant::now();
+    // One long shared string in every cell.
+    let strings = format!("<sst><si><t>{}</t></si></sst>", "x".repeat(1 << 20));
+    let cells: String = (0..600)
+        .map(|row| {
+            format!(
+                "<row r=\"{}\"><c r=\"A{}\" t=\"s\"><v>0</v></c></row>",
+                row + 1,
+                row + 1
+            )
+        })
+        .collect();
+    let sheet = format!("<worksheet><sheetData>{cells}</sheetData></worksheet>");
+    let book = zip(
+        &[
+            ("xl/sharedStrings.xml", &strings),
+            ("xl/worksheets/sheet1.xml", &sheet),
+        ],
+        &[],
+    );
+    let sheets = text(Kind::Excel, &book, 64 << 10).unwrap();
+    assert!(sheets.len() < 70 << 10, "{}", sheets.len());
+    assert!(sheets.ends_with("left out.]"));
+    // Hundreds of thousands of `&` in one text.
+    let document = format!(
+        "<w:document><w:body><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:body></w:document>",
+        "&".repeat(400_000)
+    );
+    let ampersands = text(
+        Kind::Word,
+        &zip(&[("word/document.xml", &document)], &[]),
+        1 << 20,
+    );
+    assert_eq!(ampersands.unwrap().len(), 400_000);
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+}
+
+#[test]
+fn text_boxes_are_read_once() {
+    let document = concat!(
+        "<w:document><w:body><w:p><w:r><mc:AlternateContent>",
+        "<mc:Choice Requires=\"wps\"><w:drawing><w:txbxContent><w:p><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></w:drawing></mc:Choice>",
+        "<mc:Fallback><w:pict><v:textbox><w:txbxContent><w:p><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></v:textbox></w:pict></mc:Fallback>",
+        "</mc:AlternateContent></w:r></w:p><w:p><w:r><w:t>After</w:t></w:r></w:p></w:body></w:document>"
+    );
+    let read = text(
+        Kind::Word,
+        &zip(&[("word/document.xml", document)], &[]),
+        usize::MAX,
+    )
+    .unwrap();
+    assert_eq!(read, "Boxed\n\nAfter");
 }

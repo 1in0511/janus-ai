@@ -133,6 +133,24 @@ fn services_that_cannot_read_pdfs_get_their_text() {
         let text = file.text().unwrap();
         assert!(text.ends_with("\n\nQuarterly revenue rose 12%."), "{text}");
         assert!(text.contains("cannot read PDFs"), "{text}");
+        // A PDF with no text stops the message it is sent with, and goes as a note once
+        // it is further back, so the chat can go on.
+        let scan = |content: &str| Message {
+            content: content.into(),
+            attachments: vec![attachment(
+                "scan.pdf",
+                "application/pdf",
+                b"%PDF-1.4\n%%EOF",
+            )],
+            ..message()
+        };
+        let mut messages = vec![scan("read this")];
+        let error = crate::inference::prepare_attachments(&settings, &mut messages).unwrap_err();
+        assert!(error.contains("scan.pdf"), "{error}");
+        let mut messages = vec![scan("read this"), message()];
+        crate::inference::prepare_attachments(&settings, &mut messages).unwrap();
+        let note = messages[0].attachments[0].text().unwrap();
+        assert!(note.starts_with("(Janus could not send this PDF"), "{note}");
     }
     let settings = Settings::default();
     let mut messages = vec![message()];

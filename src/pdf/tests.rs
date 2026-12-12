@@ -107,7 +107,7 @@ fn composite_fonts_are_read_through_their_unicode_map() {
 #[test]
 fn unicode_cmaps_and_glyph_names_give_text_without_a_unicode_map() {
     let content = b"BT /F2 10 Tf 72 700 Td <4E2D6587> Tj ET\n\
-                    BT /F3 10 Tf 72 680 Td <010203> Tj (d) Tj ET";
+                    BT /F3 10 Tf 72 680 Td <0102030405> Tj (d) Tj ET";
     let file = page(
         content,
         "/F2 5 0 R /F3 6 0 R",
@@ -118,11 +118,11 @@ fn unicode_cmaps_and_glyph_names_give_text_without_a_unicode_map() {
             ),
             object(
                 "<< /Type /Font /Subtype /Type1 /BaseFont /Custom \
-                 /Encoding << /Differences [1 /fi /uni00E9 /a.sc] >> >>",
+                 /Encoding << /Differences [1 /fi /uni00E9 /a.sc /eacute /Udieresis] >> >>",
             ),
         ],
     );
-    assert_eq!(text_of(&file), "中文\nfiéad");
+    assert_eq!(text_of(&file), "中文\nfiéaéÜd");
 }
 
 #[test]
@@ -271,4 +271,73 @@ fn radicals_read_as_the_characters_they_stand_for() {
         .map(unify)
         .collect();
     assert_eq!(text, "第一章 甲方 第二页 龠");
+}
+
+#[test]
+fn small_files_that_ask_for_a_lot_of_work_stop_early() {
+    let started = std::time::Instant::now();
+    let ranges = "<0000> <FFFF> <0041>\n".repeat(80);
+    let cmap = format!("begincmap {} beginbfrange\n{ranges}endbfrange endcmap", 80);
+    let widths = "0 65535 500 ".repeat(80);
+    // A form that draws itself ten times, as deep as forms go.
+    let form = "/X1 Do ".repeat(10);
+    let file = page(
+        b"BT /F2 10 Tf 72 700 Td <0000> Tj ET /X1 Do\n\
+          BT /F3 10 Tf 72 680 Td (AB) Tj ET",
+        "/F2 5 0 R /F3 8 0 R >> /XObject << /X1 7 0 R",
+        &[
+            object(&format!(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H \
+                 /ToUnicode 6 0 R /DescendantFonts [<< /Subtype /CIDFontType2 /W [{widths}] >>] >>"
+            )),
+            compressed("", cmap.as_bytes()),
+            stream(
+                "/Type /XObject /Subtype /Form /Resources << /XObject << /X1 7 0 R >> >>",
+                form.as_bytes(),
+            ),
+            object(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 4294967295 \
+                 /Widths [500 500] >>",
+            ),
+        ],
+    );
+    assert_eq!(text(&file, ALL), Ok("A\nAB".to_owned()));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn an_object_saved_again_in_a_later_object_stream_replaces_the_first() {
+    let resources = "/Resources << /Font << /F1 << /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+    let newer = "<< /Type /Pages /Kids [5 0 R] /Count 1 >>";
+    let packed = format!("2 0 {newer}");
+    let file = file(
+        &[
+            (1, object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                object(&format!(
+                    "<< /Type /Page /Parent 2 0 R /Contents 4 0 R {resources} >>"
+                )),
+            ),
+            (4, compressed("", b"BT /F1 9 Tf 10 10 Td (Old) Tj ET")),
+            (
+                5,
+                object(&format!(
+                    "<< /Type /Page /Parent 2 0 R /Contents 6 0 R {resources} >>"
+                )),
+            ),
+            (6, compressed("", b"BT /F1 9 Tf 10 10 Td (New) Tj ET")),
+            (
+                7,
+                compressed("/Type /ObjStm /N 1 /First 4", packed.as_bytes()),
+            ),
+        ],
+        Some("<< /Root 1 0 R /Size 8 >>"),
+    );
+    assert_eq!(text_of(&file), "New");
 }

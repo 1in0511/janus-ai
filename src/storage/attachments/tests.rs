@@ -113,6 +113,27 @@ fn office_files_are_kept_as_their_text() {
     assert!(damaged.unwrap_err().starts_with("broken.xlsx："));
     let legacy = repository.add_bytes("old.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1");
     assert!(legacy.unwrap_err().contains("旧版 Office"));
+    // Restoring a backup adds the text kept before, under the file's own name.
+    let mut restored = repository
+        .add_bytes("纪要.docx", "会议纪要".as_bytes())
+        .unwrap();
+    hydrate(&mut restored).unwrap();
+    assert_eq!(restored.text(), Some("会议纪要"));
+    // Text that starts the way some picture formats do is still text.
+    for start in ["P2P networks", "BMW sales"] {
+        let file = repository
+            .add_bytes("notes.docx", start.as_bytes())
+            .unwrap();
+        assert_eq!(file.media_type, "text/plain");
+    }
+    let document = crate::office::tests::zip(
+        &[(
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:r><w:t>P2P networks</w:t></w:r></w:p></w:body></w:document>",
+        )],
+        &[],
+    );
+    assert!(repository.add_bytes("p2p.docx", &document).is_ok());
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
 
@@ -133,5 +154,13 @@ fn text_in_gbk_or_utf16_is_kept_as_utf8() {
     let mut file = repository.add_bytes("notes.txt", &utf16).unwrap();
     hydrate(&mut file).unwrap();
     assert_eq!(file.text(), Some("备注"));
+    let mut file = repository.add_bytes("names.csv", b"M\xfcller,3").unwrap();
+    hydrate(&mut file).unwrap();
+    assert_eq!(file.text(), Some("Müller,3"));
+    // A picture too large is refused as one, not tried as text.
+    let error = repository
+        .add_bytes("huge.png", &vec![0xff; 11 << 20])
+        .unwrap_err();
+    assert!(error.contains("10 MB"), "{error}");
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }

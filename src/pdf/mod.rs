@@ -37,7 +37,7 @@ pub(crate) fn text(data: &[u8], limit: usize) -> Result<String, Problem> {
     let mut out = String::new();
     let mut found = false;
     for (index, page) in pages.iter().enumerate() {
-        let text = reader.page(page);
+        let text = reader.page(page, limit.saturating_sub(out.len()).saturating_add(64));
         found |= !text.is_empty();
         let mut piece = String::new();
         if pages.len() > 1 {

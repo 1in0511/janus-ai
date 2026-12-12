@@ -6,6 +6,9 @@ use super::{
 };
 use std::collections::HashMap;
 
+/// Codes a font's maps may name in all, many times what any real font uses.
+const MAX_MAP_ENTRIES: usize = 1 << 18;
+
 pub(super) struct Font {
     /// Byte lengths of codes, from a CMap's code space: (length, first, last).
     ranges: Vec<(usize, u32, u32)>,
@@ -84,18 +87,22 @@ impl Font {
         let Some(items) = document.get(descendant, b"W").array() else {
             return;
         };
+        // Two-byte codes are CIDs up to 0xFFFF; the budget bounds the work however
+        // many entries the array has.
+        let mut entries = MAX_MAP_ENTRIES;
         let mut at = 0;
-        while at + 1 < items.len() {
+        while at + 1 < items.len() && entries > 0 {
             let Some(first) = document.resolve(&items[at]).number() else {
                 break;
             };
-            let first = first.max(0.0) as u32;
+            let first = first.clamp(0.0, 65535.0) as u32;
             match document.resolve(&items[at + 1]) {
                 Object::Array(widths) => {
-                    for (offset, width) in widths.iter().enumerate().take(65536) {
+                    let count = widths.len().min(65536 - first as usize).min(entries);
+                    entries -= count.max(1);
+                    for (offset, width) in widths.iter().take(count).enumerate() {
                         if let Some(width) = document.resolve(width).number() {
-                            self.widths
-                                .insert(first.saturating_add(offset as u32), width / 1000.0);
+                            self.widths.insert(first + offset as u32, width / 1000.0);
                         }
                     }
                     at += 2;
@@ -107,7 +114,10 @@ impl Font {
                     ) else {
                         break;
                     };
-                    for code in (first..=last.max(0.0) as u32).take(65536) {
+                    let last = last.clamp(0.0, 65535.0) as u32;
+                    let count = (last.saturating_sub(first) as usize + 1).min(entries);
+                    entries -= count;
+                    for code in (first..=last).take(count) {
                         self.widths.insert(code, width / 1000.0);
                     }
                     at += 3;
@@ -133,7 +143,10 @@ impl Font {
         {
             self.default_width = 0.6;
         }
-        let first = document.number(dict, b"FirstChar").unwrap_or(0.0).max(0.0) as u32;
+        let first = document
+            .number(dict, b"FirstChar")
+            .unwrap_or(0.0)
+            .clamp(0.0, 255.0) as u32;
         if let Some(widths) = document.get(dict, b"Widths").array() {
             for (offset, width) in widths.iter().enumerate().take(256) {
                 if let Some(width) = document.resolve(width).number() {
@@ -190,6 +203,8 @@ impl Font {
         let mut parser = Parser::new(data, 0);
         let mut operands = Vec::new();
         let mut ranges = Vec::new();
+        // Each range can name 65536 codes; a map never needs more than a few such.
+        let mut entries = MAX_MAP_ENTRIES;
         while let Some(object) = parser.object() {
             let Object::Operator(operator) = object else {
                 if operands.len() < 100_000 {
@@ -208,7 +223,8 @@ impl Font {
                     }
                 }
                 b"endbfchar" if to_unicode => {
-                    for pair in operands.chunks(2) {
+                    for pair in operands.chunks(2).take(entries) {
+                        entries -= 1;
                         if let [Object::String(source), target] = pair
                             && let Some(text) = target_text(target)
                         {
@@ -225,6 +241,11 @@ impl Font {
                         if last < first || last - first > 65535 {
                             continue;
                         }
+                        let count = (last - first) as usize + 1;
+                        if count > entries {
+                            break;
+                        }
+                        entries -= count;
                         match target {
                             Object::String(start) => {
                                 let units = utf16_units(start);
@@ -310,11 +331,15 @@ impl Font {
     }
 }
 
+/// A glyph stands for a few characters at most (a ligature, a combined letter); a
+/// longer target is cut so one code shown many times cannot fill memory.
+const MAX_GLYPH_UNITS: usize = 32;
+
 fn utf16_units(bytes: &[u8]) -> Vec<u16> {
     if bytes.len() == 1 {
         return vec![u16::from(bytes[0])];
     }
-    bytes
+    bytes[..bytes.len().min(MAX_GLYPH_UNITS * 2)]
         .chunks(2)
         .map(|pair| u16::from(pair[0]) << 8 | u16::from(*pair.get(1).unwrap_or(&0)))
         .collect()
@@ -430,9 +455,60 @@ fn glyph(name: &[u8]) -> Option<String> {
         "cent" => "\u{a2}",
         "plusminus" => "\u{b1}",
         "germandbls" => "\u{df}",
-        _ => return None,
+        "ae" => "\u{e6}",
+        "AE" => "\u{c6}",
+        "oe" => "\u{153}",
+        "OE" => "\u{152}",
+        "oslash" => "\u{f8}",
+        "Oslash" => "\u{d8}",
+        "eth" => "\u{f0}",
+        "Eth" => "\u{d0}",
+        "thorn" => "\u{fe}",
+        "Thorn" => "\u{de}",
+        "dotlessi" => "\u{131}",
+        "lslash" => "\u{142}",
+        "Lslash" => "\u{141}",
+        "exclamdown" => "\u{a1}",
+        "questiondown" => "\u{bf}",
+        "guillemotleft" => "\u{ab}",
+        "guillemotright" => "\u{bb}",
+        "guilsinglleft" => "\u{2039}",
+        "guilsinglright" => "\u{203a}",
+        "ordfeminine" => "\u{aa}",
+        "ordmasculine" => "\u{ba}",
+        "mu" => "\u{b5}",
+        "florin" => "\u{192}",
+        "perthousand" => "\u{2030}",
+        "logicalnot" => "\u{ac}",
+        "brokenbar" => "\u{a6}",
+        "currency" => "\u{a4}",
+        _ => return accented(name).map(String::from),
     };
     Some(text.into())
+}
+
+/// A letter with an accent by its glyph name, such as `eacute` or `Udieresis`.
+fn accented(name: &str) -> Option<char> {
+    const ACCENTS: [(&str, &str); 8] = [
+        ("grave", "AÀEÈIÌOÒUÙaàeèiìoòuù"),
+        ("acute", "AÁEÉIÍOÓUÚYÝaáeéiíoóuúyýCĆcćNŃnńSŚsśZŹzź"),
+        ("circumflex", "AÂEÊIÎOÔUÛaâeêiîoôuû"),
+        ("tilde", "AÃNÑOÕaãnñoõ"),
+        ("dieresis", "AÄEËIÏOÖUÜYŸaäeëiïoöuüyÿ"),
+        ("ring", "AÅaåUŮuů"),
+        ("cedilla", "CÇcçSŞsş"),
+        ("caron", "SŠsšZŽzžCČcčEĚeěRŘrřNŇnňDĎdďTŤtť"),
+    ];
+    let mut chars = name.chars();
+    let base = chars.next()?;
+    let (_, letters) = ACCENTS
+        .iter()
+        .find(|(accent, _)| *accent == chars.as_str())?;
+    let letters: Vec<char> = letters.chars().collect();
+    letters
+        .chunks(2)
+        .find(|pair| pair[0] == base)
+        .map(|pair| pair[1])
 }
 
 /// Windows-1252, which `WinAnsiEncoding` is, and the default for simple fonts here.

@@ -89,14 +89,55 @@ fn read_document(dir: &Dir, path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// The text of a PDF or Office file, kept for the few files read last: a long one is
+/// read in parts, each a call of its own.
+fn document_text(
+    dir: &Dir,
+    full: &Path,
+    path: &Path,
+    office: Option<crate::office::Kind>,
+) -> Result<std::sync::Arc<str>, String> {
+    type Key = (std::path::PathBuf, u64, Option<cap_std::time::SystemTime>);
+    static READ: std::sync::Mutex<Vec<(Key, std::sync::Arc<str>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let key = dir
+        .metadata(path)
+        .ok()
+        .map(|metadata| (full.to_path_buf(), metadata.len(), metadata.modified().ok()));
+    if let Some(key) = &key
+        && let Ok(mut read) = READ.lock()
+        && let Some(at) = read.iter().position(|(entry, _)| entry == key)
+    {
+        let entry = read.remove(at);
+        let text = entry.1.clone();
+        read.push(entry);
+        return Ok(text);
+    }
+    let bytes = read_document(dir, path)?;
+    let text: std::sync::Arc<str> = match office {
+        Some(kind) => crate::office::text(kind, &bytes, MAX_DOCUMENT_TEXT)?,
+        None => pdf_text(&bytes)?,
+    }
+    .into();
+    if let Some(key) = key
+        && let Ok(mut read) = READ.lock()
+    {
+        if read.len() >= 4 {
+            drop(read.remove(0));
+        }
+        read.push((key, text.clone()));
+    }
+    Ok(text)
+}
+
 /// The text of a PDF, pages marked `[Page n]`.
 fn pdf_text(bytes: &[u8]) -> Result<String, String> {
     crate::pdf::text(bytes, MAX_DOCUMENT_TEXT).map_err(|problem| {
         match problem {
             crate::pdf::Problem::NotPdf => t!("文件不是有效的 PDF", "The file is not a valid PDF"),
             crate::pdf::Problem::Encrypted => t!(
-                "PDF 已加密，无法取出文字",
-                "The PDF is encrypted; its text cannot be taken out"
+                "PDF 已加密（打开时不要密码的 PDF 也可能加密），无法取出文字",
+                "The PDF is encrypted (even PDFs that open without a password can be); its text cannot be taken out"
             ),
             crate::pdf::Problem::NoText => t!(
                 "PDF 没有文字层（可能是扫描件）；能看图片时可以用 view_image 查看页面截图",
@@ -308,11 +349,7 @@ pub(super) fn execute(
         let office = crate::office::kind(&path.to_string_lossy());
         let mut encoding = None;
         let text = if pdf || office.is_some() {
-            let bytes = read_document(&dir, &path)?;
-            match office {
-                Some(kind) => crate::office::text(kind, &bytes, MAX_DOCUMENT_TEXT)?,
-                None => pdf_text(&bytes)?,
-            }
+            document_text(&dir, &workspace.root.join(&path), &path, office)?.to_string()
         } else {
             let bytes = read_small(&dir, &path)?;
             let decoded = std::str::from_utf8(&bytes)

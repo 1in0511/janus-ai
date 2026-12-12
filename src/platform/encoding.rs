@@ -1,6 +1,6 @@
 //! Text in the encodings Windows and older tools still write: UTF-16 with a byte-order
-//! mark, and GB18030 (which covers GBK and GB2312), decoded with the system's own
-//! converter.
+//! mark, GB18030 (which covers GBK and GB2312), decoded with the system's own
+//! converter, and Windows-1252, which Western European Windows uses.
 
 /// The text of `bytes` that are not UTF-8, and the encoding it was in; `None` when
 /// they are not valid text in any of these either.
@@ -14,9 +14,57 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(String, &'static str)> {
     if bytes.contains(&0) || bytes.is_ascii() {
         return None;
     }
-    gb18030(bytes)
-        .filter(|text| !text.chars().any(|c| c.is_control() && !c.is_whitespace()))
-        .map(|text| (text, "GB18030"))
+    let readable = |text: &String| !text.chars().any(|c| c.is_control() && !c.is_whitespace());
+    if chinese(bytes)
+        && let Some(text) = gb18030(bytes).filter(readable)
+    {
+        return Some((text, "GB18030"));
+    }
+    windows_1252(bytes)
+        .filter(readable)
+        .map(|text| (text, "Windows-1252"))
+}
+
+/// Whether two-byte characters look like Chinese in GBK rather than accented letters
+/// in a Western encoding, which GBK would also take: Chinese characters and
+/// punctuation have both bytes high, while "é" followed by a letter pairs a high byte
+/// with a low one.
+fn chinese(bytes: &[u8]) -> bool {
+    let (mut pairs, mut mixed) = (0usize, 0usize);
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] < 0x80 {
+            at += 1;
+            continue;
+        }
+        match bytes.get(at + 1) {
+            // A four-byte GB18030 sequence: high, digit, high, digit.
+            Some(0x30..=0x39) => at += 4,
+            Some(&trail) => {
+                pairs += 1;
+                mixed += usize::from(trail < 0x80);
+                at += 2;
+            }
+            None => return false,
+        }
+    }
+    mixed * 5 <= pairs
+}
+
+/// Windows-1252, as Western European versions of Windows write text; bytes it leaves
+/// undefined are refused.
+fn windows_1252(bytes: &[u8]) -> Option<String> {
+    const HIGH: [char; 32] = [
+        '€', '\0', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\0', 'Ž', '\0', '\0',
+        '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\0', 'ž', 'Ÿ',
+    ];
+    bytes
+        .iter()
+        .map(|&byte| match byte {
+            0x80..=0x9f => Some(HIGH[usize::from(byte - 0x80)]).filter(|c| *c != '\0'),
+            _ => Some(char::from(byte)),
+        })
+        .collect()
 }
 
 fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
@@ -136,7 +184,15 @@ mod tests {
         let gbk = b"\xd6\xd0\xce\xc4,123\r\n\xa8\xa6";
         assert_eq!(decode(gbk), Some(("中文,123\r\né".into(), "GB18030")));
         assert_eq!(decode(b"plain ascii"), None);
+        // Accented letters in Windows-1252 also pair up as GBK characters; they are
+        // read as what they are.
+        assert_eq!(
+            decode(b"M\xfcller, R\xe9sum\xe9s \x93quoted\x94"),
+            Some(("Müller, Résumés “quoted”".into(), "Windows-1252"))
+        );
         assert_eq!(decode(b"\xd6\xd0\x00"), None);
-        assert_eq!(decode(b"\xff\xff\xff"), None);
+        // Control characters and bytes Windows-1252 leaves out are no text.
+        assert_eq!(decode(b"\xe9\x01\x02"), None);
+        assert_eq!(decode(b"caf\xe9 \x81"), None);
     }
 }

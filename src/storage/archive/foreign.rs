@@ -22,13 +22,19 @@ pub(super) fn conversations_in_zip(bytes: &[u8], limit: u64) -> Result<Vec<u8>, 
             "ZIP 文件里没有 conversations.json，不是 ChatGPT 或 Claude 的导出",
             "The ZIP file has no conversations.json: it is not a ChatGPT or Claude export"
         ))?;
-    archive.read_up_to(&name, limit).ok_or_else(|| {
-        t!(
-            "无法读取 ZIP 文件里的 conversations.json",
-            "Could not read conversations.json in the ZIP file"
-        )
-        .into()
-    })
+    let bytes = archive.read_up_to(&name, limit).ok_or(t!(
+        "无法读取 ZIP 文件里的 conversations.json",
+        "Could not read conversations.json in the ZIP file"
+    ))?;
+    // Reading stops at the limit, so a file that reaches it was cut short.
+    if bytes.len() as u64 >= limit {
+        return Err(tf!(
+            "ZIP 文件里的 conversations.json 超过 {} MB，无法导入",
+            "conversations.json in the ZIP file is over {} MB and cannot be imported",
+            limit >> 20
+        ));
+    }
+    Ok(bytes)
 }
 
 /// The chats in a ChatGPT or Claude export, oldest first; `None` when `value` is neither.
@@ -119,7 +125,15 @@ fn from_chatgpt(conversation: &Value) -> Option<Chat> {
             .iter()
             .filter_map(|part| match part {
                 Value::String(text) => Some(without_citations(text)),
-                Value::Object(_) => Some("[image]".into()),
+                // Voice chats keep what was said as a transcription beside the audio.
+                Value::Object(part) => match part.get("content_type").and_then(Value::as_str) {
+                    Some("audio_transcription") => part
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(without_citations),
+                    Some("image_asset_pointer") => Some("[image]".into()),
+                    _ => None,
+                },
                 _ => None,
             })
             .filter(|text| !text.trim().is_empty())
@@ -181,7 +195,7 @@ fn from_claude(conversation: &Value, repository: &Repository) -> Result<Option<C
             .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
             .filter_map(|block| block.get("text").and_then(Value::as_str))
             .collect();
-        let text = if blocks.is_empty() {
+        let mut text = if blocks.is_empty() {
             entry
                 .get("text")
                 .and_then(Value::as_str)
@@ -213,10 +227,14 @@ fn from_claude(conversation: &Value, repository: &Repository) -> Result<Option<C
             } else {
                 format!("{name}.txt")
             };
-            // Text that will not go in as a file stays readable in the message.
-            match repository.add_bytes(&name, content.as_bytes()) {
+            // What Claude kept of a PDF or Word file is its text, which goes in as a
+            // text file; text too long for one stays readable in the message.
+            match repository
+                .add_bytes(&name, content.as_bytes())
+                .or_else(|_| repository.add_bytes(&format!("{name}.txt"), content.as_bytes()))
+            {
                 Ok(attachment) => attachments.push(attachment),
-                Err(_) => continue,
+                Err(_) => text.push_str(&format!("\n\n{name}:\n\n{content}")),
             }
         }
         push(&mut messages, role, text, attachments);
@@ -292,9 +310,15 @@ fn seconds(text: &str) -> Option<u64> {
     let (date, time) = text.split_once(['T', ' '])?;
     let mut date = date.split('-').map(|part| part.parse::<i64>().ok());
     let (year, month, day) = (date.next()??, date.next()??, date.next()??);
+    if !(1..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
     let clock: String = time.chars().take(8).collect();
     let mut clock = clock.split(':').map(|part| part.parse::<i64>().ok());
     let (hour, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
+    if !(0..=24).contains(&hour) || !(0..=59).contains(&minute) || !(0..=60).contains(&second) {
+        return None;
+    }
     let zone = time.get(8..).unwrap_or_default();
     let zone = zone.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
     let offset = match zone.chars().next() {
@@ -349,7 +373,9 @@ mod tests {
                 "s": {"message": {"author": {"role": "system"}, "content": {"content_type": "text", "parts": [""]},
                       "metadata": {"is_visually_hidden_from_conversation": true}}, "parent": "root", "children": ["a"]},
                 "a": {"message": {"author": {"role": "user"}, "content": {"content_type": "multimodal_text",
-                      "parts": [{"content_type": "image_asset_pointer"}, "这张图里是什么？"]}}, "parent": "s", "children": ["old", "b"]},
+                      "parts": [{"content_type": "image_asset_pointer"}, "这张图里是什么？",
+                                {"content_type": "audio_transcription", "text": "还有这只狗"},
+                                {"content_type": "audio_asset_pointer"}]}}, "parent": "s", "children": ["old", "b"]},
                 "old": {"message": {"author": {"role": "assistant"}, "content": {"content_type": "text", "parts": ["An answer written over"]}},
                       "parent": "a", "children": []},
                 "b": {"message": {"author": {"role": "assistant"}, "recipient": "browser",
@@ -376,7 +402,7 @@ mod tests {
         assert_eq!(
             messages,
             [
-                (Role::User, "[image]\n\n这张图里是什么？"),
+                (Role::User, "[image]\n\n这张图里是什么？\n\n还有这只狗"),
                 (Role::Assistant, "一只猫。")
             ]
         );
@@ -388,7 +414,10 @@ mod tests {
         let export = json!([
             {"uuid": "1", "name": "", "updated_at": "2024-03-01T12:00:00.123456+08:00", "chat_messages": [
                 {"sender": "human", "text": "Summarize this", "content": [{"type": "text", "text": "Summarize this"}],
-                 "attachments": [{"file_name": "notes", "extracted_content": "Line one\nLine two"}]},
+                 "attachments": [{"file_name": "notes", "extracted_content": "Line one\nLine two"},
+                                 {"file_name": "report.pdf", "extracted_content": "Quarterly report"},
+                                 {"file_name": "plan.docx", "extracted_content": "Plan"},
+                                 {"file_name": "old.doc", "extracted_content": "Old"}]},
                 {"sender": "assistant", "text": "", "content": [{"type": "text", "text": "Part one."},
                     {"type": "tool_use", "name": "x"}, {"type": "text", "text": "Part two."}]},
                 {"sender": "assistant", "text": "And more.", "content": []}
@@ -400,7 +429,15 @@ mod tests {
         let chat = &chats[0];
         assert_eq!(chat.title, "Summarize this");
         assert_eq!(chat.updated_at, 1_709_265_600);
-        assert_eq!(chat.messages[0].attachments[0].name, "notes.txt");
+        let names: Vec<_> = chat.messages[0]
+            .attachments
+            .iter()
+            .map(|attachment| attachment.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["notes.txt", "report.pdf.txt", "plan.docx", "old.doc.txt"]
+        );
         assert_eq!(
             chat.messages[1].content,
             "Part one.\n\nPart two.\n\nAnd more."
@@ -415,5 +452,7 @@ mod tests {
         assert_eq!(seconds("2000-03-01T00:00:01+00:00"), Some(951_868_801));
         assert_eq!(seconds("2024-03-01T12:00:00-01:30"), Some(1_709_299_800));
         assert_eq!(seconds("yesterday"), None);
+        assert_eq!(seconds("99999999999999-01-01T00:00:00Z"), None);
+        assert_eq!(seconds("2024-13-01T00:00:00Z"), None);
     }
 }

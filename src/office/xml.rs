@@ -110,7 +110,12 @@ pub(super) fn unescape(text: &str) -> Cow<'_, str> {
     while let Some(start) = rest.find('&') {
         out.push_str(&rest[..start]);
         rest = &rest[start..];
-        let Some(end) = rest.find(';').filter(|&end| end <= 12) else {
+        // Entities are short; looking further would scan the rest of the text for
+        // every `&`.
+        let Some(end) = rest.as_bytes()[..rest.len().min(13)]
+            .iter()
+            .position(|&b| b == b';')
+        else {
             out.push('&');
             rest = &rest[1..];
             continue;

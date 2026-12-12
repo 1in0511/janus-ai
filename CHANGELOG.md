@@ -61,6 +61,12 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Reading a PDF, Word, Excel or PowerPoint file stops a little past its text limit, so a small crafted file can no longer fill memory or run for minutes: shared strings repeated in every cell, long runs of `&`, font width and ToUnicode tables, forms that draw themselves, and pages sharing one large stream are all bounded; forms and fonts are read once per document.
+- An object saved again in a later part of a PDF replaces the earlier copy; letters with accents named in a font's encoding (`eacute`, `Udieresis`) come out; Word text boxes are read once, not twice.
+- Restoring a backup with Word, Excel or PowerPoint attachments works again; Claude exports keep the text of attached PDFs and Word files as text files, and text too long for a file stays in the message; ChatGPT voice chats keep what was said; a ChatGPT or Claude export over 256 MB says so.
+- Text in Windows-1252, as Western European versions of Windows save it, is read as such instead of as GBK; text starting like a picture format ("P2P", "BMW") is still text.
+- A PDF's text sent to services that cannot read PDFs no longer changes when another PDF is added to the chat, and a PDF further back that cannot be read goes as a note instead of stopping the chat; encrypted PDFs say how to make a readable copy.
+- `read_file` reads a long PDF or Office file in parts without taking its text out again for each part.
 - Pictures `view_image` sends are made small enough for providers' size limits: opaque ones go as 8-bit JPEG, and large ones are scaled down further until they fit.
 - With more pictures viewed than a request carries, the newest ones are sent, and the model is told how many earlier ones were left out.
 - Pages read for a message or a web search no longer follow redirects to this computer or the local network, and search results pointing there are skipped.

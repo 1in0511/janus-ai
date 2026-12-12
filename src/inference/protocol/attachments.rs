@@ -23,21 +23,27 @@ fn prepare_groups<'a>(
     let codec = super::super::codec::Codec::new(settings)?;
     let reads_pdf = codec.reads_pdf();
     let mut groups: Vec<_> = groups.collect();
-    let pdfs = groups
-        .iter()
-        .flat_map(|files| files.iter())
-        .filter(|file| file.is_pdf())
-        .count();
-    // PDFs sent as text share a byte for each token of the model's window: about a
-    // quarter of it for English text, under half for Chinese.
-    let limit = (settings.context_window() as usize / pdfs.max(1)).clamp(8 * 1024, MAX_TEXT_BYTES);
+    // A PDF sent as text takes a byte for each token of the model's window: about a
+    // quarter of it for English text, under half for Chinese. The limit is the same
+    // however many PDFs the chat has, so what was sent before is sent the same again.
+    let limit = (settings.context_window() as usize).clamp(8 * 1024, MAX_TEXT_BYTES);
     let mut has_pdf = false;
-    for files in &mut groups {
+    let count = groups.len();
+    for (index, files) in groups.iter_mut().enumerate() {
         crate::storage::attachments::check_count(&[], files)?;
         for file in files.iter_mut() {
             crate::storage::attachments::hydrate(file)?;
             if file.is_pdf() && !reads_pdf {
-                *file = pdf_as_text(file, limit)?;
+                *file = match pdf_as_text(file, limit) {
+                    Ok(text) => text,
+                    // A PDF sent before goes as a note, so it does not stop the chat.
+                    Err(error) if index + 1 < count => text_attachment(
+                        file,
+                        format!("(Janus could not send this PDF to the model: {error})")
+                            .into_bytes(),
+                    ),
+                    Err(error) => return Err(error),
+                };
             }
             has_pdf |= file.is_pdf();
         }
@@ -51,11 +57,13 @@ fn pdf_as_text(file: &Attachment, limit: usize) -> Result<Attachment, String> {
     type Cache = Vec<((String, u64, usize), Result<Arc<[u8]>, Problem>)>;
     static CACHE: Mutex<Cache> = Mutex::new(Vec::new());
     let key = (file.id.clone(), file.byte_len, limit);
-    let cached = CACHE.lock().ok().and_then(|cache| {
-        cache
-            .iter()
-            .find(|(entry, _)| *entry == key)
-            .map(|(_, text)| text.clone())
+    // The most recently used come last.
+    let cached = CACHE.lock().ok().and_then(|mut cache| {
+        let at = cache.iter().position(|(entry, _)| *entry == key)?;
+        let entry = cache.remove(at);
+        let text = entry.1.clone();
+        cache.push(entry);
+        Some(text)
     });
     let text = cached.unwrap_or_else(|| {
         let text = crate::pdf::text(file.data.as_deref().unwrap_or_default(), limit).map(|text| {
@@ -70,7 +78,7 @@ fn pdf_as_text(file: &Attachment, limit: usize) -> Result<Attachment, String> {
         if let Ok(mut cache) = CACHE.lock()
             && !key.0.is_empty()
         {
-            if cache.len() >= 8 {
+            if cache.len() >= 16 {
                 drop(cache.remove(0));
             }
             cache.push((key, text.clone()));
@@ -78,18 +86,12 @@ fn pdf_as_text(file: &Attachment, limit: usize) -> Result<Attachment, String> {
         text
     });
     match text {
-        Ok(text) => Ok(Attachment {
-            media_type: "text/plain".into(),
-            byte_len: text.len() as u64,
-            data: Some(text),
-            path: None,
-            ..file.clone()
-        }),
+        Ok(text) => Ok(text_attachment(file, text)),
         Err(problem) => Err(match problem {
             Problem::NotPdf => tf!("「{}」不是有效的 PDF", "{} is not a valid PDF", file.name),
             Problem::Encrypted => tf!(
-                "「{}」已加密，当前模型服务不能直接读取 PDF，Janus 也无法取出其中的文字",
-                "{} is encrypted: the current model service cannot read PDFs, and Janus cannot take the text out of it",
+                "「{}」已加密（有些 PDF 打开时不要密码，也是加密的），当前模型服务不能直接读取 PDF，Janus 也无法取出其中的文字；可以在预览或浏览器里把它打印为新的 PDF 再添加",
+                "{} is encrypted (some PDFs are, even though they open without a password): the current model service cannot read PDFs, and Janus cannot take the text out of it; print it to a new PDF from Preview or a browser and add that",
                 file.name
             ),
             Problem::NoText => tf!(
@@ -98,6 +100,17 @@ fn pdf_as_text(file: &Attachment, limit: usize) -> Result<Attachment, String> {
                 file.name
             ),
         }),
+    }
+}
+
+fn text_attachment(file: &Attachment, text: impl Into<Arc<[u8]>>) -> Attachment {
+    let text = text.into();
+    Attachment {
+        media_type: "text/plain".into(),
+        byte_len: text.len() as u64,
+        data: Some(text),
+        path: None,
+        ..file.clone()
     }
 }
 
