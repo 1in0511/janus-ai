@@ -674,7 +674,12 @@ fn a_search_shows_the_match_in_a_long_line_not_only_its_ends() {
         let line = found["matches"][0]["line"].as_str().unwrap();
         assert!(line.contains(expected), "{query}: {line}");
         assert!(weight(line) < 900, "{}", weight(line));
-        assert!(line.contains("bytes before") && line.contains(r#"recall {"ref":"tool:0"}"#));
+        let offset = found["matches"][0]["offset"].as_u64().unwrap();
+        assert!(line.contains("bytes before"), "{line}");
+        assert!(
+            line.contains(&format!(r#"recall {{"ref":"tool:0","offset":{offset}}}"#)),
+            "{line}"
+        );
     }
 }
 
@@ -711,4 +716,68 @@ fn a_round_the_service_finds_too_long_goes_once_more_folded_and_clipped() {
     );
     assert!(result.unwrap_err().contains("context_length_exceeded"));
     assert_eq!(sent.len(), 3);
+}
+
+#[test]
+fn a_search_match_says_where_to_read_on_from_it() {
+    let call = |n: u64| ToolCall {
+        index: n,
+        id: format!("c{n}"),
+        name: "run_command".into(),
+        arguments: r#"{"command":"cargo build"}"#.into(),
+    };
+    let log = format!(
+        "{}error[E0308]: mismatched types\n  --> src/main.rs:3\n{}error[E0308]: mismatched types\n  --> src/lib.rs:9\n",
+        "Compiling crate\n".repeat(200),
+        "warning: unused\n".repeat(200)
+    );
+    // A JSON result is searched in its string fields, where quotes are escaped.
+    let json_result =
+        json!({"stdout": format!("{}found \"needle\" here\nnext line\n", "x\n".repeat(300))})
+            .to_string();
+    let rounds = vec![Round::new(
+        0,
+        None,
+        String::new(),
+        None,
+        Vec::new(),
+        vec![
+            Exchange::new(0, call(0), log, 4096),
+            Exchange::new(1, call(1), json_result, 4096),
+        ],
+    )];
+    let frame = frame_with(Vec::new());
+    let ask = |arguments: Value| -> Value {
+        serde_json::from_str(&recall(&arguments.to_string(), &frame, &rounds, &[], 4096)).unwrap()
+    };
+    let found = ask(json!({"query": "error[e0308]"}));
+    let offsets: Vec<u64> = found["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["offset"].as_u64().unwrap())
+        .collect();
+    assert_eq!(offsets.len(), 2);
+    assert_ne!(
+        offsets[0], offsets[1],
+        "the second match is not the first again"
+    );
+    let read = ask(json!({"ref": "tool:0", "offset": offsets[1]}));
+    assert!(
+        read["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("error[E0308]: mismatched types\n  --> src/lib.rs:9"),
+        "{read}"
+    );
+    let found = ask(json!({"query": "needle"}));
+    let offset = found["matches"][0]["offset"].as_u64().unwrap();
+    let read = ask(json!({"ref": "tool:1", "offset": offset}));
+    assert!(
+        read["content"]
+            .as_str()
+            .unwrap()
+            .starts_with(r#"found \"needle\" here\nnext line"#),
+        "{read}"
+    );
 }

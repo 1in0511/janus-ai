@@ -764,7 +764,7 @@ async fn all<F: std::future::Future>(futures: impl IntoIterator<Item = F>) -> Ve
 pub(super) fn recall_definition() -> Value {
     json!({
         "name": "recall",
-        "description": "Read back earlier context that is no longer shown in full. With ref, return the full text behind a reference such as tool:3 (an earlier tool result in this request), note:2 (what you wrote beside your tool calls in round 2 of this request), request:1 (an earlier request, its reply and the list of its tool results) or request:1/tool:0 (one tool result of an earlier request). With query, search every earlier tool result, note and request in this conversation for lines containing the text (case-insensitive) and return each matching line with its reference, oldest first, so the last match is the most recent. Prefer query when you need specific facts; it is one call instead of rereading. offset pages through long results or many matches.",
+        "description": "Read back earlier context that is no longer shown in full. With ref, return the full text behind a reference such as tool:3 (an earlier tool result in this request), note:2 (what you wrote beside your tool calls in round 2 of this request), request:1 (an earlier request, its reply and the list of its tool results) or request:1/tool:0 (one tool result of an earlier request). With query, search every earlier tool result, note and request in this conversation for lines containing the text (case-insensitive) and return each matching line with its reference and offset, oldest first, so the last match is the most recent; recall a match's ref from its offset to read on from that line. Prefer query when you need specific facts; it is one call instead of rereading. offset pages through long results or many matches.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -794,48 +794,7 @@ fn recall(
     if let Some(query) = args["query"].as_str().filter(|q| !q.trim().is_empty()) {
         return search(query, offset, frame, rounds, pending, page);
     }
-    let text = match reference.split_once(':') {
-        Some(("note", n)) => n
-            .parse::<usize>()
-            .ok()
-            .and_then(|i| rounds.get(i))
-            .map(|r| r.text.clone()),
-        Some(("tool", n)) => n.parse::<usize>().ok().and_then(|i| {
-            rounds
-                .iter()
-                .flat_map(|r| &r.exchanges)
-                .chain(pending)
-                .nth(i)
-                .map(|e| e.output.clone())
-        }),
-        Some(("request", rest)) => match rest.split_once("/tool:") {
-            Some((n, m)) => n
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| frame.prior.get(i))
-                .zip(m.parse::<usize>().ok())
-                .and_then(|(p, m)| p.tools.get(m))
-                .map(|(_, output)| output.clone()),
-            None => rest
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| frame.prior.get(i))
-                .map(|p| {
-                    let tools: Vec<String> = p
-                        .tools
-                        .iter()
-                        .enumerate()
-                        .map(|(m, (label, output))| {
-                            format!("{reference}/tool:{m} {label} -> {} bytes", output.len())
-                        })
-                        .collect();
-                    json!({"request": p.request, "reply": p.reply, "tool_results": tools})
-                        .to_string()
-                }),
-        },
-        _ => None,
-    };
-    let Some(text) = text else {
+    let Some(text) = text_of(reference, frame, rounds, pending) else {
         return json!({"error":format!("unknown reference: {reference}")}).to_string();
     };
     let mut start = offset.min(text.len());
@@ -876,10 +835,66 @@ fn recall(
     result.to_string()
 }
 
+/// The full text behind a `recall` reference, as recalling it pages through it.
+fn text_of(
+    reference: &str,
+    frame: &Frame,
+    rounds: &[Round],
+    pending: &[Exchange],
+) -> Option<String> {
+    match reference.split_once(':') {
+        Some(("note", n)) => n
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| rounds.get(i))
+            .map(|r| r.text.clone()),
+        Some(("tool", n)) => n.parse::<usize>().ok().and_then(|i| {
+            rounds
+                .iter()
+                .flat_map(|r| &r.exchanges)
+                .chain(pending)
+                .nth(i)
+                .map(|e| e.output.clone())
+        }),
+        Some(("request", rest)) => match rest.split_once("/tool:") {
+            Some((n, m)) => n
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| frame.prior.get(i))
+                .zip(m.parse::<usize>().ok())
+                .and_then(|(p, m)| p.tools.get(m))
+                .map(|(_, output)| output.clone()),
+            None => rest
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| frame.prior.get(i))
+                .map(|p| {
+                    let tools: Vec<String> = p
+                        .tools
+                        .iter()
+                        .enumerate()
+                        .map(|(m, (label, output))| {
+                            format!("{reference}/tool:{m} {label} -> {} bytes", output.len())
+                        })
+                        .collect();
+                    json!({"request": p.request, "reply": p.reply, "tool_results": tools})
+                        .to_string()
+                }),
+        },
+        _ => None,
+    }
+}
+
 /// A long matching line cut to a weight of about `bytes` around its first match of
 /// `needle` (lowercase), so that the match itself shows; clipping it at both ends would
 /// often cut out the very text searched for.
-fn around(line: &str, needle: &str, bytes: usize, reference: &str) -> String {
+fn around(
+    line: &str,
+    needle: &str,
+    bytes: usize,
+    reference: &str,
+    offset: Option<usize>,
+) -> String {
     if line.len() <= bytes && weight(line) <= bytes {
         return line.to_owned();
     }
@@ -896,10 +911,15 @@ fn around(line: &str, needle: &str, bytes: usize, reference: &str) -> String {
     shown.push_str(before);
     shown.push_str(rest);
     if end < line.len() {
-        shown.push_str(&format!(
-            " [... {} bytes after; recall {{\"ref\":\"{reference}\"}} returns the full result ...]",
-            line.len() - end
-        ));
+        let after = line.len() - end;
+        shown.push_str(&match offset {
+            Some(offset) => format!(
+                " [... {after} bytes after; recall {{\"ref\":\"{reference}\",\"offset\":{offset}}} reads on from this line ...]"
+            ),
+            None => format!(
+                " [... {after} bytes after; recall {{\"ref\":\"{reference}\"}} returns the full result ...]"
+            ),
+        });
     }
     shown
 }
@@ -917,6 +937,20 @@ fn find_lowercase(line: &str, needle: &str) -> Option<usize> {
     let at = lowered.find(needle)?;
     let k = starts.partition_point(|(lower, _)| *lower <= at);
     Some(starts.get(k.checked_sub(1)?)?.1)
+}
+
+/// Where `line` lies in `text`, from `from` on if it occurs there, as it is or as a
+/// JSON string escapes it: a JSON result's lines are searched in its string fields.
+fn locate(text: &str, line: &str, from: usize) -> Option<(usize, usize)> {
+    let escaped = serde_json::to_string(line).ok()?;
+    let escaped = &escaped[1..escaped.len() - 1];
+    [line, escaped].into_iter().find_map(|needle| {
+        text.get(from..)
+            .and_then(|rest| rest.find(needle))
+            .map(|i| from + i)
+            .or_else(|| text.find(needle))
+            .map(|at| (at, at + needle.len()))
+    })
 }
 
 /// The lines of a tool result as a reader sees them: a JSON result's string fields
@@ -996,9 +1030,26 @@ fn search(
     let mut shown = Vec::new();
     let mut used = 0;
     let mut next = None;
+    // Where each shown line starts in the text its reference pages through, so that
+    // recalling the reference from there reads on from the match.
+    let mut texts: std::collections::HashMap<String, (Option<String>, usize)> =
+        std::collections::HashMap::new();
     for (index, (reference, line)) in matches.into_iter().enumerate().skip(offset) {
-        let line = around(&line, &needle, 600, &reference);
-        let entry = json!({"ref": reference, "line": line});
+        let (text, cursor) = texts
+            .entry(reference.clone())
+            .or_insert_with(|| (text_of(&reference, frame, rounds, pending), 0));
+        let at = text
+            .as_deref()
+            .and_then(|text| locate(text, &line, *cursor));
+        if let Some((_, end)) = at {
+            *cursor = end;
+        }
+        let at = at.map(|(start, _)| start);
+        let line = around(&line, &needle, 600, &reference, at);
+        let mut entry = json!({"ref": reference, "line": line});
+        if let Some(at) = at {
+            entry["offset"] = json!(at);
+        }
         let size = weight(&entry.to_string()) + 1;
         if used + size > page && !shown.is_empty() {
             next = Some(index);
