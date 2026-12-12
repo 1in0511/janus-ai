@@ -794,14 +794,16 @@ pub(super) fn execute(
         Some(Some(text)) => Some(Some(text)),
         Some(None) => None,
     };
-    if let Some(before) = before {
-        changes.push(FileChange {
+    let mut written = json!({"path":relative,"written_bytes":after.len()});
+    match before {
+        Some(before) => changes.push(FileChange {
             path: relative.into(),
             before,
             after: after.clone(),
-        });
+        }),
+        // What a binary, large or non-UTF-8 file held is gone for good.
+        None => written["not_undoable"] = json!(1),
     }
-    let mut written = json!({"path":relative,"written_bytes":after.len()});
     if uses_crlf(&after) {
         written["line_endings"] = json!("crlf");
     }

@@ -145,14 +145,17 @@ pub(super) fn execute(
             return Err(error.into());
         }
     };
-    if let Some(text) = before {
-        changes.push(FileChange {
+    let mut output = json!({"source":source,"destination":destination,"copied_bytes":copied});
+    match before {
+        Some(text) => changes.push(FileChange {
             path: destination.into(),
             before: None,
             after: text,
-        });
+        }),
+        // A binary or large copy stays on undo.
+        None => output["not_undoable"] = json!(1),
     }
-    Ok(json!({"source":source,"destination":destination,"copied_bytes":copied}))
+    Ok(output)
 }
 
 /// Whether two entries are one, as two spellings of a path on a file system that

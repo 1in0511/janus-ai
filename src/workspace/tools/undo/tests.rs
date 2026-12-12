@@ -282,4 +282,22 @@ fn a_moved_folder_or_binary_file_is_reported_as_not_undoable() {
         "{}",
         moved.output
     );
+    let copied = workspace.execute(
+        "copy_file",
+        &json!({"source":"static/logo.bin","destination":"copy.bin"}).to_string(),
+    );
+    assert!(
+        copied.output.contains("\"not_undoable\":1"),
+        "{}",
+        copied.output
+    );
+    let written = workspace.execute(
+        "write_file",
+        &json!({"path":"copy.bin","content":"text now"}).to_string(),
+    );
+    assert!(
+        written.output.contains("\"not_undoable\":1") && written.change.is_none(),
+        "{}",
+        written.output
+    );
 }
