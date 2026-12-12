@@ -46,7 +46,7 @@ mod desktop {
     pub(crate) fn choose_import() -> Result<Option<PathBuf>, String> {
         Ok(FileDialog::new()
             .set_title(t!("导入对话", "Import chats"))
-            .add_filter("JSON", &["json"])
+            .add_filter(t!("对话文件", "Chat files"), &["json", "zip"])
             .pick_file())
     }
 }

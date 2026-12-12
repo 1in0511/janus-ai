@@ -7,7 +7,7 @@
 #[cfg(test)]
 pub(crate) mod tests;
 mod xml;
-mod zip;
+pub(crate) mod zip;
 
 use std::collections::HashMap;
 use xml::{Token, attribute, local, tokens, unescape};

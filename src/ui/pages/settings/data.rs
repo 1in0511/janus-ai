@@ -44,8 +44,8 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
         ui,
         t!("对话迁移", "Chat transfer"),
         t!(
-            "导出包含对话、执行记录和计划，不导出模型服务配置。导入会新增会话，不覆盖现有记录。",
-            "Export includes chats, execution records and plans, but not model service settings. Import adds chats and does not overwrite existing ones."
+            "导出包含对话、执行记录和计划，不导出模型服务配置。导入会新增会话，不覆盖现有记录；也可以导入 ChatGPT 或 Claude 导出的数据（.zip 文件或其中的 conversations.json）。",
+            "Export includes chats, execution records and plans, but not model service settings. Import adds chats and does not overwrite existing ones; it also takes a ChatGPT or Claude data export (the .zip file or its conversations.json)."
         ),
     );
     ui.add_enabled_ui(!info.busy, |ui| {

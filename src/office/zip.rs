@@ -6,7 +6,7 @@ use std::{cell::Cell, io::Read};
 const ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 const TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
-pub(super) struct Archive<'a> {
+pub(crate) struct Archive<'a> {
     data: &'a [u8],
     entries: Vec<Entry>,
     inflated: Cell<usize>,
@@ -31,7 +31,7 @@ fn u32_at(data: &[u8], at: usize) -> Option<u32> {
 
 impl<'a> Archive<'a> {
     /// The archive's entries, from its central directory; `None` if it is not a ZIP file.
-    pub(super) fn open(data: &'a [u8]) -> Option<Self> {
+    pub(crate) fn open(data: &'a [u8]) -> Option<Self> {
         if !data.starts_with(b"PK\x03\x04") {
             return None;
         }
@@ -65,12 +65,17 @@ impl<'a> Archive<'a> {
         })
     }
 
-    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|entry| entry.name.as_str())
     }
 
     /// An entry's bytes, stored or deflated; `None` if it is missing or unreadable.
     pub(super) fn read(&self, name: &str) -> Option<Vec<u8>> {
+        self.read_up_to(name, ENTRY_BYTES)
+    }
+
+    /// An entry's bytes, at most `limit` of them.
+    pub(crate) fn read_up_to(&self, name: &str, limit: u64) -> Option<Vec<u8>> {
         let entry = self.entries.iter().find(|entry| entry.name == name)?;
         let header = entry.offset;
         if u32_at(self.data, header)? != 0x0403_4b50 {
@@ -84,10 +89,10 @@ impl<'a> Archive<'a> {
         let budget = TOTAL_BYTES.saturating_sub(self.inflated.get()) as u64;
         let mut out = Vec::new();
         match entry.method {
-            0 => out.extend_from_slice(&raw[..raw.len().min(budget as usize)]),
+            0 => out.extend_from_slice(&raw[..raw.len().min(budget.min(limit) as usize)]),
             8 => {
                 flate2::read::DeflateDecoder::new(raw)
-                    .take(ENTRY_BYTES.min(budget))
+                    .take(limit.min(budget))
                     .read_to_end(&mut out)
                     .ok()?;
             }

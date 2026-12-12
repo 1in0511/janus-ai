@@ -8,8 +8,12 @@ use std::{
     path::Path,
 };
 
+mod foreign;
+
 const VERSION: u32 = 2;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// ChatGPT and Claude exports run larger than Janus's own.
+const MAX_FOREIGN_BYTES: u64 = 256 * 1024 * 1024;
 
 pub(crate) struct ImportedChats(pub Vec<Chat>);
 impl std::fmt::Debug for ImportedChats {
@@ -94,18 +98,47 @@ pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, Str
     let file =
         fs::File::open(path).map_err(|_| t!("无法打开对话文件", "Could not open the chat file"))?;
     let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
+    file.take(MAX_FOREIGN_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| t!("无法读取对话文件", "Could not read the chat file"))?;
-    if bytes.len() as u64 > MAX_BYTES {
+    if bytes.len() as u64 > MAX_FOREIGN_BYTES {
         return Err(t!(
-            "对话文件不能超过 64 MiB",
-            "The chat file can't exceed 64 MiB"
+            "对话文件不能超过 256 MiB；ChatGPT 的导出较大时，可以解压后只导入其中的 conversations.json",
+            "The chat file can't exceed 256 MiB; for a large ChatGPT export, unzip it and import its conversations.json"
         )
         .into());
     }
-    let mut archive: Archive = serde_json::from_slice(&bytes)
-        .map_err(|_| t!("不是有效的 Janus 对话文件", "Not a valid Janus chat file"))?;
+    if bytes.starts_with(b"PK\x03\x04") {
+        bytes = foreign::conversations_in_zip(&bytes, MAX_FOREIGN_BYTES)?;
+    }
+    let repository = crate::storage::attachments::Repository::new(database);
+    let parsed = (bytes.len() as u64 <= MAX_BYTES)
+        .then(|| serde_json::from_slice::<Archive>(&bytes).ok())
+        .flatten();
+    let mut archive = match parsed {
+        Some(archive) => archive,
+        None => {
+            let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
+                t!(
+                    "不是有效的 Janus 对话文件，也不是 ChatGPT 或 Claude 的导出",
+                    "Not a valid Janus chat file, nor a ChatGPT or Claude export"
+                )
+            })?;
+            drop(bytes);
+            let chats = foreign::chats(&value, &repository).ok_or(t!(
+                "不是有效的 Janus 对话文件，也不是 ChatGPT 或 Claude 的导出",
+                "Not a valid Janus chat file, nor a ChatGPT or Claude export"
+            ))??;
+            if chats.len() > 10_000 {
+                return Err(t!(
+                    "一次最多导入 10000 个对话",
+                    "You can import up to 10000 chats at once"
+                )
+                .into());
+            }
+            return Ok(chats);
+        }
+    };
     if archive.version != VERSION {
         return Err(t!(
             "暂不支持此版本的对话文件",
@@ -120,7 +153,6 @@ pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, Str
         )
         .into());
     }
-    let repository = crate::storage::attachments::Repository::new(database);
     let mut imported = BTreeMap::new();
     for chat in &archive.chats {
         crate::storage::attachments::check_count(&[], &chat.draft_attachments)?;
@@ -180,6 +212,42 @@ fn import(path: &Path) -> Result<Vec<Chat>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chatgpt_exports_import_from_their_zip_file() {
+        let directory = std::env::temp_dir().join(format!(
+            "janus-foreign-zip-{}",
+            crate::domain::execution::timestamp()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let conversations = serde_json::json!([{
+            "title": "Hello", "update_time": 1_700_000_000.0, "current_node": "b",
+            "mapping": {
+                "a": {"message": {"author": {"role": "user"}, "content": {"content_type": "text", "parts": ["Hi"]}}, "parent": null},
+                "b": {"message": {"author": {"role": "assistant"}, "content": {"content_type": "text", "parts": ["Hello!"]}}, "parent": "a"}
+            }
+        }])
+        .to_string();
+        let path = directory.join("export.zip");
+        fs::write(
+            &path,
+            crate::office::tests::zip(
+                &[
+                    ("chat.html", "<html/>"),
+                    ("conversations.json", &conversations),
+                ],
+                &[],
+            ),
+        )
+        .unwrap();
+        let chats = import_into(&path, &directory.join("state.sqlite3")).unwrap();
+        assert_eq!(chats[0].title, "Hello");
+        assert_eq!(chats[0].messages[1].content, "Hello!");
+        fs::write(&path, b"[1, 2]").unwrap();
+        let error = import_into(&path, &directory.join("state.sqlite3")).err();
+        assert!(error.unwrap().contains("ChatGPT"));
+        fs::remove_dir_all(&directory).unwrap();
+    }
     #[test]
     fn conversation_export_roundtrips_without_settings_or_credentials() {
         let directory = std::env::temp_dir().join(format!(
