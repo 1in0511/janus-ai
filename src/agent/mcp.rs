@@ -374,6 +374,7 @@ async fn serve(
         receiver,
         &root,
         shared,
+        child.is_none(),
     );
     let reason = connected(handshake, pump, shared).await;
     if let Some(child) = &mut child {
@@ -460,6 +461,7 @@ async fn pump(
     mut receiver: mpsc::UnboundedReceiver<Outgoing>,
     root: &Path,
     shared: &Shared,
+    remote: bool,
 ) -> String {
     let mut lines = BufReader::new(reader).lines();
     let mut pending: HashMap<u64, Reply> = HashMap::new();
@@ -489,6 +491,7 @@ async fn pump(
             }
             line = lines.next_line() => match line {
                 Ok(Some(line)) => line,
+                Ok(None) if remote => break t!("与服务器的连接已断开", "The connection to the server was closed").to_owned(),
                 Ok(None) => break t!("服务器程序已退出", "The server program exited").to_owned(),
                 Err(error) => break error.to_string(),
             },

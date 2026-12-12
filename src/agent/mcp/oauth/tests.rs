@@ -433,3 +433,43 @@ fn codes_and_secrets_go_only_to_secure_addresses() {
     let error = checked(endpoints("calculator://open")).err().unwrap();
     assert!(error.contains("calculator://open"), "{error}");
 }
+
+#[test]
+fn a_refused_refresh_is_not_tried_again_by_every_waiting_request() {
+    // A token endpoint that turns every refresh away, counting them.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+    let tried = Arc::new(AtomicUsize::new(0));
+    let count = tried.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            count.fetch_add(1, Ordering::Relaxed);
+            let mut buffer = [0; 4096];
+            let _ = stream.read(&mut buffer);
+            let body = r#"{"error":"invalid_grant"}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let url = "https://refused.example/mcp";
+    let tokens = Tokens {
+        access_token: "old".into(),
+        refresh_token: Some("spent".into()),
+        renew_at: None,
+        token_endpoint: endpoint,
+        client_id: "c".into(),
+        client_secret: None,
+    };
+    keep(url, Some(&tokens)).unwrap();
+    let network = Default::default();
+    for _ in 0..3 {
+        let token = run_request(async { Ok::<_, String>(token(url, &network, Some("old")).await) });
+        assert_eq!(token.unwrap().as_deref(), Some("old"));
+    }
+    assert_eq!(tried.load(Ordering::Relaxed), 1);
+    keep(url, None).unwrap();
+}

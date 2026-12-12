@@ -15,8 +15,10 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
-/// How long the stream may take to say where messages go.
+/// How long the stream may take to answer and say where messages go.
 const ENDPOINT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long one message may take to be taken; the answer comes on the stream.
+const POST_TIMEOUT: Duration = Duration::from_secs(60);
 const PIPE_BYTES: usize = 1 << 20;
 
 /// Opens the event stream and the way back, as a program's pipes. Runs inside the
@@ -46,13 +48,19 @@ async fn listen(
     mut incoming: DuplexStream,
     mut errors: DuplexStream,
     endpoint: oneshot::Sender<String>,
-    mut failed: mpsc::UnboundedReceiver<String>,
+    mut failed: mpsc::UnboundedReceiver<Posted>,
 ) {
-    let reason = match open(&access).await {
-        Err(reason) => reason,
-        Ok(mut response) => {
+    let deadline = tokio::time::Instant::now() + ENDPOINT_TIMEOUT;
+    let opened = tokio::time::timeout_at(deadline, open(&access)).await;
+    let reason = match opened {
+        Err(_) => t!(
+            "服务器没有响应事件流请求",
+            "The server did not answer the request for its event stream"
+        )
+        .to_owned(),
+        Ok(Err(reason)) => reason,
+        Ok(Ok(mut response)) => {
             let mut endpoint = Some(endpoint);
-            let deadline = tokio::time::Instant::now() + ENDPOINT_TIMEOUT;
             let mut events = Events::default();
             loop {
                 let lines = tokio::select! {
@@ -61,9 +69,11 @@ async fn listen(
                         Ok(None) => break t!("服务器关闭了事件流", "The server closed the event stream").to_owned(),
                         Err(error) => break super::http::describe(&error),
                     },
-                    line = failed.recv() => match line {
-                        Some(line) => vec![line],
-                        None => break super::stopped(),
+                    posted = failed.recv() => match posted {
+                        Some(Posted::Answer(line)) => vec![line],
+                        Some(Posted::Gone(reason)) => break reason,
+                        // The connection is being closed from this side: nothing to say.
+                        None => return,
                     },
                     _ = tokio::time::sleep_until(deadline), if endpoint.is_some() => break t!(
                         "服务器没有给出消息地址（endpoint 事件）",
@@ -103,6 +113,13 @@ async fn listen(
     let _ = errors.write_all(reason.as_bytes()).await;
 }
 
+/// What posting tells the stream: an answer for a request that could not be posted, or
+/// that the server has forgotten the session.
+enum Posted {
+    Answer(String),
+    Gone(String),
+}
+
 /// Marks an `endpoint` event among the lines `Events::take` gives.
 const ENDPOINT: &str = "\0endpoint ";
 
@@ -110,26 +127,45 @@ const ENDPOINT: &str = "\0endpoint ";
 #[derive(Default)]
 struct Events {
     buffer: Vec<u8>,
+    /// Whether the stream's first bytes, which may be a byte order mark, have come.
+    started: bool,
     event: String,
     data: String,
 }
 
 impl Events {
     /// The messages that `chunk` completes, one JSON message per line; an `endpoint`
-    /// event's address follows `ENDPOINT`.
+    /// event's address follows `ENDPOINT`. Lines end in CRLF, LF or CR alone.
     fn take(&mut self, chunk: &[u8]) -> Vec<String> {
         self.buffer.extend_from_slice(chunk);
+        if !self.started && self.buffer.len() >= 3 {
+            self.started = true;
+            if self.buffer.starts_with(b"\xEF\xBB\xBF") {
+                self.buffer.drain(..3);
+            }
+        }
         let mut messages = Vec::new();
-        while let Some(end) = self.buffer.iter().position(|&byte| byte == b'\n') {
-            let line: Vec<u8> = self.buffer.drain(..=end).collect();
+        while let Some(end) = self
+            .buffer
+            .iter()
+            .position(|&byte| byte == b'\n' || byte == b'\r')
+        {
+            let next = match (self.buffer[end], self.buffer.get(end + 1)) {
+                (b'\r', Some(b'\n')) => end + 2,
+                // A CR at the end of what has come may be the first half of a CRLF.
+                (b'\r', None) => break,
+                _ => end + 1,
+            };
+            let line: Vec<u8> = self.buffer.drain(..next).take(end).collect();
             let line = String::from_utf8_lossy(&line);
-            let line = line.trim_end_matches(['\n', '\r']);
             if line.is_empty() {
                 let (event, data) = (
                     std::mem::take(&mut self.event),
                     std::mem::take(&mut self.data),
                 );
-                if event == "endpoint" {
+                if data.is_empty() {
+                    // An event without data is not dispatched.
+                } else if event == "endpoint" {
                     messages.push(format!("{ENDPOINT}{}", data.trim()));
                 } else if event.is_empty() || event == "message" {
                     // Written again on one line, whatever lines it came on.
@@ -192,7 +228,7 @@ async fn post(
     access: Arc<Access>,
     outgoing: DuplexStream,
     endpoint: oneshot::Receiver<String>,
-    failures: mpsc::UnboundedSender<String>,
+    failures: mpsc::UnboundedSender<Posted>,
 ) {
     let Ok(endpoint) = endpoint.await else {
         return;
@@ -206,12 +242,31 @@ async fn post(
                     .post(&endpoint)
                     .headers(headers)
                     .header(CONTENT_TYPE, "application/json")
+                    .timeout(POST_TIMEOUT)
                     .body(line.clone())
             })
             .await;
         let reason = match sent {
             Ok(response) if response.status().is_success() => continue,
-            Ok(response) => format!("HTTP {}", response.status().as_u16()),
+            Ok(response) => {
+                let status = response.status();
+                let body = response.text().await.unwrap_or_default();
+                let body: String = body.trim().chars().take(300).collect();
+                let reason = match body.is_empty() {
+                    true => format!("HTTP {}", status.as_u16()),
+                    false => format!("HTTP {}: {body}", status.as_u16()),
+                };
+                // The server no longer knows this connection's session: it ends, and
+                // the next request connects again.
+                if matches!(
+                    status,
+                    StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND | StatusCode::GONE
+                ) {
+                    let _ = failures.send(Posted::Gone(reason));
+                    return;
+                }
+                reason
+            }
             Err(reason) => reason,
         };
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -220,7 +275,7 @@ async fn post(
         if let (Some(id), Some(_)) = (message.get("id"), message.get("method")) {
             let answer =
                 json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": reason}});
-            let _ = failures.send(answer.to_string());
+            let _ = failures.send(Posted::Answer(answer.to_string()));
         }
     }
 }

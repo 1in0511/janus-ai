@@ -37,6 +37,14 @@ fn events_become_one_message_a_line_and_endpoints_stay_on_the_site() {
     );
     assert_eq!(resolve(stream, "https://b.example/messages"), None);
     assert_eq!(resolve(stream, "http://a.example/messages"), None);
+    // A byte order mark first, lines ending in CR alone or in a CRLF split between
+    // pieces, and events without data, which are not dispatched.
+    let mut events = Events::default();
+    let mut lines = events.take(b"\xEF\xBB");
+    lines.extend(events.take(b"\xBFevent: endpoint\rdata: /m\r\r"));
+    lines.extend(events.take(b"event: endpoint\r\n\r\ndata: 1\r"));
+    lines.extend(events.take(b"\n\r\n"));
+    assert_eq!(lines, [format!("{ENDPOINT}/m"), "1".into()]);
 }
 
 /// What the fake server below was sent, and the stream it answers on.
@@ -118,6 +126,11 @@ fn answer(mut stream: std::net::TcpStream, fake: &Fake, endpoint: &str, close: b
         .collect();
     if head.starts_with("GET /sse ") {
         assert_eq!(headers["accept"], "text/event-stream");
+        // Kept before the endpoint is named, so no answer can come before there is a
+        // stream to send it on.
+        if !close {
+            *fake.stream.lock().unwrap() = stream.try_clone().ok();
+        }
         let _ = write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n: hello\n\nevent: endpoint\ndata: {endpoint}\n\n"
@@ -125,20 +138,22 @@ fn answer(mut stream: std::net::TcpStream, fake: &Fake, endpoint: &str, close: b
         if close {
             return;
         }
-        *fake.stream.lock().unwrap() = stream.try_clone().ok();
         while !fake.done.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
         }
         return;
     }
     let message: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let status = match message["params"]["name"].as_str() {
-        Some("broken") => "500 Internal Server Error",
-        _ => "202 Accepted",
+    let (status, said) = match message["params"]["name"].as_str() {
+        Some("broken") => ("500 Internal Server Error", ""),
+        Some("forget") => ("404 Not Found", "Could not find session"),
+        _ if head.contains("refuse=1") => ("500 Internal Server Error", "not today"),
+        _ => ("202 Accepted", ""),
     };
     let _ = write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}",
+        said.len()
     );
     drop(stream);
     fake.posted
@@ -162,7 +177,7 @@ fn answer(mut stream: std::net::TcpStream, fake: &Fake, endpoint: &str, close: b
                 "event: message\ndata: {}\n\n",
                 json!({"jsonrpc":"2.0","id":"srv-1","method":"ping"})
             ));
-            let answer = result(json!({"tools":[{"name":"whoami"},{"name":"broken"}]}));
+            let answer = result(json!({"tools":[{"name":"whoami"},{"name":"broken"},{"name":"forget"}]}));
             let (first, second) = answer.split_at(answer.find("\"result\"").unwrap());
             fake.send(&format!("data: {first}\ndata: {}", &second[..5]));
             std::thread::sleep(Duration::from_millis(30));
@@ -195,7 +210,7 @@ fn a_server_on_the_older_transport_lists_and_runs_its_tools() {
     let names: Vec<&str> = tools.iter().map(RemoteTool::name).collect();
     assert_eq!(
         names,
-        ["mcp__old__whoami", "mcp__old__broken"],
+        ["mcp__old__whoami", "mcp__old__broken", "mcp__old__forget"],
         "{:?}",
         states()
     );
@@ -220,7 +235,29 @@ fn a_server_on_the_older_transport_lists_and_runs_its_tools() {
                 .any(|(message, _)| message["method"] == "notifications/initialized")
         );
     }
-    drop(tools);
+    // A server that no longer knows the session ends the connection, saying why, and
+    // the next request connects again.
+    assert!(run_request(tools[2].call(json!({}))).is_err());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !matches!(&states()["old"], State::Failed(reason) if reason.contains("HTTP 404: Could not find session"))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            states()["old"]
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let again = run_request(async {
+        Ok::<_, String>(connect(&root, std::slice::from_ref(&config), &Default::default()).await)
+    })
+    .unwrap();
+    assert_eq!(again.len(), 3);
+    assert_eq!(
+        run_request(again[0].call(json!({}))).unwrap()["result"],
+        "Bearer secret"
+    );
+    drop((tools, again));
     stop(|r, _| r == root);
     fake.done.store(true, Ordering::Relaxed);
     let _ = std::fs::remove_dir_all(&root);
@@ -263,6 +300,12 @@ fn a_stream_that_ends_or_points_elsewhere_says_why() {
         "http://example.com/messages",
         false,
         &["same site", "同一站点"],
+    );
+    check(
+        "refused",
+        "/messages?refuse=1",
+        false,
+        &["HTTP 500: not today"],
     );
     check(
         "ended",

@@ -96,7 +96,8 @@ impl Access {
         if response.status() != StatusCode::UNAUTHORIZED || !self.signs_in() {
             return Ok(response);
         }
-        if let Some(used) = &token {
+        let mut sent = token;
+        if let Some(used) = &sent {
             let fresh = oauth::token(&self.url, &self.network, Some(used)).await;
             if fresh.as_ref().is_some_and(|fresh| fresh != used) {
                 response = build(self.with_token(fresh.as_deref()))
@@ -106,14 +107,20 @@ impl Access {
                 if response.status() != StatusCode::UNAUTHORIZED {
                     return Ok(response);
                 }
+                sent = fresh;
             }
         }
-        let challenge = response
-            .headers()
-            .get(WWW_AUTHENTICATE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
-        oauth::asked(&self.url, challenge);
+        // Only while what was sent is still what is kept: a sign-in that finished
+        // meanwhile is not undone by a request sent before it.
+        let kept = oauth::saved(&self.url).map(|tokens| tokens.access_token);
+        if kept.is_none() || kept == sent {
+            let challenge = response
+                .headers()
+                .get(WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            oauth::asked(&self.url, challenge);
+        }
         Err(t!(
             "需要登录：在设置 → 工作区与工具 → MCP 服务器里点“登录”",
             "Sign-in needed: click Sign in under Settings → Workspace and tools → MCP servers"

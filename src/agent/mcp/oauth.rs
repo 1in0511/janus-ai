@@ -118,6 +118,11 @@ fn write(saved: &BTreeMap<String, Tokens>) -> Result<(), String> {
 /// not spent twice.
 static REFRESHING: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
     LazyLock::new(Default::default);
+/// The access token whose refresh last failed, by server, and when: the requests that
+/// waited on it do not each try again.
+static REFUSED: LazyLock<Mutex<HashMap<String, (String, std::time::Instant)>>> =
+    LazyLock::new(Default::default);
+const REFRESH_PAUSE: Duration = Duration::from_secs(30);
 
 /// The access token for the server at `url`, if signed in to it: refreshed first when it
 /// is about to stop working, or when `failed`, the token a request was just turned away
@@ -142,13 +147,26 @@ pub(super) async fn token(
         .or_default()
         .clone();
     let _turn = lock.lock().await;
-    // Another request may have refreshed it while this one waited.
+    // Another request may have refreshed it, or failed to, while this one waited.
     let tokens = saved(url)?;
-    if !due(&tokens) {
+    let refused =
+        REFUSED.lock().unwrap().get(url).is_some_and(|(token, at)| {
+            *token == tokens.access_token && at.elapsed() < REFRESH_PAUSE
+        });
+    if !due(&tokens) || refused {
         return Some(tokens.access_token);
     }
-    if let Ok(fresh) = refresh(network, url, &tokens).await {
-        let _ = replace(url, &tokens, &fresh);
+    match refresh(network, url, &tokens).await {
+        Ok(fresh) => {
+            REFUSED.lock().unwrap().remove(url);
+            let _ = replace(url, &tokens, &fresh);
+        }
+        Err(_) => {
+            REFUSED.lock().unwrap().insert(
+                url.to_owned(),
+                (tokens.access_token, std::time::Instant::now()),
+            );
+        }
     }
     saved(url).map(|tokens| tokens.access_token)
 }
