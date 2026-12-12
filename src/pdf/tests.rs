@@ -126,6 +126,25 @@ fn unicode_cmaps_and_glyph_names_give_text_without_a_unicode_map() {
 }
 
 #[test]
+fn fonts_whose_codes_are_gbk_big5_or_shift_jis_bytes_give_their_text() {
+    let content = b"BT /F2 10 Tf 72 700 Td <D6D0CEC4> Tj (AB) Tj ET\n\
+                    BT /F3 10 Tf 72 680 Td <A4A4A4E5> Tj ET\n\
+                    BT /F4 10 Tf 72 660 Td <93FA967BB1> Tj ET";
+    let font = |cmap: &str| {
+        object(&format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /Song /Encoding /{cmap} \
+             /DescendantFonts [<< /Subtype /CIDFontType0 >>] >>"
+        ))
+    };
+    let file = page(
+        content,
+        "/F2 5 0 R /F3 6 0 R /F4 7 0 R",
+        &[font("GBK-EUC-H"), font("ETen-B5-H"), font("90ms-RKSJ-H")],
+    );
+    assert_eq!(text_of(&file), "中文AB\n中文\n日本ｱ");
+}
+
+#[test]
 fn objects_in_object_streams_and_a_root_in_a_cross_reference_stream_are_found() {
     let pages = "<< /Type /Pages /Kids [4 0 R] /Count 1 >>";
     let page =

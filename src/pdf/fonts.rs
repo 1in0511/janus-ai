@@ -4,7 +4,7 @@ use super::{
     document::Document,
     objects::{Dict, Object, Parser, code},
 };
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap};
 
 /// Codes a font's maps may name in all, many times what any real font uses.
 const MAX_MAP_ENTRIES: usize = 1 << 18;
@@ -19,6 +19,12 @@ pub(super) struct Font {
     utf16: bool,
     /// A simple font's characters by code, from its encoding.
     simple: Option<Vec<Option<char>>>,
+    /// The character set whose bytes the codes are, as with the predefined
+    /// `GBK-EUC-H`, `ETen-B5-H` or `90ms-RKSJ-H` CMaps, by the label the system's
+    /// converter knows it by.
+    charset: Option<&'static str>,
+    /// Codes already read in `charset`, so each is converted once.
+    decoded: RefCell<HashMap<u32, Option<String>>>,
     widths: HashMap<u32, f64>,
     default_width: f64,
 }
@@ -32,6 +38,8 @@ impl Font {
             unicode: HashMap::new(),
             utf16: false,
             simple: None,
+            charset: None,
+            decoded: RefCell::default(),
             widths: HashMap::new(),
             default_width: if composite { 1.0 } else { 0.5 },
         };
@@ -57,8 +65,19 @@ impl Font {
                 self.utf16 =
                     name.starts_with("Uni") && name.contains("UCS2") || name.contains("UTF16");
                 if !identity && !self.utf16 {
-                    // GBK, Big Five, Shift-JIS and the like: ASCII in one byte, the rest in two.
-                    self.ranges = vec![(1, 0, 0x80), (2, 0x8140, 0xfefe)];
+                    self.charset = charset(&name);
+                    self.ranges = match self.charset {
+                        // Shift-JIS: ASCII and half-width katakana in one byte.
+                        Some("cp932") => vec![
+                            (1, 0, 0x80),
+                            (1, 0xa0, 0xdf),
+                            (2, 0x8140, 0x9ffc),
+                            (2, 0xe040, 0xfcfc),
+                        ],
+                        Some("euc-jp") => vec![(1, 0, 0x80), (2, 0x8ea1, 0xfefe)],
+                        // GBK, Big Five and the like: ASCII in one byte, the rest in two.
+                        _ => vec![(1, 0, 0x80), (2, 0x8140, 0xfefe)],
+                    };
                 }
             }
             Object::Stream(stream, raw) => {
@@ -309,6 +328,21 @@ impl Font {
         if self.utf16 {
             return char::from_u32(code).map(|c| out.push(c)).is_some();
         }
+        if let Some(charset) = self.charset {
+            let mut decoded = self.decoded.borrow_mut();
+            let text = decoded.entry(code).or_insert_with(|| {
+                let bytes = code.to_be_bytes();
+                let bytes = if code > 0xff {
+                    &bytes[2..]
+                } else {
+                    &bytes[3..]
+                };
+                crate::platform::encoding::decode_labeled(bytes, charset)
+                    .filter(|text| !text.is_empty())
+                    .filter(|text| !text.chars().any(|c| c == '\u{fffd}' || c.is_control()))
+            });
+            return text.as_deref().map(|text| out.push_str(text)).is_some();
+        }
         match self
             .simple
             .as_ref()
@@ -329,6 +363,25 @@ impl Font {
             .copied()
             .unwrap_or(self.default_width)
     }
+}
+
+/// The character set of a predefined CMap that reads codes as the bytes of a national
+/// encoding rather than as CIDs or Unicode, as the converter labels it; `None` for
+/// the ones it does not know, such as GB 12345, CNS 11643 and Johab.
+fn charset(cmap: &str) -> Option<&'static str> {
+    let cmap = cmap
+        .strip_suffix("-H")
+        .or_else(|| cmap.strip_suffix("-V"))
+        .unwrap_or(cmap);
+    Some(match cmap {
+        "GB-EUC" | "GBpc-EUC" | "GBK-EUC" | "GBKp-EUC" | "GBK2K" => "gb18030",
+        "B5pc" | "ETen-B5" | "ETenms-B5" | "HKscs-B5" | "HKdla-B5" | "HKdlb-B5" | "HKgccs-B5"
+        | "HKm314-B5" | "HKm471-B5" => "big5",
+        "EUC" => "euc-jp",
+        "KSC-EUC" | "KSCpc-EUC" | "KSCms-UHC" | "KSCms-UHC-HW" => "cp949",
+        _ if cmap.ends_with("RKSJ") => "cp932",
+        _ => return None,
+    })
 }
 
 /// A glyph stands for a few characters at most (a ligature, a combined letter); a
