@@ -363,6 +363,7 @@ impl Chat {
                 .traces
                 .iter()
                 .any(|trace| trace.message == self.messages.len() - 1 && !trace.steps.is_empty())
+            && !self.restore_kept_reply(self.messages.len() - 1)
         {
             self.messages.pop();
             let count = self.messages.len();
@@ -471,6 +472,7 @@ impl Chat {
                 .traces
                 .iter()
                 .any(|trace| trace.message == self.messages.len() - 1 && !trace.steps.is_empty())
+            && !self.restore_kept_reply(self.messages.len() - 1)
         {
             self.messages.pop();
             self.touch();

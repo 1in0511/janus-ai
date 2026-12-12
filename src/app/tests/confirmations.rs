@@ -759,3 +759,144 @@ fn escape_closes_the_prompt_list_before_it_stops_the_reply() {
     frame(&mut app, escape());
     assert!(cancelled.try_recv().is_ok());
 }
+
+/// A workspace chat whose one reply changed `main.rs`, at `root`.
+fn reply_that_changed_a_file(app: &mut JanusApp) -> std::path::PathBuf {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    let root = crate::workspace::fixture();
+    std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+    app.state.chats[0].set_workspace(Some(root.clone()));
+    app.state.chats[0].begin("Rename main".into());
+    app.state.chats[0].start_trace(7);
+    let workspace = Workspace::open(&root).unwrap();
+    let result = workspace.execute(
+        "edit_file",
+        r#"{"path":"main.rs","old_text":"main","new_text":"start"}"#,
+    );
+    let mut step = Step::new("tool:1:0".into(), StepKind::Tool, "编辑文件".into());
+    step.output = result.output;
+    step.change = result.change;
+    step.finish(StepStatus::Completed, "完成");
+    app.state.chats[0].update_step(7, step);
+    app.state.chats[0].messages.last_mut().unwrap().content = "Renamed it.".into();
+    app.next_request = 7;
+    // Nothing listens here: the redone request fails at once.
+    app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
+    root
+}
+
+/// Renders the confirmation dialog and clicks the button labelled `label`.
+fn click_in_dialog(app: &mut JanusApp, label: &str) -> Vec<String> {
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.confirm_window(context),
+        )
+    };
+    frame(app, vec![]);
+    let output = frame(app, vec![]);
+    let texts: Vec<String> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    let pos = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == label => {
+                Some(text.pos + text.galley.size() / 2.)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no {label} in {texts:?}"));
+    let click = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(
+        app,
+        vec![egui::Event::PointerMoved(pos), click(true), click(false)],
+    );
+    texts
+}
+
+#[test]
+fn regenerating_a_reply_that_changed_files_offers_to_put_them_back_first() {
+    let mut app = app();
+    let root = reply_that_changed_a_file(&mut app);
+    app.request_restart(0, "Rename main".into(), false, None);
+    assert!(matches!(
+        &app.confirm,
+        Some(Pending::Restart { later: 0, files, .. }) if files == &["main.rs"]
+    ));
+    assert_eq!(app.state.chats[0].messages[1].content, "Renamed it.");
+    let texts = click_in_dialog(&mut app, "还原文件并重新生成");
+    assert!(
+        texts.iter().any(|text| text.contains("main.rs")),
+        "{texts:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("main.rs")).unwrap(),
+        "fn main() {}\n"
+    );
+    let chat = &app.state.chats[0];
+    assert_eq!(chat.messages[0].content, "Rename main");
+    assert_ne!(
+        chat.messages.get(1).map(|m| m.content.as_str()),
+        Some("Renamed it.")
+    );
+    app.stop(1);
+    std::fs::remove_dir_all(root).unwrap();
+
+    // Kept, the changes stay and the reply is written again from them.
+    let mut app = super::app();
+    let root = reply_that_changed_a_file(&mut app);
+    app.request_restart(0, "Rename main".into(), false, None);
+    click_in_dialog(&mut app, "保留改动并重新生成");
+    assert_eq!(
+        std::fs::read_to_string(root.join("main.rs")).unwrap(),
+        "fn start() {}\n"
+    );
+    assert_ne!(
+        app.state.chats[0]
+            .messages
+            .get(1)
+            .map(|m| m.content.as_str()),
+        Some("Renamed it.")
+    );
+    app.stop(1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn continuing_in_one_chat_keeps_an_edit_open_in_another() {
+    let mut app = app();
+    exchanges(&mut app, 1);
+    app.state.chats.push(crate::domain::Chat::new(2));
+    app.editing = Some(crate::ui::components::message_editor::MessageEdit {
+        chat: 2,
+        position: 0,
+        content: "draft".into(),
+        focus: false,
+    });
+    app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
+    app.continue_reply();
+    assert_eq!(app.state.chats[0].messages[2].content, "继续");
+    assert!(app.editing.as_ref().is_some_and(|edit| edit.chat == 2));
+    app.stop(1);
+}

@@ -114,7 +114,12 @@ impl Chat {
             .iter()
             .position(|trace| trace.message == reply_at)
         {
-            Some(trace) => self.traces[trace].steps = chosen.steps,
+            // Steps of the request that wrote the reply shown until now, arriving late,
+            // must not land in the one swapped in: the trace no longer answers to it.
+            Some(trace) => {
+                self.traces[trace].steps = chosen.steps;
+                self.traces[trace].request = 0;
+            }
             None if !chosen.steps.is_empty() => self.traces.push(Trace {
                 message: reply_at,
                 request: 0,
@@ -127,7 +132,39 @@ impl Chat {
         self.revisions.message(position);
         self.revisions.message(reply_at);
         self.traces_changed_from(first);
+        // What went wrong with the newest reply, and its Continue, are not about
+        // the one now shown.
+        self.error = None;
         self.touch();
+        true
+    }
+
+    /// Puts back the reply a regeneration replaced when the new one, at `reply_at`, ended
+    /// before it said or did anything; dropping it would leave the earlier replies out
+    /// of reach once the chat goes on. Returns whether it did.
+    pub(super) fn restore_kept_reply(&mut self, reply_at: usize) -> bool {
+        let Some(position) = reply_at.checked_sub(1) else {
+            return false;
+        };
+        let newest = match self.versions.get(&position) {
+            Some(versions)
+                if !versions.others.is_empty() && versions.shown == versions.others.len() =>
+            {
+                versions.others.len() - 1
+            }
+            _ => return false,
+        };
+        if !self.show_reply(position, newest) {
+            return false;
+        }
+        // The empty reply joined the others, last; it is not worth going back to.
+        if let Some(versions) = self.versions.get_mut(&position) {
+            versions.others.pop();
+            versions.shown = versions.others.len();
+            if versions.others.is_empty() {
+                self.versions.remove(&position);
+            }
+        }
         true
     }
 }

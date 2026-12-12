@@ -117,7 +117,10 @@ impl JanusApp {
         let attachments = std::mem::take(&mut chat.draft_attachments);
         chat.begin_command(t!("继续", "Continue").into(), None);
         chat.draft_attachments = attachments;
-        self.editing = None;
+        // An edit open in another chat stays open there.
+        if self.editing.as_ref().is_some_and(|edit| edit.chat == id) {
+            self.editing = None;
+        }
         self.start_request(id);
     }
 
@@ -300,7 +303,9 @@ impl JanusApp {
             tools.shutdown();
         }
         self.state.chats[index].restart_from(position, content)?;
-        self.editing = None;
+        if self.editing.as_ref().is_some_and(|edit| edit.chat == id) {
+            self.editing = None;
+        }
         self.dirty = true;
         Some(id)
     }

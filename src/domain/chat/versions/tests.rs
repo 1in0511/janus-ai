@@ -167,3 +167,60 @@ fn a_branch_takes_the_earlier_replies_only_with_the_reply() {
     assert_eq!(chat.branch(2, 1).unwrap().versions[&0].count(), 2);
     assert!(chat.branch(3, 0).unwrap().versions.is_empty());
 }
+
+#[test]
+fn a_regeneration_that_ends_before_its_first_step_puts_the_earlier_reply_back() {
+    let mut chat = Chat::new(1);
+    answered(&mut chat, 1, "Q", "A", "model-a");
+    regenerate(&mut chat, 2, "B", "model-b");
+    // Stopped, or failed, before the model said or did anything.
+    chat.restart_from(0, "Q").unwrap();
+    chat.start_trace(3);
+    chat.finish(None);
+    assert_eq!(chat.messages.len(), 2);
+    assert_eq!(shown(&chat), ("B", Some("thinking for B"), Some("model-b")));
+    let versions = &chat.versions[&0];
+    assert_eq!((versions.shown, versions.count()), (1, 2));
+    // The chat goes on with the reply in place, and the older one stays reachable.
+    chat.begin("Next".into());
+    assert!(chat.context().iter().any(|message| message.content == "B"));
+    assert!(chat.versions.contains_key(&0));
+
+    // The only earlier reply comes back with no versions left to switch between.
+    let mut single = Chat::new(2);
+    answered(&mut single, 1, "Q", "A", "model-a");
+    single.restart_from(0, "Q").unwrap();
+    single.start_trace(2);
+    single.finish(Some("HTTP 500".into()));
+    assert_eq!(shown(&single).0, "A");
+    assert!(single.versions.is_empty());
+    assert_eq!(single.error.as_deref(), Some("HTTP 500"));
+}
+
+#[test]
+fn a_late_step_of_a_stopped_reply_does_not_land_in_the_one_switched_to() {
+    let mut chat = Chat::new(1);
+    answered(&mut chat, 1, "Q", "A", "model-a");
+    regenerate(&mut chat, 2, "B", "model-b");
+    let mut running = Step::new("tool:1:0".into(), StepKind::Tool, "Search".into());
+    running.status = crate::domain::execution::StepStatus::Running;
+    chat.update_step(2, running.clone());
+    chat.finish(None);
+    chat.error = Some("cut off".into());
+    assert!(chat.show_reply(0, 0));
+    assert_eq!(shown(&chat).0, "A");
+    assert!(
+        chat.error.is_none(),
+        "the newest reply's error is not about this one"
+    );
+    let before = chat.traces.clone();
+    let mut finished = running;
+    finished.status = crate::domain::execution::StepStatus::Completed;
+    finished.output = "late result".into();
+    chat.update_step(2, finished);
+    assert_eq!(
+        serde_json::to_string(&chat.traces).unwrap(),
+        serde_json::to_string(&before).unwrap(),
+        "the late result went nowhere"
+    );
+}

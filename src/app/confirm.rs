@@ -15,6 +15,9 @@ pub(super) enum Pending {
         edited: bool,
         /// The model to regenerate with, chosen once this is confirmed.
         model: Option<String>,
+        /// The replies dropped whose file changes can still be undone, and the files.
+        changed: Vec<usize>,
+        files: Vec<String>,
     },
     /// Put back the files the reply at `position` changed.
     Undo {
@@ -71,7 +74,8 @@ impl JanusApp {
 
     /// Restart from the user message at `position`. Redoing the latest exchange runs at
     /// once, as it always has; restarting further back would delete every exchange after
-    /// it, so the user confirms that first.
+    /// it, so the user confirms that first. So does dropping a reply that changed files:
+    /// its changes could no longer be undone, and the new reply would start from them.
     pub(super) fn request_restart(
         &mut self,
         position: usize,
@@ -89,7 +93,17 @@ impl JanusApp {
             .skip(position + 1)
             .filter(|message| message.role == Role::User)
             .count();
-        if later == 0 {
+        let changed: Vec<usize> = (position + 1..chat.messages.len())
+            .filter(|&reply| chat.messages[reply].role == Role::Assistant && chat.can_undo(reply))
+            .collect();
+        let mut files: Vec<String> = changed
+            .iter()
+            .flat_map(|&reply| chat.file_changes(reply))
+            .map(|change| change.path)
+            .collect();
+        files.sort();
+        files.dedup();
+        if later == 0 && changed.is_empty() {
             if let Some(model) = model {
                 self.choose_model(model);
             }
@@ -102,6 +116,8 @@ impl JanusApp {
                 later,
                 edited,
                 model,
+                changed,
+                files,
             });
         }
     }
@@ -152,25 +168,26 @@ impl JanusApp {
     }
 
     /// Puts back the files the reply at `position` changed, skipping any changed since.
-    fn undo_changes(&mut self, chat: u64, position: usize) {
+    /// Returns whether it went ahead.
+    fn undo_changes(&mut self, chat: u64, position: usize) -> bool {
         if self.active.contains_key(&chat) {
-            return;
+            return false;
         }
         if self.workspace_busy(chat) {
             self.show_toast(workspace_busy(), true);
-            return;
+            return false;
         }
         let Some(index) = self.state.chats.iter().position(|found| found.id == chat) else {
-            return;
+            return false;
         };
         let workspace = match crate::workspace::Workspace::restore(
             self.state.chats[index].workspace.as_deref(),
         ) {
             Ok(Some(workspace)) => workspace,
-            Ok(None) => return,
+            Ok(None) => return false,
             Err(error) => {
                 self.show_toast(error, true);
-                return;
+                return false;
             }
         };
         let changes = self.state.chats[index].file_changes(position);
@@ -197,8 +214,12 @@ impl JanusApp {
                 self.state.chats[index].record_undo(position, undone.changes, undone.skipped);
                 self.dirty = true;
                 self.show_toast(message, failed);
+                true
             }
-            Err(error) => self.show_toast(error, true),
+            Err(error) => {
+                self.show_toast(error, true);
+                false
+            }
         }
     }
 
@@ -206,8 +227,13 @@ impl JanusApp {
         let Some(pending) = self.confirm.take() else {
             return;
         };
-        let alternative = matches!(pending, Pending::Restart { .. })
-            .then_some(t!("在新对话中继续", "Continue in a new chat"));
+        let alternative = match &pending {
+            Pending::Restart { later: 0, .. } => {
+                Some(t!("保留改动并重新生成", "Keep the changes and regenerate"))
+            }
+            Pending::Restart { .. } => Some(t!("在新对话中继续", "Continue in a new chat")),
+            _ => None,
+        };
         let (title, body, confirm) = match &pending {
             Pending::DeleteChat(id) => {
                 let Some(chat) = self.state.chats.iter().find(|chat| chat.id == *id) else {
@@ -223,17 +249,40 @@ impl JanusApp {
                     t!("删除", "Delete"),
                 )
             }
-            Pending::Restart { later, edited, .. } => (
+            Pending::Restart {
+                later,
+                edited,
+                changed,
+                files,
+                ..
+            } => (
                 if *edited {
                     t!("提交修改并重新生成？", "Submit the edit and regenerate?").to_owned()
                 } else {
                     t!("重新生成这条回复？", "Regenerate this reply?").to_owned()
                 },
-                tf!(
-                    "这会永久删除此后的 {later} 轮对话及其工具记录，无法恢复。也可以在新对话中继续，这里保持原样。",
-                    "This will permanently delete the {later} later turns and their tool records. This can't be undone. You can also continue in a new chat and keep this one as it is."
-                ),
-                t!("删除后续并继续", "Delete later turns and continue"),
+                match later {
+                    0 => restart_changes_body(files),
+                    _ => {
+                        let mut body = tf!(
+                            "这会永久删除此后的 {later} 轮对话及其工具记录，无法恢复。也可以在新对话中继续，这里保持原样。",
+                            "This will permanently delete the {later} later turns and their tool records. This can't be undone. You can also continue in a new chat and keep this one as it is."
+                        );
+                        if !changed.is_empty() {
+                            body.push_str("\n\n");
+                            body.push_str(&tf!(
+                                "其中的回复改动过 {} 个文件；删除后这些改动留在文件里，无法再撤销。",
+                                "Replies among them changed {} files; those changes stay in the files and can no longer be undone.",
+                                files.len()
+                            ));
+                        }
+                        body
+                    }
+                },
+                match later {
+                    0 => t!("还原文件并重新生成", "Restore the files and regenerate"),
+                    _ => t!("删除后续并继续", "Delete later turns and continue"),
+                },
             ),
             Pending::Undo { files, reach, .. } => (
                 t!(
@@ -284,7 +333,17 @@ impl JanusApp {
                     context.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
-            confirm_dialog::Action::Alternative => self.in_new_chat(pending),
+            confirm_dialog::Action::Alternative => match pending {
+                Pending::Restart {
+                    later: 0,
+                    chat,
+                    position,
+                    content,
+                    model,
+                    ..
+                } => self.restart_confirmed(chat, position, &content, model),
+                pending => self.in_new_chat(pending),
+            },
             confirm_dialog::Action::KeepOpen => self.confirm = Some(pending),
             confirm_dialog::Action::Close => {}
         }
@@ -298,19 +357,47 @@ impl JanusApp {
                 position,
                 content,
                 model,
+                later,
+                changed,
                 ..
             } => {
-                if self.state.selected == Some(chat) {
-                    if let Some(model) = model {
-                        self.choose_model(model);
-                    }
-                    self.restart_message(position, &content);
+                if self.state.selected != Some(chat) {
+                    return;
                 }
+                // Redoing the latest exchange puts back what it changed first, newest
+                // reply first; if that cannot happen now, nothing is redone.
+                if later == 0 {
+                    self.stop(chat);
+                    for reply in changed.into_iter().rev() {
+                        if !self.undo_changes(chat, reply) {
+                            return;
+                        }
+                    }
+                }
+                self.restart_confirmed(chat, position, &content, model);
             }
-            Pending::Undo { chat, position, .. } => self.undo_changes(chat, position),
+            Pending::Undo { chat, position, .. } => {
+                self.undo_changes(chat, position);
+            }
             Pending::Quit { .. } => self.quit_confirmed = true,
             Pending::ImportSettings(settings) => self.replace_settings(*settings),
         }
+    }
+
+    fn restart_confirmed(
+        &mut self,
+        chat: u64,
+        position: usize,
+        content: &str,
+        model: Option<String>,
+    ) {
+        if self.state.selected != Some(chat) {
+            return;
+        }
+        if let Some(model) = model {
+            self.choose_model(model);
+        }
+        self.restart_message(position, content);
     }
 
     /// Does what `pending` asked in a copy of the chat, leaving the original whole.
@@ -355,24 +442,47 @@ fn workspace_busy() -> &'static str {
     )
 }
 
+/// The first few of `files` by name, one a line, then how many more there are.
+fn file_list(files: &[String]) -> String {
+    const NAMED: usize = 6;
+    let mut list = String::new();
+    for file in files.iter().take(NAMED) {
+        list.push_str("\n• ");
+        list.push_str(file);
+    }
+    if files.len() > NAMED {
+        list.push('\n');
+        list.push_str(&tf!(
+            "……以及另外 {} 个",
+            "… and {} more",
+            files.len() - NAMED
+        ));
+    }
+    list
+}
+
+/// What redoing a reply that changed files offers: to put them back first.
+fn restart_changes_body(files: &[String]) -> String {
+    let count = files.len();
+    let mut body = tf!(
+        "这条回复改动过 {count} 个文件。可以先把它们还原再重新生成；保留的话，新的回复会从改动后的文件开始，这些改动也无法再撤销。",
+        "This reply changed {count} files. They can go back to what they held before it is written again; kept, the new reply starts from them, and they can no longer be undone."
+    );
+    body.push('\n');
+    body.push_str(&file_list(files));
+    body
+}
+
 /// What undoing changes: how many files, and which, the first few by name, then what
 /// it leaves as it is.
 pub(super) fn undo_body(files: &[String], reach: &crate::domain::UndoReach) -> String {
-    const NAMED: usize = 6;
     let count = files.len();
     let mut body = tf!(
         "它改动过的 {count} 个文件会恢复到改动前的内容；之后又被修改过的文件会保留原样。",
         "The {count} files it changed go back to what they held before. Files changed since are left as they are."
     );
     body.push('\n');
-    for file in files.iter().take(NAMED) {
-        body.push_str("\n• ");
-        body.push_str(file);
-    }
-    if count > NAMED {
-        body.push('\n');
-        body.push_str(&tf!("……以及另外 {} 个", "… and {} more", count - NAMED));
-    }
+    body.push_str(&file_list(files));
     let mut notes = Vec::new();
     if reach.from_command {
         notes.push(t!(
