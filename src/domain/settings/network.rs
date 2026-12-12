@@ -280,6 +280,10 @@ pub(super) fn system_proxy_from(text: &str) -> Proxies {
             .is_some_and(|v| v == "1");
         let host = values.get(&format!("{kind}Proxy"))?;
         let port = values.get(&format!("{kind}Port"))?;
+        let host = match host.contains(':') && !host.starts_with('[') {
+            true => format!("[{host}]"),
+            false => host.clone(),
+        };
         (enabled && !host.is_empty()).then(|| format!("http://{host}:{port}"))
     };
     let mut proxies = Vec::new();

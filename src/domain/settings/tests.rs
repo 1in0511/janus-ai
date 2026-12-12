@@ -298,4 +298,7 @@ fn the_system_proxy_reaches_commands_with_its_exceptions() {
     let (proxies, _) = super::network::system_proxy_from(&off);
     assert_eq!(proxies.len(), 2, "{proxies:?}");
     assert!(super::network::system_proxy_from("").0.is_empty());
+    let six = text.replace("HTTPSProxy : 127.0.0.1", "HTTPSProxy : ::1");
+    let (proxies, _) = super::network::system_proxy_from(&six);
+    assert_eq!(proxies[2].1, "http://[::1]:7891");
 }
