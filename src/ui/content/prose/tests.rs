@@ -312,7 +312,7 @@ fn latex_delimiters_become_dollars_in_place_outside_code_only() {
         assert_eq!(convert(source).len(), source.len(), "{source}");
     }
     assert_eq!(convert("a \\[x^2\\] b"), "a $$x^2$$ b");
-    assert_eq!(convert("see \\( a_1 \\) here"), "see   $a_1$   here");
+    assert_eq!(convert("see \\( a_1 \\) here"), "see ${ a_1 }$ here");
     // Code, escaped backslashes, citations, empty or unclosed brackets and brackets
     // across paragraphs are left alone.
     for source in [
@@ -321,7 +321,9 @@ fn latex_delimiters_become_dollars_in_place_outside_code_only() {
         "\\[1\\] and \\(\\)",
         "open \\[x^2 with no end",
         "\\[a\n\nb^2\\]",
+        "group with \\( and \\) in a regex",
     ] {
         assert_eq!(convert(source), source);
     }
+    assert_eq!(convert("\\(x\\), \\(f(t)\\)"), "${x}$, ${f(t)}$");
 }

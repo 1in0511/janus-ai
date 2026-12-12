@@ -185,21 +185,26 @@ pub(in crate::ui::content::prose) fn latex_delimiters(source: &str) -> String {
         let end = start + 2 + length;
         let inner = &source[start + 2..end];
         let latex = inner.contains(['\\', '^', '_', '=', '{', '\n']);
+        // An inline formula looks like one, or is a symbol or two, as in `\(x\)`; words
+        // between brackets, as in "group with \( and \)", are left as written.
+        let formula = latex
+            || inner.contains(|c: char| c.is_ascii_digit() || "+-*/<>|()[],.".contains(c))
+            || inner.trim().chars().count() <= 2;
         // A blank line ends a paragraph, and with it any formula.
-        if inner.trim().is_empty() || inner.contains("\n\n") || display && !latex {
+        if inner.trim().is_empty()
+            || inner.contains("\n\n")
+            || if display { !latex } else { !formula }
+        {
             continue;
         }
         if display {
             out[start..start + 2].copy_from_slice(b"$$");
             out[end..end + 2].copy_from_slice(b"$$");
         } else {
-            // `$` must touch the formula: the spaces inside go outside it.
-            let leading = inner.len() - inner.trim_start().len();
-            let trailing = inner.len() - inner.trim_end().len();
-            out[start..start + 2 + leading].fill(b' ');
-            out[start + 1 + leading] = b'$';
-            out[end - trailing..end + 2].fill(b' ');
-            out[end - trailing] = b'$';
+            // A brace group keeps every byte in place and the `$` touching the formula,
+            // whatever spaces it has inside, with no space added around it.
+            out[start..start + 2].copy_from_slice(b"${");
+            out[end..end + 2].copy_from_slice(b"}$");
         }
         at = end + 2;
     }
