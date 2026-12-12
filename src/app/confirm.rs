@@ -21,12 +21,25 @@ pub(super) enum Pending {
         /// The files that go back, by path.
         files: Vec<String>,
     },
+    /// Close the window, stopping the replies being written.
+    Quit,
 }
 
 impl JanusApp {
     /// A dialog is open over the window, so the rest of it takes no input.
     pub(super) fn dialog_open(&self) -> bool {
         self.rename.is_some() || self.chat_instructions.is_some() || self.confirm.is_some()
+    }
+
+    /// Closing the window stops every reply being written, so while there are any it
+    /// waits for the user to say so. Cmd+Q on macOS goes through the system menu and
+    /// never asks; what was written is kept either way.
+    pub(super) fn close_requested(&mut self, context: &egui::Context) {
+        if self.quit_confirmed || self.active.is_empty() {
+            return;
+        }
+        context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        self.confirm = Some(Pending::Quit);
     }
 
     pub(super) fn request_delete(&mut self, id: u64) {
@@ -172,9 +185,30 @@ impl JanusApp {
                 undo_body(files),
                 t!("撤销改动", "Undo changes"),
             ),
+            Pending::Quit => (
+                t!("退出 Janus？", "Quit Janus?").to_owned(),
+                match self.active.len() {
+                    1 => t!(
+                        "还有回复正在进行，退出会中断它。已写出的内容和工具记录会保留，之后可以让模型接着做。",
+                        "A reply is still being written, and quitting stops it. What it has written and its tool records are kept, and the model can pick up from there later."
+                    )
+                    .to_owned(),
+                    count => tf!(
+                        "还有 {count} 个对话的回复正在进行，退出会中断它们。已写出的内容和工具记录会保留，之后可以让模型接着做。",
+                        "Replies are still being written in {count} chats, and quitting stops them. What they have written and their tool records are kept, and the model can pick up from there later."
+                    ),
+                },
+                t!("退出", "Quit"),
+            ),
         };
         match confirm_dialog::show(context, &title, &body, confirm, alternative) {
-            confirm_dialog::Action::Confirm => self.confirmed(pending),
+            confirm_dialog::Action::Confirm => {
+                let quit = matches!(pending, Pending::Quit);
+                self.confirmed(pending);
+                if quit {
+                    context.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
             confirm_dialog::Action::Alternative => self.in_new_chat(pending),
             confirm_dialog::Action::KeepOpen => self.confirm = Some(pending),
             confirm_dialog::Action::Close => {}
@@ -195,6 +229,7 @@ impl JanusApp {
                 }
             }
             Pending::Undo { chat, position, .. } => self.undo_changes(chat, position),
+            Pending::Quit => self.quit_confirmed = true,
         }
     }
 

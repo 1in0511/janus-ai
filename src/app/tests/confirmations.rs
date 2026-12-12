@@ -444,3 +444,91 @@ fn the_undo_question_names_the_files_that_go_back() {
     assert!(body.ends_with("以及另外 2 个"), "{body}");
     assert!(!crate::app::confirm::undo_body(&files[..2]).contains("另外"));
 }
+
+#[test]
+fn closing_the_window_while_a_reply_is_written_waits_for_confirmation() {
+    let close = |app: &mut JanusApp, context: &egui::Context, events: Vec<egui::Event>| {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200., 800.),
+            )),
+            events,
+            ..Default::default()
+        };
+        input.viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                events: vec![egui::ViewportEvent::Close],
+                ..Default::default()
+            },
+        );
+        let output = context.run(input, |context| app.draw(context));
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .clone()
+    };
+    let context = egui::Context::default();
+    theme::apply(&context);
+    // Nothing running: the window just closes.
+    let mut app = app();
+    let commands = close(&mut app, &context, vec![]);
+    assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+    assert!(app.confirm.is_none());
+
+    app.state.chats[0].begin("A long refactor".into());
+    let (cancel, _cancelled) = oneshot::channel();
+    app.active.insert(1, Active::reply(3, cancel));
+    let commands = close(&mut app, &context, vec![]);
+    assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+    assert!(matches!(app.confirm, Some(Pending::Quit)));
+    // Escape keeps the window, and the reply goes on.
+    escape(&mut app, &context);
+    assert!(app.confirm.is_none() && app.active.contains_key(&1));
+
+    close(&mut app, &context, vec![]);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.confirm_window(context),
+        )
+    };
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    let pos = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "退出" => {
+                Some(text.pos + text.galley.size() / 2.)
+            }
+            _ => None,
+        })
+        .expect("quit button");
+    let click = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let output = frame(
+        &mut app,
+        vec![egui::Event::PointerMoved(pos), click(true), click(false)],
+    );
+    assert!(
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::Close)
+    );
+    assert!(app.quit_confirmed);
+    // The close that follows goes through.
+    let commands = close(&mut app, &context, vec![]);
+    assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+}

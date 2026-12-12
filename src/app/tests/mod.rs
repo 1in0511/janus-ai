@@ -69,6 +69,7 @@ fn app() -> JanusApp {
         attention: None,
         unseen: Default::default(),
         confirm: None,
+        quit_confirmed: false,
         unreadable: None,
         notice: None,
         crashes: 0,

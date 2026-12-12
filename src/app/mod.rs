@@ -135,6 +135,8 @@ pub(crate) struct JanusApp {
     /// Chats whose reply finished while they were not in view, until they are opened.
     unseen: std::collections::HashSet<u64>,
     confirm: Option<confirm::Pending>,
+    /// The user said to quit even though replies were being written.
+    quit_confirmed: bool,
     /// The store whose database could not be read at startup, kept until the user
     /// sets it aside; nothing is saved meanwhile, so the original file stays intact.
     unreadable: Option<Store>,

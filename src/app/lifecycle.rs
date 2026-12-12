@@ -114,6 +114,9 @@ impl JanusApp {
         });
         let previous_page = self.page;
         self.events();
+        if context.input(|input| input.viewport().close_requested()) {
+            self.close_requested(context);
+        }
         if self.page == Page::Chat {
             if let Some(id) = self.state.selected {
                 self.unseen.remove(&id);

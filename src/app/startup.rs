@@ -123,6 +123,7 @@ impl JanusApp {
             attention: None,
             unseen: Default::default(),
             confirm: None,
+            quit_confirmed: false,
             unreadable,
             notice,
             crashes: crate::crash::take_unseen(&crate::crash::directory()),
