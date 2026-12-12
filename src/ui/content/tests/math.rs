@@ -177,3 +177,40 @@ fn inline_formulas_take_their_width_without_filling_the_font_atlas() {
     assert!(formula.right() <= row.pos.x + next.pos.x - 2.);
     assert!(formula.right() >= row.pos.x + next.pos.x - 12.);
 }
+
+#[test]
+fn formula_pictures_out_of_view_for_a_while_are_let_go() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    egui_extras::install_image_loaders(&context);
+    let frame = |time: f64, show: bool| {
+        let _ = context.run(
+            egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if show {
+                        message(ui, "Area $\\pi r^2$ here.", &mut None);
+                    }
+                });
+                crate::ui::pictures::release_unseen(ctx);
+            },
+        );
+    };
+    let textures = || -> usize {
+        let loaders = context.loaders();
+        loaders.texture.lock().iter().map(|l| l.byte_size()).sum()
+    };
+    frame(0., true);
+    frame(0.1, true);
+    assert!(textures() > 0);
+    frame(10., false);
+    assert!(textures() > 0, "kept for a while");
+    frame(40., false);
+    assert_eq!(textures(), 0);
+    frame(41., true);
+    frame(41.1, true);
+    assert!(textures() > 0, "drawn again, it loads again");
+}

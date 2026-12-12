@@ -20,6 +20,8 @@ impl Formula {
     }
 
     fn paint(&self, ui: &egui::Ui, rect: Rect, color: Color32) {
+        // Its picture is let go when out of view for a while, like any other.
+        crate::ui::pictures::drawn(ui.ctx(), &self.uri);
         egui::Image::from_bytes(self.uri.clone(), self.svg.clone())
             .tint(color)
             .paint_at(ui, rect);
