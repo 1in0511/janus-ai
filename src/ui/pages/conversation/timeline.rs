@@ -117,7 +117,12 @@ pub(super) fn show(
             }
         }
     }
-    if !streaming && !message.content.trim().is_empty() {
+    // A reply that only took steps, as when it was stopped or failed before writing
+    // anything, still needs its actions: undoing what it changed above all.
+    let shown = !message.content.trim().is_empty()
+        || traces.iter().any(|trace| !trace.steps.is_empty())
+        || versions.is_some();
+    if !streaming && shown {
         // The last model step names what wrote the reply; older chats did not record it.
         let model = traces
             .iter()

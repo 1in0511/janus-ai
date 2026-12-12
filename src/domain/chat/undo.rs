@@ -85,7 +85,15 @@ impl Chat {
 
     /// Whether the reply at `position` changed files that undoing could put back.
     pub(crate) fn can_undo(&self, position: usize) -> bool {
-        self.undone_files(position).is_none() && !self.file_changes(position).is_empty()
+        // Asked for every reply drawn, every frame: it copies none of the changes.
+        self.undone_files(position).is_none()
+            && self
+                .traces
+                .iter()
+                .filter(|trace| trace.message == position)
+                .flat_map(|trace| &trace.steps)
+                .filter(|step| !step.id.starts_with(UNDO_STEP))
+                .any(|step| step.change.is_some() || !step.changes.is_empty())
     }
 
     /// Records undoing the reply at `position`: `changes` are what undoing changed and

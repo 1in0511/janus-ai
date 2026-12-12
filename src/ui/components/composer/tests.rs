@@ -473,3 +473,89 @@ fn a_draft_with_pictures_is_noted_only_for_a_model_known_not_to_take_them() {
         assert_eq!(picture_note(&settings, std::slice::from_ref(&text)), None);
     }
 }
+
+#[test]
+fn a_resting_pointer_leaves_the_arrow_keys_their_choice_and_typing_starts_over() {
+    let context = egui::Context::default();
+    let settings = Settings::default();
+    let files: Vec<String> = ["a/view1.rs", "b/view22.rs", "c/view333.rs"]
+        .map(str::to_owned)
+        .to_vec();
+    let mut focus = true;
+    let mut run = |text: &mut String, events| {
+        frame_in(
+            &context,
+            &settings,
+            text,
+            &mut focus,
+            events,
+            None,
+            Some(&files),
+        )
+    };
+    let mut text = "@view".to_owned();
+    run(&mut text, vec![]);
+    let (_, _, output) = run(&mut text, vec![]);
+    let row = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text.starts_with("@view333.rs") => {
+                Some(text.pos + egui::vec2(6., 4.))
+            }
+            _ => None,
+        })
+        .expect("the row is shown");
+    // The pointer moves onto the last row, which takes the choice, and rests there.
+    run(
+        &mut text,
+        vec![egui::Event::PointerMoved(egui::pos2(5., 5.))],
+    );
+    run(&mut text, vec![egui::Event::PointerMoved(row)]);
+    run(&mut text, vec![]);
+    run(&mut text, key(Key::ArrowDown, Modifiers::NONE));
+    run(&mut text, vec![]);
+    let (action, ..) = run(&mut text, key(Key::Enter, Modifiers::NONE));
+    assert_eq!(
+        text, "@a/view1.rs ",
+        "Down from the last row wraps to the first"
+    );
+    assert!(action.picked_file);
+    // Typing more starts the choice over at the best match.
+    let mut text = "@view".to_owned();
+    run(&mut text, vec![egui::Event::PointerGone]);
+    run(&mut text, vec![]);
+    run(&mut text, key(Key::ArrowDown, Modifiers::NONE));
+    run(&mut text, key(Key::ArrowDown, Modifiers::NONE));
+    run(&mut text, key(Key::Backspace, Modifiers::NONE));
+    assert_eq!(text, "@vie");
+    run(&mut text, vec![]);
+    run(&mut text, key(Key::Enter, Modifiers::NONE));
+    assert_eq!(text, "@a/view1.rs ");
+}
+
+#[test]
+fn a_picture_that_comes_with_pasted_text_is_not_attached() {
+    let context = egui::Context::default();
+    let settings = Settings::default();
+    let mut focus = true;
+    let mut run = |text: &mut String, events| {
+        frame_in(&context, &settings, text, &mut focus, events, None, None)
+    };
+    let release = || egui::Event::Key {
+        key: Key::V,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    let mut text = String::new();
+    run(&mut text, vec![]);
+    run(&mut text, vec![]);
+    run(&mut text, vec![egui::Event::Paste("A1\tB1".into())]);
+    let (action, ..) = run(&mut text, vec![release()]);
+    assert_eq!(text, "A1\tB1");
+    assert!(!action.paste_image, "cells copied from a spreadsheet");
+    let (action, ..) = run(&mut text, vec![release()]);
+    assert!(action.paste_image, "a picture alone is attached");
+}

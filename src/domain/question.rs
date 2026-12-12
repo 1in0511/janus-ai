@@ -84,7 +84,8 @@ impl QuestionPrompt {
                 || (!q.multiple && answer.selected.len() > 1)
                 || answer.selected.iter().any(|s| !q.options.contains(s))
                 || answer.selected.iter().collect::<HashSet<_>>().len() != answer.selected.len()
-                || answer.text.len() > 16000
+                // Characters, as the answer field counts them.
+                || answer.text.chars().count() > 16000
                 || (answer.selected.is_empty() && answer.text.trim().is_empty())
             {
                 return Err(t!(

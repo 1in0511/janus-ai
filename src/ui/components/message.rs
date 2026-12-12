@@ -332,7 +332,10 @@ pub(crate) fn assistant_actions(
                 });
                 ui.add_space(4.);
             }
-            ui.push_id("copy", |ui| atoms::copy_action(ui, text));
+            let written = !text.trim().is_empty();
+            if written {
+                ui.push_id("copy", |ui| atoms::copy_action(ui, text));
+            }
             ui.add_enabled_ui(!busy, |ui| {
                 if atoms::action_button(ui, Icon::Retry, t!("重新生成", "Regenerate")).clicked()
                 {
@@ -347,7 +350,8 @@ pub(crate) fn assistant_actions(
                 {
                     action = Action::Branch;
                 }
-                if atoms::action_button(ui, Icon::Edit, t!("编辑回复", "Edit reply")).clicked()
+                if written
+                    && atoms::action_button(ui, Icon::Edit, t!("编辑回复", "Edit reply")).clicked()
                 {
                     action = Action::Edit;
                 }
@@ -374,7 +378,11 @@ pub(crate) fn assistant_actions(
                                 model.choices.iter().position(|choice| choice == model.name),
                                 |_| model.choices.iter().map(String::as_str).collect(),
                             );
-                        if let Some(index) = picked.selected {
+                        // Picking the model that wrote it, as when closing the menu
+                        // on its checked row, writes nothing again.
+                        if let Some(index) = picked.selected
+                            && model.choices[index] != model.name
+                        {
                             action = Action::RetryWith(model.choices[index].clone());
                         }
                     }

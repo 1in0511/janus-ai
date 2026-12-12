@@ -339,9 +339,63 @@ fn picking_another_model_under_a_reply_asks_to_write_it_again_with_that_model() 
     let (output, _) = frame(vec![]);
     let (_, action) = frame(click(center(&output, "gpt-a")));
     assert_eq!(action, Action::None);
+    // Closing the menu on the checked row writes nothing again.
+    let (output, _) = frame(vec![]);
+    let (_, action) = frame(click(center(&output, "gpt-a")));
+    assert_eq!(action, Action::None);
+    let (output, _) = frame(vec![]);
+    let (_, action) = frame(click(center(&output, "gpt-a")));
+    assert_eq!(action, Action::None);
     let (output, _) = frame(vec![]);
     let (_, action) = frame(click(center(&output, "gpt-b")));
     assert_eq!(action, Action::RetryWith("gpt-b".into()));
+}
+
+#[test]
+fn a_reply_that_only_took_steps_keeps_undo_and_regenerate_but_not_copy() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    context.enable_accesskit();
+    let output = context.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600., 400.),
+            )),
+            ..Default::default()
+        },
+        |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                assistant_actions(ui, "", None, None, None, false, true, 1.);
+            });
+        },
+    );
+    let labels: Vec<String> = output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .expect("accessibility tree")
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().map(str::to_owned))
+        .collect();
+    let labels = format!("{labels:?}");
+    assert!(
+        labels.contains("Undo file changes") || labels.contains("撤销文件改动"),
+        "{labels}"
+    );
+    assert!(
+        labels.contains("重新生成") || labels.contains("Regenerate"),
+        "{labels}"
+    );
+    assert!(
+        !labels.contains("复制") && !labels.contains("Copy"),
+        "{labels}"
+    );
+    assert!(
+        !labels.contains("编辑回复") && !labels.contains("Edit reply"),
+        "{labels}"
+    );
 }
 
 #[test]

@@ -167,10 +167,21 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                 let choice_id = edit_id.with("prompt-choice");
                 let listed = matches.len().max(files.len());
                 ui.data_mut(|data| data.insert_temp(suggestions_id(), focused && listed > 0));
+                // The choice starts over at the best match whenever the text changes.
+                let typed = {
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    props.text.hash(&mut hasher);
+                    hasher.finish()
+                };
                 let mut choice = ui
-                    .data(|data| data.get_temp::<usize>(choice_id))
-                    .unwrap_or(0)
+                    .data(|data| data.get_temp::<(u64, usize)>(choice_id))
+                    .filter(|(text, _)| *text == typed)
+                    .map_or(0, |(_, choice)| choice)
                     .min(listed.saturating_sub(1));
+                // A pointer resting over the list does not take the choice from the arrow
+                // keys; one moving over a row does.
+                let pointer_moved = ui.input(|input| input.pointer.delta() != egui::Vec2::ZERO);
                 if focused && listed > 0 {
                     ui.input_mut(|input| {
                         if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
@@ -194,7 +205,26 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                         ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Backspace));
                 }
                 if focused {
-                    action.paste_image = ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::V, pressed: false, modifiers, .. } if modifiers.command)));
+                    // Text pasted with this keystroke went into the field: a picture that
+                    // came along with it, as spreadsheets put one beside copied cells, is
+                    // not attached as well.
+                    let pasted_text_id = edit_id.with("pasted-text");
+                    if ui.input(|input| {
+                        input.events.iter().any(
+                            |event| matches!(event, egui::Event::Paste(text) if !text.is_empty()),
+                        )
+                    }) {
+                        let now = ui.input(|input| input.time);
+                        ui.data_mut(|data| data.insert_temp(pasted_text_id, now));
+                    }
+                    let released = ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::V, pressed: false, modifiers, .. } if modifiers.command)));
+                    if released {
+                        let now = ui.input(|input| input.time);
+                        let pasted_text = ui
+                            .data_mut(|data| data.remove_temp::<f64>(pasted_text_id))
+                            .is_some_and(|at| now - at < 2.);
+                        action.paste_image = !pasted_text;
+                    }
                     action.send = ui.input_mut(|input| {
                         let mut send=false;
                         input.events.retain(|event| {
@@ -219,7 +249,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                 }
                 for (row, &index) in matches.iter().enumerate() {
                     let response = prompt_row(ui, &props.prompts[index], row == choice);
-                    if response.hovered() {
+                    if response.hovered() && pointer_moved {
                         choice = row;
                     }
                     if response.clicked() {
@@ -228,7 +258,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                 }
                 for (row, &index) in files.iter().enumerate() {
                     let response = file_row(ui, &props.files[index], row == choice);
-                    if response.hovered() {
+                    if response.hovered() && pointer_moved {
                         choice = row;
                     }
                     if response.clicked() {
@@ -254,7 +284,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                     )));
                     state.store(ui.ctx(), edit_id);
                 }
-                ui.data_mut(|data| data.insert_temp(choice_id, choice));
+                ui.data_mut(|data| data.insert_temp(choice_id, (typed, choice)));
                 if let Some(name) = props.command {
                     let response = ui
                         .add(

@@ -91,6 +91,13 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A reply stopped or failed before it wrote anything, after it had already changed files or run commands, keeps its buttons: Undo file changes, Regenerate, Branch and the arrows to its earlier versions no longer disappear with its text.
+- Closing a reply's model menu on the model already checked, or pressing Enter in it with nothing typed, no longer writes the reply again, with the first model in the list in the second case.
+- The chat's cost beside the message field counts replies written again too, as Settings → Data does, so it no longer falls after Regenerate.
+- In the `/` and `@` lists, a pointer resting over the list no longer takes the choice from the arrow keys, and the choice starts over at the best match as you type.
+- Cells copied from a spreadsheet paste as text without the picture of them that Excel and Numbers put beside it also being attached.
+- Long answers in Chinese or Japanese to the model's questions no longer leave Submit greyed out: the 16,000 limit counts characters, as the field does.
+- Replies that changed large files no longer copy those files' contents every frame they are shown.
 - Formulas written as `\[ … \]` and `\( … \)`, as DeepSeek, Qwen and GPT often write them, show as math instead of as bracketed text with their backslashes gone; `\[1\]` and code are left alone. A price range such as `$50-$100` stays text instead of turning the part between the dollar signs into a formula.
 - Replies keep `--release`, straight quotes and `...` as written, and a reply that opens with a `---` line no longer loses everything up to the next one; `~5 to ~10` is no longer read as subscript.
 - `<br>` in a reply, as tables often have it, starts a new line; `<sup>` and `<sub>` raise or lower smaller text, as in `mc<sup>2</sup>` or `H<sub>2</sub>O`; HTML comments and formatting tags such as `<kbd>` or `<span>` are left out instead of shown as written.

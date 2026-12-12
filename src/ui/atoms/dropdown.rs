@@ -295,7 +295,13 @@ impl<'a> Dropdown<'a> {
                     })
                     .collect();
                 if picked_first {
-                    action.selected = shown.first().copied();
+                    // Enter takes the first match; with nothing typed, it keeps what was
+                    // chosen rather than the list's first entry.
+                    action.selected = if needle.is_empty() {
+                        selected
+                    } else {
+                        shown.first().copied()
+                    };
                 }
                 scroll::show(
                     ui,

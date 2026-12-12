@@ -260,8 +260,17 @@ impl JanusApp {
             .as_ref()
             .filter(|usage| usage.matches(&settings))
             .map(|usage| (usage.tokens, usage.source));
+        // Replies written again still cost what they did, as Settings → Data counts them.
+        let earlier = chat
+            .versions
+            .values()
+            .flat_map(|versions| &versions.others)
+            .flat_map(|version| &version.steps);
         let spend = crate::domain::execution::spend(
-            chat.traces.iter().flat_map(|trace| &trace.steps),
+            chat.traces
+                .iter()
+                .flat_map(|trace| &trace.steps)
+                .chain(earlier),
             |model| self.state.settings.model_price(model),
         )
         .map(|(usage, cost)| crate::ui::components::message::Spend { usage, cost });
