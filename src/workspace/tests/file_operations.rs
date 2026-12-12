@@ -422,3 +422,31 @@ fn crlf_files_are_edited_as_read_and_keep_their_line_endings() {
     assert!(refused.output.contains("iconv"), "{}", refused.output);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn pdfs_are_read_as_their_text() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let content = "BT /F1 12 Tf 72 700 Td (Line one) Tj 0 -14 Td (Line two) Tj ET";
+    let pdf = format!(
+        "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R \
+         /Resources << /Font << /F1 << /Subtype /Type1 /BaseFont /Helvetica >> >> >> >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    );
+    fs::write(root.join("Report.PDF"), pdf).unwrap();
+    let read = ok(
+        &workspace,
+        "read_file",
+        json!({"path":"Report.PDF","start_line":2}),
+    );
+    let value: serde_json::Value = serde_json::from_str(&read.output).unwrap();
+    assert_eq!(value["content"], "2: Line two");
+    assert_eq!(value["total_lines"], 2);
+    fs::write(root.join("scan.pdf"), "%PDF-1.4\n%%EOF").unwrap();
+    let scan = workspace.execute("read_file", &json!({"path":"scan.pdf"}).to_string());
+    assert!(scan.output.contains("扫描件"), "{}", scan.output);
+}

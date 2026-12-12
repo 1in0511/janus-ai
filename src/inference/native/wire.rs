@@ -501,13 +501,15 @@ fn mark_cache_tail(messages: &mut Value) {
     }
 }
 
+/// Whether the service takes PDFs as they are; for the others Janus sends their text.
+pub(crate) fn reads_pdf(service: &ModelService, api: Api) -> bool {
+    !(api == Api::Ollama
+        || api == Api::Chat && !matches!(service.provider, Provider::OpenAi | Provider::OpenRouter))
+}
+
 pub(crate) fn validate(service: &ModelService, api: Api, has_pdf: bool) -> Result<(), String> {
     reasoning::apply::validate(&service.policy())?;
-    if has_pdf
-        && (api == Api::Ollama
-            || api == Api::Chat
-                && !matches!(service.provider, Provider::OpenAi | Provider::OpenRouter))
-    {
+    if has_pdf && !reads_pdf(service, api) {
         return Err(t!(
             "当前模型服务不支持直接读取 PDF",
             "The current model service cannot read PDFs directly"

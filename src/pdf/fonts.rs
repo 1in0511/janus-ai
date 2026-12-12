@@ -1,0 +1,463 @@
+//! How a font's character codes become text, and how far each moves the pen.
+
+use super::{
+    document::Document,
+    objects::{Dict, Object, Parser, code},
+};
+use std::collections::HashMap;
+
+pub(super) struct Font {
+    /// Byte lengths of codes, from a CMap's code space: (length, first, last).
+    ranges: Vec<(usize, u32, u32)>,
+    /// Code length when no range applies: 1 for simple fonts, 2 for composite ones.
+    length: usize,
+    unicode: HashMap<u32, String>,
+    /// Codes are UTF-16 code units, as with the predefined `Uni…-UCS2` CMaps.
+    utf16: bool,
+    /// A simple font's characters by code, from its encoding.
+    simple: Option<Vec<Option<char>>>,
+    widths: HashMap<u32, f64>,
+    default_width: f64,
+}
+
+impl Font {
+    pub(super) fn load(document: &Document, dict: &Dict) -> Self {
+        let composite = document.get(dict, b"Subtype").name() == Some(b"Type0");
+        let mut font = Self {
+            ranges: Vec::new(),
+            length: if composite { 2 } else { 1 },
+            unicode: HashMap::new(),
+            utf16: false,
+            simple: None,
+            widths: HashMap::new(),
+            default_width: if composite { 1.0 } else { 0.5 },
+        };
+        if composite {
+            font.composite(document, dict);
+        } else {
+            font.simple(document, dict);
+        }
+        if let Object::Stream(stream, raw) = document.get(dict, b"ToUnicode")
+            && let Some(data) = document.decode(stream, raw)
+        {
+            font.read_cmap(&data, true);
+        }
+        font
+    }
+
+    fn composite(&mut self, document: &Document, dict: &Dict) {
+        let mut identity = false;
+        match document.get(dict, b"Encoding") {
+            Object::Name(name) => {
+                let name = String::from_utf8_lossy(name);
+                identity = name.starts_with("Identity");
+                self.utf16 =
+                    name.starts_with("Uni") && name.contains("UCS2") || name.contains("UTF16");
+                if !identity && !self.utf16 {
+                    // GBK, Big Five, Shift-JIS and the like: ASCII in one byte, the rest in two.
+                    self.ranges = vec![(1, 0, 0x80), (2, 0x8140, 0xfefe)];
+                }
+            }
+            Object::Stream(stream, raw) => {
+                if let Some(data) = document.decode(stream, raw) {
+                    self.read_cmap(&data, false);
+                }
+            }
+            _ => identity = true,
+        }
+        let descendant = document
+            .get(dict, b"DescendantFonts")
+            .array()
+            .and_then(|fonts| fonts.first())
+            .map(|font| document.resolve(font))
+            .and_then(Object::dict);
+        let Some(descendant) = descendant else {
+            return;
+        };
+        if let Some(width) = document.number(descendant, b"DW") {
+            self.default_width = width / 1000.0;
+        }
+        // Widths are by CID, which only the identity encoding makes the code.
+        if !identity {
+            return;
+        }
+        let Some(items) = document.get(descendant, b"W").array() else {
+            return;
+        };
+        let mut at = 0;
+        while at + 1 < items.len() {
+            let Some(first) = document.resolve(&items[at]).number() else {
+                break;
+            };
+            let first = first.max(0.0) as u32;
+            match document.resolve(&items[at + 1]) {
+                Object::Array(widths) => {
+                    for (offset, width) in widths.iter().enumerate().take(65536) {
+                        if let Some(width) = document.resolve(width).number() {
+                            self.widths
+                                .insert(first.saturating_add(offset as u32), width / 1000.0);
+                        }
+                    }
+                    at += 2;
+                }
+                last => {
+                    let (Some(last), Some(width)) = (
+                        last.number(),
+                        items.get(at + 2).and_then(|w| document.resolve(w).number()),
+                    ) else {
+                        break;
+                    };
+                    for code in (first..=last.max(0.0) as u32).take(65536) {
+                        self.widths.insert(code, width / 1000.0);
+                    }
+                    at += 3;
+                }
+            }
+        }
+    }
+
+    fn simple(&mut self, document: &Document, dict: &Dict) {
+        let scale = match document.get(dict, b"FontMatrix").array() {
+            Some(matrix) => matrix
+                .first()
+                .and_then(|value| document.resolve(value).number())
+                .unwrap_or(0.001),
+            None => 0.001,
+        };
+        let descriptor = document.get(dict, b"FontDescriptor").dict();
+        if let Some(width) = descriptor.and_then(|d| document.number(d, b"MissingWidth")) {
+            self.default_width = width * scale;
+        }
+        if let Object::Name(base) = document.get(dict, b"BaseFont")
+            && base.starts_with(b"Courier")
+        {
+            self.default_width = 0.6;
+        }
+        let first = document.number(dict, b"FirstChar").unwrap_or(0.0).max(0.0) as u32;
+        if let Some(widths) = document.get(dict, b"Widths").array() {
+            for (offset, width) in widths.iter().enumerate().take(256) {
+                if let Some(width) = document.resolve(width).number() {
+                    self.widths.insert(first + offset as u32, width * scale);
+                }
+            }
+        }
+        let (base, differences) = match document.get(dict, b"Encoding") {
+            Object::Name(name) => (Some(name.as_slice()), None),
+            Object::Dict(encoding) => (
+                document.get(encoding, b"BaseEncoding").name(),
+                document.get(encoding, b"Differences").array(),
+            ),
+            _ => (None, None),
+        };
+        let mut table: Vec<Option<char>> = (0..=255u8)
+            .map(|byte| {
+                if base == Some(b"MacRomanEncoding") {
+                    mac_roman(byte)
+                } else {
+                    win_ansi(byte)
+                }
+            })
+            .collect();
+        let mut code = 0usize;
+        for item in differences.unwrap_or_default() {
+            match document.resolve(item) {
+                Object::Number(number) => code = number.clamp(0.0, 256.0) as usize,
+                Object::Name(name) => {
+                    if let Some(slot) = table.get_mut(code) {
+                        *slot = glyph(name).and_then(|text| {
+                            let mut chars = text.chars();
+                            let first = chars.next();
+                            if chars.next().is_none() {
+                                first
+                            } else {
+                                // Ligatures such as "fi" keep their letters.
+                                self.unicode.insert(code as u32, text.clone());
+                                None
+                            }
+                        });
+                    }
+                    code += 1;
+                }
+                _ => {}
+            }
+        }
+        self.simple = Some(table);
+    }
+
+    /// Reads a CMap: its code space always, and its mappings to Unicode when it is
+    /// a ToUnicode map.
+    fn read_cmap(&mut self, data: &[u8], to_unicode: bool) {
+        let mut parser = Parser::new(data, 0);
+        let mut operands = Vec::new();
+        let mut ranges = Vec::new();
+        while let Some(object) = parser.object() {
+            let Object::Operator(operator) = object else {
+                if operands.len() < 100_000 {
+                    operands.push(object);
+                }
+                continue;
+            };
+            match operator.as_slice() {
+                b"endcodespacerange" => {
+                    for pair in operands.chunks(2) {
+                        if let [Object::String(first), Object::String(last)] = pair
+                            && !first.is_empty()
+                        {
+                            ranges.push((first.len().min(4), code(first), code(last)));
+                        }
+                    }
+                }
+                b"endbfchar" if to_unicode => {
+                    for pair in operands.chunks(2) {
+                        if let [Object::String(source), target] = pair
+                            && let Some(text) = target_text(target)
+                        {
+                            self.unicode.insert(code(source), text);
+                        }
+                    }
+                }
+                b"endbfrange" if to_unicode => {
+                    for triple in operands.chunks(3) {
+                        let [Object::String(first), Object::String(last), target] = triple else {
+                            continue;
+                        };
+                        let (first, last) = (code(first), code(last));
+                        if last < first || last - first > 65535 {
+                            continue;
+                        }
+                        match target {
+                            Object::String(start) => {
+                                let units = utf16_units(start);
+                                for (offset, code) in (first..=last).enumerate() {
+                                    let mut units = units.clone();
+                                    if let Some(unit) = units.last_mut() {
+                                        *unit = unit.wrapping_add(offset as u16);
+                                    }
+                                    self.unicode.insert(code, String::from_utf16_lossy(&units));
+                                }
+                            }
+                            Object::Array(targets) => {
+                                for (code, target) in (first..=last).zip(targets) {
+                                    if let Some(text) = target_text(target) {
+                                        self.unicode.insert(code, text);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+            operands.clear();
+        }
+        // A ToUnicode map's code space is no guide to a composite font's codes, which
+        // its encoding decides; only an embedded encoding CMap sets them.
+        if !to_unicode && !ranges.is_empty() {
+            ranges.sort_by_key(|&(length, ..)| length);
+            self.ranges = ranges;
+        }
+    }
+
+    /// The codes in a shown string, each with its length in bytes.
+    pub(super) fn codes(&self, bytes: &[u8]) -> Vec<(u32, usize)> {
+        let mut codes = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            let rest = &bytes[at..];
+            let length = self
+                .ranges
+                .iter()
+                .find(|&&(length, first, last)| {
+                    rest.len() >= length && (first..=last).contains(&code(&rest[..length]))
+                })
+                .map_or(self.length, |&(length, ..)| length)
+                .clamp(1, rest.len());
+            codes.push((code(&rest[..length]), length));
+            at += length;
+        }
+        codes
+    }
+
+    /// Appends the text for `code`; false when the font gives none.
+    pub(super) fn push_text(&self, code: u32, out: &mut String) -> bool {
+        if let Some(text) = self.unicode.get(&code) {
+            out.push_str(text);
+            return true;
+        }
+        if self.utf16 {
+            return char::from_u32(code).map(|c| out.push(c)).is_some();
+        }
+        match self
+            .simple
+            .as_ref()
+            .and_then(|table| table.get(code as usize))
+        {
+            Some(Some(c)) => {
+                out.push(*c);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// How far `code` moves the pen, in text space units at size 1.
+    pub(super) fn width(&self, code: u32) -> f64 {
+        self.widths
+            .get(&code)
+            .copied()
+            .unwrap_or(self.default_width)
+    }
+}
+
+fn utf16_units(bytes: &[u8]) -> Vec<u16> {
+    if bytes.len() == 1 {
+        return vec![u16::from(bytes[0])];
+    }
+    bytes
+        .chunks(2)
+        .map(|pair| u16::from(pair[0]) << 8 | u16::from(*pair.get(1).unwrap_or(&0)))
+        .collect()
+}
+
+fn target_text(target: &Object) -> Option<String> {
+    match target {
+        Object::String(bytes) => Some(String::from_utf16_lossy(&utf16_units(bytes))),
+        Object::Name(name) => glyph(name),
+        _ => None,
+    }
+}
+
+/// The text a glyph name stands for: `a`, `uni4E2D`, `u1F600` or a common name.
+fn glyph(name: &[u8]) -> Option<String> {
+    let name = std::str::from_utf8(name).ok()?;
+    let name = name.split('.').next().unwrap_or(name);
+    if name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric() {
+        return Some(name.into());
+    }
+    if let Some(hex) = name.strip_prefix("uni")
+        && hex.len() >= 4
+        && hex.len() % 4 == 0
+        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        let units: Vec<u16> = hex
+            .as_bytes()
+            .chunks(4)
+            .filter_map(|unit| u16::from_str_radix(std::str::from_utf8(unit).ok()?, 16).ok())
+            .collect();
+        return Some(String::from_utf16_lossy(&units));
+    }
+    if let Some(hex) = name.strip_prefix('u')
+        && (4..=6).contains(&hex.len())
+        && let Ok(value) = u32::from_str_radix(hex, 16)
+    {
+        return char::from_u32(value).map(String::from);
+    }
+    let text = match name {
+        "space" | "nbspace" | "nonbreakingspace" => " ",
+        "exclam" => "!",
+        "quotedbl" => "\"",
+        "numbersign" => "#",
+        "dollar" => "$",
+        "percent" => "%",
+        "ampersand" => "&",
+        "quotesingle" => "'",
+        "quoteright" => "\u{2019}",
+        "quoteleft" => "\u{2018}",
+        "quotedblleft" => "\u{201c}",
+        "quotedblright" => "\u{201d}",
+        "quotesinglbase" => "\u{201a}",
+        "quotedblbase" => "\u{201e}",
+        "parenleft" => "(",
+        "parenright" => ")",
+        "asterisk" => "*",
+        "plus" => "+",
+        "comma" => ",",
+        "hyphen" | "sfthyphen" => "-",
+        "period" => ".",
+        "slash" => "/",
+        "zero" => "0",
+        "one" => "1",
+        "two" => "2",
+        "three" => "3",
+        "four" => "4",
+        "five" => "5",
+        "six" => "6",
+        "seven" => "7",
+        "eight" => "8",
+        "nine" => "9",
+        "colon" => ":",
+        "semicolon" => ";",
+        "less" => "<",
+        "equal" => "=",
+        "greater" => ">",
+        "question" => "?",
+        "at" => "@",
+        "bracketleft" => "[",
+        "backslash" => "\\",
+        "bracketright" => "]",
+        "asciicircum" => "^",
+        "underscore" => "_",
+        "grave" => "`",
+        "braceleft" => "{",
+        "bar" => "|",
+        "braceright" => "}",
+        "asciitilde" => "~",
+        "bullet" => "\u{2022}",
+        "endash" => "\u{2013}",
+        "emdash" => "\u{2014}",
+        "ellipsis" => "\u{2026}",
+        "fi" => "fi",
+        "fl" => "fl",
+        "ff" => "ff",
+        "ffi" => "ffi",
+        "ffl" => "ffl",
+        "dagger" => "\u{2020}",
+        "daggerdbl" => "\u{2021}",
+        "trademark" => "\u{2122}",
+        "copyright" => "\u{a9}",
+        "registered" => "\u{ae}",
+        "degree" => "\u{b0}",
+        "section" => "\u{a7}",
+        "paragraph" => "\u{b6}",
+        "periodcentered" => "\u{b7}",
+        "minus" => "\u{2212}",
+        "multiply" => "\u{d7}",
+        "divide" => "\u{f7}",
+        "Euro" => "\u{20ac}",
+        "sterling" => "\u{a3}",
+        "yen" => "\u{a5}",
+        "cent" => "\u{a2}",
+        "plusminus" => "\u{b1}",
+        "germandbls" => "\u{df}",
+        _ => return None,
+    };
+    Some(text.into())
+}
+
+/// Windows-1252, which `WinAnsiEncoding` is, and the default for simple fonts here.
+fn win_ansi(byte: u8) -> Option<char> {
+    const HIGH: [char; 32] = [
+        '€', '\0', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\0', 'Ž', '\0', '\0',
+        '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\0', 'ž', 'Ÿ',
+    ];
+    match byte {
+        b'\t' | b'\n' | b'\r' => Some(' '),
+        0x20..=0x7e => Some(byte as char),
+        0x80..=0x9f => Some(HIGH[usize::from(byte - 0x80)]).filter(|c| *c != '\0'),
+        0xa0 => Some(' '),
+        0xa1..=0xff => Some(byte as char),
+        _ => None,
+    }
+}
+
+/// Mac OS Roman from 0x80 on.
+pub(super) const MAC_ROMAN: &str = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø\
+                        ¿¡¬√ƒ≈∆«»… ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\u{f8ff}ÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ";
+
+fn mac_roman(byte: u8) -> Option<char> {
+    match byte {
+        0x80..=0xff => MAC_ROMAN.chars().nth(usize::from(byte - 0x80)),
+        _ => win_ansi(byte),
+    }
+}

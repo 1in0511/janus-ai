@@ -2613,6 +2613,7 @@ dependencies = [
  "eframe",
  "egui_extras",
  "embed-resource",
+ "flate2",
  "fontdb",
  "glob",
  "gtk",

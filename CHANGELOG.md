@@ -17,6 +17,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Models are told today's date on your computer's clock, so questions about the latest version or how long until a day come out right.
 - A bar points out a newer release when Janus starts, with a download link and a way to skip that version; the check can be turned off under Settings → About.
 - Request parameters per service: a JSON object, such as `{"temperature": 0.7}`, merged into every request body it gets; objects merge level by level and null removes a field.
+- PDFs work with every model: where a service cannot read PDFs itself (DeepSeek, Ollama and other Chat Completions services), Janus takes out the text, page by page, and sends that instead; a scanned or encrypted PDF says why it cannot be read. In workspace chats, `read_file` reads a PDF as its text, page by page, with any model.
 - Writing the last reply again in a chat without a workspace keeps the earlier replies; arrows beside the reply switch between them (up to ten), and the next message follows the one shown. The data format moves to version 10.
 - Optional approval before commands, MCP tools or file changes run.
 - Undo for the file changes a reply made with the file tools, and, when Git is installed, for the text files its shell commands changed or deleted; a command's step shows the files it changed, and lists the files it created, which undo keeps.

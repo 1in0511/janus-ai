@@ -70,7 +70,7 @@ fn each_protocol_sends_images_documents_and_text_as_native_content_parts() {
 }
 
 #[test]
-fn attachments_only_messages_are_not_filtered_and_unsupported_pdf_fails_before_network() {
+fn attachments_only_messages_are_not_filtered_and_a_pdf_without_text_fails_before_network() {
     let mut messages = vec![Message {
         replay: None,
         role: Role::User,
@@ -93,5 +93,52 @@ fn attachments_only_messages_are_not_filtered_and_unsupported_pdf_fails_before_n
         crate::inference::prepare_attachments(&settings, &mut messages)
             .unwrap_err()
             .contains("PDF")
+    );
+}
+
+#[test]
+fn services_that_cannot_read_pdfs_get_their_text() {
+    let content = "BT /F1 12 Tf 72 700 Td (Quarterly revenue rose 12%.) Tj ET";
+    let pdf = format!(
+        "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R \
+         /Resources << /Font << /F1 << /Subtype /Type1 /BaseFont /Helvetica >> >> >> >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    );
+    let message = || Message {
+        replay: None,
+        role: Role::User,
+        content: "summarize".into(),
+        reasoning_content: None,
+        attachments: vec![attachment("report.pdf", "application/pdf", pdf.as_bytes())],
+    };
+    for provider in [Provider::DeepSeek, Provider::Ollama] {
+        let settings = Settings {
+            connection: crate::domain::settings::ModelService {
+                provider,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut messages = vec![message()];
+        crate::inference::prepare_attachments(&settings, &mut messages).unwrap();
+        let file = &messages[0].attachments[0];
+        assert_eq!(
+            (file.name.as_str(), file.media_type.as_str()),
+            ("report.pdf", "text/plain")
+        );
+        let text = file.text().unwrap();
+        assert!(text.ends_with("\n\nQuarterly revenue rose 12%."), "{text}");
+        assert!(text.contains("cannot read PDFs"), "{text}");
+    }
+    let settings = Settings::default();
+    let mut messages = vec![message()];
+    crate::inference::prepare_attachments(&settings, &mut messages).unwrap();
+    assert!(
+        messages[0].attachments[0].is_pdf(),
+        "OpenAI reads the PDF itself"
     );
 }

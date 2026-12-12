@@ -1,0 +1,334 @@
+//! Finding a PDF's objects, streams and pages.
+
+use super::objects::{Dict, NULL, Object, Parser, ascii85, hex_stream, is_space};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    io::Read,
+};
+
+/// Most bytes one stream may inflate to, and all streams together, so a small file
+/// cannot expand without end.
+const STREAM_BYTES: usize = 32 * 1024 * 1024;
+const TOTAL_BYTES: usize = 256 * 1024 * 1024;
+const MAX_PAGES: usize = 5000;
+
+pub(super) struct Document {
+    objects: HashMap<u32, Object>,
+    /// Trailer dictionaries and cross-reference stream dictionaries, in file order.
+    trailers: Vec<Dict>,
+    inflated: Cell<usize>,
+}
+
+pub(super) struct Page {
+    pub contents: Object,
+    pub resources: Dict,
+}
+
+impl Document {
+    /// Reads every `n g obj` in the file in order, so a later revision of an object
+    /// replaces an earlier one and a damaged cross-reference table does not matter,
+    /// then the objects packed in object streams.
+    pub(super) fn parse(data: &[u8]) -> Self {
+        let mut document = Self {
+            objects: HashMap::new(),
+            trailers: Vec::new(),
+            inflated: Cell::new(0),
+        };
+        let pattern = regex::bytes::Regex::new(
+            r"(\d{1,10})[ \t\r\n\f\x00]+\d{1,5}[ \t\r\n\f\x00]+obj\b|trailer\b",
+        )
+        .expect("valid pattern");
+        let mut at = 0;
+        while let Some(found) = pattern.captures_at(data, at) {
+            let whole = found.get(0).expect("match");
+            let mut parser = Parser::new(data, whole.end());
+            let Some(number) = found.get(1) else {
+                if let Some(Object::Dict(dict)) = parser.object() {
+                    document.trailers.push(dict);
+                }
+                at = parser.at.max(whole.end());
+                continue;
+            };
+            let number = std::str::from_utf8(number.as_bytes())
+                .ok()
+                .and_then(|number| number.parse().ok());
+            let object = parser.object();
+            let object = match object {
+                Some(Object::Dict(dict)) => match stream(data, &mut parser, &dict) {
+                    Some(raw) => Object::Stream(dict, raw),
+                    None => Object::Dict(dict),
+                },
+                Some(object) => object,
+                None => Object::Null,
+            };
+            if let Object::Stream(dict, _) = &object
+                && dict.get(b"Type".as_slice()).and_then(Object::name) == Some(b"XRef")
+            {
+                document.trailers.push(dict.clone());
+            }
+            if let Some(number) = number {
+                document.objects.insert(number, object);
+            }
+            at = parser.at.max(whole.end());
+        }
+        document.unpack_object_streams();
+        document
+    }
+
+    fn unpack_object_streams(&mut self) {
+        let containers: Vec<(Dict, Vec<u8>)> = self
+            .objects
+            .values()
+            .filter_map(|object| match object {
+                Object::Stream(dict, raw)
+                    if dict.get(b"Type".as_slice()).and_then(Object::name) == Some(b"ObjStm") =>
+                {
+                    Some((dict.clone(), raw.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        for (dict, raw) in containers {
+            let Some(data) = self.decode(&dict, &raw) else {
+                continue;
+            };
+            let count = self.number(&dict, b"N").unwrap_or(0.0).clamp(0.0, 1e6) as usize;
+            let first = self.number(&dict, b"First").unwrap_or(0.0).max(0.0) as usize;
+            let mut parser = Parser::new(&data, 0);
+            let mut entries = Vec::new();
+            for _ in 0..count {
+                match (parser.object(), parser.object()) {
+                    (Some(Object::Number(number)), Some(Object::Number(offset))) => {
+                        entries.push((number as u32, offset.max(0.0) as usize));
+                    }
+                    _ => break,
+                }
+            }
+            for (number, offset) in entries {
+                let mut parser = Parser::new(&data, first.saturating_add(offset));
+                if let Some(object) = parser.object() {
+                    self.objects.entry(number).or_insert(object);
+                }
+            }
+        }
+    }
+
+    pub(super) fn encrypted(&self) -> bool {
+        self.trailers
+            .iter()
+            .any(|trailer| trailer.contains_key(b"Encrypt".as_slice()))
+    }
+
+    /// Follows references, to `Null` for one that names no object.
+    pub(super) fn resolve<'a>(&'a self, mut object: &'a Object) -> &'a Object {
+        for _ in 0..16 {
+            match object {
+                Object::Ref(number) => object = self.objects.get(number).unwrap_or(&NULL),
+                _ => return object,
+            }
+        }
+        &NULL
+    }
+
+    pub(super) fn get<'a>(&'a self, dict: &'a Dict, key: &[u8]) -> &'a Object {
+        self.resolve(dict.get(key).unwrap_or(&NULL))
+    }
+
+    pub(super) fn number(&self, dict: &Dict, key: &[u8]) -> Option<f64> {
+        self.get(dict, key).number()
+    }
+
+    /// A stream's bytes once its filters are undone; `None` for filters that never
+    /// hold text (images) or data that runs past the limits.
+    pub(super) fn decode(&self, dict: &Dict, raw: &[u8]) -> Option<Vec<u8>> {
+        let filters: Vec<&[u8]> = match self.get(dict, b"Filter") {
+            Object::Name(name) => vec![name],
+            Object::Array(items) => items
+                .iter()
+                .filter_map(|item| self.resolve(item).name())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut data = raw.to_vec();
+        for filter in filters {
+            data = match filter {
+                b"FlateDecode" | b"Fl" => {
+                    let budget = TOTAL_BYTES.saturating_sub(self.inflated.get());
+                    let inflated = inflate(&data, budget.min(STREAM_BYTES));
+                    self.inflated.set(self.inflated.get() + inflated.len());
+                    inflated
+                }
+                b"ASCIIHexDecode" | b"AHx" => hex_stream(&data),
+                b"ASCII85Decode" | b"A85" => ascii85(&data),
+                _ => return None,
+            };
+        }
+        Some(data)
+    }
+
+    /// The pages in order, each with the resources it uses or inherits.
+    pub(super) fn pages(&self) -> Vec<Page> {
+        let root = self
+            .trailers
+            .iter()
+            .rev()
+            .map(|trailer| self.get(trailer, b"Root"))
+            .find(|root| root.dict().is_some())
+            .or_else(|| {
+                self.objects.values().find(|object| {
+                    object
+                        .dict()
+                        .is_some_and(|dict| self.get(dict, b"Type").name() == Some(b"Catalog"))
+                })
+            });
+        let mut pages = Vec::new();
+        if let Some(root) = root.and_then(Object::dict) {
+            let mut seen = HashSet::new();
+            self.walk(self.get(root, b"Pages"), None, 0, &mut seen, &mut pages);
+        }
+        if pages.is_empty() {
+            let mut numbers: Vec<_> = self
+                .objects
+                .iter()
+                .filter(|(_, object)| {
+                    object
+                        .dict()
+                        .is_some_and(|dict| self.get(dict, b"Type").name() == Some(b"Page"))
+                })
+                .map(|(number, _)| *number)
+                .collect();
+            numbers.sort_unstable();
+            for number in numbers.into_iter().take(MAX_PAGES) {
+                if let Some(dict) = self.objects[&number].dict() {
+                    pages.push(self.page(dict, None));
+                }
+            }
+        }
+        pages
+    }
+
+    fn walk(
+        &self,
+        node: &Object,
+        inherited: Option<&Dict>,
+        depth: usize,
+        seen: &mut HashSet<*const Object>,
+        pages: &mut Vec<Page>,
+    ) {
+        let Some(dict) = node.dict() else {
+            return;
+        };
+        if depth > 64 || pages.len() >= MAX_PAGES || !seen.insert(node) {
+            return;
+        }
+        let resources = self.get(dict, b"Resources").dict().or(inherited);
+        match self.get(dict, b"Kids").array() {
+            Some(kids) => {
+                for kid in kids {
+                    self.walk(self.resolve(kid), resources, depth + 1, seen, pages);
+                }
+            }
+            None => pages.push(self.page(dict, resources)),
+        }
+    }
+
+    fn page(&self, dict: &Dict, inherited: Option<&Dict>) -> Page {
+        Page {
+            contents: self.get(dict, b"Contents").clone(),
+            resources: self
+                .get(dict, b"Resources")
+                .dict()
+                .or(inherited)
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The bytes of a page's content, its streams joined.
+    pub(super) fn content(&self, contents: &Object) -> Vec<u8> {
+        let streams: Vec<&Object> = match contents {
+            Object::Array(items) => items.iter().map(|item| self.resolve(item)).collect(),
+            other => vec![other],
+        };
+        let mut data = Vec::new();
+        for stream in streams {
+            if let Object::Stream(dict, raw) = stream
+                && let Some(decoded) = self.decode(dict, raw)
+            {
+                data.extend_from_slice(&decoded);
+                data.push(b'\n');
+            }
+        }
+        data
+    }
+}
+
+/// A stream's bytes after its dictionary: `/Length` long when that ends at
+/// `endstream`, otherwise up to the next `endstream`.
+fn stream(data: &[u8], parser: &mut Parser, dict: &Dict) -> Option<Vec<u8>> {
+    parser.skip_space();
+    let rest = data.get(parser.at..)?;
+    if !rest.starts_with(b"stream") {
+        return None;
+    }
+    let mut start = parser.at + 6;
+    if data.get(start) == Some(&b'\r') {
+        start += 1;
+    }
+    if data.get(start) == Some(&b'\n') {
+        start += 1;
+    }
+    let declared = dict
+        .get(b"Length".as_slice())
+        .and_then(Object::number)
+        .filter(|length| *length >= 0.0)
+        .map(|length| start.saturating_add(length as usize))
+        .filter(|&end| {
+            let mut at = end;
+            while data.get(at).is_some_and(|&byte| is_space(byte)) {
+                at += 1;
+            }
+            data.get(at..)
+                .is_some_and(|rest| rest.starts_with(b"endstream"))
+        });
+    let end = match declared {
+        Some(end) => end,
+        None => {
+            let found = find(&data[start.min(data.len())..], b"endstream")
+                .map_or(data.len(), |offset| start + offset);
+            let mut end = found;
+            if end > start && data[end - 1] == b'\n' {
+                end -= 1;
+            }
+            if end > start && data[end - 1] == b'\r' {
+                end -= 1;
+            }
+            end
+        }
+    };
+    let end = end.clamp(start.min(data.len()), data.len());
+    let raw = data[start.min(end)..end].to_vec();
+    parser.at = find(&data[end..], b"endstream").map_or(data.len(), |offset| end + offset + 9);
+    Some(raw)
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// Zlib (or, failing that, raw deflate) data, keeping what came out before any error.
+fn inflate(data: &[u8], limit: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let zlib = flate2::read::ZlibDecoder::new(data)
+        .take(limit as u64)
+        .read_to_end(&mut out);
+    if zlib.is_err() && out.is_empty() {
+        let _ = flate2::read::DeflateDecoder::new(data)
+            .take(limit as u64)
+            .read_to_end(&mut out);
+    }
+    out
+}

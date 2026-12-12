@@ -1,0 +1,274 @@
+use super::{Problem, content::unify, fonts::MAC_ROMAN, objects::ascii85, text};
+use flate2::{Compression, write::ZlibEncoder};
+use std::io::Write;
+
+const ALL: usize = usize::MAX;
+
+/// A PDF of the numbered objects, with `trailer` as its trailer dictionary if given.
+fn file(objects: &[(u32, Vec<u8>)], trailer: Option<&str>) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec();
+    for (number, body) in objects {
+        out.extend(format!("{number} 0 obj\n").bytes());
+        out.extend(body);
+        out.extend(b"\nendobj\n");
+    }
+    if let Some(trailer) = trailer {
+        out.extend(format!("trailer\n{trailer}\n").bytes());
+    }
+    out.extend(b"%%EOF\n");
+    out
+}
+
+/// A PDF whose objects are numbered from 1 in order, object 1 the catalog.
+fn pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+    let numbered: Vec<_> = (1..).zip(objects.iter().cloned()).collect();
+    file(&numbered, Some("<< /Root 1 0 R /Size 99 >>"))
+}
+
+fn object(text: &str) -> Vec<u8> {
+    text.as_bytes().to_vec()
+}
+
+fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+    let mut out = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+    out.extend(data);
+    out.extend(b"\nendstream");
+    out
+}
+
+fn compressed(dict: &str, data: &[u8]) -> Vec<u8> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(data).unwrap();
+    stream(
+        &format!("{dict} /Filter /FlateDecode"),
+        &encoder.finish().unwrap(),
+    )
+}
+
+/// One page drawn by `content`, with Helvetica as F1 beside `fonts`, and `extra` as
+/// objects 5 on.
+fn page(content: &[u8], fonts: &str, extra: &[Vec<u8>]) -> Vec<u8> {
+    let mut objects = vec![
+        object("<< /Type /Catalog /Pages 2 0 R >>"),
+        object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        object(&format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources \
+             << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> {fonts} >> >> >>"
+        )),
+        compressed("", content),
+    ];
+    objects.extend_from_slice(extra);
+    pdf(&objects)
+}
+
+fn text_of(file: &[u8]) -> String {
+    text(file, ALL).unwrap()
+}
+
+#[test]
+fn lines_and_word_gaps_come_from_where_the_text_is_drawn() {
+    let content = b"BT /F1 12 Tf 14 TL 72 700 Td (Hello) Tj ( World) Tj 0 -14 Td \
+                    [(Second)-300(line)] TJ T* (Third line) Tj ET\n\
+                    BT /F1 12 Tf 72 600 Td [(Ke)20(rned)] TJ ET";
+    assert_eq!(
+        text_of(&page(content, "", &[])),
+        "Hello World\nSecond line\nThird line\nKerned"
+    );
+}
+
+#[test]
+fn composite_fonts_are_read_through_their_unicode_map() {
+    let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+        1 begincodespacerange <0000> <FFFF> endcodespacerange\n\
+        2 beginbfchar <0001> <4F60> <0002> <597D> endbfchar\n\
+        1 beginbfrange <0010> <0012> <0041> endbfrange\n\
+        1 beginbfrange <0020> <0021> [<D83DDE00> <00660069>] endbfrange\n\
+        endcmap CMapName currentdict /CMap defineresource pop end end";
+    let content = b"BT /F2 10 Tf 72 700 Td <00010002> Tj 0 -12 Td <001000110012> Tj \
+                    0 -12 Td <00200021> Tj ET";
+    let file = page(
+        content,
+        "/F2 5 0 R",
+        &[
+            object(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /SimSun /Encoding /Identity-H \
+                 /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>",
+            ),
+            object(
+                "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SimSun \
+                 /W [1 [1000 1000] 16 18 500] >>",
+            ),
+            compressed("", cmap),
+        ],
+    );
+    assert_eq!(text_of(&file), "你好\nABC\n😀fi");
+}
+
+#[test]
+fn unicode_cmaps_and_glyph_names_give_text_without_a_unicode_map() {
+    let content = b"BT /F2 10 Tf 72 700 Td <4E2D6587> Tj ET\n\
+                    BT /F3 10 Tf 72 680 Td <010203> Tj (d) Tj ET";
+    let file = page(
+        content,
+        "/F2 5 0 R /F3 6 0 R",
+        &[
+            object(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light \
+                 /Encoding /UniGB-UCS2-H /DescendantFonts [<< /Subtype /CIDFontType0 >>] >>",
+            ),
+            object(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Custom \
+                 /Encoding << /Differences [1 /fi /uni00E9 /a.sc] >> >>",
+            ),
+        ],
+    );
+    assert_eq!(text_of(&file), "中文\nfiéad");
+}
+
+#[test]
+fn objects_in_object_streams_and_a_root_in_a_cross_reference_stream_are_found() {
+    let pages = "<< /Type /Pages /Kids [4 0 R] /Count 1 >>";
+    let page =
+        "<< /Type /Page /Parent 3 0 R /Contents 2 0 R /Resources << /Font << /F1 5 0 R >> >> >>";
+    let header = format!("3 0 4 {} ", pages.len() + 1);
+    let packed = format!("{header}{pages} {page}");
+    let file = file(
+        &[
+            (1, object("<< /Type /Catalog /Pages 3 0 R >>")),
+            (
+                2,
+                compressed("", b"BT /F1 9 Tf 10 10 Td (Packed away) Tj ET"),
+            ),
+            (
+                5,
+                object("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>"),
+            ),
+            (
+                6,
+                compressed(
+                    &format!("/Type /ObjStm /N 2 /First {}", header.len()),
+                    packed.as_bytes(),
+                ),
+            ),
+            (
+                7,
+                stream("/Type /XRef /Root 1 0 R /Size 8 /W [1 2 1]", &[0; 32]),
+            ),
+        ],
+        None,
+    );
+    assert_eq!(text_of(&file), "Packed away");
+}
+
+#[test]
+fn text_inside_forms_is_read_and_inline_images_are_skipped() {
+    let content = b"q 1 0 0 1 50 50 cm /Fm1 Do Q\n\
+                    BI /W 4 /H 1 /BPC 8 /CS /G ID \x01\xffEI(\x02 EI\n\
+                    BT /F1 12 Tf 72 100 Td (After the image) Tj ET";
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Matrix [1 0 0 1 0 500] \
+         /Resources << /Font << /F9 6 0 R >> >>",
+        b"BT /F9 10 Tf 0 0 Td (From a form) Tj ET",
+    );
+    let file = pdf(&[
+        object("<< /Type /Catalog /Pages 2 0 R >>"),
+        object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        object(
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm1 5 0 R >> \
+             /Font << /F1 6 0 R >> >> >>",
+        ),
+        compressed("", content),
+        form,
+        object("<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>"),
+    ]);
+    assert_eq!(text_of(&file), "From a form\nAfter the image");
+}
+
+#[test]
+fn pages_are_marked_and_text_past_the_limit_is_left_out() {
+    let hex: String = b"BT /F1 12 Tf 0 0 Td (Third) Tj ET"
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let mut objects = vec![
+        object("<< /Type /Catalog /Pages 2 0 R >>"),
+        object(
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 \
+             /Resources << /Font << /F1 9 0 R >> >> >>",
+        ),
+    ];
+    for content in [6, 7, 8] {
+        objects.push(object(&format!(
+            "<< /Type /Page /Parent 2 0 R /Contents {content} 0 R >>"
+        )));
+    }
+    objects.push(compressed("", b"BT /F1 12 Tf 0 0 Td (First page) Tj ET"));
+    objects.push(compressed("", b"q 0 0 10 10 re f Q"));
+    objects.push(stream(
+        "/Filter /ASCIIHexDecode",
+        format!("{hex}>").as_bytes(),
+    ));
+    objects.push(object(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ));
+    let file = pdf(&objects);
+    assert_eq!(
+        text_of(&file),
+        "[Page 1]\nFirst page\n\n[Page 2]\n(no text on this page)\n\n[Page 3]\nThird"
+    );
+    let cut = text(&file, 30).unwrap();
+    assert!(
+        cut.starts_with("[Page 1]\nFirst page\n\n[Page 2]\n\n\n[The text stops here"),
+        "{cut}"
+    );
+    assert!(
+        cut.ends_with("on page 2 of 3; the rest of the PDF is left out.]"),
+        "{cut}"
+    );
+}
+
+#[test]
+fn files_that_are_not_readable_say_why() {
+    assert_eq!(text(b"hello", ALL), Err(Problem::NotPdf));
+    let scanned = page(b"q 612 0 0 792 0 0 cm /Im1 Do Q", "", &[]);
+    assert_eq!(text(&scanned, ALL), Err(Problem::NoText));
+    let mut encrypted = page(b"BT /F1 12 Tf (secret) Tj ET", "", &[]);
+    encrypted.extend(b"trailer\n<< /Root 1 0 R /Encrypt 9 0 R >>\n");
+    assert_eq!(text(&encrypted, ALL), Err(Problem::Encrypted));
+}
+
+#[test]
+fn damaged_files_never_panic() {
+    let file = page(
+        b"BT /F1 12 Tf 72 700 Td [(Hello)-250(World)] TJ (\\101\\102) Tj <414> Tj ET",
+        "",
+        &[],
+    );
+    assert_eq!(text_of(&file), "Hello WorldABA@");
+    for end in (0..file.len()).step_by(7) {
+        let _ = text(&file[..end], ALL);
+    }
+    for index in (0..file.len()).step_by(5) {
+        let mut broken = file.clone();
+        broken[index] = broken[index].wrapping_add(97);
+        let _ = text(&broken, ALL);
+    }
+    let deep = format!("%PDF-1.4\n1 0 obj {} endobj", "[".repeat(100_000));
+    let _ = text(deep.as_bytes(), ALL);
+}
+
+#[test]
+fn ascii85_and_the_mac_roman_table_decode() {
+    assert_eq!(ascii85(b"87cURD_*#-6q/=~>"), b"Hello, PDF!");
+    assert_eq!(ascii85(b"z~>"), [0; 4]);
+    assert_eq!(MAC_ROMAN.chars().count(), 128);
+}
+
+#[test]
+fn radicals_read_as_the_characters_they_stand_for() {
+    let text: String = "第\u{2f00}章 甲\u{2f45} 第\u{2f06}\u{2eda} \u{2fd5}"
+        .chars()
+        .map(unify)
+        .collect();
+    assert_eq!(text, "第一章 甲方 第二页 龠");
+}

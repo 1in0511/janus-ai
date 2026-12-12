@@ -57,6 +57,42 @@ pub(super) fn read_text(dir: &Dir, path: &Path) -> Result<String, String> {
     })
 }
 
+/// Largest PDF `read_file` takes, and most text it keeps from one.
+const MAX_PDF_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_PDF_TEXT: usize = 8 * 1024 * 1024;
+
+/// The text of a PDF in the workspace, pages marked `[Page n]`.
+fn read_pdf(dir: &Dir, path: &Path) -> Result<String, String> {
+    let file = dir
+        .open(path)
+        .map_err(|error| denied(&error, t!("无法打开文件", "Cannot open the file")))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PDF_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| t!("无法读取文件", "Cannot read the file"))?;
+    if bytes.len() as u64 > MAX_PDF_BYTES {
+        return Err(t!(
+            "PDF 超过 50 MiB，请使用命令工具处理",
+            "The PDF exceeds 50 MiB; use the command tool"
+        )
+        .into());
+    }
+    crate::pdf::text(&bytes, MAX_PDF_TEXT).map_err(|problem| {
+        match problem {
+            crate::pdf::Problem::NotPdf => t!("文件不是有效的 PDF", "The file is not a valid PDF"),
+            crate::pdf::Problem::Encrypted => t!(
+                "PDF 已加密，无法取出文字",
+                "The PDF is encrypted; its text cannot be taken out"
+            ),
+            crate::pdf::Problem::NoText => t!(
+                "PDF 没有文字层（可能是扫描件）；能看图片时可以用 view_image 查看页面截图",
+                "The PDF has no text layer (it may be a scan); with a model that takes images, view a picture of a page with view_image"
+            ),
+        }
+        .into()
+    })
+}
+
 /// A name for a temporary file next to `path`.
 pub(super) fn staging(path: &Path) -> Result<std::path::PathBuf, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -252,7 +288,14 @@ pub(super) fn execute(
         }
     };
     if name == "read_file" {
-        let text = read_text(&dir, &path)?;
+        let pdf = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
+        let text = if pdf {
+            read_pdf(&dir, &path)?
+        } else {
+            read_text(&dir, &path)?
+        };
         let start = args
             .get("start_line")
             .and_then(Value::as_u64)

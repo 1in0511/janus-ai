@@ -8,6 +8,7 @@ mod app;
 mod crash;
 mod domain;
 mod inference;
+mod pdf;
 mod trace;
 
 mod platform;

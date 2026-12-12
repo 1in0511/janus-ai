@@ -35,6 +35,8 @@ httpdate = "1"
 dirs = "6"
 raw-window-handle = "0.6.2"
 cap-std = "4.0.3"
+# Inflates PDF streams, to send a PDF's text where a service cannot read PDFs.
+flate2 = "1"
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 eframe = { version = "0.31.1", default-features = false, features = ["glow", "x11", "wayland"] }
