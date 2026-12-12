@@ -57,9 +57,16 @@ impl Document {
         )
         .expect("valid pattern");
         let mut at = 0;
+        // Where the object being read ends at the latest: a damaged one that never
+        // closes stops there instead of swallowing the objects after it.
+        let mut end = 0;
         while let Some(found) = pattern.captures_at(data, at) {
             let whole = found.get(0).expect("match");
-            let mut parser = Parser::new(data, whole.end());
+            if end < whole.end() {
+                end = find(&data[whole.end()..], b"endobj")
+                    .map_or(data.len(), |offset| whole.end() + offset);
+            }
+            let mut parser = Parser::new(&data[..end], whole.end());
             let Some(number) = found.get(1) else {
                 if let Some(Object::Dict(dict)) = parser.object() {
                     document.trailers.push(dict);

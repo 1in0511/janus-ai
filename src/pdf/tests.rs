@@ -646,3 +646,29 @@ fn embedded_type1_fonts_give_their_own_encoding_and_glyph_names_cover_greek_and_
         "find \u{2013} \u{201c}quoted\u{201d}\nit\u{2019}s fine\n\u{3b1}\u{3a9}ffi\u{2264}\u{2192}ffi"
     );
 }
+
+#[test]
+fn an_object_left_unclosed_does_not_swallow_the_ones_after_it() {
+    let content = b"BT /F1 12 Tf 72 700 Td (Still here) Tj ET";
+    let file = file(
+        &[
+            (1, object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            // The page's dictionary never closes.
+            (
+                3,
+                object(
+                    "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources \
+                     << /Font << /F1 5 0 R >> >> /Annots [6 0 R",
+                ),
+            ),
+            (4, stream("", content)),
+            (
+                5,
+                object("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            ),
+        ],
+        Some("<< /Root 1 0 R >>"),
+    );
+    assert_eq!(text_of(&file), "Still here");
+}
