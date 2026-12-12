@@ -47,6 +47,11 @@ struct Inner {
     git_baseline: std::sync::OnceLock<git_guard::Baseline>,
 }
 
+/// What `run_command` is described as where commands run in Windows PowerShell.
+const NATIVE_RUN_COMMAND: &str = "Run a non-interactive Windows PowerShell 5.1 script on the user's Windows computer, without a sandbox; the user approves each one first. working_directory is relative to the workspace (default '.'). Use PowerShell syntax: ';' or 'if ($?) { ... }' instead of '&&', $env:NAME for environment variables, and Windows paths; cmd.exe built-ins need 'cmd /c'. Supports pipelines, builds, tests, git, and network clients found on the user's PATH. Streams stdout/stderr and captures at most 64 KiB per stream: when there is more, the first 16 KiB and the end are kept with a note of how much was left out between them. The exit code is the last command's. Kills the process tree on timeout or stop. Use start_process for development servers; never detach them with Start-Process or Start-Job. Never claim tests passed unless exit_code is zero.";
+/// What `start_process` is described as where commands run in Windows PowerShell.
+const NATIVE_START_PROCESS: &str = "Start a persistent Windows PowerShell 5.1 script on the user's Windows computer, without a sandbox (the user approves it first), in this conversation's workspace, with piped stdin/stdout/stderr (not a console). It survives model replies and tool calls, but stops when Janus exits or restarts. Use for dev servers or interactive line-based programs; bind servers to 127.0.0.1. Do not detach with Start-Process or Start-Job. Up to 8 active sessions per conversation.";
+
 /// Tools through which sandboxed commands run, now or in the background.
 const COMMAND_TOOLS: [&str; 6] = [
     "run_command",
@@ -128,17 +133,21 @@ impl SessionTools {
         let remote =
             super::mcp::is_remote(name) && !self.remote(name).is_some_and(|tool| tool.read_only());
         let command = matches!(name, "run_command" | "start_process") || remote;
-        let needed = match *self.0.approval.lock().unwrap() {
-            Approval::Never => false,
-            Approval::Commands => command,
-            Approval::Changes => {
-                command
-                    || matches!(
-                        catalog::group(name),
-                        Some("file-editor" | "file-organizer" | "file-delete" | "authoring")
-                    )
-            }
-        };
+        // Commands outside any sandbox always ask.
+        let unsandboxed = matches!(name, "run_command" | "start_process")
+            && self.0.network.lock().unwrap().native_commands();
+        let needed = unsandboxed
+            || match *self.0.approval.lock().unwrap() {
+                Approval::Never => false,
+                Approval::Commands => command,
+                Approval::Changes => {
+                    command
+                        || matches!(
+                            catalog::group(name),
+                            Some("file-editor" | "file-organizer" | "file-delete" | "authoring")
+                        )
+                }
+            };
         needed && (request.is_none() || *self.0.trusted_request.lock().unwrap() != request)
     }
     /// Asks the user whether a call may run, with what it would do.
@@ -288,6 +297,16 @@ impl SessionTools {
                 .map(|tool| tool.definition.clone()),
         );
         definitions.retain(|d| d["name"].as_str().is_some_and(|n| self.allowed(n)));
+        if self.0.network.lock().unwrap().native_commands() {
+            for definition in &mut definitions {
+                let native = match definition["name"].as_str() {
+                    Some("run_command") => NATIVE_RUN_COMMAND,
+                    Some("start_process") => NATIVE_START_PROCESS,
+                    _ => continue,
+                };
+                definition["description"] = native.into();
+            }
+        }
         definitions
     }
     pub(crate) fn waits_for_input(&self, name: &str) -> bool {

@@ -16,7 +16,137 @@ use windows_sys::Win32::{
     },
 };
 
-pub(crate) struct Runtime {
+/// Where a workspace command runs on Windows: in WSL2 behind Bubblewrap, or, when the
+/// user chose it, directly in Windows PowerShell.
+pub(crate) enum Runtime {
+    Wsl(Wsl),
+    Native(Native),
+}
+
+impl Runtime {
+    pub(crate) fn new(workspace: &Workspace) -> Result<Self, String> {
+        if workspace.network.native_commands() {
+            Native::new(workspace).map(Self::Native)
+        } else {
+            Wsl::new(workspace).map(Self::Wsl)
+        }
+    }
+
+    pub(crate) fn command(
+        &self,
+        source: &str,
+        cwd: &Path,
+        env: &Environment,
+    ) -> Result<tokio::process::Command, String> {
+        match self {
+            Self::Wsl(wsl) => wsl.command(source, cwd, env),
+            Self::Native(native) => native.command(source, cwd, env),
+        }
+    }
+}
+
+/// Runs a command as a Windows PowerShell 5.1 script, which every Windows 10 and 11
+/// has, in the workspace folder with the user's own environment. There is no sandbox:
+/// the command can reach whatever the user can, which is why each one asks first.
+pub(crate) struct Native {
+    directory: tempfile::TempDir,
+    executable: PathBuf,
+}
+
+/// Put before a command: output in UTF-8, which Janus reads, rather than the console's
+/// code page; no progress bars, which only slow a command whose output nobody watches.
+const PRELUDE: &str = concat!(
+    "$janusUtf8 = New-Object System.Text.UTF8Encoding $false\r\n",
+    "try { [Console]::OutputEncoding = $janusUtf8 } catch {}\r\n",
+    "try { [Console]::InputEncoding = $janusUtf8 } catch {}\r\n",
+    "$OutputEncoding = $janusUtf8\r\n",
+    "$ProgressPreference = 'SilentlyContinue'\r\n",
+);
+/// Put after a command: a script ends with exit code 0 however its last command ended,
+/// so a failing last command passes on its own code, or 1 for a failed cmdlet.
+const TRAILER: &str = "\r\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } exit 1 }\r\n";
+
+impl Native {
+    fn new(workspace: &Workspace) -> Result<Self, String> {
+        if workspace.network.offline_commands {
+            return Err(t!(
+                "不使用 WSL 时无法让命令断网：请在“设置 → 工作区与工具”中允许命令联网，或改回在 WSL 中运行命令",
+                "Commands cannot be kept off the network without WSL: allow commands to use the network under Settings → Workspace and tools, or run commands in WSL again"
+            )
+            .into());
+        }
+        let system = std::env::var_os("SystemRoot").ok_or(t!(
+            "无法定位 Windows 系统目录",
+            "Could not locate the Windows system directory"
+        ))?;
+        let executable =
+            PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        if !executable.is_file() {
+            return Err(t!(
+                "找不到 Windows PowerShell（powershell.exe）",
+                "Windows PowerShell (powershell.exe) was not found"
+            )
+            .into());
+        }
+        let directory = tempfile::Builder::new()
+            .prefix("janus-command-")
+            .tempdir()
+            .map_err(|_| {
+                t!(
+                    "无法创建私有命令目录",
+                    "Could not create the private command directory"
+                )
+            })?;
+        Ok(Self {
+            directory,
+            executable,
+        })
+    }
+
+    fn command(
+        &self,
+        source: &str,
+        cwd: &Path,
+        env: &Environment,
+    ) -> Result<tokio::process::Command, String> {
+        let script = self.directory.path().join("command.ps1");
+        // With its byte order mark, Windows PowerShell reads the script as UTF-8 rather
+        // than in the system's code page.
+        let text = format!("\u{feff}{PRELUDE}{source}{TRAILER}");
+        fs::write(&script, text).map_err(|_| {
+            t!(
+                "无法准备工作区命令",
+                "Could not prepare the workspace command"
+            )
+        })?;
+        let mut command = tokio::process::Command::new(&self.executable);
+        command
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script)
+            .current_dir(plain_path(cwd))
+            .envs(env)
+            .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        Ok(command)
+    }
+}
+
+/// `path` without the `\\?\` prefix that canonical paths have, which programs given it as
+/// their folder do not all understand; kept for network paths, which need it.
+fn plain_path(path: &Path) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => path.to_owned(),
+    }
+}
+
+pub(crate) struct Wsl {
     _lease: Lease,
     directory: tempfile::TempDir,
     workspace: PathBuf,
@@ -25,8 +155,8 @@ pub(crate) struct Runtime {
     offline: bool,
 }
 
-impl Runtime {
-    pub(crate) fn new(workspace: &Workspace) -> Result<Self, String> {
+impl Wsl {
+    fn new(workspace: &Workspace) -> Result<Self, String> {
         windows_path(&workspace.root)?;
         let system = std::env::var_os("SystemRoot").ok_or(t!(
             "无法定位 Windows 系统目录",
@@ -85,7 +215,7 @@ impl Runtime {
         })
     }
 
-    pub(crate) fn command(
+    fn command(
         &self,
         source: &str,
         cwd: &Path,

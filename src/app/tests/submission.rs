@@ -179,6 +179,7 @@ fn send_in(
         scope: ProxyScope::Tools,
         proxy_url: settings.base_url.trim_end_matches("/v1").into(),
         offline_commands: false,
+        commands_without_wsl: false,
     };
     app.state.chats[0].draft = draft.into();
     app.start(draft.into());

@@ -135,12 +135,39 @@ pub(super) fn show(
             ),
         ],
     );
+    #[cfg(windows)]
+    if ui
+        .checkbox(
+            &mut draft.network.commands_without_wsl,
+            t!(
+                "不使用 WSL，直接在 PowerShell 中运行命令",
+                "Run commands in PowerShell, without WSL"
+            ),
+        )
+        .on_hover_text(t!(
+            "命令直接在这台电脑上运行，没有沙箱：它们能读写你能访问的所有文件，也总能联网。开启后，每条命令运行前都会请你确认。",
+            "Commands run directly on this computer, without a sandbox: they can read and change every file you can, and always reach the network. While this is on, each command asks you first."
+        ))
+        .changed()
+    {
+        if draft.network.commands_without_wsl {
+            draft.network.offline_commands = false;
+        }
+        changed = true;
+    }
     let mut online = !draft.network.offline_commands;
     if ui
-        .checkbox(&mut online, t!("命令可以联网", "Commands can use the network"))
+        .add_enabled(
+            !draft.network.native_commands(),
+            egui::Checkbox::new(&mut online, t!("命令可以联网", "Commands can use the network")),
+        )
         .on_hover_text(t!(
             "关闭后，模型运行的命令只能访问本机（localhost），不能下载或安装依赖。读取网页工具和 MCP 服务器不受影响。",
             "When off, commands the model runs reach only this computer (localhost) and cannot download or install anything. The web page tool and MCP servers are not affected."
+        ))
+        .on_disabled_hover_text(t!(
+            "不使用 WSL 时，命令总能联网。",
+            "Without WSL, commands always reach the network."
         ))
         .changed()
     {

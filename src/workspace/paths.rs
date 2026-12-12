@@ -76,6 +76,11 @@ impl Workspace {
         let shell = " The shell sees the workspace at /workspace: shell commands use POSIX paths, while tool arguments stay workspace-relative.";
         #[cfg(target_os = "macos")]
         let shell = "";
+        let shell = if self.network.native_commands() {
+            " Commands run in Windows PowerShell on the user's computer, not in a POSIX shell: use PowerShell syntax and Windows paths."
+        } else {
+            shell
+        };
         let network = if self.network.offline_commands {
             " Commands have no network access: only servers they start on this computer (localhost) are reachable, so do not try to download or install anything."
         } else {

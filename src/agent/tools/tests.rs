@@ -274,4 +274,31 @@ async fn calls_wait_for_the_users_go_ahead_and_a_decline_runs_nothing() {
     assert!(result.change.is_some() && receive.try_recv().is_err());
     fixture.session.set_approval(Approval::Never);
     assert!(!fixture.session.needs_approval("run_command", Some(2)));
+    // Commands outside any sandbox, in PowerShell on Windows, ask whatever the setting.
+    let native = crate::domain::settings::NetworkSettings {
+        commands_without_wsl: true,
+        ..Default::default()
+    };
+    fixture.session.set_network(&native);
+    for name in ["run_command", "start_process"] {
+        assert_eq!(fixture.session.needs_approval(name, Some(2)), cfg!(windows));
+    }
+    assert!(
+        !fixture
+            .session
+            .needs_approval("read_process_output", Some(2))
+    );
+    let definitions = fixture.session.definitions();
+    let described = |name: &str| {
+        definitions
+            .iter()
+            .find(|definition| definition["name"] == name)
+            .and_then(|definition| definition["description"].as_str())
+            .unwrap()
+            .to_owned()
+    };
+    for name in ["run_command", "start_process"] {
+        assert_eq!(described(name).contains("PowerShell"), cfg!(windows));
+    }
+    fixture.session.set_network(&Default::default());
 }

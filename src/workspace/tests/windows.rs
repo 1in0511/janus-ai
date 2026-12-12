@@ -44,3 +44,84 @@ fn windows_wsl_supports_workspace_commands_and_terminal_input() {
     manager.shutdown();
     fs::remove_dir_all(root).unwrap();
 }
+
+fn run_command(workspace: &Workspace, command: &str, directory: &str) -> serde_json::Value {
+    let args = json!({"command": command, "working_directory": directory, "timeout_ms": 60000})
+        .to_string();
+    let result =
+        run_request(async { Ok(workspace.execute_async("run_command", &args, |_| {}).await) })
+            .unwrap();
+    serde_json::from_str(&result.output).unwrap()
+}
+
+#[test]
+fn without_wsl_commands_run_in_powershell_and_keep_their_exit_code() {
+    let root = fixture();
+    let folder = root.join("工作区 with spaces");
+    fs::create_dir_all(folder.join("sub")).unwrap();
+    let mut workspace = Workspace::open(&folder).unwrap();
+    workspace.network.commands_without_wsl = true;
+    assert!(workspace.instructions().contains("PowerShell"));
+
+    let result = run_command(
+        &workspace,
+        "Write-Output '你好'; Set-Content -Path made.txt -Value native; (Get-Location).Path",
+        "sub",
+    );
+    assert_eq!(result["exit_code"], 0, "{result}");
+    let stdout = result["stdout"].as_str().unwrap();
+    assert!(stdout.starts_with("你好"), "{result}");
+    assert!(stdout.trim_end().ends_with("sub"), "{result}");
+    assert_eq!(
+        fs::read_to_string(folder.join("sub").join("made.txt"))
+            .unwrap()
+            .trim(),
+        "native"
+    );
+
+    // The last command's exit code is the script's, and a failed cmdlet is 1.
+    let result = run_command(&workspace, "Write-Output before; cmd /c exit 7", ".");
+    assert_eq!(result["exit_code"], 7, "{result}");
+    assert_eq!(result["stdout"].as_str().unwrap().trim(), "before");
+    let result = run_command(&workspace, "Get-Item does-not-exist", ".");
+    assert_eq!(result["exit_code"], 1, "{result}");
+    assert!(
+        result["stderr"].as_str().unwrap().contains("Get-Item"),
+        "{result}"
+    );
+    let result = run_command(&workspace, "cmd /c exit 3; Write-Output after", ".");
+    assert_eq!(result["exit_code"], 0, "{result}");
+
+    // Without WSL commands cannot be kept off the network, so they do not run.
+    workspace.network.offline_commands = true;
+    let args = json!({"command": "Write-Output never"}).to_string();
+    let result =
+        run_request(async { Ok(workspace.execute_async("run_command", &args, |_| {}).await) })
+            .unwrap();
+    assert!(result.output.contains("WSL"), "{}", result.output);
+    workspace.network.offline_commands = false;
+
+    // A process started for the conversation reads its input as UTF-8 too.
+    let manager = TerminalManager::new(workspace);
+    let call = |name, args| run_request(manager.execute(name, &args, Arc::new(|| {}))).unwrap();
+    let session = call(
+        "start_process",
+        json!({"command":"$line = [Console]::In.ReadLine(); Write-Output \"got $line\""}),
+    );
+    let id = session["session_id"].as_str().unwrap();
+    call(
+        "send_process_input",
+        json!({"session_id":id,"input":"你好\n","close_stdin":true}),
+    );
+    let result = call(
+        "read_process_output",
+        json!({"session_id":id,"wait_ms":30000}),
+    );
+    assert_eq!(
+        result["stdout"].as_str().unwrap().trim(),
+        "got 你好",
+        "{result}"
+    );
+    manager.shutdown();
+    fs::remove_dir_all(root).unwrap();
+}

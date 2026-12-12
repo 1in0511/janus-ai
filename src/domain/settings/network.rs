@@ -27,8 +27,17 @@ pub(crate) struct NetworkSettings {
     pub proxy_url: String,
     /// Workspace commands reach only this computer (loopback), not the network.
     pub offline_commands: bool,
+    /// On Windows, workspace commands run in Windows PowerShell on this computer instead
+    /// of in WSL2: no sandbox, so each one asks first. Ignored elsewhere.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub commands_without_wsl: bool,
 }
 impl NetworkSettings {
+    /// Whether workspace commands run unsandboxed in Windows PowerShell: only on Windows,
+    /// and only when chosen.
+    pub(crate) fn native_commands(&self) -> bool {
+        cfg!(windows) && self.commands_without_wsl
+    }
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.mode != ProxyMode::Custom {
             return Ok(());
