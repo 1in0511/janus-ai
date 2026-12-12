@@ -49,8 +49,9 @@ pub(super) fn append(
                 );
                 continue;
             }
-            Event::SoftBreak => " ".into(),
-            Event::HardBreak => "\n".into(),
+            // A single line break in a reply is meant, as in a poem or an address; read as a
+            // space it would also put a gap between two lines of Chinese.
+            Event::SoftBreak | Event::HardBreak => "\n".into(),
             Event::FootnoteReference(name) => {
                 let number = style
                     .document

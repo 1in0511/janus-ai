@@ -55,6 +55,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A single line break in a reply starts a new line, so poems and addresses keep their shape and two lines of Chinese no longer run together with a space.
 - `AGENTS.md` and skill files that link with an absolute path to a file in their own folder load again.
 - Command snapshots start over by themselves when Git's index can no longer be updated (a stopped Git, a file that became a folder, an unreadable file), instead of stopping for a day; they keep to Janus's own Git settings and are readable only by the user.
 - A chat titled from a multi-line first message no longer carries its line breaks or runs of spaces.

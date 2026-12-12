@@ -257,3 +257,41 @@ fn wrapped_rows_land_on_whole_physical_pixels_at_every_configured_size() {
         }
     }
 }
+
+#[test]
+fn a_single_line_break_starts_a_new_line_without_a_gap() {
+    let context = egui::Context::default();
+    let source = "The tide keeps time with patient hands,\nand writes its name on shifting sands.\n\n第一行\n第二行";
+    let run = || {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 600.),
+                )),
+                ..Default::default()
+            },
+            |context| {
+                egui::CentralPanel::default().show(context, |ui| show(ui, source));
+            },
+        )
+    };
+    run();
+    let output = run();
+    let texts: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.contains(
+            &"The tide keeps time with patient hands,\nand writes its name on shifting sands."
+                .to_owned()
+        ),
+        "{texts:?}"
+    );
+    assert!(texts.contains(&"第一行\n第二行".to_owned()), "{texts:?}");
+}
