@@ -2,6 +2,7 @@
 //! once, under the data directory, and goes into the reply as a Markdown image: it
 //! shows where the model put it, stays with the chat, and when the conversation is
 //! sent again it costs a link instead of megabytes of text.
+use crate::domain::{Message, Role, attachment::Attachment};
 use base64::Engine;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -77,6 +78,63 @@ pub(super) fn is_gemini_picture(part: &Value) -> bool {
     part.get("inlineData")
         .or_else(|| part.get("inline_data"))
         .is_some()
+}
+
+/// The pictures a model drew in `text` that are still on disk, in order.
+fn drawn(text: &str) -> Vec<PathBuf> {
+    let directory = directory();
+    text.split("](<file://")
+        .skip(1)
+        .filter_map(|rest| {
+            let url = format!("file://{}", rest.split_once(">)")?.0);
+            let path = reqwest::Url::parse(&url).ok()?.to_file_path().ok()?;
+            (path.parent() == Some(directory.as_path()) && path.is_file()).then_some(path)
+        })
+        .collect()
+}
+
+/// Gives the message after the latest reply with pictures the model drew those
+/// pictures, as images: a model sees only text in its earlier replies, and asking
+/// for a change to a picture needs the picture.
+pub(super) fn carry_drawn(messages: &mut [Message]) {
+    let Some(reply) = messages.iter().rposition(|message| {
+        message.role == Role::Assistant && !drawn(&message.content).is_empty()
+    }) else {
+        return;
+    };
+    let pictures = drawn(&messages[reply].content);
+    let Some(next) = messages
+        .get_mut(reply + 1)
+        .filter(|message| message.role == Role::User)
+    else {
+        return;
+    };
+    let room = crate::domain::attachment::MAX_ATTACHMENTS.saturating_sub(next.attachments.len());
+    // The last ones the reply shows, ahead of what the user attached.
+    let start = pictures.len().saturating_sub(room.min(4));
+    for path in pictures[start..].iter().rev() {
+        let Ok(data) = std::fs::read(path) else {
+            continue;
+        };
+        let media_type = match path.extension().and_then(|e| e.to_str()) {
+            Some("jpg") => "image/jpeg",
+            Some("webp") => "image/webp",
+            _ => "image/png",
+        };
+        next.attachments.insert(
+            0,
+            Attachment {
+                id: String::new(),
+                name: path
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                media_type: media_type.into(),
+                byte_len: data.len() as u64,
+                path: None,
+                data: Some(data.into()),
+            },
+        );
+    }
 }
 
 fn save(mime: &str, data: &str) -> Result<String, &'static str> {
@@ -188,6 +246,31 @@ mod tests {
             listed,
             format!("{first}\n\n![图片](<https://example.com/a.png>)\n\n")
         );
+    }
+
+    #[test]
+    fn the_message_after_a_drawn_picture_carries_it() {
+        let picture = markdown("image/png", PIXEL);
+        let mut messages = vec![
+            Message::text(Role::User, "Draw a cat"),
+            Message::text(
+                Role::Assistant,
+                format!("Here.{picture}And one more.{picture}"),
+            ),
+            Message::text(Role::User, "Make it blue"),
+            Message::text(Role::Assistant, "Done."),
+            Message::text(Role::User, "Thanks"),
+        ];
+        let elsewhere = format!(
+            "![x](<{}>)",
+            reqwest::Url::from_file_path(std::env::temp_dir().join("x.png")).unwrap()
+        );
+        messages[3].content = elsewhere;
+        carry_drawn(&mut messages);
+        assert_eq!(messages[2].attachments.len(), 2);
+        assert_eq!(messages[2].attachments[0].media_type, "image/png");
+        assert!(messages[4].attachments.is_empty());
+        assert!(messages[0].attachments.is_empty());
     }
 
     #[test]

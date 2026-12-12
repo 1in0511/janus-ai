@@ -10,6 +10,10 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 pub(crate) fn prepare(settings: &Settings, messages: &mut [Message]) -> Result<(), String> {
+    if settings.model_takes_images(&settings.model) || super::super::images::draws(&settings.model)
+    {
+        super::super::images::carry_drawn(messages);
+    }
     prepare_groups(
         settings,
         messages.iter_mut().map(|m| m.attachments.as_mut_slice()),
