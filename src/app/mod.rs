@@ -148,6 +148,8 @@ pub(crate) struct JanusApp {
     toast: Option<Toast>,
     dirty: bool,
     last_save: Instant,
+    /// Background saves that failed in a row; later tries wait longer.
+    save_failures: u32,
 }
 
 #[cfg(test)]

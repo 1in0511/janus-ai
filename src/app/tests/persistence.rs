@@ -66,3 +66,35 @@ fn imported_conversations_receive_new_ids_and_stop_running_traces_without_replac
     assert_eq!(app.store.as_ref().unwrap().load().unwrap().chats.len(), 2);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn saves_that_keep_failing_are_tried_less_often() {
+    let mut app = app();
+    let blocker = std::env::temp_dir().join(format!(
+        "janus-not-a-folder-{}-{}",
+        std::process::id(),
+        crate::domain::execution::timestamp()
+    ));
+    std::fs::write(&blocker, "a file where the data folder would be").unwrap();
+    app.store = Some(Store::new(blocker.join("state.sqlite3")));
+    let context = egui::Context::default();
+    app.dirty = true;
+    app.last_save = Instant::now() - Duration::from_secs(2);
+    for _ in 0..500 {
+        app.autosave_state(&context);
+        if app.save_failures > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(app.save_failures, 1);
+    assert!(app.dirty);
+    // Not again a second later, as before, but after two.
+    app.last_save = Instant::now() - Duration::from_millis(1500);
+    app.autosave_state(&context);
+    assert!(!app.store.as_ref().unwrap().is_saving());
+    app.last_save = Instant::now() - Duration::from_millis(2500);
+    app.autosave_state(&context);
+    assert!(app.store.as_ref().unwrap().is_saving());
+    std::fs::remove_file(blocker).unwrap();
+}

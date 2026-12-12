@@ -103,6 +103,12 @@ impl Chat {
         let reply = &mut self.messages[reply_at];
         reply.content = chosen.content;
         reply.reasoning_content = chosen.reasoning;
+        // Every trace from the reply's on may change its place in the list.
+        let first = self
+            .traces
+            .iter()
+            .position(|trace| trace.message == reply_at)
+            .unwrap_or(self.traces.len());
         match self
             .traces
             .iter()
@@ -120,13 +126,7 @@ impl Chat {
             .retain(|trace| trace.message != reply_at || !trace.steps.is_empty());
         self.revisions.message(position);
         self.revisions.message(reply_at);
-        self.revisions
-            .truncate(self.messages.len(), self.traces.len());
-        for (index, trace) in self.traces.iter().enumerate() {
-            if trace.message == reply_at {
-                self.revisions.trace(index, trace.steps.len());
-            }
-        }
+        self.traces_changed_from(first);
         self.touch();
         true
     }

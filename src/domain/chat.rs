@@ -363,10 +363,8 @@ impl Chat {
                 .any(|trace| trace.message == self.messages.len() - 1 && !trace.steps.is_empty())
         {
             self.messages.pop();
-            self.traces
-                .retain(|trace| trace.message < self.messages.len());
-            self.revisions
-                .truncate(self.messages.len(), self.traces.len());
+            let count = self.messages.len();
+            self.retain_traces(|trace| trace.message < count);
         }
         self.error = error;
         self.updated_at = now();
@@ -386,11 +384,28 @@ impl Chat {
                 request,
                 steps: Vec::new(),
             });
-            self.revisions
-                .truncate(self.messages.len(), self.traces.len());
-            for (position, trace) in self.traces.iter().enumerate().skip(first) {
-                self.revisions.trace(position, trace.steps.len());
-            }
+            self.traces_changed_from(first);
+        }
+    }
+
+    /// Keeps the traces `keep` approves. The store keeps traces by their place in the
+    /// list, so those after one taken out of the middle are saved again in their new places.
+    fn retain_traces(&mut self, keep: impl Fn(&crate::domain::execution::Trace) -> bool) {
+        let first = self
+            .traces
+            .iter()
+            .position(|trace| !keep(trace))
+            .unwrap_or(self.traces.len());
+        self.traces.retain(keep);
+        self.traces_changed_from(first);
+    }
+
+    /// Marks the traces from `first` on as changed, and forgets those past the end.
+    fn traces_changed_from(&mut self, first: usize) {
+        self.revisions
+            .truncate(self.messages.len(), self.traces.len());
+        for (position, trace) in self.traces.iter().enumerate().skip(first) {
+            self.revisions.trace(position, trace.steps.len());
         }
     }
 
@@ -550,9 +565,7 @@ impl Chat {
         self.messages.truncate(position);
         self.commands.retain(|index, _| *index < position);
         self.versions.retain(|index, _| *index < position);
-        self.traces.retain(|trace| trace.message < position);
-        self.revisions
-            .truncate(self.messages.len(), self.traces.len());
+        self.retain_traces(|trace| trace.message < position);
         self.begin_command(content.to_owned(), command);
         self.draft_attachments = draft_attachments;
         if let Some(versions) = versions {

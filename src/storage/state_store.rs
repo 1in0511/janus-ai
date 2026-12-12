@@ -192,7 +192,8 @@ impl Store {
         self.pending.borrow().is_some()
     }
 
-    pub(crate) fn poll(&self) -> io::Result<()> {
+    /// Whether a save in the background has finished, or why it failed.
+    pub(crate) fn poll(&self) -> io::Result<bool> {
         if self
             .pending
             .borrow()
@@ -200,8 +201,9 @@ impl Store {
             .is_some_and(|job| job.is_finished())
         {
             self.wait()?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     fn wait(&self) -> io::Result<()> {

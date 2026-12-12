@@ -793,3 +793,15 @@ fn long_lines_page_by_size_and_line_endings_are_shown_and_can_be_changed() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_whose_name_is_not_utf8_is_not_opened_as_a_workspace() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = fixture();
+    let odd = root.join(std::ffi::OsStr::from_bytes(b"\xd6\xd0\xce\xc4"));
+    fs::create_dir(&odd).unwrap();
+    let error = Workspace::open(&odd).err().unwrap();
+    assert!(error.contains("UTF-8"), "{error}");
+    fs::remove_dir_all(root).unwrap();
+}

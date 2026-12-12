@@ -228,3 +228,39 @@ fn a_storage_directory_that_cannot_be_created_reports_the_failure() {
     assert_eq!(fs::read(&parent).unwrap(), b"not a directory");
     fs::remove_file(parent).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_workspace_path_that_is_not_utf8_does_not_stop_saving() {
+    use std::os::unix::ffi::OsStrExt;
+    let store = store();
+    let mut state = fixture();
+    store.save(&state).unwrap();
+    let mut other = Chat::new(8);
+    other.workspace = Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(
+        b"/tmp/\xd6\xd0\xce\xc4",
+    )));
+    other.touch();
+    state.chats.push(other);
+    state.settings.api_key = "changed".into();
+    store.save(&state).unwrap();
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded.chats.len(), state.chats.len());
+    assert_eq!(loaded.settings.api_key, "changed");
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_data_folder_janus_did_not_make_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let store = store();
+    let folder = store.path.parent().unwrap().to_path_buf();
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    store.save(&fixture()).unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&folder), 0o755);
+    assert_eq!(mode(&store.path), 0o600);
+    fs::remove_dir_all(folder).unwrap();
+}

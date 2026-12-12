@@ -89,6 +89,11 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Going back to an earlier reply in the middle of a chat, then going on or editing a later question, no longer saves the wrong tool steps: the newest reply's steps and model could be lost after a restart, and the middle reply showed the steps of the version left. Traces moved in the list are now saved again in their new places.
+- A workspace folder whose name is not UTF-8, as folders unpacked from archives made on Chinese Windows can be on Linux, is refused when chosen; one already saved no longer makes every save fail.
+- Saving keeps going on a drive that takes no permissions (FAT, exFAT) and leaves a folder named by `JANUS_DATA_DIR` that Janus did not make with its own permissions; the database file is still kept to you where the drive allows it.
+- Saves on macOS flush the drive's cache (`fullfsync`), so a power cut no longer loses a save that said it was done.
+- While saving keeps failing, it is tried after 2, 4, 8 … up to 64 seconds rather than every second, each try no longer stalling the window by copying every chat again.
 - `glob_files` and the `glob` of `search_files` take `{a,b}` alternatives, such as `**/*.{ts,tsx}`, a leading `./`, and folder names in brackets, such as Next.js's `app/[id]/`; before, these matched nothing and said nothing, so a rename could miss its other uses.
 - Searches leave out hidden files as well as folders, as before, but now say how many when nothing is found, and look in them when the glob names them, as `**/.eslintrc*` or `.github/**` do; `.git` is never searched.
 - `move_path` can change only the case of a name, as `button.tsx` to `Button.tsx`, on macOS and Windows, where the new name used to count as an existing file.

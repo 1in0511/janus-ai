@@ -55,6 +55,15 @@ impl Workspace {
             )
             .into());
         }
+        // A name in another encoding, as folders unpacked from an archive made on
+        // Chinese Windows can have on Linux, cannot be saved with the chat or shown.
+        if root.to_str().is_none() {
+            return Err(t!(
+                "文件夹路径里有无法识别的字符（不是 UTF-8），请把文件夹改个名再选",
+                "The folder's path has characters that are not UTF-8; rename the folder and choose it again"
+            )
+            .into());
+        }
         Ok(Self {
             root,
             network: Default::default(),

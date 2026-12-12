@@ -4,12 +4,20 @@ use std::time::Instant;
 impl JanusApp {
     pub(super) fn autosave_state(&mut self, context: &eframe::egui::Context) {
         if let Some(store) = &self.store {
-            if let Err(error) = store.poll() {
-                self.dirty = true;
-                self.show_toast(tf!("保存失败：{error}", "Could not save: {error}"), true);
+            match store.poll() {
+                Ok(true) => self.save_failures = 0,
+                Ok(false) => {}
+                Err(error) => {
+                    self.dirty = true;
+                    self.save_failures += 1;
+                    self.show_toast(tf!("保存失败：{error}", "Could not save: {error}"), true);
+                }
             }
         }
-        if self.dirty && self.last_save.elapsed() >= std::time::Duration::from_secs(1) {
+        // While saving keeps failing, as on a full disk or a folder made read-only, it
+        // is tried less often: each try after a failure saves every chat again.
+        let wait = std::time::Duration::from_secs(1 << self.save_failures.min(6));
+        if self.dirty && self.last_save.elapsed() >= wait {
             self.last_save = Instant::now();
             if let Some(store) = &self.store {
                 if store.save_background(&self.state) {

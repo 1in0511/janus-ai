@@ -77,6 +77,7 @@ fn app() -> JanusApp {
         toast: None,
         dirty: false,
         last_save: Instant::now(),
+        save_failures: 0,
     }
 }
 

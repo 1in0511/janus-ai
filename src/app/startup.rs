@@ -110,6 +110,7 @@ impl JanusApp {
             toast: None,
             dirty: false,
             last_save: Instant::now(),
+            save_failures: 0,
         };
         if app.current_index().is_none() {
             app.new_chat();

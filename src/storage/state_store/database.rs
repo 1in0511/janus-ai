@@ -57,19 +57,27 @@ fn open(path: &Path, create: bool) -> io::Result<Connection> {
         let parent = path
             .parent()
             .ok_or_else(|| io::Error::other("invalid storage path"))?;
+        let made = !parent.exists();
         fs::create_dir_all(parent)?;
+        // Kept to you, where the file system can say so: a folder named by
+        // JANUS_DATA_DIR that Janus did not make keeps its own permissions, and a drive
+        // that takes none (FAT, exFAT) still saves.
         #[cfg(unix)]
         {
             use std::os::unix::{fs::OpenOptionsExt, fs::PermissionsExt};
-            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+            if made {
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
             fs::OpenOptions::new()
                 .write(true)
                 .create(true)
                 .truncate(false)
                 .mode(0o600)
                 .open(path)?;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
         }
+        #[cfg(not(unix))]
+        let _ = made;
     }
     // Reading opens read-write without create: a save interrupted by a crash or a
     // failed write leaves a hot rollback journal, which only a writable connection may
@@ -85,7 +93,9 @@ fn open(path: &Path, create: bool) -> io::Result<Connection> {
         .busy_timeout(Duration::from_secs(2))
         .map_err(error)?;
     connection
-        .execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")
+        // On macOS a plain fsync leaves writes in the drive's cache; a power cut could
+        // lose a save that said it was done, or the file.
+        .execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA fullfsync=ON;")
         .map_err(error)?;
     let mut version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -156,7 +166,7 @@ pub(super) fn save(path: &Path, batch: &Batch) -> io::Result<()> {
         let chat = &update.metadata;
         let ordinal = batch.ids.iter().position(|id| *id == chat.id).unwrap();
         transaction.execute("INSERT INTO chats(id,ordinal,title,updated_at,draft,workspace,pinned,title_generated,instructions) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(id) DO UPDATE SET ordinal=excluded.ordinal,title=excluded.title,updated_at=excluded.updated_at,draft=excluded.draft,workspace=excluded.workspace,pinned=excluded.pinned,title_generated=excluded.title_generated,instructions=excluded.instructions WHERE ordinal IS NOT excluded.ordinal OR title IS NOT excluded.title OR updated_at IS NOT excluded.updated_at OR draft IS NOT excluded.draft OR workspace IS NOT excluded.workspace OR pinned IS NOT excluded.pinned OR title_generated IS NOT excluded.title_generated OR instructions IS NOT excluded.instructions",
-            params![chat.id, ordinal, chat.title, chat.updated_at, chat.draft, chat.workspace.as_ref().map(json).transpose()?, chat.pinned, chat.title_generated, chat.instructions]).map_err(error)?;
+            params![chat.id, ordinal, chat.title, chat.updated_at, chat.draft, chat.workspace.as_ref().map(|path| json(&path.to_string_lossy())).transpose()?, chat.pinned, chat.title_generated, chat.instructions]).map_err(error)?;
         context::save(&transaction, chat)?;
         attachments::save(&transaction, chat.id, -1, &chat.draft_attachments)?;
         for (position, message) in &update.messages {
