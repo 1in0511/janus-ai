@@ -82,13 +82,11 @@ impl Decoder {
 
     pub(super) fn into_turn(mut self, mut text: String) -> Turn {
         let mut thinking = self.thinking();
-        if self.inline_thinking.is_empty() {
+        // Only for a reply that did not open the tag itself, from a service that sent
+        // no thinking of its own.
+        if !self.inline.opened() && thinking.trim().is_empty() {
             if let Some((before, after)) = inline::closed_only(&text) {
-                thinking = if thinking.trim().is_empty() {
-                    before.to_owned()
-                } else {
-                    format!("{before}\n\n{thinking}")
-                };
+                thinking = before.to_owned();
                 self.inline_thinking = before.to_owned();
                 text = after.to_owned();
             }

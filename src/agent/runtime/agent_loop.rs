@@ -1163,7 +1163,7 @@ pub(super) async fn stream_round(
     if let Ok(turn) = &mut result {
         // Some providers report the text only at the end, or differently from what
         // they streamed; what is shown becomes exactly the round's text.
-        if turn.text.is_empty() {
+        if turn.text.is_empty() && !turn.thinking_taken_from_text() {
             turn.text.clone_from(&streamed);
         } else if let Some(rest) = turn.text.strip_prefix(streamed.as_str()) {
             if !rest.is_empty() {
@@ -1173,7 +1173,9 @@ pub(super) async fn stream_round(
             if !streamed.is_empty() {
                 reply(Reply::Retract(streamed.len()));
             }
-            reply(Reply::Text(turn.text.clone()));
+            if !turn.text.is_empty() {
+                reply(Reply::Text(turn.text.clone()));
+            }
         }
     }
     reporter.model_finished(result.as_ref().map_err(String::as_str));

@@ -228,6 +228,30 @@ fn server_errors_keep_the_remote_reason_redact_credentials_and_do_not_retry_blin
 }
 
 #[test]
+fn keys_sent_in_a_service_s_own_headers_are_hidden_from_its_errors() {
+    let (mut settings, server) = service(
+        "401 Unauthorized",
+        r#"{"error":{"message":"bad token Bearer gw-secret-123456 for org-region us"}}"#,
+        1,
+    );
+    settings.model = "chat-error-fixture".into();
+    settings.connection.headers =
+        r#"{"Authorization":"Bearer gw-secret-123456","X-Region":"us"}"#.into();
+    let error = run_request(stream_chat(
+        &settings,
+        &[],
+        |_| panic!("unexpected reply"),
+        |_| {},
+    ))
+    .unwrap_err();
+    assert!(!error.contains("gw-secret-123456"), "{error}");
+    assert!(error.contains("[密钥已隐藏]"), "{error}");
+    // Short values are not keys, and the rest of the reason stays readable.
+    assert!(error.contains("region us"), "{error}");
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
 fn a_services_own_parameters_are_merged_into_its_requests() {
     let (mut settings, server) = service(
         "200 OK",

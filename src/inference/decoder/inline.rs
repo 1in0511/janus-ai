@@ -11,6 +11,8 @@ pub(super) struct Inline {
     state: State,
     /// What may still turn out to be part of a tag.
     held: String,
+    /// The reply opened with the tag, so a closing tag later on is the model's text.
+    opened: bool,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -50,6 +52,7 @@ impl Inline {
                     if let Some(rest) = start.strip_prefix(OPEN) {
                         self.held = rest.to_owned();
                         self.state = State::Opened;
+                        self.opened = true;
                     } else if OPEN.starts_with(start) {
                         break;
                     } else {
@@ -97,6 +100,11 @@ impl Inline {
         split
     }
 
+    /// Whether the reply opened with the tag.
+    pub(super) fn opened(&self) -> bool {
+        self.opened
+    }
+
     /// What is still held when the reply ends: thinking that was never closed stays
     /// thinking, and anything else is reply.
     pub(super) fn finish(&mut self) -> Split {
@@ -118,16 +126,22 @@ impl Inline {
 /// A reply whose thinking began in the prompt, as chat templates that open the tag
 /// themselves do (Qwen3's thinking models, QwQ, DeepSeek-R1 served without a reasoning
 /// parser): the model writes only the closing tag. Known only when the reply ends, so
-/// the thinking and the reply it splits into are returned then. A tag inside a code
-/// block, or after an opening one, is the model's text.
+/// the thinking and the reply it splits into are returned then. The tag ends or starts
+/// its line, as templates write it; one inside a code block or a sentence, or after an
+/// opening one, is the model's text.
 pub(super) fn closed_only(text: &str) -> Option<(&str, &str)> {
     let end = text.find(CLOSE)?;
-    let thinking = text[..end].trim();
-    let fenced = text[..end].matches("```").count() % 2 == 1;
-    if thinking.is_empty() || fenced || text[..end].contains(OPEN) {
+    let (before, after) = (&text[..end], &text[end + CLOSE.len()..]);
+    let thinking = before.trim();
+    let fenced = before.matches("```").count() % 2 == 1;
+    let own_line = before.trim_end_matches([' ', '\t']).ends_with('\n')
+        || after
+            .trim_start_matches([' ', '\t'])
+            .starts_with(['\n', '\r']);
+    if thinking.is_empty() || fenced || !own_line || before.contains(OPEN) {
         return None;
     }
-    Some((thinking, text[end + CLOSE.len()..].trim_start()))
+    Some((thinking, after.trim_start()))
 }
 
 #[cfg(test)]
@@ -192,11 +206,18 @@ mod tests {
             closed_only("先想一想。\n</think>\n\n答案是 42。"),
             Some(("先想一想。", "答案是 42。"))
         );
+        // The tag may end the thinking's last line instead of starting its own.
+        assert_eq!(
+            closed_only("Let me check.</think>\n\nThe answer is 42."),
+            Some(("Let me check.", "The answer is 42."))
+        );
         for text in [
             "No tags here.",
             "</think> at the very start",
             "Write `<think>` and then </think> to close it.",
             "```xml\n</think>\n```",
+            "Close it with `</think>`.\nThen reply.",
+            "The closing tag is </think>",
         ] {
             assert_eq!(closed_only(text), None, "{text}");
         }

@@ -96,14 +96,17 @@ impl Session<'_> {
             let turn = context.turn(self.settings, &mut report).await?;
             // What is shown becomes exactly the reply's text, as for a tool round: thinking
             // the model closed without opening is known only at the end.
-            if !turn.text.is_empty() && turn.text != streamed {
+            let replaced = !turn.text.is_empty() || turn.thinking_taken_from_text();
+            if replaced && turn.text != streamed {
                 match turn.text.strip_prefix(streamed.as_str()) {
                     Some(rest) => reply(Reply::Text(rest.to_owned())),
                     None => {
                         if !streamed.is_empty() {
                             reply(Reply::Retract(streamed.len()));
                         }
-                        reply(Reply::Text(turn.text.clone()));
+                        if !turn.text.is_empty() {
+                            reply(Reply::Text(turn.text.clone()));
+                        }
                     }
                 }
             }

@@ -369,3 +369,46 @@ fn thinking_a_model_closes_without_opening_leaves_the_reply_when_it_ends() {
     assert!(thinking.contains("先想一想。"), "{thinking}");
     server.join().unwrap();
 }
+
+#[test]
+fn a_reply_that_is_only_thinking_closed_without_opening_shows_none_of_it_as_the_reply() {
+    let stream = [
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"content":"先想一想。\n</think>\n"},"finish_reason":"stop"}]})
+        ),
+        "data: [DONE]\n\n".into(),
+    ]
+    .concat();
+    // Without a workspace, and with one, where the round may call tools.
+    for workspace in [false, true] {
+        let (mut service, server) =
+            scripted_service(vec![("200 OK", "text/event-stream", &stream)]);
+        set_protocol(&mut service, crate::inference::Api::Chat);
+        service.model = "fixture-model".into();
+        let mut app = app();
+        app.state.settings.connection = service.connection;
+        app.state.settings.chat_model = "fixture-model".into();
+        let root = crate::workspace::fixture();
+        if workspace {
+            app.state.chats[0].workspace = Some(root.clone());
+        }
+        app.start("问题".into());
+        wait_for_reply(&mut app);
+        let chat = &app.state.chats[0];
+        let last = chat.messages.last().unwrap();
+        assert!(
+            !last.content.contains("</think>"),
+            "{workspace}: {}",
+            last.content
+        );
+        assert!(
+            !last.content.contains("先想一想"),
+            "{workspace}: {}",
+            last.content
+        );
+        server.join().unwrap();
+        app.stop(1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

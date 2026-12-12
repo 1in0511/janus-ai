@@ -61,12 +61,40 @@ pub(super) fn transient(value: &Value) -> bool {
         })
 }
 
-pub(super) fn error_detail(message: &str, key: &str) -> String {
-    let message = if key.is_empty() {
-        message.to_owned()
-    } else {
-        message.replace(key, t!("[密钥已隐藏]", "[API key hidden]"))
-    };
+/// What must not appear in an error shown to the user: the API key, and the values of
+/// the service's own request headers, which may carry keys of their own.
+#[derive(Default)]
+pub(super) struct Secrets(Vec<String>);
+
+impl Secrets {
+    pub(super) fn of(service: &crate::domain::settings::ModelService) -> Self {
+        let mut secrets = vec![service.api_key.trim().to_owned()];
+        if let Ok(serde_json::Value::Object(fields)) =
+            serde_json::from_str::<Value>(&service.headers)
+        {
+            for value in fields.values().filter_map(Value::as_str) {
+                // The whole value, and each word of it, as "Bearer <token>" may be
+                // quoted back with or without its scheme.
+                secrets.push(value.trim().to_owned());
+                secrets.extend(value.split_whitespace().map(str::to_owned));
+            }
+        }
+        // Short values are names and regions, too common to hide.
+        secrets.retain(|secret| secret.chars().count() >= 8);
+        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+        secrets.dedup();
+        Self(secrets)
+    }
+
+    pub(super) fn hide(&self, text: &str) -> String {
+        self.0.iter().fold(text.to_owned(), |text, secret| {
+            text.replace(secret.as_str(), t!("[密钥已隐藏]", "[API key hidden]"))
+        })
+    }
+}
+
+pub(super) fn error_detail(message: &str, secrets: &Secrets) -> String {
+    let message = secrets.hide(message);
     let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = message.chars();
     let mut detail: String = chars.by_ref().take(600).collect();
@@ -190,7 +218,7 @@ fn missing_version(url: &reqwest::Url) -> Option<&'static str> {
     ))
 }
 
-pub(super) async fn http_error(response: reqwest::Response, key: &str) -> String {
+pub(super) async fn http_error(response: reqwest::Response, secrets: &Secrets) -> String {
     let status = response.status();
     let unversioned = (status.as_u16() == 404)
         .then(|| missing_version(response.url()))
@@ -235,14 +263,14 @@ pub(super) async fn http_error(response: reqwest::Response, key: &str) -> String
         }
     });
     let detail = {
-        let sanitized = redact(&raw, key);
+        let sanitized = redact(&raw, secrets);
         let value = super::native::decode::http_error(
             &serde_json::json!({"status":status.as_u16(),"body":sanitized}),
         );
         if value["context_limit"] == true {
             message.push_str(" [context_length_exceeded]");
         }
-        value["message"].as_str().map(|s| error_detail(s, key))
+        value["message"].as_str().map(|s| error_detail(s, secrets))
     };
     if let Some(detail) = detail.filter(|text| !text.is_empty()) {
         message.push('\n');
@@ -251,21 +279,13 @@ pub(super) async fn http_error(response: reqwest::Response, key: &str) -> String
     message
 }
 
-fn redact(value: &Value, key: &str) -> Value {
-    if key.is_empty() {
-        return value.clone();
-    }
+fn redact(value: &Value, secrets: &Secrets) -> Value {
     match value {
-        Value::String(s) => Value::String(s.replace(key, t!("[密钥已隐藏]", "[API key hidden]"))),
-        Value::Array(a) => Value::Array(a.iter().map(|v| redact(v, key)).collect()),
+        Value::String(s) => Value::String(secrets.hide(s)),
+        Value::Array(a) => Value::Array(a.iter().map(|v| redact(v, secrets)).collect()),
         Value::Object(o) => Value::Object(
             o.iter()
-                .map(|(k, v)| {
-                    (
-                        k.replace(key, t!("[密钥已隐藏]", "[API key hidden]")),
-                        redact(v, key),
-                    )
-                })
+                .map(|(k, v)| (secrets.hide(k), redact(v, secrets)))
                 .collect(),
         ),
         _ => value.clone(),

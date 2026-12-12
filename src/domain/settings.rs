@@ -183,6 +183,25 @@ impl ModelService {
         )
     }
 
+    /// The service now comes from another provider: its official URL is filled in, and
+    /// the key, headers and models of the old one are dropped, as they may hold its keys.
+    pub(crate) fn provider_changed(&mut self, previous: Provider) {
+        self.base_url = self.provider.base_url().into();
+        self.api_key.clear();
+        self.headers.clear();
+        self.custom_models.clear();
+        self.clear_models();
+        self.protocol = ApiProtocol::Auto;
+        if self.name == "默认服务"
+            || self.name == "Default service"
+            || self.name.starts_with("服务 ")
+            || self.name.starts_with("Service ")
+            || self.name == previous.label()
+        {
+            self.name = self.provider.label().into();
+        }
+    }
+
     pub(crate) fn clear_models(&mut self) {
         self.model.clear();
         self.known_models.clear();

@@ -360,3 +360,17 @@ fn a_service_without_a_model_list_is_tested_with_a_model_named_by_hand() {
     assert!(error.contains("HTTP 404"), "{error}");
     server.join().unwrap();
 }
+
+#[test]
+fn a_service_without_a_model_list_lists_the_models_named_by_hand() {
+    let (mut settings, server) = scripted_service(vec![(
+        "404 Not Found",
+        "application/json",
+        r#"{"error":{"message":"Not Found"}}"#,
+    )]);
+    settings.connection.custom_models = "my-deployment, other-deployment".into();
+    let models = run_request(crate::inference::fetch_models(&settings)).unwrap();
+    assert_eq!(models.models, ["my-deployment", "other-deployment"]);
+    assert!(!models.verified);
+    server.join().unwrap();
+}

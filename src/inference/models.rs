@@ -78,7 +78,7 @@ pub(crate) async fn test_connection(settings: &Settings) -> Result<()> {
         async {
             let (response, codec) = send_chat_request(&client(&probe)?, &probe, &body).await?;
             if !response.status().is_success() {
-                return Err(http_error(response, &probe.api_key).await);
+                return Err(http_error(response, &super::errors::Secrets::of(&probe)).await);
             }
             read_json(response).await.map(|value| (value, codec))
         },
@@ -95,7 +95,7 @@ pub(crate) async fn test_connection(settings: &Settings) -> Result<()> {
     if value.get("error").is_some_and(|error| !error.is_null()) {
         return Err(super::errors::error_detail(
             service_message(&value).unwrap_or(t!("连接测试失败", "The connection test failed")),
-            &probe.api_key,
+            &super::errors::Secrets::of(&probe),
         ));
     }
     let valid = codec.complete_done == Some(true)

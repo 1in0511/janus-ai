@@ -1,7 +1,7 @@
 use super::{
     Result,
     decoder::{Decoder, response_text},
-    errors::{error_detail, http_error, service_message},
+    errors::{Secrets, error_detail, http_error, service_message},
     transport::{client, next_chunk, read_json, send_chat_request},
     types::{Turn, TurnProgress},
     watch::{Limits, StreamWatch},
@@ -235,7 +235,7 @@ async fn attempt_turn(
     if !response.status().is_success() {
         let status = response.status();
         let retry_after = super::recovery::retry_after(response.headers());
-        let error = http_error(response, &settings.api_key).await;
+        let error = http_error(response, &Secrets::of(settings)).await;
         // Decided by the first refusal: another protocol tried after it may fail for
         // reasons of its own.
         let first_hint = super::errors::picture_hint(settings, &body, status.as_u16(), &error);
@@ -262,7 +262,7 @@ async fn attempt_turn(
         if !response.status().is_success() {
             let status = response.status().as_u16();
             let retry_after = super::recovery::retry_after(response.headers());
-            let error = http_error(response, &settings.api_key).await;
+            let error = http_error(response, &Secrets::of(settings)).await;
             return Err(super::recovery::Failure::http(
                 status,
                 explained(status, error),
@@ -311,14 +311,14 @@ async fn attempt_turn(
                 message: tf!(
                     "模型服务返回错误：{}",
                     "The model service returned an error: {}",
-                    error_detail(detail, &settings.api_key)
+                    error_detail(detail, &Secrets::of(settings))
                 ),
                 retryable: super::errors::transient(&value),
                 delay: None,
             });
         }
         if let Some(error) = decoder.error.take() {
-            return Err(stream_failure(&decoder, &error, &settings.api_key));
+            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)));
         }
         if !decoder.done {
             return Err(t!(
@@ -376,7 +376,7 @@ async fn attempt_turn(
         let had_answer = received;
         for text in decoder
             .feed(&chunk)
-            .map_err(|error| error_detail(&error, &settings.api_key))?
+            .map_err(|error| error_detail(&error, &Secrets::of(settings)))?
         {
             received = true;
             answer.push_str(&text);
@@ -435,7 +435,7 @@ async fn attempt_turn(
             activity_at = Instant::now();
         }
         if let Some(error) = decoder.error.take() {
-            return Err(stream_failure(&decoder, &error, &settings.api_key));
+            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)));
         }
         if decoder.done {
             break;
@@ -444,7 +444,7 @@ async fn attempt_turn(
     if !decoder.done {
         for text in decoder
             .feed(b"\n\n")
-            .map_err(|error| error_detail(&error, &settings.api_key))?
+            .map_err(|error| error_detail(&error, &Secrets::of(settings)))?
         {
             received = true;
             answer.push_str(&text);
@@ -457,7 +457,7 @@ async fn attempt_turn(
             progress(TurnProgress::ReasoningFinished);
         }
         if let Some(error) = decoder.error.take() {
-            return Err(stream_failure(&decoder, &error, &settings.api_key));
+            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)));
         }
     }
     if !decoder.done {
@@ -485,9 +485,9 @@ async fn attempt_turn(
 
 /// An error the service reported inside its response, retried when it says to try
 /// again later.
-fn stream_failure(decoder: &Decoder, error: &str, key: &str) -> super::recovery::Failure {
+fn stream_failure(decoder: &Decoder, error: &str, secrets: &Secrets) -> super::recovery::Failure {
     super::recovery::Failure {
-        message: error_detail(error, key),
+        message: error_detail(error, secrets),
         retryable: decoder.error_transient,
         delay: None,
     }

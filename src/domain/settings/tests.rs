@@ -226,3 +226,33 @@ fn extra_root_certificates_are_read_as_pem_or_der_and_a_bad_file_is_named() {
     network.ca_certificates = dir.path().join("missing.pem").display().to_string();
     assert!(network.certificates().unwrap_err().contains("missing.pem"));
 }
+
+#[test]
+fn choosing_another_provider_drops_what_belonged_to_the_old_one() {
+    let mut service = ModelService {
+        name: "DeepSeek".into(),
+        provider: Provider::DeepSeek,
+        base_url: "https://api.deepseek.com/v1".into(),
+        api_key: "old-key".into(),
+        headers: r#"{"X-Api-Key":"old-secret"}"#.into(),
+        custom_models: "deepseek-private".into(),
+        model: "deepseek-chat".into(),
+        known_models: vec!["deepseek-chat".into()],
+        protocol: ApiProtocol::ChatCompletions,
+        ..Default::default()
+    };
+    service.provider = Provider::OpenAi;
+    service.provider_changed(Provider::DeepSeek);
+    assert_eq!(service.base_url, Provider::OpenAi.base_url());
+    assert!(service.api_key.is_empty());
+    assert!(service.headers.is_empty());
+    assert!(service.custom_models.is_empty());
+    assert!(service.model.is_empty() && service.known_models.is_empty());
+    assert_eq!(service.protocol, ApiProtocol::Auto);
+    assert_eq!(service.name, Provider::OpenAi.label());
+    // A name the user chose stays.
+    service.name = "Work".into();
+    service.provider = Provider::Anthropic;
+    service.provider_changed(Provider::OpenAi);
+    assert_eq!(service.name, "Work");
+}

@@ -2,7 +2,7 @@ use super::{Codec, Result, endpoint, transport};
 use crate::{
     domain::{Settings, model::ModelContexts},
     inference::{
-        errors::http_error,
+        errors::{Secrets, http_error},
         models::{Discovery, native_context},
     },
 };
@@ -39,13 +39,17 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
             .map_err(transport::connection_error)?;
         let page: Page = if !response.status().is_success() {
             let status = response.status();
+            // No model list here: the provider's known models and those named by hand.
             if matches!(status.as_u16(), 404 | 405 | 501) {
+                let custom = settings.custom_model_names();
                 let page: Page = Page {
                     models: codec
                         .connection
                         .provider
                         .catalog()
                         .iter()
+                        .copied()
+                        .chain(custom.iter().map(String::as_str))
                         .map(|id| json!({"id":id}))
                         .collect(),
                     cursor: None,
@@ -54,7 +58,7 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
                     return parse_fallback(page);
                 }
             }
-            return Err(http_error(response, &settings.api_key).await);
+            return Err(http_error(response, &Secrets::of(settings)).await);
         } else if crate::inference::errors::is_web_page(response.headers()) {
             return Err(crate::inference::errors::web_page_error(response).await);
         } else {
@@ -115,7 +119,12 @@ fn parse_fallback(page: Page) -> Result<Discovery> {
         .models
         .iter()
         .filter_map(|m| m["id"].as_str().map(str::to_owned))
-        .collect();
+        .fold(Vec::new(), |mut models: Vec<String>, id| {
+            if !models.contains(&id) {
+                models.push(id);
+            }
+            models
+        });
     Ok(Discovery {
         models,
         contexts: Default::default(),

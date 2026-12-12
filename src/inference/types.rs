@@ -60,6 +60,14 @@ pub(crate) struct Turn {
 }
 
 impl Turn {
+    /// Thinking written inside the reply was taken out of it, so the text shown while
+    /// it streamed is not the reply, even when nothing is left.
+    pub(crate) fn thinking_taken_from_text(&self) -> bool {
+        self.output
+            .iter()
+            .any(|output| output.get(super::decoder::INLINE_THINKING).is_some())
+    }
+
     /// Reject a reply that prints tool-call markup as prose instead of making a
     /// structured call. Markdown is parsed so documentation, quoted examples and code
     /// blocks stay valid replies; raw provider markup is never converted into a call.

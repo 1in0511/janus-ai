@@ -364,3 +364,25 @@ fn a_reply_that_only_closes_its_thinking_is_split_when_it_ends() {
             .contains(&json!({"janus_inline_thinking":"先想一想。"}))
     );
 }
+
+#[test]
+fn a_closing_tag_is_the_model_s_text_after_thinking_that_came_otherwise() {
+    let reply = |delta: serde_json::Value| {
+        let mut decoder = Decoder::default();
+        let source = format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"delta":delta,"finish_reason":"stop"}]})
+        );
+        let answer: String = decoder.feed(source.as_bytes()).unwrap().concat();
+        decoder.into_turn(answer)
+    };
+    // The service sent the thinking apart.
+    let turn =
+        reply(json!({"reasoning_content":"想过了。","content":"A tag:\n</think>\nends it."}));
+    assert_eq!(turn.text, "A tag:\n</think>\nends it.");
+    assert_eq!(turn.thinking, "想过了。");
+    // The reply opened the tag itself, even with nothing inside.
+    let turn = reply(json!({"content":"<think></think>A tag:\n</think>\nends it."}));
+    assert_eq!(turn.text, "A tag:\n</think>\nends it.");
+    assert!(turn.thinking.is_empty());
+}

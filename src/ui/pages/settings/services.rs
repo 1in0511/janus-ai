@@ -77,21 +77,10 @@ pub(super) fn show(
         |ui, provider, label| atoms::BrandOption::provider(ui.ctx(), label, provider),
     );
     if previous_provider != draft.provider {
-        draft.base_url = draft.provider.base_url().into();
-        draft.api_key.clear();
-        draft.connection.clear_models();
-        draft.protocol = ApiProtocol::Auto;
-        if draft.name == "默认服务"
-            || draft.name == "Default service"
-            || draft.name.starts_with("服务 ")
-            || draft.name.starts_with("Service ")
-            || draft.name == previous_provider.label()
-        {
-            draft.name = draft.provider.label().into();
-        }
+        draft.connection.provider_changed(previous_provider);
     }
     ui.label(
-        RichText::new(t!("选择厂商会填入官方地址并清空旧密钥；地址可改为区域端点或代理。", "Choosing a provider fills in its official URL and clears the old API key. The URL can be changed to a regional endpoint or proxy.")).weak(),
+        RichText::new(t!("选择厂商会填入官方地址并清空旧密钥；地址可改为区域端点或代理。", "Choosing a provider fills in its official URL and clears the old keys. The URL can be changed to a regional endpoint or proxy.")).weak(),
     );
     if !draft.enabled {
         action.edited |= ui
