@@ -114,3 +114,24 @@ fn a_title_turns_thinking_off_when_it_can_and_otherwise_thinks_least_without_a_s
     assert_eq!(bodies[1]["reasoning"]["effort"], "low");
     assert!(bodies[1].get("max_tokens").is_none(), "{}", bodies[1]);
 }
+
+#[test]
+fn search_queries_come_without_thinking_labels_or_quotes() {
+    use super::tidy_query;
+    for (answer, query) in [
+        ("egui Wayland support", Some("egui Wayland support")),
+        (
+            "<think>The user means egui.</think>\n\n**Query:** “egui  Wayland”\nBecause…",
+            Some("egui Wayland"),
+        ),
+        (
+            "搜索词：  《三体》 电视剧 播出时间",
+            Some("《三体》 电视剧 播出时间"),
+        ),
+        ("`rust 1.90 release date`", Some("rust 1.90 release date")),
+        ("  \n\"\"\n", None),
+    ] {
+        assert_eq!(tidy_query(answer).as_deref(), query, "{answer}");
+    }
+    assert_eq!(tidy_query(&"word ".repeat(60)), None);
+}

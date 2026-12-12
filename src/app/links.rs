@@ -19,6 +19,11 @@ const SEARCH_PAGES: usize = 3;
 const SEARCH_PAGE_CHARS: usize = 12_000;
 /// How long one page, or the search, may take.
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// How long the model may take to turn a follow-up into a search query before the
+/// message's own words are searched for.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
+/// Earlier messages, and characters of each, the model reads to write a query.
+const QUERY_CONTEXT: (usize, usize) = (4, 1_200);
 
 impl JanusApp {
     /// Starts reading the pages `text` links to, and searching the web for it when web
@@ -48,6 +53,14 @@ impl JanusApp {
         if links.is_empty() && query.is_none() {
             return false;
         }
+        // A follow-up often leans on what came before ("and on Linux?"), so with earlier
+        // messages the model is asked what to search for.
+        let rewrite = query
+            .as_ref()
+            .and_then(|_| conversation(&chat.messages))
+            .and_then(|conversation| Some((self.next_route()?, conversation)));
+        let message = text.to_owned();
+        let chat = &self.state.chats[index];
         let id = chat.id;
         self.attachments_loading.insert(id);
         self.links_reading.insert(id, text.to_owned());
@@ -59,8 +72,17 @@ impl JanusApp {
             .unwrap_or_else(crate::storage::Store::default_path);
         let emit = self.emit.clone();
         std::thread::spawn(move || {
-            let (found, pages) = crate::agent::run_request(async {
-                let found = match &query {
+            let (searched_for, found, pages) = crate::agent::run_request(async {
+                let mut searched_for = query.clone();
+                if let (Some(raw), Some((settings, conversation))) = (&query, rewrite) {
+                    let asked = crate::agent::search_query(&settings, &conversation, &message);
+                    searched_for = tokio::time::timeout(QUERY_TIMEOUT, asked)
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .or_else(|| Some(raw.clone()));
+                }
+                let found = match &searched_for {
                     Some(query) => Some(
                         tokio::time::timeout(TIMEOUT, find(&network, query))
                             .await
@@ -81,7 +103,7 @@ impl JanusApp {
                             .take(SEARCH_PAGES),
                     );
                 }
-                Ok((found, read_all(&network, &targets).await))
+                Ok((searched_for, found, read_all(&network, &targets).await))
             })
             .unwrap_or_default();
             let repository = Repository::new(&database);
@@ -114,6 +136,7 @@ impl JanusApp {
             }
             let mut keys = links;
             if let Some(query) = query {
+                let searched_for = searched_for.unwrap_or_else(|| query.clone());
                 let found = found
                     .unwrap_or_else(|| Err(String::new()))
                     .and_then(|results| {
@@ -121,9 +144,11 @@ impl JanusApp {
                             return Err(t!("没有找到结果", "Nothing was found").into());
                         }
                         let read: Vec<Page> = pages.filter_map(Result::ok).collect();
-                        let name = file_name(&tf!("搜索 {}", "Search {}", query), "search");
-                        repository
-                            .add_bytes(&name, search_document(&query, &results, &read).as_bytes())
+                        let name = file_name(&tf!("搜索 {}", "Search {}", searched_for), "search");
+                        repository.add_bytes(
+                            &name,
+                            search_document(&searched_for, &results, &read).as_bytes(),
+                        )
                     });
                 match found {
                     Ok(attachment) => added.push(attachment),
@@ -383,6 +408,31 @@ pub(super) fn query(text: &str) -> Option<String> {
         }
     }
     (!query.is_empty()).then_some(query)
+}
+
+/// The last few messages of a chat, for the model to write a search query from, or
+/// nothing when the chat has none yet.
+fn conversation(messages: &[crate::domain::Message]) -> Option<String> {
+    use crate::domain::Role;
+    let (count, chars) = QUERY_CONTEXT;
+    let mut recent: Vec<String> = messages
+        .iter()
+        .rev()
+        .filter(|message| matches!(message.role, Role::User | Role::Assistant))
+        .filter(|message| !message.content.trim().is_empty())
+        .take(count)
+        .map(|message| {
+            let speaker = if message.role == Role::User {
+                "User"
+            } else {
+                "Assistant"
+            };
+            let text: String = message.content.trim().chars().take(chars).collect();
+            format!("{speaker}: {text}")
+        })
+        .collect();
+    recent.reverse();
+    (!recent.is_empty()).then(|| recent.join("\n\n"))
 }
 
 /// The key a search is remembered by among what was read for a message.

@@ -161,8 +161,17 @@ fn blank_or_invalid_submissions_do_not_interrupt_an_active_reply() {
 /// Sends `draft` in a chat without a workspace whose tools reach the web through
 /// `service`'s fixture server, and waits until the reply is in.
 fn send_with_links(settings: &crate::domain::settings::Settings, draft: &str) -> JanusApp {
+    send_in(app(), settings, draft)
+}
+
+/// Sends `draft` in the first chat of `app`, as `send_with_links` does.
+fn send_in(
+    mut app: JanusApp,
+    settings: &crate::domain::settings::Settings,
+    draft: &str,
+) -> JanusApp {
     use crate::domain::settings::{NetworkSettings, ProxyMode, ProxyScope};
-    let mut app = app();
+    let earlier = app.state.chats[0].messages.len();
     app.state.settings.base_url = settings.base_url.clone();
     app.state.settings.preferences = settings.preferences;
     app.state.settings.network = NetworkSettings {
@@ -174,7 +183,7 @@ fn send_with_links(settings: &crate::domain::settings::Settings, draft: &str) ->
     app.state.chats[0].draft = draft.into();
     app.start(draft.into());
     assert!(app.links_reading.contains_key(&1));
-    assert!(app.state.chats[0].messages.is_empty());
+    assert_eq!(app.state.chats[0].messages.len(), earlier);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while (app.links_reading.contains_key(&1) || !app.active.is_empty())
         && std::time::Instant::now() < deadline
@@ -269,6 +278,61 @@ fn links_are_not_read_with_a_workspace_or_with_the_preference_off() {
         );
         app.stop(1);
     }
+}
+
+#[test]
+fn a_follow_up_is_searched_for_with_a_query_the_model_writes_from_the_chat() {
+    let query = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"**Query:** \\u201cegui Wayland support\\u201d\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let results = r#"<div class="result"><h2 class="result__title"><a rel="nofollow" class="result__a"
+        href="//duckduckgo.com/l/?uddg=http%3A%2F%2Fexample.com%2Fwayland&amp;rut=x">Wayland in egui</a></h2></div>"#;
+    let page = "<html><head><title>Wayland in egui</title></head><body><main><p>eframe runs on Wayland through winit.</p></main></body></html>";
+    let reply =
+        r#"{"choices":[{"message":{"content":"Yes, through winit."},"finish_reason":"stop"}]}"#;
+    let (settings, server) = crate::inference::tests::support::scripted_service(vec![
+        ("200 OK", "text/event-stream", query),
+        ("200 OK", "text/html; charset=utf-8", results),
+        ("200 OK", "text/html; charset=utf-8", page),
+        ("200 OK", "application/json", reply),
+    ]);
+    let endpoint = settings.base_url.replace("/v1", "/html/");
+    *crate::workspace::tools::web_search_endpoint()
+        .lock()
+        .unwrap() = Some(endpoint);
+    let mut settings = settings;
+    settings.preferences.search_web = true;
+    let mut app = app();
+    app.state.chats[0].messages = vec![
+        Message::text(Role::User, "What is egui?"),
+        Message::text(Role::Assistant, "A GUI library for Rust."),
+    ];
+    let app = send_in(app, &settings, "does it support Wayland?");
+    *crate::workspace::tools::web_search_endpoint()
+        .lock()
+        .unwrap() = None;
+    let requests = server.join().unwrap();
+    assert!(requests[0].contains("Turn the user's latest message into one web search query"));
+    assert!(requests[0].contains("User: What is egui?"));
+    assert!(requests[0].contains("Assistant: A GUI library for Rust."));
+    assert!(requests[0].contains("does it support Wayland?"));
+    assert!(
+        requests[1].starts_with("GET /html/?q=egui+Wayland+support "),
+        "{}",
+        requests[1]
+    );
+    assert!(requests[3].contains("# Web search: egui Wayland support"));
+    assert!(requests[3].contains("eframe runs on Wayland through winit."));
+    let chat = &app.state.chats[0];
+    assert_eq!(chat.messages[2].content, "does it support Wayland?");
+    let names: Vec<_> = chat.messages[2]
+        .attachments
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect();
+    assert_eq!(names, ["搜索 egui Wayland support.md"]);
+    assert_eq!(chat.messages[3].content, "Yes, through winit.");
 }
 
 #[test]

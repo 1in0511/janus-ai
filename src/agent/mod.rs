@@ -26,7 +26,7 @@ pub(crate) use models::spawn_models_from;
 pub(crate) use models::{spawn_local_ollama, spawn_models};
 #[cfg(test)]
 pub use session_fixture::run;
-pub(crate) use title::spawn_title;
+pub(crate) use title::{search_query, spawn_title};
 pub(crate) use tools::SessionTools;
 
 #[cfg(test)]
