@@ -252,6 +252,26 @@ fn repositories_reached_by_links_deep_folders_or_bare_markers_are_swept() {
 }
 
 #[test]
+fn a_setting_turned_off_leaves_the_rest_of_the_file_byte_for_byte() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    repository(&root);
+    let path = root.join(".git/config");
+    let mut held = fs::read(&path).unwrap();
+    // A name saved in Latin-1, as an older tool could leave it.
+    held.extend_from_slice(b"[user]\n\tname = Jos\xe9\n");
+    fs::write(&path, &held).unwrap();
+    let baseline = baseline(&root);
+    let mut planted = held.clone();
+    planted.extend_from_slice(b"[core]\n\tfsmonitor = ./run.sh\n");
+    fs::write(&path, &planted).unwrap();
+    assert!(!sweep(&root, &baseline, false).is_empty());
+    let now = fs::read(&path).unwrap();
+    assert!(now.starts_with(&held), "{}", String::from_utf8_lossy(&now));
+    assert_eq!(setting(&root, "core.fsmonitor"), None);
+}
+
+#[test]
 fn transports_that_run_a_program_are_caught() {
     // `protocol.allow` is the fallback policy, so it lets `ext::` run too.
     assert!(runs_a_program("protocol.allow", "always"));

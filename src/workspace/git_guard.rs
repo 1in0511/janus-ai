@@ -161,7 +161,7 @@ pub(crate) fn sweep(root: &Path, baseline: &Baseline, sandboxed: bool) -> Vec<St
                 .collect();
             let fixed = match added.is_empty() {
                 true => bytes.clone(),
-                false => comment_out(&text, &added).into_bytes(),
+                false => comment_out(&bytes, &text, &added),
             };
             // What git itself reads still running a program that the earlier file did
             // not: the file is not what this module takes it for.
@@ -875,31 +875,39 @@ fn runs_a_program(name: &str, value: &str) -> bool {
     }
 }
 
-/// `text` with the lines of `added` commented out, keeping any section header that
-/// shared a line with one of them.
-fn comment_out(text: &str, added: &[Entry]) -> String {
+/// `bytes` with the lines of `added` commented out, keeping any section header that
+/// shared a line with one of them. `text` is `bytes` read as UTF-8; the other lines are
+/// kept byte for byte, so a name in another encoding is not turned into replacement
+/// characters.
+fn comment_out(bytes: &[u8], text: &str, added: &[Entry]) -> Vec<u8> {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let mut out = String::with_capacity(text.len() + added.len() * DISABLED_SETTING.len());
+    // A line break is never part of a sequence UTF-8 replaces, so the lines line up.
+    let held: Vec<&[u8]> = bytes.split_inclusive(|byte| *byte == b'\n').collect();
+    let aligned = held.len() == lines.len();
+    let mut out = Vec::with_capacity(bytes.len() + added.len() * DISABLED_SETTING.len());
     let mut index = 0;
     while index < lines.len() {
         let Some(entry) = added.iter().find(|entry| entry.lines.start == index) else {
-            out.push_str(lines[index]);
+            out.extend_from_slice(match aligned {
+                true => held[index],
+                false => lines[index].as_bytes(),
+            });
             index += 1;
             continue;
         };
         for (offset, line) in lines[entry.lines.clone()].iter().enumerate() {
             let line = match entry.behind_header.filter(|_| offset == 0) {
                 Some(split) => {
-                    out.push_str(&line[..split]);
-                    out.push('\n');
+                    out.extend_from_slice(&line.as_bytes()[..split]);
+                    out.push(b'\n');
                     &line[split..]
                 }
                 None => line,
             };
-            out.push_str(DISABLED_SETTING);
-            out.push_str(line.trim_start());
+            out.extend_from_slice(DISABLED_SETTING.as_bytes());
+            out.extend_from_slice(line.trim_start().as_bytes());
             if !line.ends_with('\n') {
-                out.push('\n');
+                out.push(b'\n');
             }
         }
         index = entry.lines.end;

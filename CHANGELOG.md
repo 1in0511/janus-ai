@@ -132,6 +132,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - With the command sandbox on, the hooks and settings at the top of a repository, which commands cannot change, are the user's own and are left alone; only the ones nested elsewhere are turned off.
   - A workspace where most files were removed after many snapshots no longer goes without undo for commands for an hour.
   - Commands in one workspace no longer wait while a large workspace is being snapshotted for another chat.
+  - Turning off a setting a command added to a Git config keeps the rest of the file byte for byte, instead of replacing characters in another encoding, such as a Latin-1 name.
 - A request the service finds too long for the model is folded and sent again also when it says so inside its answer, as OpenAI's Responses API and Claude's context-window stop do, and in the words Kimi, Qwen, GLM and Grok use; what the round began to say is taken back first.
 - An empty answer, as Gemini sometimes gives after tool results, Gemini's malformed function calls and tool calls whose arguments are not JSON are asked for once more; DeepSeek's "server busy" stop is tried again. Out of credit (OpenAI's `insufficient_quota`) or a day's Gemini quota is said at once instead of after half a minute of retries, and the wait Gemini asks for after a per-minute limit is kept.
 - Large requests, as messages with big attachments, have time to be sent on a slow connection before the wait for an answer runs out, instead of timing out and being sent again.

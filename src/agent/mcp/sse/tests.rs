@@ -286,16 +286,17 @@ fn a_stream_that_ends_or_points_elsewhere_says_why() {
         })
         .unwrap();
         assert!(tools.is_empty());
-        // The reason is filled in a moment after the connection is marked failed.
+        // The failure, and its reason, are filled in a moment after `connect` returns;
+        // on a busy machine the server can still read as starting.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let State::Failed(error) = &states()[name] else {
-                panic!("{:?}", states()[name]);
-            };
-            if expected.iter().any(|expected| error.contains(expected)) {
-                break;
+            let state = states()[name].clone();
+            match &state {
+                State::Failed(error) if expected.iter().any(|e| error.contains(e)) => break,
+                State::Failed(_) | State::Starting => {}
+                State::Ready { .. } => panic!("{name}: {state:?}"),
             }
-            assert!(std::time::Instant::now() < deadline, "{name}: {error}");
+            assert!(std::time::Instant::now() < deadline, "{name}: {state:?}");
             std::thread::sleep(Duration::from_millis(10));
         }
         fake.done.store(true, Ordering::Relaxed);
