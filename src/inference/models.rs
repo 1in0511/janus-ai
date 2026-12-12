@@ -19,7 +19,7 @@ pub(crate) struct Discovery {
     pub models: Vec<String>,
     pub contexts: ModelContexts,
     pub reasoning: std::collections::BTreeMap<String, crate::domain::settings::ReasoningProfile>,
-    pub(super) verified: bool,
+    pub verified: bool,
 }
 
 pub(crate) async fn fetch_models(settings: &Settings) -> Result<Discovery> {

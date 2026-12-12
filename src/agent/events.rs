@@ -65,8 +65,9 @@ pub(crate) enum Event {
         question: String,
         title: String,
     },
-    /// Ollama answered on its usual local address with this many models.
-    LocalOllama {
+    /// A model server answered on its usual local address with this many models.
+    LocalServer {
+        server: crate::domain::settings::LocalServer,
         models: usize,
     },
     Models {

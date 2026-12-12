@@ -69,19 +69,31 @@ pub(crate) fn spawn_models_from(
     });
 }
 
-/// Looks for Ollama on its usual local address, so a first start without a model
-/// service can offer it. Nothing is reported when it is not there.
-pub(crate) fn spawn_local_ollama(emit: Emit) {
+/// Looks for Ollama, then LM Studio, on their usual local addresses, so a first start
+/// without a model service can offer the first that has models. Nothing is reported
+/// when neither is there.
+pub(crate) fn spawn_local_servers(emit: Emit) {
     std::thread::spawn(move || {
-        let mut settings = Settings::default();
-        settings.provider = crate::domain::settings::Provider::Ollama;
-        settings.base_url = settings.provider.base_url().into();
-        if let Ok(discovery) = run_request(inference::fetch_models(&settings))
-            && !discovery.models.is_empty()
-        {
-            emit(Event::LocalOllama {
-                models: discovery.models.len(),
-            });
+        for server in crate::domain::settings::LocalServer::ALL {
+            let settings = Settings {
+                connection: crate::domain::settings::ModelService {
+                    provider: server.provider(),
+                    base_url: server.base_url().into(),
+                    protocol: server.protocol(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            if let Ok(discovery) = run_request(inference::fetch_models(&settings))
+                && discovery.verified
+                && !discovery.models.is_empty()
+            {
+                emit(Event::LocalServer {
+                    server,
+                    models: discovery.models.len(),
+                });
+                return;
+            }
         }
     });
 }

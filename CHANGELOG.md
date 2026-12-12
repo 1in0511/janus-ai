@@ -50,7 +50,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Instructions for a single chat, such as a role to play or a standing request, set from the sparkle button beside the workspace and sent after the default instructions; a branch keeps them.
 - Saved prompts under Settings → General: type `/` in the message field to pick one, and it is sent around what you type (`{{input}}` marks where).
 - Keyboard shortcuts listed under Settings → About.
-- A first start without a model service points to adding one, and offers a one-click setup when Ollama is running on the computer.
+- A first start without a model service points to adding one, and offers a one-click setup when Ollama or LM Studio is running on the computer.
 - A new chat without a workspace says what choosing one adds.
 - A button over the conversation takes you back to the newest message after scrolling up.
 - Each reply names the model that wrote it, beside its copy and regenerate buttons; picking another model there writes the reply again with it.

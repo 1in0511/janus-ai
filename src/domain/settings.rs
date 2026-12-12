@@ -7,7 +7,7 @@ mod routing;
 
 pub(crate) use network::{NetworkSettings, ProxyMode, ProxyScope};
 pub(crate) use preferences::{Appearance, Expansion, Language, Preferences, SendShortcut};
-pub(crate) use provider::Provider;
+pub(crate) use provider::{LocalServer, Provider};
 pub(crate) use reasoning::{
     ReasoningBudget, ReasoningControl, ReasoningEffort, ReasoningKind, ReasoningProfile,
 };

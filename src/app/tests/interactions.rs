@@ -841,6 +841,7 @@ fn the_welcome_page_says_what_a_workspace_adds_until_one_is_chosen() {
 
 #[test]
 fn a_first_start_offers_the_local_ollama_and_sets_it_up_in_one_click() {
+    use crate::domain::settings::LocalServer;
     let mut app = app();
     app.state.settings.base_url.clear();
     app.settings_draft = app.state.settings.clone();
@@ -874,9 +875,12 @@ fn a_first_start_offers_the_local_ollama_and_sets_it_up_in_one_click() {
     let output = frame(&mut app, vec![]);
     assert!(!texts(&output).iter().any(|text| text == "使用本机 Ollama"));
     // A probe that finds Ollama once a service is set up changes nothing.
-    app.emit.as_ref()(crate::agent::Event::LocalOllama { models: 3 });
+    app.emit.as_ref()(crate::agent::Event::LocalServer {
+        server: LocalServer::Ollama,
+        models: 3,
+    });
     app.events();
-    assert_eq!(app.local_ollama, Some(3));
+    assert_eq!(app.local_server, Some((LocalServer::Ollama, 3)));
     let output = frame(&mut app, vec![]);
     assert!(
         texts(&output)
@@ -892,7 +896,7 @@ fn a_first_start_offers_the_local_ollama_and_sets_it_up_in_one_click() {
     assert_eq!(settings.name, "Ollama");
     assert_eq!(settings.services().count(), 1);
     assert!(!app.needs_service());
-    assert_eq!(app.local_ollama, None);
+    assert_eq!(app.local_server, None);
     // Its models are being loaded.
     assert!(app.models_loading);
     // The choice is saved like any edit in Settings.
@@ -901,18 +905,22 @@ fn a_first_start_offers_the_local_ollama_and_sets_it_up_in_one_click() {
     let output = frame(&mut app, vec![]);
     assert!(!texts(&output).iter().any(|text| text == "使用本机 Ollama"));
     // Ollama answering after a service was set up offers nothing.
-    app.emit.as_ref()(crate::agent::Event::LocalOllama { models: 3 });
+    app.emit.as_ref()(crate::agent::Event::LocalServer {
+        server: LocalServer::Ollama,
+        models: 3,
+    });
     app.events();
-    assert_eq!(app.local_ollama, None);
+    assert_eq!(app.local_server, None);
 }
 
 #[test]
 fn the_local_ollama_goes_beside_a_service_that_was_turned_off() {
+    use crate::domain::settings::LocalServer;
     let mut app = app();
     app.state.settings.enabled = false;
     app.state.settings.chat_model = "model-of-the-service-turned-off".into();
     assert!(app.needs_service());
-    app.use_local_ollama();
+    app.use_local_server(LocalServer::Ollama);
     let settings = &app.state.settings;
     assert_eq!(settings.provider, crate::domain::settings::Provider::Ollama);
     assert_eq!(settings.services().count(), 2);
@@ -937,7 +945,7 @@ fn the_local_ollama_goes_beside_a_service_that_was_turned_off() {
         .settings
         .switch_service(app.state.settings.other_services[0].id);
     assert!(app.needs_service());
-    app.use_local_ollama();
+    app.use_local_server(LocalServer::Ollama);
     let settings = &app.state.settings;
     assert_eq!(settings.services().count(), 2);
     assert_eq!((settings.id, settings.enabled), (id, true));
@@ -1406,4 +1414,27 @@ fn a_folder_dropped_on_a_chat_becomes_its_workspace() {
     let toast = app.toast.as_ref().expect("a hint about the folder");
     assert!(toast.message.contains("文件夹"), "{}", toast.message);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_local_lm_studio_is_set_up_as_an_openai_compatible_service() {
+    use crate::domain::settings::{ApiProtocol, LocalServer, Provider};
+    let mut app = app();
+    app.state.settings.base_url.clear();
+    app.settings_draft = app.state.settings.clone();
+    app.emit.as_ref()(crate::agent::Event::LocalServer {
+        server: LocalServer::LmStudio,
+        models: 2,
+    });
+    app.events();
+    assert_eq!(app.local_server, Some((LocalServer::LmStudio, 2)));
+    app.use_local_server(LocalServer::LmStudio);
+    let settings = &app.state.settings;
+    assert_eq!(settings.provider, Provider::OpenAi);
+    assert_eq!(settings.base_url, "http://localhost:1234/v1");
+    assert_eq!(settings.name, "LM Studio");
+    assert_eq!(settings.protocol, ApiProtocol::ChatCompletions);
+    assert!(settings.api_key.is_empty());
+    assert!(!app.needs_service());
+    assert_eq!(app.local_server, None);
 }

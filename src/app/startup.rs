@@ -107,7 +107,7 @@ impl JanusApp {
             connection_status: ConnectionStatus::Idle,
             updates: Default::default(),
             connection_generation: 0,
-            local_ollama: None,
+            local_server: None,
             background_requests: Vec::new(),
             focus_input: true,
             editing: None,
@@ -137,7 +137,8 @@ impl JanusApp {
         theme::apply_preferences(&cc.egui_ctx, app.state.settings.preferences);
         app.refresh_models();
         if app.needs_service() {
-            app.background_requests.push(BackgroundRequest::LocalOllama);
+            app.background_requests
+                .push(BackgroundRequest::LocalServers);
         }
         let preferences = app.state.settings.preferences;
         if preferences.check_updates {

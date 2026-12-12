@@ -201,8 +201,8 @@ impl JanusApp {
                 } if generation == self.models_generation => {
                     self.contexts_received(service, contexts, updated_at);
                 }
-                Event::LocalOllama { models } if self.needs_service() => {
-                    self.local_ollama = Some(models);
+                Event::LocalServer { server, models } if self.needs_service() => {
+                    self.local_server = Some((server, models));
                 }
                 Event::ConnectionTest { generation, result }
                     if self.page == Page::Settings && generation == self.connection_generation =>

@@ -4,7 +4,7 @@ use eframe::egui::{self, Align, RichText};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     AddService,
-    UseLocalOllama,
+    UseLocalServer(crate::domain::settings::LocalServer),
 }
 
 /// The empty chat: a greeting above the composer and, until a model service can be
@@ -13,7 +13,7 @@ pub(crate) enum Action {
 pub(crate) fn show(
     ui: &mut egui::Ui,
     needs_service: bool,
-    local_ollama: Option<usize>,
+    local_server: Option<(crate::domain::settings::LocalServer, usize)>,
     has_workspace: bool,
     composer: impl FnOnce(&mut egui::Ui),
 ) -> Option<Action> {
@@ -41,21 +41,22 @@ pub(crate) fn show(
     if needs_service {
         ui.add_space(16.);
         ui.vertical_centered(|ui| {
-            if let Some(models) = local_ollama {
+            if let Some((server, models)) = local_server {
+                let name = server.label();
                 ui.label(
                     RichText::new(tf!(
-                        "这台电脑上的 Ollama 正在运行，有 {models} 个模型可用。",
-                        "Ollama is running on this computer with {models} models."
+                        "这台电脑上的 {name} 正在运行，有 {models} 个模型可用。",
+                        "{name} is running on this computer with {models} models."
                     ))
                     .weak(),
                 );
                 ui.add_space(6.);
                 ui.horizontal(|ui| {
-                    let local = t!("使用本机 Ollama", "Use local Ollama");
+                    let local = tf!("使用本机 {name}", "Use local {name}");
                     let other = t!("添加其他服务", "Add another service");
                     // Centre the pair of buttons under the line above them.
                     let font = egui::TextStyle::Button.resolve(ui.style());
-                    let width = [local, other]
+                    let width = [local.as_str(), other]
                         .iter()
                         .map(|text| {
                             let galley = ui.fonts(|fonts| {
@@ -70,8 +71,8 @@ pub(crate) fn show(
                         .sum::<f32>()
                         + ui.spacing().item_spacing.x;
                     ui.add_space(((ui.available_width() - width) / 2.).max(0.));
-                    if ui.button(local).clicked() {
-                        action = Some(Action::UseLocalOllama);
+                    if ui.button(&local).clicked() {
+                        action = Some(Action::UseLocalServer(server));
                     }
                     if ui.button(other).clicked() {
                         action = Some(Action::AddService);

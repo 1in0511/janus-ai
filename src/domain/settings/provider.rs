@@ -137,3 +137,47 @@ impl Provider {
         }
     }
 }
+
+/// A model server that may be running on this computer, which a first start without a
+/// model service looks for and offers to use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LocalServer {
+    Ollama,
+    LmStudio,
+}
+
+impl LocalServer {
+    /// In the order they are looked for.
+    pub(crate) const ALL: [Self; 2] = [Self::Ollama, Self::LmStudio];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Ollama => "Ollama",
+            Self::LmStudio => "LM Studio",
+        }
+    }
+
+    /// The preset it is set up with: LM Studio speaks OpenAI's API.
+    pub(crate) fn provider(self) -> Provider {
+        match self {
+            Self::Ollama => Provider::Ollama,
+            Self::LmStudio => Provider::OpenAi,
+        }
+    }
+
+    /// Its usual local address.
+    pub(crate) fn base_url(self) -> &'static str {
+        match self {
+            Self::Ollama => Provider::Ollama.base_url(),
+            Self::LmStudio => "http://localhost:1234/v1",
+        }
+    }
+
+    /// LM Studio is spoken to through Chat Completions, which every version of it has.
+    pub(crate) fn protocol(self) -> ApiProtocol {
+        match self {
+            Self::Ollama => ApiProtocol::Auto,
+            Self::LmStudio => ApiProtocol::ChatCompletions,
+        }
+    }
+}

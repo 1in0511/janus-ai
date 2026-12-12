@@ -23,7 +23,7 @@ pub(crate) use jobs::spawn_connection_test;
 pub(crate) use jobs::{RequestEvents, spawn_request};
 #[cfg(test)]
 pub(crate) use models::spawn_models_from;
-pub(crate) use models::{spawn_local_ollama, spawn_models};
+pub(crate) use models::{spawn_local_servers, spawn_models};
 #[cfg(test)]
 pub use session_fixture::run;
 pub(crate) use title::{search_query, spawn_title};

@@ -267,12 +267,14 @@ impl JanusApp {
                         let has_workspace = self
                             .current_index()
                             .is_some_and(|index| self.state.chats[index].workspace.is_some());
-                        let local_ollama = self.local_ollama;
-                        match welcome::show(ui, needs_service, local_ollama, has_workspace, |ui| {
+                        let local_server = self.local_server;
+                        match welcome::show(ui, needs_service, local_server, has_workspace, |ui| {
                             self.composer(ui)
                         }) {
                             Some(welcome::Action::AddService) => self.open_settings(),
-                            Some(welcome::Action::UseLocalOllama) => self.use_local_ollama(),
+                            Some(welcome::Action::UseLocalServer(server)) => {
+                                self.use_local_server(server)
+                            }
                             None => {}
                         }
                     } else {

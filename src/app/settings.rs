@@ -88,7 +88,7 @@ impl JanusApp {
                     settings,
                     generation,
                 } => agent::spawn_connection_test(settings, generation, self.emit.clone()),
-                BackgroundRequest::LocalOllama => agent::spawn_local_ollama(self.emit.clone()),
+                BackgroundRequest::LocalServers => agent::spawn_local_servers(self.emit.clone()),
                 BackgroundRequest::Title {
                     settings,
                     chat,
@@ -106,17 +106,16 @@ impl JanusApp {
             .any(|service| settings.service_available(service))
     }
 
-    /// Sets up the local Ollama the first start found, in the empty service if there is
-    /// one, and loads its models.
-    pub(super) fn use_local_ollama(&mut self) {
+    /// Sets up the local model server the first start found, in the empty service if
+    /// there is one, and loads its models.
+    pub(super) fn use_local_server(&mut self, server: crate::domain::settings::LocalServer) {
         let mut draft = self.state.settings.clone();
-        let ollama = crate::domain::settings::Provider::Ollama;
-        // A local Ollama set up before and turned off is turned back on, not added twice.
+        // One set up before and turned off is turned back on, not added twice.
         let earlier = draft
             .services()
             .find(|service| {
-                service.provider == ollama
-                    && service.base_url.trim_end_matches('/') == ollama.base_url()
+                service.provider == server.provider()
+                    && service.base_url.trim_end_matches('/') == server.base_url()
             })
             .map(|service| service.id);
         if let Some(id) = earlier {
@@ -124,19 +123,19 @@ impl JanusApp {
         } else if draft.connection.configured() {
             draft.add_service();
         }
-        draft.provider = ollama;
-        draft.base_url = draft.provider.base_url().into();
-        draft.name = draft.provider.label().into();
+        draft.provider = server.provider();
+        draft.base_url = server.base_url().into();
+        draft.name = server.label().into();
         draft.api_key.clear();
-        draft.protocol = crate::domain::settings::ApiProtocol::Auto;
+        draft.protocol = server.protocol();
         draft.enabled = true;
         draft.connection.clear_models();
         self.settings_draft = draft;
-        // The model picked before belongs to a service that is off; take one of Ollama's.
+        // The model picked before belongs to a service that is off; take one of this one's.
         self.state.settings.chat_model.clear();
         self.settings_changed_at = Some(Instant::now());
         self.save_settings();
-        self.local_ollama = None;
+        self.local_server = None;
     }
 
     pub(super) fn settings_edited(&mut self) {

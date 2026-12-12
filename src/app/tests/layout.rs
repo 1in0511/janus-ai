@@ -193,7 +193,7 @@ fn every_page_fits_the_narrowest_window_in_chinese_and_english() {
                 .map(|p| format!("welcome: {p}")),
         );
         // The same, with Ollama found on this computer.
-        first.local_ollama = Some(12);
+        first.local_server = Some((crate::domain::settings::LocalServer::Ollama, 12));
         let mut output = None;
         for _ in 0..3 {
             output = Some(context.run(
