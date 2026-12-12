@@ -6,8 +6,9 @@ use std::{fs, io, path::Path, time::Duration};
 mod attachments;
 mod commands;
 mod context;
+mod versions;
 
-const VERSION: i64 = 9;
+const VERSION: i64 = 10;
 
 const SCHEMA: &str = "
 CREATE TABLE app (id INTEGER PRIMARY KEY CHECK(id=1), settings TEXT NOT NULL, selected INTEGER, sidebar INTEGER NOT NULL);
@@ -18,7 +19,8 @@ CREATE TABLE steps (chat INTEGER NOT NULL, trace INTEGER NOT NULL, position INTE
 CREATE TABLE context_usage (chat INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, payload TEXT NOT NULL);
 CREATE TABLE attachments (chat INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, message INTEGER NOT NULL, position INTEGER NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(chat,message,position));
 CREATE TABLE message_commands (chat INTEGER NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(chat, position), FOREIGN KEY(chat, position) REFERENCES messages(chat, position) ON DELETE CASCADE);
-PRAGMA user_version=9;";
+CREATE TABLE reply_versions (chat INTEGER NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(chat, position), FOREIGN KEY(chat, position) REFERENCES messages(chat, position) ON DELETE CASCADE);
+PRAGMA user_version=10;";
 
 /// Brings data saved by an earlier version up to [`VERSION`], all at once or not at all.
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -33,6 +35,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (
         8,
         "ALTER TABLE chats ADD COLUMN instructions TEXT NOT NULL DEFAULT ''; PRAGMA user_version=9;",
+    ),
+    (
+        9,
+        "CREATE TABLE reply_versions (chat INTEGER NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(chat, position), FOREIGN KEY(chat, position) REFERENCES messages(chat, position) ON DELETE CASCADE); PRAGMA user_version=10;",
     ),
 ];
 
@@ -164,6 +170,7 @@ pub(super) fn save(path: &Path, batch: &Batch) -> io::Result<()> {
                 params![chat.id, position, json(&message.role)?, message.content, message.reasoning_content]).map_err(error)?;
         }
         commands::save(&transaction, chat.id, &update.commands)?;
+        versions::save(&transaction, chat.id, &update.versions)?;
         transaction
             .execute(
                 "DELETE FROM messages WHERE chat=?1 AND position>=?2",
@@ -269,6 +276,10 @@ pub(super) fn load(path: &Path) -> io::Result<SavedState> {
             });
         }
         commands::load(&transaction, &mut chat)?;
+        // A file read as it is, which could not be brought up to date, has none.
+        if version >= 10 {
+            versions::load(&transaction, &mut chat)?;
+        }
         attachments::load(&transaction, &mut chat, path)?;
         let mut traces = transaction
             .prepare("SELECT position,message,request FROM traces WHERE chat=?1 ORDER BY position")

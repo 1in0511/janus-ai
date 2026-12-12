@@ -1269,3 +1269,62 @@ fn a_reply_can_be_edited_in_place_without_asking_the_model_again() {
     assert!(app.background_requests.is_empty());
     assert!(app.dirty);
 }
+
+#[test]
+fn the_arrows_beside_a_regenerated_reply_go_back_to_an_earlier_one() {
+    let mut app = app();
+    let chat = &mut app.state.chats[0];
+    chat.begin("讲个故事".into());
+    chat.append_answer("第一个故事");
+    chat.restart_from(0, "讲个故事").unwrap();
+    chat.append_answer("第二个故事");
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    theme::apply(&context);
+    egui_extras::install_image_loaders(&context);
+    let button = |output: &egui::FullOutput, label: &str| {
+        output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label().is_some_and(|l| l == label))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .map(|bounds| {
+                egui::pos2(
+                    ((bounds.x0 + bounds.x1) / 2.) as f32,
+                    ((bounds.y0 + bounds.y1) / 2.) as f32,
+                )
+            })
+    };
+    let shows = |output: &egui::FullOutput, text: &str| {
+        output
+            .shapes
+            .iter()
+            .any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.job.text == text))
+    };
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, vec![]);
+    assert!(shows(&output, "2 / 2"));
+    let pos = button(&output, "上一个版本").expect("the previous-version button");
+    let press = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    chat_frame(
+        &mut app,
+        &context,
+        vec![egui::Event::PointerMoved(pos), press(true), press(false)],
+    );
+    assert_eq!(app.state.chats[0].messages[1].content, "第一个故事");
+    assert!(app.dirty);
+    let output = chat_frame(&mut app, &context, vec![]);
+    assert!(shows(&output, "1 / 2"));
+}

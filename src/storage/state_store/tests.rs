@@ -6,6 +6,7 @@ mod commands;
 mod context;
 mod faults;
 mod migration;
+mod versions;
 use crate::domain::{
     Chat,
     execution::{Step, StepKind, StepStatus},

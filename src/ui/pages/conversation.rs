@@ -48,6 +48,8 @@ pub(crate) enum Action {
     Continue,
     /// Like `Restart`, after switching the chat to this model.
     RestartWith(usize, String, String),
+    /// Show another of the replies to the message at this position.
+    ShowReply(usize, usize),
 }
 
 /// Far above the newest message, a round button over the bottom of the view takes the
@@ -154,6 +156,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
     let mut restart_model = None;
     let mut undo = None;
     let mut branch = None;
+    let mut show_reply = None;
     let mut submit_edit = false;
     let mut cancel_edit = false;
     let mut stop_process = None;
@@ -252,6 +255,13 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                                     undoable: chat.can_undo(position),
                                                     models: props.models,
                                                     settings: props.settings,
+                                                    versions: position
+                                                        .checked_sub(1)
+                                                        .and_then(|asked| chat.versions.get(&asked))
+                                                        .map(|versions| message::Versions {
+                                                            shown: versions.shown,
+                                                            count: versions.count(),
+                                                        }),
                                                 },
                                                 props.preview,
                                             ) {
@@ -266,6 +276,11 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                                 message::Action::Branch => branch = Some(position),
                                                 message::Action::Edit => {
                                                     edit_message = Some(position)
+                                                }
+                                                message::Action::Version(index) => {
+                                                    show_reply = position
+                                                        .checked_sub(1)
+                                                        .map(|asked| (asked, index))
                                                 }
                                                 message::Action::None => {}
                                             },
@@ -337,6 +352,8 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
         Action::Branch(position)
     } else if resume && !busy {
         Action::Continue
+    } else if let Some((position, index)) = show_reply.filter(|_| !busy) {
+        Action::ShowReply(position, index)
     } else {
         Action::None
     }

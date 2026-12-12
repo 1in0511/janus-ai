@@ -467,6 +467,13 @@ impl JanusApp {
                 self.branch_chat(id, position);
             }
             conversation::Action::Continue => self.continue_reply(),
+            conversation::Action::ShowReply(position, index) => {
+                if let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id)
+                    && chat.show_reply(position, index)
+                {
+                    self.dirty = true;
+                }
+            }
         }
         ui.ctx().request_repaint();
     }

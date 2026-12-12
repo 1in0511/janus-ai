@@ -15,7 +15,9 @@ pub(crate) mod settings;
 pub(crate) mod terminal;
 pub(crate) mod transcript;
 
-pub(crate) use chat::{Chat, CommandInvocation, Message, Role, tidy_title};
+pub(crate) use chat::{
+    Chat, CommandInvocation, Message, Role, tidy_title, versions::ReplyVersions,
+};
 pub(crate) use session::SavedState;
 pub(crate) use settings::Settings;
 

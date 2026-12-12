@@ -64,6 +64,8 @@ pub(super) struct Reply<'a> {
     pub models: &'a [String],
     /// Where model prices are looked up.
     pub settings: &'a crate::domain::Settings,
+    /// Which of the message's replies this is, when it has had more than one.
+    pub versions: Option<message::Versions>,
 }
 
 pub(super) fn show(
@@ -79,6 +81,7 @@ pub(super) fn show(
         undoable,
         models,
         settings,
+        versions,
     } = reply;
     let receiving = traces
         .last()
@@ -127,7 +130,16 @@ pub(super) fn show(
             });
         let spend = spend(traces, settings);
         ui.push_id("reply-actions", |ui| {
-            message::assistant_actions(ui, &message.content, model, spend, busy, undoable, opacity)
+            message::assistant_actions(
+                ui,
+                &message.content,
+                model,
+                spend,
+                versions,
+                busy,
+                undoable,
+                opacity,
+            )
         })
         .inner
     } else {

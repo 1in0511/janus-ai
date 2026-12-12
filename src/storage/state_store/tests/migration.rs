@@ -36,7 +36,7 @@ fn data_saved_before_pinning_opens_and_a_pin_survives_a_restart() {
     assert_eq!(state.chats[0].messages[0].content, "你好");
     assert!(!state.chats[0].pinned);
     let version = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-    assert_eq!(version(&db).unwrap(), 9);
+    assert_eq!(version(&db).unwrap(), 10);
     state.chats[0].pinned = true;
     state.chats[0].touch();
     store.save(&state).unwrap();
@@ -44,7 +44,7 @@ fn data_saved_before_pinning_opens_and_a_pin_survives_a_restart() {
     assert!(restored.chats[0].pinned);
     assert_state(&restored, &state);
     // Opening it again changes nothing more.
-    assert_eq!(version(&db).unwrap(), 9);
+    assert_eq!(version(&db).unwrap(), 10);
     drop(db);
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
@@ -70,7 +70,7 @@ fn pinned_data_from_before_suggested_titles_opens_and_keeps_the_mark_and_later_f
     assert!(state.chats[0].pinned);
     assert!(!state.chats[0].title_generated);
     let version = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-    assert_eq!(version(&db).unwrap(), 9);
+    assert_eq!(version(&db).unwrap(), 10);
     assert!(state.chats[0].instructions.is_empty());
     state.chats[0].title = "Suggested".into();
     state.chats[0].title_generated = true;

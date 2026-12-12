@@ -25,6 +25,8 @@ pub(crate) enum Action {
     Edit,
     /// Write the reply again with this model, which becomes the chat's model.
     RetryWith(String),
+    /// Show the reply written at this place, counted in the order they were written.
+    Version(usize),
 }
 
 /// The tokens a reply used, and what they cost in US dollars when the price is known.
@@ -264,11 +266,20 @@ pub(crate) fn assistant_text(
     opacity
 }
 
+/// Which of a message's replies is shown, and how many it has had.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Versions {
+    pub shown: usize,
+    pub count: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn assistant_actions(
     ui: &mut egui::Ui,
     text: &str,
     model: Option<ReplyModel<'_>>,
     spend: Option<Spend>,
+    versions: Option<Versions>,
     busy: bool,
     undoable: bool,
     opacity: f32,
@@ -285,6 +296,43 @@ pub(crate) fn assistant_actions(
         }
         ui.spacing_mut().item_spacing.x = 2.;
         ui.horizontal(|ui| {
+            if let Some(Versions { shown, count }) = versions {
+                ui.add_enabled_ui(!busy && shown > 0, |ui| {
+                    if atoms::action_button(
+                        ui,
+                        Icon::ChevronLeft,
+                        t!("上一个版本", "Previous version"),
+                    )
+                    .clicked()
+                    {
+                        action = Action::Version(shown - 1);
+                    }
+                });
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("{} / {count}", shown + 1))
+                            .small()
+                            .weak(),
+                    )
+                    .selectable(false),
+                )
+                .on_hover_text(t!(
+                    "这条消息的几次回复，重新生成时保留",
+                    "This message's replies, kept when it is written again"
+                ));
+                ui.add_enabled_ui(!busy && shown + 1 < count, |ui| {
+                    if atoms::action_button(
+                        ui,
+                        Icon::ChevronRight,
+                        t!("下一个版本", "Next version"),
+                    )
+                    .clicked()
+                    {
+                        action = Action::Version(shown + 1);
+                    }
+                });
+                ui.add_space(4.);
+            }
             ui.push_id("copy", |ui| atoms::copy_action(ui, text));
             ui.add_enabled_ui(!busy, |ui| {
                 if atoms::action_button(ui, Icon::Retry, t!("重新生成", "Regenerate")).clicked()

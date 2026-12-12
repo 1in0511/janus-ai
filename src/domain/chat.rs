@@ -72,6 +72,10 @@ pub(crate) struct Chat {
     pub traces: Vec<crate::domain::execution::Trace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_usage: Option<super::context::ContextUsage>,
+    /// Earlier replies to a message, by the message's position, kept when its reply
+    /// was written again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub versions: BTreeMap<usize, versions::ReplyVersions>,
     // Private execution state is local to this chat, never imported from archives.
     #[serde(skip)]
     pub error: Option<String>,
@@ -225,6 +229,7 @@ impl Chat {
             instructions: String::new(),
             traces: Vec::new(),
             context_usage: None,
+            versions: BTreeMap::new(),
             error: None,
         }
     }
@@ -465,6 +470,12 @@ impl Chat {
             .filter(|trace| trace.message < count)
             .cloned()
             .collect();
+        // A message's earlier replies go along only when its reply does.
+        chat.versions = self
+            .versions
+            .range(..position)
+            .map(|(index, versions)| (*index, versions.clone()))
+            .collect();
         chat.workspace.clone_from(&self.workspace);
         chat.instructions.clone_from(&self.instructions);
         Some(chat)
@@ -490,15 +501,20 @@ impl Chat {
             };
         let custom_title = keep_title.then(|| (self.title.clone(), self.title_generated));
         let original_attachments = message.attachments.clone();
+        let versions = self.keep_replies(position, content);
         let draft_attachments =
             std::mem::replace(&mut self.draft_attachments, original_attachments);
         self.messages.truncate(position);
         self.commands.retain(|index, _| *index < position);
+        self.versions.retain(|index, _| *index < position);
         self.traces.retain(|trace| trace.message < position);
         self.revisions
             .truncate(self.messages.len(), self.traces.len());
         self.begin_command(content.to_owned(), command);
         self.draft_attachments = draft_attachments;
+        if let Some(versions) = versions {
+            self.versions.insert(position, versions);
+        }
         if let Some((title, generated)) = custom_title {
             self.title = title;
             self.title_generated = generated;
@@ -512,6 +528,7 @@ mod command_tests;
 
 mod context;
 mod markdown;
+pub(crate) mod versions;
 
 mod replay;
 mod revisions;

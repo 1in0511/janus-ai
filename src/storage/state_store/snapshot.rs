@@ -1,10 +1,11 @@
-use crate::domain::{Chat, CommandInvocation, Message, execution::Step};
+use crate::domain::{Chat, CommandInvocation, Message, ReplyVersions, execution::Step};
 use std::collections::BTreeMap;
 
 pub(super) struct ChatUpdate {
     pub metadata: Chat,
     pub messages: Vec<(usize, Message)>,
     pub commands: Vec<(usize, Option<CommandInvocation>)>,
+    pub versions: Vec<(usize, Option<ReplyVersions>)>,
     pub message_count: usize,
     pub traces: Vec<TraceUpdate>,
     pub trace_count: usize,
@@ -48,6 +49,10 @@ impl ChatUpdate {
             .iter()
             .map(|position| (*position, chat.commands.get(position).cloned()))
             .collect();
+        let versions = changed
+            .iter()
+            .map(|position| (*position, chat.versions.get(position).cloned()))
+            .collect();
         let messages = changed
             .into_iter()
             .map(|position| (position, chat.messages[position].clone()))
@@ -82,6 +87,7 @@ impl ChatUpdate {
             metadata,
             messages,
             commands,
+            versions,
             message_count: chat.messages.len(),
             traces,
             trace_count: chat.traces.len(),
