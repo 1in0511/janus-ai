@@ -1,6 +1,9 @@
 //! Finding a PDF's objects, streams and pages.
 
-use super::objects::{Dict, NULL, Object, Parser, ascii85, hex_stream, is_space};
+use super::{
+    crypt::{Decryptor, Method, Standard},
+    objects::{Dict, NULL, Object, Parser, ascii85, hex_stream, is_space},
+};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -21,6 +24,8 @@ pub(super) struct Document {
     /// Trailer dictionaries and cross-reference stream dictionaries, in file order.
     trailers: Vec<Dict>,
     decoded: Cell<usize>,
+    /// Encrypted in a way that needs a password, or that this reader does not know.
+    locked: bool,
 }
 
 pub(super) struct Page<'d> {
@@ -38,9 +43,11 @@ impl Document {
             offsets: HashMap::new(),
             trailers: Vec::new(),
             decoded: Cell::new(0),
+            locked: false,
         };
+        let mut generations = HashMap::new();
         let pattern = regex::bytes::Regex::new(
-            r"(\d{1,10})[ \t\r\n\f\x00]+\d{1,5}[ \t\r\n\f\x00]+obj\b|trailer\b",
+            r"(\d{1,10})[ \t\r\n\f\x00]+(\d{1,5})[ \t\r\n\f\x00]+obj\b|trailer\b",
         )
         .expect("valid pattern");
         let mut at = 0;
@@ -72,13 +79,104 @@ impl Document {
                 document.trailers.push(dict.clone());
             }
             if let Some(number) = number {
+                let generation = found
+                    .get(2)
+                    .and_then(|digits| std::str::from_utf8(digits.as_bytes()).ok())
+                    .and_then(|digits| digits.parse().ok())
+                    .unwrap_or(0u16);
                 document.objects.insert(number, object);
                 document.offsets.insert(number, whole.start());
+                generations.insert(number, generation);
             }
             at = parser.at.max(whole.end());
         }
+        document.decrypt(&generations);
         document.unpack_object_streams();
         document
+    }
+
+    /// Decrypts the streams of a file that opens without a password; one that needs a
+    /// password, or another security handler, is marked locked.
+    fn decrypt(&mut self, generations: &HashMap<u32, u16>) {
+        let Some(trailer) = self
+            .trailers
+            .iter()
+            .rev()
+            .find(|trailer| trailer.contains_key(b"Encrypt".as_slice()))
+        else {
+            return;
+        };
+        let id = match self.get(trailer, b"ID").array().and_then(|ids| ids.first()) {
+            Some(Object::String(id)) => id.clone(),
+            _ => Vec::new(),
+        };
+        let encryption = self
+            .get(trailer, b"Encrypt")
+            .dict()
+            .cloned()
+            .unwrap_or_default();
+        let Some(decryptor) = self.decryptor(&encryption, &id) else {
+            self.locked = true;
+            return;
+        };
+        let encrypt_metadata = self.get(&encryption, b"EncryptMetadata") != &Object::Bool(false);
+        for (number, object) in &mut self.objects {
+            let Object::Stream(dict, raw) = object else {
+                continue;
+            };
+            let kind = dict.get(b"Type".as_slice()).and_then(Object::name);
+            // Cross-reference streams are never encrypted, nor metadata the dictionary
+            // leaves in the clear.
+            if kind == Some(b"XRef") || kind == Some(b"Metadata") && !encrypt_metadata {
+                continue;
+            }
+            let generation = generations.get(number).copied().unwrap_or(0);
+            *raw = decryptor.stream(*number, generation, raw);
+        }
+    }
+
+    fn decryptor(&self, encryption: &Dict, id: &[u8]) -> Option<Decryptor> {
+        if self.get(encryption, b"Filter").name() != Some(b"Standard") {
+            return None;
+        }
+        let number = |key: &[u8]| self.number(encryption, key);
+        let string = |key: &[u8]| match self.get(encryption, key) {
+            Object::String(bytes) => bytes.as_slice(),
+            _ => &[],
+        };
+        let version = number(b"V").unwrap_or(0.0) as u32;
+        // Version 4 and later name a crypt filter for streams, whose method says how
+        // they are encrypted; earlier ones use RC4.
+        let streams = if version >= 4 {
+            let filter = self.get(encryption, b"StmF").name().unwrap_or(b"Identity");
+            let method = self
+                .get(encryption, b"CF")
+                .dict()
+                .map(|filters| self.get(filters, filter))
+                .and_then(Object::dict)
+                .and_then(|filter| self.get(filter, b"CFM").name());
+            match (filter, method) {
+                (b"Identity", _) | (_, Some(b"None")) => Method::Identity,
+                (_, Some(b"V2")) => Method::Rc4,
+                (_, Some(b"AESV2")) => Method::Aes128,
+                (_, Some(b"AESV3")) => Method::Aes256,
+                _ => return None,
+            }
+        } else {
+            Method::Rc4
+        };
+        Decryptor::open(&Standard {
+            version,
+            revision: number(b"R").unwrap_or(0.0) as u32,
+            length: number(b"Length").unwrap_or(40.0) as usize,
+            owner: string(b"O"),
+            user: string(b"U"),
+            user_key: string(b"UE"),
+            permissions: number(b"P").unwrap_or(0.0) as i64 as i32,
+            encrypt_metadata: self.get(encryption, b"EncryptMetadata") != &Object::Bool(false),
+            id,
+            streams,
+        })
     }
 
     /// Objects packed in object streams, in file order: an object stream written by a
@@ -126,10 +224,9 @@ impl Document {
         }
     }
 
+    /// Whether the file is encrypted in a way that needs a password to open.
     pub(super) fn encrypted(&self) -> bool {
-        self.trailers
-            .iter()
-            .any(|trailer| trailer.contains_key(b"Encrypt".as_slice()))
+        self.locked
     }
 
     /// Follows references, to `Null` for one that names no object.
@@ -172,6 +269,8 @@ impl Document {
                 b"FlateDecode" | b"Fl" => inflate(&data, budget.min(STREAM_BYTES)),
                 b"ASCIIHexDecode" | b"AHx" => hex_stream(&data),
                 b"ASCII85Decode" | b"A85" => ascii85(&data),
+                // Only the identity crypt filter is met past decryption.
+                b"Crypt" => data,
                 _ => return None,
             };
         }

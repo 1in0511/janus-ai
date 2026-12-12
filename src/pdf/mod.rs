@@ -4,9 +4,10 @@
 //! so a damaged cross-reference table does not matter, and objects packed in object
 //! streams are read too. Text comes from each font's ToUnicode map, the predefined
 //! Unicode CMaps or a simple font's encoding, and lines and spaces from where the
-//! glyphs sit. Encrypted files are refused; scanned pages have no text to give.
+//! glyphs sit. Files that need a password to open are refused; scanned pages have no text to give.
 
 mod content;
+mod crypt;
 mod document;
 mod fonts;
 mod objects;

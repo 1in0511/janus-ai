@@ -115,8 +115,8 @@ fn pdf_as_text(file: &Attachment, limit: usize) -> Result<Attachment, String> {
         Err(problem) => Err(match problem {
             Problem::NotPdf => tf!("「{}」不是有效的 PDF", "{} is not a valid PDF", file.name),
             Problem::Encrypted => tf!(
-                "「{}」已加密（有些 PDF 打开时不要密码，也是加密的），当前模型服务不能直接读取 PDF，Janus 也无法取出其中的文字；可以在预览或浏览器里把它打印为新的 PDF 再添加",
-                "{} is encrypted (some PDFs are, even though they open without a password): the current model service cannot read PDFs, and Janus cannot take the text out of it; print it to a new PDF from Preview or a browser and add that",
+                "「{}」需要密码才能打开（或用了 Janus 不支持的保护方式），当前模型服务不能直接读取 PDF，Janus 也无法取出其中的文字；可以输入密码打开后打印为新的 PDF 再添加",
+                "{} needs a password to open (or is protected in a way Janus does not support): the current model service cannot read PDFs, and Janus cannot take the text out of it; open it with its password, print it to a new PDF and add that",
                 file.name
             ),
             Problem::NoText => tf!(

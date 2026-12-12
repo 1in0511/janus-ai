@@ -136,8 +136,8 @@ fn pdf_text(bytes: &[u8]) -> Result<String, String> {
         match problem {
             crate::pdf::Problem::NotPdf => t!("文件不是有效的 PDF", "The file is not a valid PDF"),
             crate::pdf::Problem::Encrypted => t!(
-                "PDF 已加密（打开时不要密码的 PDF 也可能加密），无法取出文字",
-                "The PDF is encrypted (even PDFs that open without a password can be); its text cannot be taken out"
+                "PDF 需要密码才能打开（或用了 Janus 不支持的保护方式），无法取出文字",
+                "The PDF needs a password to open (or is protected in a way Janus does not support); its text cannot be taken out"
             ),
             crate::pdf::Problem::NoText => t!(
                 "PDF 没有文字层（可能是扫描件）；能看图片时可以用 view_image 查看页面截图",

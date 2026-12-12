@@ -226,6 +226,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Chinese, Japanese and Korean PDFs whose fonts use a predefined GBK, GB2312, Big Five, Shift-JIS, EUC-JP or UHC encoding and carry no Unicode map give their text instead of nothing.
 - Text files in Big5, Shift-JIS, EUC-JP or EUC-KR, as Excel in Taiwan, Hong Kong, Japan and Korea saves CSV files, are read in their encoding instead of as GBK or Western text, or refused; each encoding is tried and the one whose characters read most like its language is kept, so text that reads like none of them is refused rather than garbled.
 - PowerPoint slides are read in the order they are shown, which moving slides in PowerPoint changes, instead of the order they were made in.
+- PDFs that are encrypted but open without a password, as files restricted only against copying, printing or changes are, give their text (RC4, AES-128 and AES-256); files that need a password to open still say so.
 
 ### Release
 

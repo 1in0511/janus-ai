@@ -259,6 +259,38 @@ fn files_that_are_not_readable_say_why() {
 }
 
 #[test]
+fn files_locked_only_against_changes_open_and_ones_with_a_password_do_not() {
+    // RC4 and AES-128 files written by macOS with only an owner password, and AES-256
+    // ones as Acrobat writes them, with and without a password to open them.
+    for (file, expected) in [
+        (
+            &include_bytes!("fixtures/locked-rc4-40.pdf")[..],
+            "Locked Hello",
+        ),
+        (
+            include_bytes!("fixtures/locked-rc4-128.pdf"),
+            "Locked Hello",
+        ),
+        (
+            include_bytes!("fixtures/locked-aes-128.pdf"),
+            "Locked Hello",
+        ),
+        (
+            include_bytes!("fixtures/locked-aes-256.pdf"),
+            "Locked with AES-256",
+        ),
+    ] {
+        assert_eq!(text(file, ALL).as_deref(), Ok(expected));
+    }
+    for file in [
+        &include_bytes!("fixtures/password-aes-128.pdf")[..],
+        include_bytes!("fixtures/password-aes-256.pdf"),
+    ] {
+        assert_eq!(text(file, ALL), Err(Problem::Encrypted));
+    }
+}
+
+#[test]
 fn damaged_files_never_panic() {
     let file = page(
         b"BT /F1 12 Tf 72 700 Td [(Hello)-250(World)] TJ (\\101\\102) Tj <414> Tj ET",
