@@ -296,6 +296,7 @@ impl JanusApp {
                             .map(|command| command.name.as_str()),
                         files,
                         busy,
+                        queued: self.send_after.contains(&id),
                         focus: &mut self.focus_input,
                         can_focus: self.page == Page::Chat && !dialog_open && !question_open,
                         models: model_picker::ModelList {
@@ -314,6 +315,13 @@ impl JanusApp {
             .inner;
         if action.draft_changed {
             chat.touch();
+            // Nothing left to send: nothing waits for the reply any more.
+            if chat.draft.trim().is_empty()
+                && chat.draft_attachments.is_empty()
+                && chat.draft_command.is_none()
+            {
+                self.send_after.remove(&id);
+            }
         }
         self.dirty |= action.draft_changed;
         if let Some(position) = action.remove_attachment {
@@ -412,6 +420,12 @@ impl JanusApp {
             self.state.settings.preferences.read_only = on;
             self.settings_draft.preferences.read_only = on;
             self.dirty = true;
+        }
+        if action.toggle_queue {
+            if !self.send_after.remove(&id) && self.active.contains_key(&id) {
+                self.send_after.insert(id);
+            }
+            self.focus_input = true;
         }
         if action.send {
             self.start(self.state.chats[index].draft.clone());

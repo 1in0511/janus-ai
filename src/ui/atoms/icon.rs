@@ -44,6 +44,7 @@ pub(crate) enum Icon {
     Branch,
     Globe,
     Eye,
+    Clock,
 }
 
 impl Icon {
@@ -138,6 +139,10 @@ impl Icon {
                 icon_svg!(
                     r#"<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>"#
                 ),
+            ),
+            Self::Clock => (
+                "bytes://icons/clock.svg",
+                icon_svg!(r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#),
             ),
             Self::Check => (
                 "bytes://icons/check.svg",

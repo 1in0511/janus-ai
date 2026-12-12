@@ -61,6 +61,7 @@ fn frame_in(
                         command: None,
                         files: files.unwrap_or_default(),
                         busy: false,
+                        queued: false,
                         focus,
                         can_focus: true,
                         models: model_picker::ModelList {

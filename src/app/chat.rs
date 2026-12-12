@@ -5,11 +5,18 @@ use crate::{
 
 impl JanusApp {
     pub(super) fn start(&mut self, text: String) {
-        let Some(index) = self.current_index() else {
+        if let Some(id) = self.state.selected {
+            self.start_in(id, text);
+        }
+    }
+
+    /// Sends `text`, with the draft's attachments and saved prompt, in chat `id`, which
+    /// need not be the one in view.
+    pub(super) fn start_in(&mut self, id: u64, text: String) {
+        let Some(index) = self.state.chats.iter().position(|chat| chat.id == id) else {
             return;
         };
         let chat = &self.state.chats[index];
-        let id = chat.id;
         if (text.trim().is_empty()
             && chat.draft_attachments.is_empty()
             && chat.draft_command.is_none())
@@ -17,18 +24,21 @@ impl JanusApp {
         {
             return;
         }
-        if !self.request_ready() || self.read_links(index, &text) {
+        if !self.ready_for(Some(index)) || self.read_links(index, &text) {
             return;
         }
         if self.active.contains_key(&id) {
             self.stop(id);
         }
+        self.send_after.remove(&id);
         self.links_read.remove(&id);
         let chat = &mut self.state.chats[index];
         let command = chat.draft_command.take();
         chat.begin_command(text, command);
         chat.draft.clear();
-        self.editing = None;
+        if self.editing.as_ref().is_some_and(|edit| edit.chat == id) {
+            self.editing = None;
+        }
         self.start_request(id);
     }
 
@@ -51,7 +61,13 @@ impl JanusApp {
     }
 
     pub(super) fn request_ready(&mut self) -> bool {
-        if let Some(index) = self.current_index() {
+        self.ready_for(self.current_index())
+    }
+
+    /// Whether a request can start in the chat at `index`: its workspace is there, and a
+    /// service and model are set up.
+    fn ready_for(&mut self, index: Option<usize>) -> bool {
+        if let Some(index) = index {
             if let Err(error) = Workspace::restore(self.state.chats[index].workspace.as_deref()) {
                 self.show_toast(error, true);
                 return false;
@@ -235,6 +251,8 @@ impl JanusApp {
 
     pub(super) fn stop(&mut self, id: u64) {
         self.questions.remove(&id);
+        // A stopped reply sends nothing after it; the message stays in the field.
+        self.send_after.remove(&id);
         // Retire the old session before a new request can start using terminals.
         if let Some(tools) = self.tool_sessions.remove(&id) {
             tools.shutdown();

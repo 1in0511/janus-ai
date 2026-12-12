@@ -44,46 +44,9 @@ fn sending_during_generation_cancels_the_old_reply_and_immediately_submits_the_d
         chat_frame(&mut app, &context, vec![]);
         let output = chat_frame(&mut app, &context, vec![]);
         let events = if click_button {
-            let bounds = output
-                .platform_output
-                .accesskit_update
-                .as_ref()
-                .unwrap()
-                .nodes
-                .iter()
-                .find_map(|(_, node)| {
-                    (node.label() == Some("打断并发送"))
-                        .then(|| node.bounds())
-                        .flatten()
-                })
-                .expect("a busy composer with a draft offers interrupt-and-send");
-            let pos = egui::pos2(
-                ((bounds.x0 + bounds.x1) / 2.) as f32,
-                ((bounds.y0 + bounds.y1) / 2.) as f32,
-            );
-            vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: Modifiers::NONE,
-                },
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: Modifiers::NONE,
-                },
-            ]
+            click_named(&output, "打断并发送")
         } else {
-            vec![egui::Event::Key {
-                key: egui::Key::Enter,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            }]
+            vec![press(egui::Key::Enter)]
         };
         chat_frame(&mut app, &context, events);
         assert!(cancelled.try_recv().is_ok());
@@ -134,6 +97,171 @@ fn sending_during_generation_cancels_the_old_reply_and_immediately_submits_the_d
         assert!(app.state.chats[0].error.is_none());
         app.stop(1);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// A click in the middle of the control whose accessible name is `label`.
+fn click_named(output: &egui::FullOutput, label: &str) -> Vec<egui::Event> {
+    let bounds = output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.label() == Some(label))
+                .then(|| node.bounds())
+                .flatten()
+        })
+        .unwrap_or_else(|| panic!("no control named {label}"));
+    let pos = egui::pos2(
+        ((bounds.x0 + bounds.x1) / 2.) as f32,
+        ((bounds.y0 + bounds.y1) / 2.) as f32,
+    );
+    vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]
+}
+
+fn press(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+const QUEUE: &str = "回复结束后自动发送这条消息（Tab），不打断正在进行的回复；再点一次取消";
+
+#[test]
+fn a_message_can_wait_for_the_reply_and_goes_out_when_it_finishes() {
+    let (settings, server) = service(
+        "200 OK",
+        r#"{"choices":[{"message":{"content":"Second answer"},"finish_reason":"stop"}]}"#,
+        1,
+    );
+    let mut app = app();
+    app.state.settings.base_url = settings.base_url.clone();
+    let mut cancelled = running(&mut app);
+    app.state.chats[0].draft = "Next instruction".into();
+    app.focus_input = true;
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    theme::apply(&context);
+    chat_frame(&mut app, &context, vec![]);
+    chat_frame(&mut app, &context, vec![]);
+    chat_frame(&mut app, &context, vec![press(egui::Key::Tab)]);
+    // The reply goes on; the message waits in the field.
+    assert!(app.send_after.contains(&1));
+    assert!(matches!(
+        cancelled.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    assert_eq!(app.active[&1].request, 9);
+    assert_eq!(app.state.chats[0].draft, "Next instruction");
+    // It can still change before it goes.
+    app.state.chats[0].draft.push_str(", in Rust");
+    (app.emit)(Event::Delta {
+        chat: 1,
+        request: 9,
+        text: " and done".into(),
+    });
+    (app.emit)(Event::Finished {
+        chat: 1,
+        request: 9,
+        error: None,
+    });
+    app.events();
+    assert!(app.send_after.is_empty());
+    assert_eq!(app.active[&1].request, 10);
+    assert!(app.state.chats[0].draft.is_empty());
+    let messages: Vec<&str> = app.state.chats[0]
+        .messages
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect();
+    assert_eq!(
+        messages[..3],
+        [
+            "Original instruction",
+            "Partial answer and done",
+            "Next instruction, in Rust"
+        ]
+    );
+    let requests = server.join().unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+    let sent = body["messages"].as_array().unwrap();
+    assert_eq!(sent.last().unwrap()["content"], "Next instruction, in Rust");
+    assert!(
+        sent.iter()
+            .any(|message| message["content"] == "Partial answer and done"),
+        "{body}"
+    );
+    app.stop(1);
+}
+
+#[test]
+fn a_waiting_message_stays_in_the_field_when_the_reply_fails_stops_or_is_taken_back() {
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    theme::apply(&context);
+    for end in ["fail", "stop", "click again", "clear"] {
+        let mut app = app();
+        running(&mut app);
+        app.state.chats[0].draft = "Next instruction".into();
+        chat_frame(&mut app, &context, vec![]);
+        let output = chat_frame(&mut app, &context, vec![]);
+        chat_frame(&mut app, &context, click_named(&output, QUEUE));
+        assert!(app.send_after.contains(&1), "{end}");
+        match end {
+            "fail" => {
+                (app.emit)(Event::Finished {
+                    chat: 1,
+                    request: 9,
+                    error: Some("timed out".into()),
+                });
+                app.events();
+            }
+            "stop" => app.stop(1),
+            "click again" => {
+                let output = chat_frame(&mut app, &context, vec![]);
+                chat_frame(&mut app, &context, click_named(&output, "回复后发送"));
+            }
+            _ => {
+                // Typed over, then deleted: nothing is left to send.
+                app.state.chats[0].draft = "x".into();
+                chat_frame(&mut app, &context, vec![]);
+                chat_frame(
+                    &mut app,
+                    &context,
+                    vec![press(egui::Key::End), press(egui::Key::Backspace)],
+                );
+                assert!(app.state.chats[0].draft.is_empty());
+            }
+        }
+        assert!(app.send_after.is_empty(), "{end}");
+        let sending = app.active.get(&1).is_some_and(|job| job.request != 9);
+        assert!(!sending, "{end}");
+        if end != "clear" {
+            assert_eq!(app.state.chats[0].draft, "Next instruction", "{end}");
+        }
+        app.stop(1);
     }
 }
 
@@ -281,8 +409,15 @@ fn links_are_not_read_with_a_workspace_or_with_the_preference_off() {
     }
 }
 
+/// The tests that point web search at a fixture server take turns: the address is one
+/// for the whole process.
+static SEARCH_ENDPOINT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn a_follow_up_is_searched_for_with_a_query_the_model_writes_from_the_chat() {
+    let _turn = SEARCH_ENDPOINT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let query = concat!(
         "data: {\"choices\":[{\"delta\":{\"content\":\"**Query:** \\u201cegui Wayland support\\u201d\"},\"finish_reason\":\"stop\"}]}\n\n",
         "data: [DONE]\n\n"
@@ -338,6 +473,9 @@ fn a_follow_up_is_searched_for_with_a_query_the_model_writes_from_the_chat() {
 
 #[test]
 fn with_web_search_on_a_message_goes_with_the_results_and_the_top_page() {
+    let _turn = SEARCH_ENDPOINT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let results = r#"<div class="result"><h2 class="result__title"><a rel="nofollow" class="result__a"
         href="//duckduckgo.com/l/?uddg=http%3A%2F%2Fexample.com%2Fnews&amp;rut=x">Egui news</a></h2>
         <a class="result__snippet" href="//duckduckgo.com/l/?uddg=http%3A%2F%2Fexample.com%2Fnews">Version 0.40 is out.</a></div>"#;

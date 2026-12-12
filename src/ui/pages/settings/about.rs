@@ -161,6 +161,13 @@ fn shortcuts(ui: &mut egui::Ui) {
             format(Modifiers::NONE, Key::ArrowUp),
         ),
         (
+            t!(
+                "回复结束后再发送（回复进行中）",
+                "Send when the reply finishes (while one is written)"
+            ),
+            format(Modifiers::NONE, Key::Tab),
+        ),
+        (
             t!("新建对话", "New chat"),
             format(Modifiers::COMMAND, Key::N),
         ),

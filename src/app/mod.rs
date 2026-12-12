@@ -99,6 +99,8 @@ pub(crate) struct JanusApp {
     links_reading: HashMap<u64, String>,
     /// The links already read for each chat's next message.
     links_read: HashMap<u64, Vec<String>>,
+    /// Chats whose draft is sent as soon as the reply being written finishes.
+    send_after: std::collections::HashSet<u64>,
     models_loading: bool,
     models_pending: std::collections::HashSet<u64>,
     route_cursor: HashMap<String, u64>,

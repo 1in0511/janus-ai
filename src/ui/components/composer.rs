@@ -26,6 +26,8 @@ pub(crate) struct Composer<'a> {
     /// The workspace's files, relative and `/`-separated, that `@` offers.
     pub files: &'a [String],
     pub busy: bool,
+    /// Whether the draft goes out by itself when the reply being written finishes.
+    pub queued: bool,
     pub focus: &'a mut bool,
     pub can_focus: bool,
     pub models: model_picker::ModelList<'a>,
@@ -40,6 +42,8 @@ pub(crate) struct Composer<'a> {
 #[derive(Default)]
 pub(crate) struct Action {
     pub send: bool,
+    /// Send the draft when the reply being written finishes, or no longer do.
+    pub toggle_queue: bool,
     pub attach: bool,
     pub paste_image: bool,
     pub remove_attachment: Option<usize>,
@@ -150,6 +154,9 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                         });
                         send
                     });
+                    if props.busy && !props.queued {
+                        action.toggle_queue = ui.input_mut(|input| take_plain(input, Key::Tab));
+                    }
                     if props.text.is_empty() && props.attachments.is_empty() && !props.busy {
                         action.edit_last = ui.input_mut(|input| {
                             input.consume_key(Modifiers::NONE, Key::ArrowUp)
@@ -275,6 +282,9 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                                     atoms::icon_button(ui, Icon::Send, if props.busy { t!("打断并发送", "Interrupt and send") } else { t!("发送消息", "Send message") }, 36., true)
                                         .clicked();
                             });
+                            if props.busy {
+                                action.toggle_queue |= queue_button(ui, props.queued).clicked();
+                            }
                         }
 
                         action.model = model_picker::show(ui, props.models, props.force_model_menu, props.settings);
@@ -287,6 +297,10 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
     });
 
     action.send &= props.attaching.is_none();
+    // Only a message there is can wait; taking one back works whatever the field holds.
+    let empty =
+        props.text.trim().is_empty() && props.attachments.is_empty() && props.command.is_none();
+    action.toggle_queue &= props.queued || (!empty && props.attaching.is_none());
     action
 }
 
@@ -355,23 +369,7 @@ fn web_search_button(ui: &mut egui::Ui, on: bool) -> egui::Response {
         "联网搜索：发送前先搜索网页，把搜索结果和排名靠前的网页随消息发给模型",
         "Web search: search the web before sending, and send the results and the top pages with the message"
     );
-    if !on {
-        return atoms::circle_button(ui, Icon::Globe, tooltip, 32.);
-    }
-    let accent = ui.visuals().hyperlink_color;
-    let (uri, svg) = Icon::Globe.svg();
-    let image = egui::Image::from_bytes(uri, svg)
-        .tint(accent)
-        .fit_to_exact_size(egui::vec2(18., 18.));
-    ui.add(
-        egui::Button::image_and_text(
-            image,
-            egui::RichText::new(t!("联网搜索", "Web search")).color(accent),
-        )
-        .frame(false)
-        .min_size(egui::vec2(32., 32.)),
-    )
-    .on_hover_text(tooltip)
+    toggle_button(ui, Icon::Globe, on, t!("联网搜索", "Web search"), tooltip)
 }
 
 fn read_only_button(ui: &mut egui::Ui, on: bool) -> egui::Response {
@@ -379,21 +377,43 @@ fn read_only_button(ui: &mut egui::Ui, on: bool) -> egui::Response {
         "只读：模型只能读取、搜索文件和网页，不能修改文件、运行命令或使用 MCP 工具",
         "Read-only: the model can read and search files and the web, but not change files, run commands or use MCP tools"
     );
+    toggle_button(ui, Icon::Eye, on, t!("只读", "Read-only"), tooltip)
+}
+
+fn queue_button(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    let tooltip = t!(
+        "回复结束后自动发送这条消息（Tab），不打断正在进行的回复；再点一次取消",
+        "Send this message when the reply finishes (Tab), without interrupting it; click again to cancel"
+    );
+    toggle_button(
+        ui,
+        Icon::Clock,
+        on,
+        t!("回复后发送", "After reply"),
+        tooltip,
+    )
+}
+
+/// A round icon button while off; while on, the icon and `label` in the accent color.
+fn toggle_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    on: bool,
+    label: &str,
+    tooltip: &str,
+) -> egui::Response {
     if !on {
-        return atoms::circle_button(ui, Icon::Eye, tooltip, 32.);
+        return atoms::circle_button(ui, icon, tooltip, 32.);
     }
     let accent = ui.visuals().hyperlink_color;
-    let (uri, svg) = Icon::Eye.svg();
+    let (uri, svg) = icon.svg();
     let image = egui::Image::from_bytes(uri, svg)
         .tint(accent)
         .fit_to_exact_size(egui::vec2(18., 18.));
     ui.add(
-        egui::Button::image_and_text(
-            image,
-            egui::RichText::new(t!("只读", "Read-only")).color(accent),
-        )
-        .frame(false)
-        .min_size(egui::vec2(32., 32.)),
+        egui::Button::image_and_text(image, egui::RichText::new(label).color(accent))
+            .frame(false)
+            .min_size(egui::vec2(32., 32.)),
     )
     .on_hover_text(tooltip)
 }

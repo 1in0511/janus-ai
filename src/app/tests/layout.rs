@@ -274,6 +274,24 @@ fn every_page_fits_the_narrowest_window_in_chinese_and_english() {
                 .into_iter()
                 .map(|p| format!("chat: {p}")),
         );
+        // A message waiting for that reply, with the read-only switch beside it.
+        app.state.chats[0].draft = "Then update the changelog".into();
+        app.state.chats[0].workspace = Some(std::path::PathBuf::from("/tmp/project"));
+        app.state.settings.preferences.read_only = true;
+        app.send_after.insert(1);
+        for _ in 0..3 {
+            output = chat_frame_at_size(&mut app, &context, Vec::new(), size);
+        }
+        assert!(
+            output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.job.text == t!("回复后发送", "After reply"))),
+            "the waiting message is marked"
+        );
+        problems.extend(
+            crowded_text(&output, size)
+                .into_iter()
+                .map(|p| format!("chat with a waiting message: {p}")),
+        );
 
         app.open_settings();
         let mut output = settings_frame(&mut app, &context, Vec::new(), size);

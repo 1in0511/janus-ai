@@ -205,8 +205,8 @@ impl JanusApp {
                 false,
             );
         }
-        if self.state.selected == Some(id) && pending.as_deref() == Some(draft.as_str()) {
-            self.start(draft);
+        if pending.as_deref() == Some(draft.as_str()) {
+            self.start_in(id, draft);
         }
     }
 }
