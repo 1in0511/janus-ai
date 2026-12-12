@@ -5,13 +5,64 @@ use crate::inference::native::{
 };
 use serde_json::{Value, json};
 
+/// Whether the model may think for minutes with nothing streamed: OpenAI's reasoning
+/// models send nothing until they answer unless a summary is asked for, which needs a
+/// verified organization.
+pub(crate) fn thinks_quietly(settings: &Settings, api: Api) -> bool {
+    let Some(profile) = super::profile(settings) else {
+        return false;
+    };
+    matches!(
+        profile.kind,
+        ReasoningKind::OpenAi | ReasoningKind::OpenRouter
+    ) && matches!(api, Api::Chat | Api::Responses)
+        && profile.select(settings.reasoning.get(&settings.model).copied()) != ReasoningEffort::Off
+}
+
+/// Whether the round in progress has an answer from Claude that calls a tool without
+/// beginning with its thinking. The round starts after the last message from the user
+/// that is more than tool results.
+fn unsigned_tool_round(body: &Value) -> bool {
+    let Some(messages) = body["messages"].as_array() else {
+        return false;
+    };
+    let start = messages
+        .iter()
+        .rposition(|message| {
+            message["role"] == "user"
+                && message["content"]
+                    .as_array()
+                    .is_none_or(|blocks| blocks.iter().any(|block| block["type"] != "tool_result"))
+        })
+        .map_or(0, |index| index + 1);
+    messages[start..]
+        .iter()
+        .filter(|message| message["role"] == "assistant")
+        .any(|message| {
+            let blocks = message["content"].as_array();
+            let calls = blocks.is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_use"));
+            let thought = blocks
+                .and_then(|blocks| blocks.first())
+                .is_some_and(|block| {
+                    matches!(
+                        block["type"].as_str(),
+                        Some("thinking" | "redacted_thinking")
+                    )
+                });
+            calls && !thought
+        })
+}
+
 pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
     use ReasoningKind::*;
     let Some(profile) = super::profile(settings) else {
         return;
     };
     let effort = profile.select(settings.reasoning.get(&settings.model).copied());
-    let off = effort == ReasoningEffort::Off;
+    // Claude with a thinking budget refuses a tool round whose answer does not begin
+    // with its signed thinking, which a round written at another service lost.
+    let off = effort == ReasoningEffort::Off
+        || profile.kind == AnthropicBudget && api == Api::Anthropic && unsigned_tool_round(body);
     match profile.kind {
         OpenAi | OpenRouter => {
             if api == Api::Chat && profile.kind == OpenAi {
@@ -117,4 +168,43 @@ pub(crate) fn validate(settings: &Settings) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inference::native::model::{ApiProtocol, Provider};
+
+    #[test]
+    fn claude_thinks_on_only_where_its_signed_thinking_came_along() {
+        let settings = Settings {
+            provider: Provider::Anthropic,
+            protocol: ApiProtocol::Anthropic,
+            model: "claude-sonnet-4-5".into(),
+            ..Default::default()
+        };
+        let round = |first: Value| {
+            json!({"messages":[
+                {"role":"user","content":[{"type":"text","text":"Fix it"}]},
+                {"role":"assistant","content":[first,{"type":"tool_use","id":"t1","name":"read_file","input":{}}]},
+                {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}
+            ]})
+        };
+        let mut signed =
+            round(json!({"type":"thinking","thinking":"Look first.","signature":"sig"}));
+        apply(&settings, Api::Anthropic, &mut signed);
+        assert_eq!(signed["thinking"]["type"], "enabled");
+        // Written at another service, the round lost its thinking.
+        let mut stripped = round(json!({"type":"text","text":"Reading it."}));
+        apply(&settings, Api::Anthropic, &mut stripped);
+        assert_eq!(stripped["thinking"]["type"], "disabled");
+        // A new request from the user starts a round of its own.
+        stripped["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"user","content":[{"type":"text","text":"Thanks"}]}));
+        stripped.as_object_mut().unwrap().remove("thinking");
+        apply(&settings, Api::Anthropic, &mut stripped);
+        assert_eq!(stripped["thinking"]["type"], "enabled");
+    }
 }

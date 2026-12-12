@@ -77,6 +77,17 @@ fn failed_responses_preserve_partial_text_and_expose_the_failure_reason() {
             .unwrap()
             .contains("upstream disconnected")
     );
+    assert!(!decoder.error_transient, "no code says it is passing");
+
+    // A server error or rate limit reported mid-stream is tried again.
+    for code in ["server_error", "rate_limit_exceeded"] {
+        let mut decoder = Decoder::new(crate::inference::Api::Responses);
+        let event = json!({"type":"response.failed","response":{"error":{"code":code,"message":"An error occurred while processing your request."}}});
+        decoder
+            .feed(format!("data: {event}\n\n").as_bytes())
+            .unwrap();
+        assert!(decoder.error_transient, "{code}");
+    }
 }
 
 #[test]

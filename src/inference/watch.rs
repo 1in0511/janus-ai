@@ -24,6 +24,9 @@ pub(super) struct StreamWatch {
     started: Instant,
     last_generation: Instant,
     generated: usize,
+    /// The model may think with nothing streamed, so before its first output only the
+    /// overall limit applies.
+    quiet_start: bool,
 }
 impl StreamWatch {
     pub(super) fn new(limits: Limits) -> Self {
@@ -33,7 +36,12 @@ impl StreamWatch {
             started: now,
             last_generation: now,
             generated: 0,
+            quiet_start: false,
         }
+    }
+    pub(super) fn quiet_start(mut self, quiet: bool) -> Self {
+        self.quiet_start = quiet;
+        self
     }
     pub(super) fn observe(&mut self, generated: usize) {
         self.observe_at(Instant::now(), generated);
@@ -45,7 +53,11 @@ impl StreamWatch {
         }
     }
     pub(super) fn deadline(&self) -> Instant {
-        (self.last_generation + self.limits.generation_idle).min(self.started + self.limits.total)
+        let end = self.started + self.limits.total;
+        if self.quiet_start && self.generated == 0 {
+            return end;
+        }
+        (self.last_generation + self.limits.generation_idle).min(end)
     }
     /// A stalled stream may resume on a new connection; the overall limit is final.
     pub(super) fn error(&self) -> super::recovery::Failure {
@@ -88,6 +100,16 @@ mod tests {
         assert_eq!(watch.deadline(), deadline);
         watch.observe_at(start + Duration::from_secs(850), 300);
         assert_eq!(watch.deadline(), start + Duration::from_secs(900));
+    }
+
+    #[test]
+    fn a_model_that_thinks_quietly_has_until_the_overall_limit_to_begin() {
+        let mut watch = StreamWatch::new(Limits::default()).quiet_start(true);
+        let start = watch.started;
+        assert_eq!(watch.deadline(), start + Duration::from_secs(900));
+        // Once it answers, a pause is a stall again.
+        watch.observe_at(start + Duration::from_secs(400), 10);
+        assert_eq!(watch.deadline(), start + Duration::from_secs(580));
     }
 
     #[test]

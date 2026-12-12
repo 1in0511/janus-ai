@@ -16,7 +16,22 @@ fn error(value: &Value) -> Option<Value> {
             "code": value["code"],
         }));
     }
-    value.get("error").filter(|e|!e.is_null()).cloned().or_else(||matches!(value["type"].as_str(),Some("response.failed"|"response.incomplete")).then(||json!({"message":value["response"]["error"]["message"].as_str().or_else(||value["response"]["incomplete_details"]["reason"].as_str()).unwrap_or(t!("模型响应未完成", "The model response is incomplete"))})))
+    if let Some(error) = value.get("error").filter(|e| !e.is_null()) {
+        return Some(error.clone());
+    }
+    if !matches!(
+        value["type"].as_str(),
+        Some("response.failed" | "response.incomplete")
+    ) {
+        return None;
+    }
+    // The code and type come along, so a server error or rate limit is tried again.
+    let failure = &value["response"]["error"];
+    let message = failure["message"]
+        .as_str()
+        .or_else(|| value["response"]["incomplete_details"]["reason"].as_str())
+        .unwrap_or(t!("模型响应未完成", "The model response is incomplete"));
+    Some(json!({"message": message, "code": failure["code"], "type": failure["type"]}))
 }
 /// An id for a tool call its service gave none: unique across rounds and runs, as a
 /// conversation later replayed to Claude must not repeat one.

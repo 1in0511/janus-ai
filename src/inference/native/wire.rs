@@ -165,11 +165,15 @@ pub(crate) fn request(
                         m[key] = json!(items.into_iter().map(|(_, v)| v).collect::<Vec<_>>());
                     }
                 }
-                let preserve = service.provider != Provider::OpenAi
-                    || !opaque.is_empty()
-                    || ["deepseek", "kimi", "glm", "qwen"]
-                        .iter()
-                        .any(|s| service.model.to_ascii_lowercase().contains(s));
+                // Mistral and Groq refuse fields they do not know: they get back only
+                // the thinking they wrote themselves, never another service's.
+                let strict = matches!(service.provider, Provider::Mistral | Provider::Groq);
+                let preserve = !opaque.is_empty()
+                    || !strict
+                        && (service.provider != Provider::OpenAi
+                            || ["deepseek", "kimi", "glm", "qwen"]
+                                .iter()
+                                .any(|s| service.model.to_ascii_lowercase().contains(s)));
                 if !preserve {
                     m.as_object_mut().unwrap().remove("reasoning_content");
                 }
@@ -400,9 +404,13 @@ pub(crate) fn request(
                 b["modalities"] = json!(["image", "text"]);
             }
             if let Some(tokens) = service.max_output_tokens {
-                // Only OpenAI's own API wants the newer field; gateways that speak the
-                // protocol at another address take the long-standing one.
-                b[if service.official_openai() {
+                // OpenAI's own API wants the newer field, and so does any address that
+                // passes OpenAI's reasoning models through, such as Azure OpenAI, which
+                // refuses the old one for them. Other gateways take the long-standing one.
+                b[if service.official_openai()
+                    || service.provider != Provider::OpenRouter
+                        && openai_reasoning(source["model"].as_str().unwrap_or(""))
+                {
                     "max_completion_tokens"
                 } else {
                     "max_tokens"
@@ -428,6 +436,13 @@ pub(crate) fn request(
             b
         }
         Api::Gemini => {
+            let mut output = output;
+            if source["model"]
+                .as_str()
+                .is_some_and(|model| model.contains("gemini-3"))
+            {
+                sign_foreign_calls(&mut output);
+            }
             let mut b = json!({"contents":output});
             if !system.is_empty() {
                 b["systemInstruction"] =
@@ -554,4 +569,86 @@ pub(crate) fn validate(service: &ModelService, api: Api, has_pdf: bool) -> Resul
         .into());
     }
     Ok(())
+}
+
+/// OpenAI's reasoning models, by name, wherever they are served: they take
+/// `max_completion_tokens` and refuse `max_tokens`.
+fn openai_reasoning(model: &str) -> bool {
+    let name = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    ["o1", "o3", "o4", "gpt-5", "gpt-6"].iter().any(|family| {
+        name.strip_prefix(family)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '.']))
+    })
+}
+
+/// Gemini 3 refuses a function call of the turn in progress without the thought
+/// signature it was written with, which a call written at another service or model
+/// never had. Google documents this stand-in for such calls.
+fn sign_foreign_calls(contents: &mut [Value]) {
+    const STAND_IN: &str = "skip_thought_signature_validator";
+    let start = contents
+        .iter()
+        .rposition(|content| {
+            content["role"] == "user"
+                && content["parts"].as_array().is_some_and(|parts| {
+                    parts
+                        .iter()
+                        .any(|part| part.get("functionResponse").is_none())
+                })
+        })
+        .map_or(0, |index| index + 1);
+    for content in &mut contents[start..] {
+        let Some(parts) = content["parts"].as_array_mut() else {
+            continue;
+        };
+        if parts
+            .iter()
+            .any(|part| part.get("thoughtSignature").is_some())
+        {
+            continue;
+        }
+        if let Some(call) = parts
+            .iter_mut()
+            .find(|part| part.get("functionCall").is_some())
+        {
+            call["thoughtSignature"] = json!(STAND_IN);
+        }
+    }
+}
+
+#[cfg(test)]
+mod signature_tests {
+    use super::*;
+
+    #[test]
+    fn calls_of_the_turn_in_progress_without_a_signature_get_the_stand_in() {
+        let call = |name: &str| json!({"functionCall":{"name":name,"args":{}}});
+        let mut contents = vec![
+            json!({"role":"user","parts":[{"text":"Earlier"}]}),
+            json!({"role":"model","parts":[call("old")]}),
+            json!({"role":"user","parts":[{"functionResponse":{"name":"old","response":{}}}]}),
+            json!({"role":"user","parts":[{"text":"Now"}]}),
+            json!({"role":"model","parts":[call("a"), call("b")]}),
+            json!({"role":"user","parts":[{"functionResponse":{"name":"a","response":{}}}]}),
+            json!({"role":"model","parts":[{"functionCall":{"name":"c","args":{}},"thoughtSignature":"real"}]}),
+        ];
+        sign_foreign_calls(&mut contents);
+        assert!(
+            contents[1]["parts"][0].get("thoughtSignature").is_none(),
+            "earlier turns stay"
+        );
+        assert_eq!(
+            contents[4]["parts"][0]["thoughtSignature"],
+            "skip_thought_signature_validator"
+        );
+        assert!(
+            contents[4]["parts"][1].get("thoughtSignature").is_none(),
+            "only the first call"
+        );
+        assert_eq!(contents[6]["parts"][0]["thoughtSignature"], "real");
+    }
 }

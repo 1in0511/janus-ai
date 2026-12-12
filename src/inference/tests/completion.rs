@@ -190,6 +190,30 @@ fn an_address_that_answers_with_a_web_page_is_named_and_not_retried() {
 }
 
 #[test]
+fn when_the_other_protocol_is_missing_too_the_first_refusal_is_shown() {
+    let (mut settings, server) = scripted_service(vec![
+        (
+            "404 Not Found",
+            "application/json",
+            r#"{"error":{"message":"The model `gpt-typo` does not exist or you do not have access to it."}}"#,
+        ),
+        (
+            "404 Not Found",
+            "application/json",
+            r#"{"error":{"message":"Not Found"}}"#,
+        ),
+    ]);
+    settings.model = "gpt-typo".into();
+    let error = run_request(stream_chat(&settings, &[], |_| {}, |_| {})).unwrap_err();
+    assert!(error.contains("does not exist"), "{error}");
+    assert_eq!(
+        server.join().unwrap().len(),
+        2,
+        "the other protocol was tried"
+    );
+}
+
+#[test]
 fn a_not_found_from_an_address_without_a_version_suggests_adding_v1() {
     for versioned in [false, true] {
         // A 404 also tries the service's other protocols.

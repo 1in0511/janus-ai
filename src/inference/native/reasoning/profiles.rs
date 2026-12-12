@@ -52,6 +52,11 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
         } else if ["qwen3", "deepseek-r1", "deepseek-v4"]
             .iter()
             .any(|name| model.contains(name))
+            // Qwen3 Coder and the 2507 Instruct models do not think, and Ollama refuses
+            // a request that asks them to either way.
+            && !["coder", "instruct", "embedding"]
+                .iter()
+                .any(|name| model.contains(name))
         {
             profile(OllamaToggle, &[Off, On])
         } else {

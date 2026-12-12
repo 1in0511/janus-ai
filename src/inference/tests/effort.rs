@@ -164,6 +164,20 @@ fn unsupported_levels_and_custom_wire_formats_do_not_emit_invalid_controls() {
     let mut settings = configured(Provider::Anthropic, "claude-sonnet-4-5", Effort::High);
     settings.max_output_tokens = Some(512);
     assert!(crate::inference::prepare_attachments(&settings, &mut []).is_err());
+    // Ollama refuses `think` for Qwen3 models that do not think.
+    for model in ["qwen3-coder:30b", "qwen3:30b-a3b-instruct-2507-q4_K_M"] {
+        let settings = configured(Provider::Ollama, model, Effort::On);
+        assert!(
+            ReasoningProfile::for_service(&settings).is_none(),
+            "{model}"
+        );
+        assert!(
+            request_body(&settings, &[], Api::Ollama)
+                .get("think")
+                .is_none(),
+            "{model}"
+        );
+    }
 }
 
 #[test]
@@ -252,4 +266,73 @@ fn adaptive_claude_thinking_has_room_beside_the_reply() {
     // With thinking off, where a model allows it, the plain default stays.
     let off = configured(Provider::Anthropic, "claude-opus-4-6", Effort::Off);
     assert_eq!(request_body(&off, &[], Api::Anthropic)["max_tokens"], 8192);
+}
+
+#[test]
+fn openai_reasoning_models_get_their_output_limit_field_at_any_address() {
+    let field = |provider: Provider, model: &str| {
+        let mut settings = configured(provider, model, Effort::Low);
+        settings.max_output_tokens = Some(256);
+        settings.base_url = "https://gateway.example/v1".into();
+        set_protocol(&mut settings, Api::Chat);
+        let body = request_body(&settings, &[], Api::Chat);
+        ["max_completion_tokens", "max_tokens"]
+            .into_iter()
+            .find(|key| body.get(*key).is_some())
+    };
+    for model in ["gpt-5.1", "o4-mini", "openai/gpt-5-mini", "o3"] {
+        assert_eq!(
+            field(Provider::OpenAi, model),
+            Some("max_completion_tokens"),
+            "{model}"
+        );
+    }
+    for model in ["llama-3.3-70b", "gpt-4o", "gpt-oss-120b", "omni-moderation"] {
+        assert_eq!(
+            field(Provider::OpenAi, model),
+            Some("max_tokens"),
+            "{model}"
+        );
+    }
+    assert_eq!(
+        field(Provider::OpenRouter, "openai/gpt-5"),
+        Some("max_tokens")
+    );
+}
+
+#[test]
+fn thinking_another_model_wrote_is_not_sent_to_services_that_refuse_unknown_fields() {
+    use crate::domain::{Message, Role};
+    let messages = [
+        Message {
+            replay: None,
+            role: Role::User,
+            content: "Plan it".into(),
+            reasoning_content: None,
+            attachments: Vec::new(),
+        },
+        Message {
+            replay: None,
+            role: Role::Assistant,
+            content: "Here is the plan.".into(),
+            reasoning_content: Some("Thinking it through.".into()),
+            attachments: Vec::new(),
+        },
+        Message {
+            replay: None,
+            role: Role::User,
+            content: "Go on".into(),
+            reasoning_content: None,
+            attachments: Vec::new(),
+        },
+    ];
+    let sent = |provider: Provider, model: &str| {
+        let settings = configured(provider, model, Effort::Low);
+        request_body(&settings, &messages, Api::Chat)["messages"][1]
+            .get("reasoning_content")
+            .is_some()
+    };
+    assert!(!sent(Provider::Mistral, "mistral-large-latest"));
+    assert!(!sent(Provider::Groq, "llama-3.3-70b-versatile"));
+    assert!(sent(Provider::DeepSeek, "deepseek-chat"));
 }

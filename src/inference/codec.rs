@@ -144,6 +144,10 @@ impl Codec {
         self.retried = true;
         self.request(settings, body).map(Some)
     }
+    /// Whether the model may think for long before anything arrives.
+    pub(super) fn thinks_quietly(&self) -> bool {
+        native::reasoning::apply::thinks_quietly(&self.connection.policy(), self.api)
+    }
     pub(super) fn remember(&self) {
         if let Ok(mut cache) = sessions().lock() {
             if cache.len() >= 256 {

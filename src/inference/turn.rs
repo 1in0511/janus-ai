@@ -260,12 +260,21 @@ async fn attempt_turn(
         progress(TurnProgress::Requesting);
         response = super::transport::send_wire(&http, settings, &codec, wire).await?;
         if !response.status().is_success() {
-            let status = response.status().as_u16();
+            let second = response.status().as_u16();
+            // The other protocol not being there either says nothing new: the first
+            // refusal, such as a model that does not exist, is the one to read.
+            if matches!(second, 404 | 405 | 501) {
+                return Err(super::recovery::Failure::http(
+                    status.as_u16(),
+                    explained(status.as_u16(), error),
+                    retry_after,
+                ));
+            }
             let retry_after = super::recovery::retry_after(response.headers());
             let error = http_error(response, &Secrets::of(settings)).await;
             return Err(super::recovery::Failure::http(
-                status,
-                explained(status, error),
+                second,
+                explained(second, error),
                 retry_after,
             ));
         }
@@ -345,11 +354,12 @@ async fn attempt_turn(
         }
         return Ok(turn);
     }
+    let quiet = codec.thinks_quietly();
     let mut decoder = Decoder::with_codec(codec);
     let mut received = false;
     let mut answer = String::new();
     let mut total = 0;
-    let mut watch = StreamWatch::new(limits);
+    let mut watch = StreamWatch::new(limits).quiet_start(quiet);
     let mut previous_generation = 0;
     let mut reasoning_finished = false;
     let mut activity_at = Instant::now() - Duration::from_secs(1);

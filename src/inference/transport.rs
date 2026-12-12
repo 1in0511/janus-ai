@@ -76,11 +76,9 @@ pub(super) fn client(settings: &Settings) -> Result<Client> {
     client_for(settings, &settings.base_url)
 }
 
-pub(crate) fn client_for(settings: &Settings, target: &str) -> Result<Client> {
-    let mut builder = Client::builder()
-        .connect_timeout(Duration::from_secs(settings.requests.connect_seconds))
-        .redirect(reqwest::redirect::Policy::none());
-    let loopback = Url::parse(target).ok().is_some_and(|url| {
+/// Whether `target` is on this computer.
+fn loopback(target: &str) -> bool {
+    Url::parse(target).ok().is_some_and(|url| {
         url.host_str().is_some_and(|host| {
             host.eq_ignore_ascii_case("localhost")
                 || host
@@ -88,8 +86,28 @@ pub(crate) fn client_for(settings: &Settings, target: &str) -> Result<Client> {
                     .parse::<std::net::IpAddr>()
                     .is_ok_and(|ip| ip.is_loopback())
         })
-    });
-    if loopback {
+    })
+}
+
+/// How long to wait for a response to begin. A model run on the user's own computer, as
+/// Ollama's are, answers only once it has loaded and read the whole prompt, which on a
+/// first request with a large model can take minutes; a service elsewhere answers at
+/// once and streams the rest.
+fn response_wait(settings: &Settings) -> Duration {
+    let local = settings.provider == crate::domain::settings::Provider::Ollama
+        || loopback(&settings.base_url);
+    let seconds = settings.requests.response_seconds;
+    Duration::from_secs(match local {
+        true => seconds.max(settings.requests.total_seconds),
+        false => seconds,
+    })
+}
+
+pub(crate) fn client_for(settings: &Settings, target: &str) -> Result<Client> {
+    let mut builder = Client::builder()
+        .connect_timeout(Duration::from_secs(settings.requests.connect_seconds))
+        .redirect(reqwest::redirect::Policy::none());
+    if loopback(target) {
         builder = builder.no_proxy();
     } else {
         builder = match settings.network.for_model() {
@@ -287,18 +305,15 @@ pub(super) async fn send_wire(
         None => request,
     };
     let request = authenticate(request.json(&wire.body), &codec.auth(), settings)?;
-    let response = tokio::time::timeout(
-        Duration::from_secs(settings.requests.response_seconds),
-        send(request),
-    )
-    .await
-    .map_err(|_| {
-        super::recovery::Failure::transient(t!(
-            "模型协议请求响应超时",
-            "The model protocol request timed out waiting for a response"
-        ))
-    })?
-    .map_err(super::recovery::Failure::connection)?;
+    let response = tokio::time::timeout(response_wait(settings), send(request))
+        .await
+        .map_err(|_| {
+            super::recovery::Failure::transient(t!(
+                "模型协议请求响应超时",
+                "The model protocol request timed out waiting for a response"
+            ))
+        })?
+        .map_err(super::recovery::Failure::connection)?;
     if response.status().is_success() {
         codec.remember();
     }
@@ -374,4 +389,25 @@ pub(super) fn validate_header(key: &str) -> Result<()> {
         .into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+
+    #[test]
+    fn a_model_on_this_computer_has_time_to_load_before_it_answers() {
+        let mut settings = Settings::default();
+        settings.connection.base_url = "https://api.example.com/v1".into();
+        let remote = response_wait(&settings);
+        assert_eq!(remote.as_secs(), settings.requests.response_seconds);
+        settings.connection.base_url = "http://127.0.0.1:11434".into();
+        assert_eq!(
+            response_wait(&settings).as_secs(),
+            settings.requests.total_seconds
+        );
+        settings.connection.base_url = "http://192.168.1.20:11434".into();
+        settings.connection.provider = crate::domain::settings::Provider::Ollama;
+        assert!(response_wait(&settings) > remote);
+    }
 }
