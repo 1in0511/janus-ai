@@ -80,8 +80,19 @@ impl Decoder {
         self.reasoning.take_update()
     }
 
-    pub(super) fn into_turn(self, text: String) -> Turn {
-        let thinking = self.thinking();
+    pub(super) fn into_turn(mut self, mut text: String) -> Turn {
+        let mut thinking = self.thinking();
+        if self.inline_thinking.is_empty() {
+            if let Some((before, after)) = inline::closed_only(&text) {
+                thinking = if thinking.trim().is_empty() {
+                    before.to_owned()
+                } else {
+                    format!("{before}\n\n{thinking}")
+                };
+                self.inline_thinking = before.to_owned();
+                text = after.to_owned();
+            }
+        }
         let mut output = Vec::new();
         if let Some(opaque) = self.codec.opaque {
             output.push(serde_json::json!({"janus_provider_output":opaque}));

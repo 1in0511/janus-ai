@@ -7,7 +7,9 @@ pub(crate) async fn stream_chat(
     mut delta: impl FnMut(String),
     steps: impl FnMut(StepUpdate),
 ) -> Result<(), String> {
-    // Without a workspace nothing is asked again once shown, so nothing is retracted.
+    // Only the streamed text is passed on: a chat without a workspace takes text back
+    // only to settle a reply that differs at its end from what streamed, which tests
+    // that need it check through the app.
     Session {
         settings,
         messages,

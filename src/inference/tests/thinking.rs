@@ -345,3 +345,22 @@ fn inline_thinking_goes_back_only_to_the_model_that_wrote_it() {
     let body = crate::inference::request_body(&settings, &[round("another model".into())]);
     assert_eq!(body["messages"][0]["content"], "Done.");
 }
+
+#[test]
+fn a_reply_that_only_closes_its_thinking_is_split_when_it_ends() {
+    let mut decoder = Decoder::default();
+    let source = format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        json!({"choices":[{"delta":{"content":"先想一想。\n</think>\n\n答案。"},"finish_reason":"stop"}]})
+    );
+    let answer: String = decoder.feed(source.as_bytes()).unwrap().concat();
+    // While it streams nothing tells it apart from the reply.
+    assert!(answer.starts_with("先想一想。"));
+    let turn = decoder.into_turn(answer);
+    assert_eq!(turn.text, "答案。");
+    assert_eq!(turn.thinking, "先想一想。");
+    assert!(
+        turn.output
+            .contains(&json!({"janus_inline_thinking":"先想一想。"}))
+    );
+}

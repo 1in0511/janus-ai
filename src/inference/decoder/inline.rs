@@ -115,6 +115,21 @@ impl Inline {
     }
 }
 
+/// A reply whose thinking began in the prompt, as chat templates that open the tag
+/// themselves do (Qwen3's thinking models, QwQ, DeepSeek-R1 served without a reasoning
+/// parser): the model writes only the closing tag. Known only when the reply ends, so
+/// the thinking and the reply it splits into are returned then. A tag inside a code
+/// block, or after an opening one, is the model's text.
+pub(super) fn closed_only(text: &str) -> Option<(&str, &str)> {
+    let end = text.find(CLOSE)?;
+    let thinking = text[..end].trim();
+    let fenced = text[..end].matches("```").count() % 2 == 1;
+    if thinking.is_empty() || fenced || text[..end].contains(OPEN) {
+        return None;
+    }
+    Some((thinking, text[end + CLOSE.len()..].trim_start()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +184,22 @@ mod tests {
         // A tag later in the reply is the model's text.
         let text = "Answer.\n<think>later</think>";
         assert_eq!(split_all(&[text]), (text.to_owned(), String::new(), 0));
+    }
+
+    #[test]
+    fn a_reply_with_only_the_closing_tag_splits_when_it_ends() {
+        assert_eq!(
+            closed_only("先想一想。\n</think>\n\n答案是 42。"),
+            Some(("先想一想。", "答案是 42。"))
+        );
+        for text in [
+            "No tags here.",
+            "</think> at the very start",
+            "Write `<think>` and then </think> to close it.",
+            "```xml\n</think>\n```",
+        ] {
+            assert_eq!(closed_only(text), None, "{text}");
+        }
     }
 
     #[test]

@@ -85,11 +85,28 @@ impl Session<'_> {
             }
             let messages = super::context::fit(self.settings, without_tool_rounds(messages), None);
             let mut context = super::context::Context::new(messages, self.interaction);
+            let mut streamed = String::new();
             let mut report = |event: super::context::ModelEvent<'_>| match event {
-                ModelEvent::Text(text) => reply(Reply::Text(text)),
+                ModelEvent::Text(text) => {
+                    streamed.push_str(&text);
+                    reply(Reply::Text(text))
+                }
                 event => reporter.model_event(1, event),
             };
             let turn = context.turn(self.settings, &mut report).await?;
+            // What is shown becomes exactly the reply's text, as for a tool round: thinking
+            // the model closed without opening is known only at the end.
+            if !turn.text.is_empty() && turn.text != streamed {
+                match turn.text.strip_prefix(streamed.as_str()) {
+                    Some(rest) => reply(Reply::Text(rest.to_owned())),
+                    None => {
+                        if !streamed.is_empty() {
+                            reply(Reply::Retract(streamed.len()));
+                        }
+                        reply(Reply::Text(turn.text.clone()));
+                    }
+                }
+            }
             if !turn.calls.is_empty() {
                 return Err(t!(
                     "未选择工作区，不能调用本地工具",

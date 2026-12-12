@@ -331,3 +331,41 @@ fn a_saved_prompt_picked_with_a_slash_goes_out_around_the_message() {
         &json!({"role":"user","content":"Translate into English: bonjour"})
     );
 }
+
+#[test]
+fn thinking_a_model_closes_without_opening_leaves_the_reply_when_it_ends() {
+    let chunk = |text: &str, done: bool| {
+        let mut value = json!({"choices":[{"delta":{"content":text}}]});
+        if done {
+            value["choices"][0]["finish_reason"] = json!("stop");
+        }
+        format!("data: {value}\n\n")
+    };
+    let stream = [
+        chunk("先想一想。\n", false),
+        chunk("</think>\n\n答案", false),
+        chunk("是 42。", true),
+        "data: [DONE]\n\n".into(),
+    ]
+    .concat();
+    let (mut service, server) = scripted_service(vec![("200 OK", "text/event-stream", &stream)]);
+    set_protocol(&mut service, crate::inference::Api::Chat);
+    service.model = "fixture-model".into();
+    let mut app = app();
+    app.state.settings.connection = service.connection;
+    app.state.settings.chat_model = "fixture-model".into();
+    app.start("问题".into());
+    wait_for_reply(&mut app);
+    let chat = &app.state.chats[0];
+    assert_eq!(chat.messages.last().unwrap().content, "答案是 42。");
+    let thinking: String = chat
+        .traces
+        .last()
+        .unwrap()
+        .steps
+        .iter()
+        .map(|step| step.thinking.as_str())
+        .collect();
+    assert!(thinking.contains("先想一想。"), "{thinking}");
+    server.join().unwrap();
+}
