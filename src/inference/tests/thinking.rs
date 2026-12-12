@@ -300,8 +300,9 @@ fn thinking_written_at_the_start_of_the_reply_is_shown_as_thinking() {
             assert!(decoder.reasoning_finished);
             answer
         } else {
-            let response =
-                json!({"choices":[{"message":{"content":content},"finish_reason":"stop"}]});
+            // An empty reasoning field, as some services send, takes nothing away.
+            let message = json!({"content":content,"reasoning_content":""});
+            let response = json!({"choices":[{"message":message,"finish_reason":"stop"}]});
             let response = decoder.convert_complete(response).unwrap();
             decoder.capture_complete(&response);
             decoder.split_complete(response_text(&response))
@@ -309,7 +310,38 @@ fn thinking_written_at_the_start_of_the_reply_is_shown_as_thinking() {
         assert_eq!(answer, "结果为 42。");
         let turn = decoder.into_turn(answer);
         assert_eq!(turn.thinking.trim(), "先检查输入。");
-        // It is not sent back as the service's own reasoning field.
-        assert_eq!(turn.reasoning_content, None);
+        // It is not sent back as the service's own reasoning field, but kept to go back
+        // inside the reply, as it came.
+        assert_eq!(turn.reasoning_content.unwrap_or_default(), "");
+        let kept = json!({"janus_inline_thinking":"先检查输入。"});
+        assert!(turn.output.contains(&kept), "{:?}", turn.output);
     }
+}
+
+#[test]
+fn inline_thinking_goes_back_only_to_the_model_that_wrote_it() {
+    use crate::domain::transcript::{RecordedTurn, Replay};
+    let settings = support::codec_settings(crate::inference::Api::Chat);
+    let round = |origin: String| {
+        let mut message = Message::text(Role::Assistant, "");
+        message.replay = Some(Replay {
+            turn: RecordedTurn {
+                origin: Some(origin),
+                text: "Done.".into(),
+                calls: Vec::new(),
+                output: vec![json!({"janus_inline_thinking":"Check first."})],
+                reasoning: None,
+            },
+            results: Vec::new(),
+        });
+        message
+    };
+    let same = crate::inference::protocol::origin(&settings);
+    let body = crate::inference::request_body(&settings, &[round(same)]);
+    assert_eq!(
+        body["messages"][0]["content"],
+        "<think>\nCheck first.\n</think>\n\nDone."
+    );
+    let body = crate::inference::request_body(&settings, &[round("another model".into())]);
+    assert_eq!(body["messages"][0]["content"], "Done.");
 }

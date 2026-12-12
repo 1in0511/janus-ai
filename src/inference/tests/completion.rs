@@ -261,4 +261,25 @@ fn a_refused_request_with_pictures_says_the_model_may_not_take_them() {
         assert_eq!(error.contains("可能不支持图片输入"), noted, "{error}");
         server.join().unwrap();
     }
+    // A picture sent earlier says little about a model no catalog knows, unless the
+    // service speaks of images.
+    let mut earlier = Message::text(Role::User, "what is this");
+    earlier.attachments = vec![picture];
+    let messages = [
+        earlier,
+        Message::text(Role::Assistant, "A cat."),
+        Message::text(Role::User, "and now a long story"),
+    ];
+    for (detail, noted) in [
+        ("This model's maximum context length is 8192 tokens", false),
+        ("Image input is not supported for this model", true),
+    ] {
+        let body = json!({ "error": { "message": detail } }).to_string();
+        let (mut settings, server) =
+            scripted_service(vec![("400 Bad Request", "application/json", &body)]);
+        settings.model = "unknown-fixture".into();
+        let error = run_request(stream_chat(&settings, &messages, |_| {}, |_| {})).unwrap_err();
+        assert_eq!(error.contains("可能不支持图片输入"), noted, "{error}");
+        server.join().unwrap();
+    }
 }

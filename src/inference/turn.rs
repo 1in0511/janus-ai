@@ -236,8 +236,14 @@ async fn attempt_turn(
         let status = response.status();
         let retry_after = super::recovery::retry_after(response.headers());
         let error = http_error(response, &settings.api_key).await;
+        // Decided by the first refusal: another protocol tried after it may fail for
+        // reasons of its own.
+        let first_hint = super::errors::picture_hint(settings, &body, status.as_u16(), &error);
         let explained = |status: u16, mut error: String| {
-            if let Some(hint) = super::errors::picture_hint(settings, &body, status) {
+            let hint = first_hint
+                .clone()
+                .or_else(|| super::errors::picture_hint(settings, &body, status, &error));
+            if let Some(hint) = hint {
                 error.push('\n');
                 error.push_str(&hint);
             }
@@ -288,6 +294,9 @@ async fn attempt_turn(
             })??;
         let mut decoder = Decoder::with_codec(codec);
         let value = decoder.convert_complete(value)?;
+        // Captured first: a reasoning field, even an empty one, replaces the thinking
+        // shown so far, and the thinking written inside the reply comes after it.
+        decoder.capture_complete(&value);
         let text = decoder.split_complete(response_text(&value));
         let has_text = !text.trim().is_empty();
         if has_text {
@@ -308,7 +317,6 @@ async fn attempt_turn(
                 delay: None,
             });
         }
-        decoder.capture_complete(&value);
         if let Some(error) = decoder.error.take() {
             return Err(stream_failure(&decoder, &error, &settings.api_key));
         }

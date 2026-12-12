@@ -53,14 +53,24 @@ pub(super) fn image(ui: &mut egui::Ui, node: &Node<'_>, style: InlineStyle<'_>) 
             .max_width(ui.available_width())
             .alt_text(&alt)
             .corner_radius(crate::ui::theme::BUTTON_CORNER_RADIUS);
-        match image.load_for_size(ui.ctx(), ui.available_size()) {
-            Ok(_) => Some(ui.add(image).tooltip(if title.is_empty() {
-                alt.as_str()
-            } else {
-                title.as_ref()
-            })),
-            Err(_) => None,
+        let poll = image.load_for_size(ui.ctx(), ui.available_size()).ok()?;
+        let ready = matches!(poll, egui::load::TexturePoll::Ready { .. });
+        // A picture loading again after it was let go keeps the room it had.
+        let image = match crate::ui::pictures::last_size(ui.ctx(), &source_uri) {
+            Some(size) if !ready && size.x > 0. => {
+                image.fit_to_exact_size(size * (ui.available_width() / size.x).min(1.))
+            }
+            _ => image,
+        };
+        let response = ui.add(image).tooltip(if title.is_empty() {
+            alt.as_str()
+        } else {
+            title.as_ref()
+        });
+        if ready {
+            crate::ui::pictures::shown(ui.ctx(), &source_uri, response.rect.size());
         }
+        Some(response)
     });
     if let Some(response) = result {
         if let Some(path) = saved_file(&source_uri) {

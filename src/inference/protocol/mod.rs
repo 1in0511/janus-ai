@@ -54,12 +54,30 @@ pub(crate) fn for_route(mut body: Value, settings: &Settings) -> Value {
     }
     body
 }
+/// A round's text as the model wrote it: thinking it wrote between `<think>` tags goes
+/// back to the same model and connection, as the services that write it ask; others get
+/// the text alone.
+fn with_inline_thinking(
+    settings: &Settings,
+    turn: &crate::domain::transcript::RecordedTurn,
+) -> String {
+    let thinking = turn
+        .output
+        .iter()
+        .find_map(|output| output[super::decoder::INLINE_THINKING].as_str())
+        .filter(|_| turn.origin.as_deref() == Some(origin(settings).as_str()));
+    match thinking {
+        Some(thinking) => format!("<think>\n{thinking}\n</think>\n\n{}", turn.text),
+        None => turn.text.clone(),
+    }
+}
 pub(crate) fn request_body(settings: &Settings, messages: &[Message]) -> Value {
     let mut history = Vec::new();
     let messages: Vec<Value> = messages.iter().flat_map(|m|{
         if let Some(replay) = &m.replay {
             history.push(json!({"origin":replay.turn.origin,"output":replay.turn.output}));
-            let mut values = vec![json!({"role":"assistant","content":replay.turn.text,
+            let content = with_inline_thinking(settings, &replay.turn);
+            let mut values = vec![json!({"role":"assistant","content":content,
                 "tool_calls": replay.turn.calls.iter().map(|c| json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments}})).collect::<Vec<_>>()})];
             if let Some(reasoning) = &replay.turn.reasoning { values[0]["reasoning_content"] = json!(reasoning); }
             values.extend(replay.turn.calls.iter().zip(&replay.results).map(|(c,r)| json!({"role":"tool","tool_call_id":c.id,"content":r})));

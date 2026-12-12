@@ -133,21 +133,40 @@ async fn head(mut response: reqwest::Response) -> Vec<u8> {
 
 /// A note for a refused request that carried pictures to a model not known to take
 /// them, which is the most common reason; services seldom say so plainly, and
-/// OpenRouter answers 404.
+/// OpenRouter answers 404. For a model no catalog knows, the pictures must be in the
+/// newest message or the service must speak of images, since an old picture in the
+/// history says little about why this request failed.
 pub(super) fn picture_hint(
     settings: &crate::domain::Settings,
     body: &Value,
     status: u16,
+    error: &str,
 ) -> Option<String> {
     let refused = matches!(status, 400 | 404 | 415 | 422 | 500);
-    let pictures = body["messages"]
+    let messages = body["messages"]
         .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|message| message["content"].as_array())
-        .flatten()
-        .any(|part| part["type"] == "image_url");
-    (refused && pictures && !settings.model_takes_images(&settings.model)).then(|| {
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let carries = |message: &Value| {
+        message["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|part| part["type"] == "image_url"))
+    };
+    let newest = messages
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "user")
+        .is_some_and(carries);
+    let error = error.to_lowercase();
+    let speaks_of_images = ["image", "vision", "modalit", "图片", "图像"]
+        .iter()
+        .any(|word| error.contains(word));
+    let likely = match settings.model_images(&settings.model) {
+        Some(true) => false,
+        Some(false) => messages.iter().any(carries),
+        None => newest || (speaks_of_images && messages.iter().any(carries)),
+    };
+    (refused && likely).then(|| {
         tf!(
             "这条请求带有图片，而 {} 可能不支持图片输入：可以换一个支持图片的模型，或移除图片后再发。",
             "This request carried pictures, and {} may not take image input: pick a model that does, or remove the pictures and send again.",

@@ -8,6 +8,9 @@ mod text;
 
 pub(super) use text::response_text;
 
+/// The key in a turn's provider output for thinking the model wrote inside its reply.
+pub(crate) const INLINE_THINKING: &str = "janus_inline_thinking";
+
 use super::{
     Result,
     reasoning::Reasoning,
@@ -28,6 +31,8 @@ pub(super) struct Decoder {
     pub(super) tool_calls: BTreeMap<u64, ToolCall>,
     reasoning: Reasoning,
     inline: inline::Inline,
+    /// The thinking taken out of the reply, which goes back to the same model with it.
+    inline_thinking: String,
     usage: TokenUsage,
     pub(super) generated_bytes: usize,
     pub(super) reasoning_bytes: usize,
@@ -55,6 +60,7 @@ impl Decoder {
             tool_calls: Default::default(),
             reasoning: Default::default(),
             inline: Default::default(),
+            inline_thinking: String::new(),
             usage: Default::default(),
             generated_bytes: 0,
             reasoning_bytes: 0,
@@ -79,6 +85,10 @@ impl Decoder {
         let mut output = Vec::new();
         if let Some(opaque) = self.codec.opaque {
             output.push(serde_json::json!({"janus_provider_output":opaque}));
+        }
+        let inline = self.inline_thinking.trim();
+        if !inline.is_empty() {
+            output.push(serde_json::json!({ INLINE_THINKING: inline }));
         }
         Turn {
             service_id: None,
@@ -149,6 +159,7 @@ impl Decoder {
     /// Sends the reply's part of `split` out and keeps its thinking.
     fn take_split(&mut self, split: inline::Split, output: &mut Vec<String>) {
         self.reasoning_bytes += self.reasoning.append_inline(&split.thinking);
+        self.inline_thinking.push_str(&split.thinking);
         self.reasoning_finished |= split.closed;
         if !split.reply.is_empty() {
             output.push(split.reply);
