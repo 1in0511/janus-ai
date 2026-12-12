@@ -15,7 +15,7 @@ Include what an attacker controls (for example a web page the model fetches, a f
 - Sending conversation content, files or keys somewhere without the user acting, for example through content the model writes
 - Exposing API keys beyond the local data folder
 
-Known limits, described in the README, are not vulnerabilities by themselves: API keys are stored in plain text in the local data folder, commands can use the network unless that is turned off, commands can change `AGENTS.md` and skill files in the workspace (listed in their step like any file change), and tools run without asking unless approval is turned on.
+Known limits, described in the README, are not vulnerabilities by themselves: API keys are stored in plain text in the local data folder, commands can use the network unless that is turned off (and on macOS, with it off, can still reach a proxy running on the computer), commands can change `AGENTS.md` and skill files in the workspace (listed in their step like any file change), and tools run without asking unless approval is turned on.
 
 ## Supported versions
 

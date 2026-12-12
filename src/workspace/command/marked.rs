@@ -16,6 +16,9 @@ const FILTER_NONE: c_int = 0;
 const FILTER_PATH: c_int = 1;
 /// Asks without logging a denial for each process asked about.
 const NO_REPORT: c_int = 0x4000_0000;
+/// Asks about the path itself: a command could put a link to another program's folder
+/// in place of its own and have that program killed.
+const NO_FOLLOW: c_int = 0x1000_0000;
 
 /// Kills every process in the sandbox of the command whose private directory is
 /// `directory`, until none is left: one may start another while it is killed.
@@ -60,6 +63,7 @@ fn check() -> Option<Check> {
 /// that lets them write anywhere.
 fn marked(check: Check, directory: &CString, parent: &CString) -> Vec<libc::pid_t> {
     let operation = c"file-write-data".as_ptr();
+    const PATH: c_int = FILTER_PATH | NO_REPORT | NO_FOLLOW;
     let own = std::process::id() as libc::pid_t;
     pids()
         .into_iter()
@@ -67,8 +71,8 @@ fn marked(check: Check, directory: &CString, parent: &CString) -> Vec<libc::pid_
         // SAFETY: the strings outlive the calls, and a path filter takes one path.
         .filter(|&pid| unsafe {
             check(pid, std::ptr::null(), FILTER_NONE) == 1
-                && check(pid, operation, FILTER_PATH | NO_REPORT, directory.as_ptr()) == 0
-                && check(pid, operation, FILTER_PATH | NO_REPORT, parent.as_ptr()) == 1
+                && check(pid, operation, PATH, directory.as_ptr()) == 0
+                && check(pid, operation, PATH, parent.as_ptr()) == 1
         })
         .collect()
 }

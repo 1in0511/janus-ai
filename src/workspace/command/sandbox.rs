@@ -36,22 +36,30 @@ fn kept_directories(
     let Some(guest) = &workspace.guest else {
         return Ok(None);
     };
+    let failed = |_| {
+        t!(
+            "无法创建命令的主目录",
+            "Could not create the command's home directory"
+        )
+    };
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    let mut kept = [guest.join("home"), guest.join("cache")];
-    for directory in &mut kept {
-        builder
-            .create(&*directory)
-            .and_then(|()| directory.canonicalize())
-            .map(|path| *directory = path)
-            .map_err(|_| {
-                t!(
-                    "无法创建命令的主目录",
-                    "Could not create the command's home directory"
-                )
-            })?;
+    builder.create(guest).map_err(failed)?;
+    let guest = guest.canonicalize().map_err(failed)?;
+    builder.recursive(false);
+    let kept = ["home", "cache"].map(|name| guest.join(name));
+    for directory in &kept {
+        // Commands write inside these, so one may have been swapped for a link to
+        // somewhere else; the link goes, not what it leads to.
+        match fs::symlink_metadata(directory) {
+            Ok(entry) if entry.is_dir() => continue,
+            Ok(_) => fs::remove_file(directory).map_err(failed)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(failed(error).into()),
+        }
+        builder.create(directory).map_err(failed)?;
     }
     Ok(Some(kept))
 }

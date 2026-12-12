@@ -124,7 +124,8 @@ impl Runtime {
             })?;
         }
         let kept = super::kept_directories(workspace)?;
-        let home = janus::paths::home_directory();
+        // As it is on disk, which paths are compared with (`/home` may lead to `/var/home`).
+        let home = janus::paths::home_directory().map(|home| home.canonicalize().unwrap_or(home));
         let guest = directory.path().join("guest");
         let mut covered: Vec<PathBuf> = SYSTEM.iter().map(PathBuf::from).collect();
         if let Some(home) = &home {
@@ -135,10 +136,13 @@ impl Runtime {
                     .filter(|path| path.starts_with(home))
             }));
         }
+        let mut writable = vec![workspace.root.clone(), directory.path().to_path_buf()];
+        writable.extend(kept.iter().flatten().cloned());
         let tools = super::user::tools(
             home.as_deref(),
             &crate::platform::login::path_entries(),
             &covered,
+            &writable,
         );
         let private_home = match &kept {
             Some([home, _]) => home.clone(),

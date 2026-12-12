@@ -70,12 +70,33 @@ pub(super) struct Tools {
 /// `bin` or `shims` entry with it when that folder is the tool's own (`~/.bun`,
 /// `~/.pyenv`, `~/miniconda3`, `~/.nvm/versions/node/v22`), so the tool finds its
 /// libraries. The home directory, its secrets and folders many programs share are never
-/// read whole.
-pub(super) fn tools(home: Option<&Path>, entries: &[PathBuf], covered: &[PathBuf]) -> Tools {
+/// read whole. An entry in a folder commands may write, `writable`, is kept on PATH as
+/// it is but makes nothing readable: a command could make it a link to anywhere.
+pub(super) fn tools(
+    home: Option<&Path>,
+    entries: &[PathBuf],
+    covered: &[PathBuf],
+    writable: &[PathBuf],
+) -> Tools {
     let home = home.and_then(|home| home.canonicalize().ok());
+    let writable: Vec<PathBuf> = writable
+        .iter()
+        .filter_map(|folder| folder.canonicalize().ok())
+        .collect();
     let mut tools = Tools::default();
     for entry in entries {
         if !entry.is_absolute() {
+            continue;
+        }
+        let commands_write = entry.ancestors().any(|folder| {
+            folder
+                .canonicalize()
+                .is_ok_and(|folder| writable.iter().any(|root| folder.starts_with(root)))
+        });
+        if commands_write {
+            if !tools.path.contains(entry) {
+                tools.path.push(entry.clone());
+            }
             continue;
         }
         let Ok(real) = entry.canonicalize() else {
@@ -102,9 +123,8 @@ pub(super) fn tools(home: Option<&Path>, entries: &[PathBuf], covered: &[PathBuf
                 if let Some(parent) = parent.filter(|parent| parent != home) {
                     let direct = parent.parent() == Some(home.as_path());
                     let own = TOOL_FOLDERS.contains(&&*first);
-                    let python = ["conda", "forge", "mamba"]
-                        .iter()
-                        .any(|name| first.contains(name));
+                    // Conda, Miniforge and Mamba installs, whatever their folder's name.
+                    let python = parent.join("conda-meta").is_dir();
                     if !direct || own || python {
                         readable = parent;
                     }
@@ -118,7 +138,13 @@ pub(super) fn tools(home: Option<&Path>, entries: &[PathBuf], covered: &[PathBuf
                 {
                     continue;
                 }
-                if let Some(parent) = parent.filter(|parent| parent.components().count() > 2) {
+                // Without a home to keep out, or around one (`/Volumes/Data/bin`), or
+                // beside it (`/Users/Shared/bin`), only the entry is read.
+                if let (Some(home), Some(parent)) = (&home, parent)
+                    && parent.components().count() > 2
+                    && !home.starts_with(&parent)
+                    && parent.parent() != home.parent()
+                {
                     readable = parent;
                 }
             }
@@ -161,12 +187,19 @@ pub(super) fn furnish(home: &Path, user: Option<&Path>) {
     let Some(user) = user else {
         return;
     };
+    // Commands write in the home, so what is there is read and replaced without
+    // following a link or waiting on a pipe they may have put in a file's place.
     let config = home.join(".gitconfig");
-    let current = fs::read_to_string(&config).unwrap_or_default();
-    if !current
-        .lines()
-        .any(|line| line.trim().eq_ignore_ascii_case("[user]"))
-    {
+    let current = match fs::symlink_metadata(&config) {
+        Ok(entry) if entry.is_file() => read(&config, false),
+        // Absent, or a link or pipe in its place, which the file then replaces.
+        _ => Some(String::new()),
+    };
+    if let Some(current) = current.filter(|current| {
+        !current
+            .lines()
+            .any(|line| line.trim().eq_ignore_ascii_case("[user]"))
+    }) {
         let mut name = None;
         let mut email = None;
         // Git reads the XDG file first, so `~/.gitconfig` wins.
@@ -188,14 +221,38 @@ pub(super) fn furnish(home: &Path, user: Option<&Path>) {
             } else {
                 "\n"
             };
-            let _ = fs::write(&config, format!("{current}{separator}[user]\n{section}"));
+            replace(&config, &format!("{current}{separator}[user]\n{section}"));
         }
     }
     let versions = home.join(".tool-versions");
-    if !versions.exists()
+    if fs::symlink_metadata(&versions).is_err()
         && let Some(text) = small(&user.join(".tool-versions"))
     {
-        let _ = fs::write(versions, text);
+        replace(&versions, &text);
+    }
+}
+
+/// Writes `text` to a new file beside `path` and renames it over `path`, which replaces
+/// a link there instead of writing where it leads.
+fn replace(path: &Path, text: &str) {
+    use std::io::Write;
+    let Some(name) = path.file_name() else {
+        return;
+    };
+    let staged = path.with_file_name(format!(".{}.janus", name.to_string_lossy()));
+    let create = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged)
+    };
+    let file = create().or_else(|_| {
+        let _ = fs::remove_file(&staged);
+        create()
+    });
+    let written = file.and_then(|mut file| file.write_all(text.as_bytes()));
+    if written.is_err() || fs::rename(&staged, path).is_err() {
+        let _ = fs::remove_file(&staged);
     }
 }
 
@@ -251,12 +308,26 @@ fn identity(text: &str) -> (Option<String>, Option<String>) {
 
 /// A small text file, or `None`.
 fn small(path: &Path) -> Option<String> {
-    let mut text = String::new();
-    fs::File::open(path)
-        .ok()?
-        .take(64 * 1024)
-        .read_to_string(&mut text)
+    read(path, true)
+}
+
+/// A regular file of at most 64 KiB as text, opened without waiting on a pipe or
+/// device; with `follow` false, not through a link either.
+fn read(path: &Path, follow: bool) -> Option<String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const LIMIT: u64 = 64 * 1024;
+    let flags = libc::O_NONBLOCK | if follow { 0 } else { libc::O_NOFOLLOW };
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)
         .ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(LIMIT).read_to_string(&mut text).ok()?;
     Some(text)
 }
 
@@ -342,6 +413,7 @@ mod tests {
             "bin",
             "go/bin",
             "miniconda3/bin",
+            "miniconda3/conda-meta",
             "Documents/tools/bin",
             ".nvm/versions/node/v22/bin",
         ] {
@@ -372,7 +444,7 @@ mod tests {
             home.join(".bun/bin"),
         ])
         .collect();
-        let tools = tools(Some(&home), &entries, &[home.join(".nvm/versions")]);
+        let tools = tools(Some(&home), &entries, &[home.join(".nvm/versions")], &[]);
         let expected_path: Vec<PathBuf> = [
             ".bun/bin",
             ".pyenv/shims",
@@ -406,6 +478,43 @@ mod tests {
         .chain([elsewhere])
         .collect();
         assert_eq!(tools.read, expected_read);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn path_entries_commands_could_relink_or_that_share_a_folder_read_nothing_more() {
+        let root = folder();
+        let home = root.join("home");
+        let work = home.join("work");
+        for path in [".config/gh", "forgejo/bin", "work"] {
+            fs::create_dir_all(home.join(path)).unwrap();
+        }
+        fs::create_dir_all(root.join("Shared/bin")).unwrap();
+        // A workspace on PATH whose folder a command swapped for a link to secrets.
+        std::os::unix::fs::symlink(home.join(".config"), work.join("scripts")).unwrap();
+        let entries = vec![
+            work.join("scripts"),
+            work.join("scripts/gh"),
+            home.join("forgejo/bin"),
+            root.join("Shared/bin"),
+        ];
+        let tools = tools(Some(&home), &entries, &[], std::slice::from_ref(&work));
+        assert_eq!(
+            tools.path,
+            [
+                work.join("scripts"),
+                work.join("scripts/gh"),
+                home.join("forgejo/bin"),
+                root.join("Shared/bin"),
+            ]
+        );
+        assert_eq!(
+            tools.read,
+            [home.join("forgejo/bin"), root.join("Shared/bin")]
+        );
+        // Without a home to keep out, a `bin` entry is read alone.
+        let alone = super::tools(None, &[home.join("forgejo/bin")], &[], &[]);
+        assert_eq!(alone.read, [home.join("forgejo/bin")]);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -450,6 +559,37 @@ mod tests {
             fs::read_to_string(home.join(".gitconfig")).unwrap(),
             "[user]\n\tname = Agent\n"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn links_and_pipes_a_command_leaves_in_the_home_are_replaced_not_followed() {
+        let root = folder();
+        let (user, home, outside) = (root.join("user"), root.join("home"), root.join("outside"));
+        for folder in [&user, &home, &outside] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(user.join(".gitconfig"), "[user]\n\tname = Ada\n").unwrap();
+        fs::write(user.join(".tool-versions"), "nodejs 22.1.0\n").unwrap();
+        fs::write(outside.join("chat.db"), [0xff, 0xfe, 0]).unwrap();
+        std::os::unix::fs::symlink(outside.join("chat.db"), home.join(".gitconfig")).unwrap();
+        std::os::unix::fs::symlink(outside.join("new"), home.join(".tool-versions")).unwrap();
+        furnish(&home, Some(&user));
+        assert_eq!(fs::read(outside.join("chat.db")).unwrap(), [0xff, 0xfe, 0]);
+        assert!(!outside.join("new").exists());
+        let config = home.join(".gitconfig");
+        assert!(fs::symlink_metadata(&config).unwrap().is_file());
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            "[user]\n\tname = \"Ada\"\n"
+        );
+        // A pipe there neither holds the command up nor stays.
+        fs::remove_file(&config).unwrap();
+        let fifo = std::ffi::CString::new(config.to_str().unwrap()).unwrap();
+        // SAFETY: the path is NUL-terminated.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        furnish(&home, Some(&user));
+        assert!(fs::symlink_metadata(&config).unwrap().is_file());
         fs::remove_dir_all(root).unwrap();
     }
 

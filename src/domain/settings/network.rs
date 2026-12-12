@@ -239,59 +239,110 @@ fn proxies_in(lookup: &dyn Fn(&str) -> Option<String>) -> Proxies {
 }
 
 /// The HTTP and HTTPS proxies set in the system's network settings, as variables.
-#[cfg(target_os = "macos")]
 fn system_proxy() -> Proxies {
-    let Ok(output) = std::process::Command::new("/usr/sbin/scutil")
-        .arg("--proxy")
-        .env_clear()
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-    else {
-        return Default::default();
-    };
-    system_proxy_from(&String::from_utf8_lossy(&output.stdout))
+    system_proxy_from(&scutil_proxy())
+}
+
+/// What `scutil --proxy` prints, asked again at most every few seconds and given up on
+/// when it takes too long, since every command and page read asks.
+#[cfg(target_os = "macos")]
+fn scutil_proxy() -> String {
+    use std::time::{Duration, Instant};
+    static LAST: std::sync::Mutex<Option<(Instant, String)>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((at, text)) = &*last
+        && at.elapsed() < Duration::from_secs(5)
+    {
+        return text.clone();
+    }
+    let text = (|| {
+        let mut child = std::process::Command::new("/usr/sbin/scutil")
+            .arg("--proxy")
+            .env_clear()
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let started = Instant::now();
+        while child.try_wait().ok()?.is_none() {
+            if started.elapsed() > Duration::from_secs(2) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut child.stdout.take()?, &mut text).ok()?;
+        Some(text)
+    })()
+    .unwrap_or_default();
+    *last = Some((Instant::now(), text.clone()));
+    text
 }
 
 #[cfg(not(target_os = "macos"))]
-fn system_proxy() -> Proxies {
-    Default::default()
+fn scutil_proxy() -> String {
+    String::new()
+}
+
+/// The top-level settings `scutil --proxy` prints, and its exceptions list. Settings of
+/// single network services, nested deeper, are left out.
+fn scutil_values(text: &str) -> (std::collections::HashMap<String, String>, Vec<String>) {
+    let mut values = std::collections::HashMap::new();
+    let mut exceptions = Vec::new();
+    let mut within: Vec<String> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line == "}" {
+            within.pop();
+            continue;
+        }
+        let (key, value) = match line.split_once(" : ") {
+            Some((key, value)) => (key.trim(), value.trim()),
+            None => ("", line),
+        };
+        if value.ends_with('{') {
+            within.push(key.to_owned());
+            continue;
+        }
+        match within.as_slice() {
+            [_] => {
+                values.insert(key.to_owned(), value.to_owned());
+            }
+            [_, list] if list == "ExceptionsList" && key.parse::<usize>().is_ok() => {
+                exceptions.push(value.to_owned());
+            }
+            _ => {}
+        }
+    }
+    (values, exceptions)
+}
+
+/// The address of the `kind` proxy (`HTTP` or `HTTPS`) when it is turned on.
+fn enabled_proxy(values: &std::collections::HashMap<String, String>, kind: &str) -> Option<String> {
+    let enabled = values
+        .get(&format!("{kind}Enable"))
+        .is_some_and(|v| v == "1");
+    let host = values.get(&format!("{kind}Proxy"))?;
+    let port = values.get(&format!("{kind}Port"))?;
+    let host = match host.contains(':') && !host.starts_with('[') {
+        true => format!("[{host}]"),
+        false => host.clone(),
+    };
+    (enabled && !host.is_empty()).then(|| format!("http://{host}:{port}"))
 }
 
 /// The variables `scutil --proxy` describes. SOCKS proxies are left out: Python's pip
 /// fails outright on a SOCKS proxy without an extra package.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) fn system_proxy_from(text: &str) -> Proxies {
-    let mut values = std::collections::HashMap::new();
-    let mut exceptions = Vec::new();
-    for line in text.lines().map(str::trim) {
-        let Some((key, value)) = line.split_once(" : ") else {
-            continue;
-        };
-        if key.parse::<usize>().is_ok() {
-            exceptions.push(value.trim().to_owned());
-        } else {
-            values.insert(key.trim().to_owned(), value.trim().to_owned());
-        }
-    }
-    let proxy = |kind: &str| {
-        let enabled = values
-            .get(&format!("{kind}Enable"))
-            .is_some_and(|v| v == "1");
-        let host = values.get(&format!("{kind}Proxy"))?;
-        let port = values.get(&format!("{kind}Port"))?;
-        let host = match host.contains(':') && !host.starts_with('[') {
-            true => format!("[{host}]"),
-            false => host.clone(),
-        };
-        (enabled && !host.is_empty()).then(|| format!("http://{host}:{port}"))
-    };
+    let (values, exceptions) = scutil_values(text);
     let mut proxies = Vec::new();
     for (kind, names) in [
         ("HTTP", ["HTTP_PROXY", "http_proxy"]),
         ("HTTPS", ["HTTPS_PROXY", "https_proxy"]),
     ] {
-        if let Some(url) = proxy(kind) {
+        if let Some(url) = enabled_proxy(&values, kind) {
             proxies.extend(names.map(|name| (name.to_owned(), url.clone())));
         }
     }
@@ -305,11 +356,20 @@ pub(super) fn system_proxy_from(text: &str) -> Proxies {
 
 /// A macOS proxy exception as a `NO_PROXY` entry: `*.local` and `*example.com` name a
 /// domain, `10.*` and `192.168.*` a network; other wildcards cannot be written there.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn bypass_entry(exception: &str) -> Option<String> {
     let name = exception.trim().trim_start_matches('*');
     if name.is_empty() {
         return None;
+    }
+    // `169.254/16`, as macOS lists by default, written out as other programs read it.
+    if let Some((address, bits)) = name.split_once('/')
+        && bits.parse::<u8>().is_ok_and(|bits| bits <= 32)
+    {
+        let mut parts: Vec<_> = address.split('.').collect();
+        if parts.len() < 4 && parts.iter().all(|part| part.parse::<u8>().is_ok()) {
+            parts.resize(4, "0");
+            return Some(format!("{}/{bits}", parts.join(".")));
+        }
     }
     if !name.contains('*') {
         return Some(name.to_owned());

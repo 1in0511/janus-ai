@@ -125,6 +125,12 @@ impl Runtime {
             user.as_deref(),
             &crate::platform::login::path_entries(),
             &read,
+            &[
+                workspace.root.clone(),
+                runtime.directory.clone(),
+                runtime.home.clone(),
+                runtime.cache.clone(),
+            ],
         );
         let mut paths = vec![
             runtime.home.join(".cargo/bin"),
@@ -156,6 +162,16 @@ impl Runtime {
             subpaths(&read),
             subpaths(&write)
         );
+        // A root the command may write in stays where it is: removed and made a link in
+        // its place, the next command's sandbox would follow it anywhere.
+        runtime.profile.push_str(&format!(
+            " (deny file-write-unlink {})",
+            write
+                .iter()
+                .map(|p| format!("(literal {})", quote(p)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
         if runtime.developer.is_some() {
             runtime.profile.push_str(
                 " (allow file-read* (literal \"/Library/Preferences/com.apple.dt.Xcode.plist\"))",
@@ -165,7 +181,9 @@ impl Runtime {
             .profile
             .push_str(" (allow network-bind network-inbound (local ip \"localhost:*\"))");
         if workspace.network.offline_commands {
-            // Servers the command starts itself stay reachable; nothing else is.
+            // Servers the command starts itself stay reachable; nothing else is. A proxy
+            // running here is reachable too: Seatbelt does not reliably deny single
+            // ports after allowing them all.
             runtime
                 .profile
                 .push_str(" (allow network-outbound (remote ip \"localhost:*\"))");

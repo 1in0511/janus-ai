@@ -361,26 +361,38 @@ pub(crate) fn is_remote(name: &str) -> bool {
 }
 
 fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Server> {
-    let mut servers = SERVERS.lock().unwrap();
     let config = &config.running();
     let key = (root.to_path_buf(), config.clone());
-    if let Some(server) = servers.get(&key) {
+    let running = |servers: &HashMap<(PathBuf, McpServer), Arc<Server>>| {
+        let server = servers.get(&key)?;
         let failed = matches!(*server.shared.state.borrow(), State::Failed(_));
         let worked = server.shared.worked.load(Ordering::Relaxed);
         // Counted from the failure: a server that took long to fail is not tried again at
         // once, to hold up the next request as long.
         let recently =
             (*server.shared.failed_at.lock().unwrap()).is_some_and(|at| at.elapsed() < RETRY_AFTER);
-        if !failed || (!worked && recently) {
-            return server.clone();
-        }
+        (!failed || (!worked && recently)).then(|| server.clone())
+    };
+    if let Some(server) = running(&SERVERS.lock().unwrap()) {
+        return server;
+    }
+    // `${VAR}` and the like are filled in as the server starts, so a secret can stay in
+    // the environment rather than the settings; one that cannot be is why it failed.
+    // Both may wait for the login shell or the system's proxy settings, so the servers
+    // stay unlocked meanwhile: the settings page reads their states every frame.
+    let filled = resolved(config, root);
+    let proxy = match &filled {
+        Ok(filled) if filled.url.is_empty() => network.tool_environment().unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let mut servers = SERVERS.lock().unwrap();
+    if let Some(server) = running(&servers) {
+        return server;
     }
     let rooted = !root.as_os_str().is_empty();
     let launched = config.clone();
     let root = root.to_path_buf();
-    // `${VAR}` and the like are filled in as the server starts, so a secret can stay in
-    // the environment rather than the settings; one that cannot be is why it failed.
-    let config = match resolved(config, &root) {
+    let config = match filled {
         Ok(config) => config,
         Err(error) => {
             let server = launch(
@@ -393,7 +405,6 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
         }
     };
     let serve: Serve = if config.url.is_empty() {
-        let proxy = network.tool_environment().unwrap_or_default();
         Box::new(move |receiver, sender, shared| {
             let directory = root.clone();
             let connect = move || {

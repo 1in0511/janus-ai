@@ -268,6 +268,7 @@ fn the_system_proxy_reaches_commands_with_its_exceptions() {
     4 : 192.168.*
     5 : 172.2*
     6 : 10.0.0.*
+    7 : 169.254/16
   }
   HTTPEnable : 1
   HTTPPort : 7890
@@ -278,6 +279,12 @@ fn the_system_proxy_reaches_commands_with_its_exceptions() {
   SOCKSEnable : 1
   SOCKSPort : 7892
   SOCKSProxy : 127.0.0.1
+  __SCOPED__ : <dictionary> {
+    en0 : <dictionary> {
+      HTTPEnable : 0
+      HTTPProxy : 10.1.1.1
+    }
+  }
 }";
     let (proxies, bypass) = super::network::system_proxy_from(text);
     let proxies: Vec<_> = proxies.iter().map(|(k, v)| format!("{k}={v}")).collect();
@@ -292,7 +299,7 @@ fn the_system_proxy_reaches_commands_with_its_exceptions() {
     );
     assert_eq!(
         bypass,
-        "zhihu.com,.local,localhost,127.0.0.0/8,192.168.0.0/16,10.0.0.0/24"
+        "zhihu.com,.local,localhost,127.0.0.0/8,192.168.0.0/16,10.0.0.0/24,169.254.0.0/16"
     );
     let off = text.replace("HTTPEnable : 1", "HTTPEnable : 0");
     let (proxies, _) = super::network::system_proxy_from(&off);
