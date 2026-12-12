@@ -123,7 +123,9 @@ pub(super) async fn run(
     let mut left_open = false;
     while out_open || err_open || status.is_none() {
         tokio::select! {
-            _=&mut deadline=>{timed_out=true;break;}
+            // Once the command has ended, only the drain is waited for: a command that
+            // ended in time did not run too long.
+            _=&mut deadline,if status.is_none()=>{timed_out=true;break;}
             _=&mut drain,if status.is_some()=>{left_open=true;break;}
             result=child.wait(),if status.is_none()=>{
                 status=Some(result.map_err(|e|tf!("无法等待命令结束：{e}", "Could not wait for the command to end: {e}"))?);
