@@ -8,11 +8,44 @@ pub(super) const ENDPOINT: &str = "https://html.duckduckgo.com/html/";
 /// Results returned at most.
 const MAX_RESULTS: usize = 10;
 
+/// Where searches go; tests point it at a server of their own.
+#[cfg(test)]
+pub(crate) static TEST_ENDPOINT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 pub(in super::super) async fn search(
     network: &NetworkSettings,
     args: &Value,
 ) -> Result<Value, String> {
+    #[cfg(test)]
+    let endpoint = TEST_ENDPOINT.lock().unwrap().clone();
+    #[cfg(test)]
+    if let Some(endpoint) = endpoint {
+        return search_at(network, &endpoint, args).await;
+    }
     search_at(network, ENDPOINT, args).await
+}
+
+/// One search result.
+pub(crate) struct Found {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+}
+
+/// Searches the web for `query`, as `web_search` does.
+pub(crate) async fn find(network: &NetworkSettings, query: &str) -> Result<Vec<Found>, String> {
+    let output = search(network, &json!({ "query": query })).await?;
+    let field = |result: &Value, key: &str| result[key].as_str().unwrap_or_default().to_owned();
+    Ok(output["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|result| Found {
+            title: field(result, "title"),
+            url: field(result, "url"),
+            snippet: field(result, "snippet"),
+        })
+        .collect())
 }
 
 pub(super) async fn search_at(

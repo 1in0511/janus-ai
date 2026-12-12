@@ -39,3 +39,25 @@ fn at_most_three_links_are_read() {
     assert_eq!(links(&text).len(), 3);
     assert!(links("no links here, just http and https").is_empty());
 }
+
+#[test]
+fn a_search_query_is_the_message_on_one_line_cut_at_a_word() {
+    use super::query;
+    assert_eq!(
+        query("  what is new\n in  egui?  ").as_deref(),
+        Some("what is new in egui?")
+    );
+    assert_eq!(query(" \n "), None);
+    let long = "word ".repeat(60);
+    let cut = query(&long).unwrap();
+    assert!(cut.len() <= 200 && cut.ends_with("word"), "{cut}");
+    assert_eq!(query(&"字".repeat(300)).unwrap().chars().count(), 200);
+}
+
+#[test]
+fn dates_count_from_1970_through_leap_days() {
+    use super::date;
+    assert_eq!(date(0), "1970-01-01");
+    assert_eq!(date(11_016), "2000-02-29");
+    assert_eq!(date(20_799), "2026-12-12");
+}

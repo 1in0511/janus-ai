@@ -40,7 +40,7 @@
 - **Token use and cost per reply**: beside the model's name each reply shows the tokens it used and, priced from models.dev, about what it cost, cache reads included.
 - **MCP tools**: workspace chats can use the tools of local or remote MCP servers, set up with the same `mcpServers` JSON other clients document.
 - **Looks at images**: with a model that takes images, workspace chats can view a picture in the workspace, such as a chart a script drew or a screenshot, scaled down to what the model needs.
-- **Searches and reads the web**: workspace chats can search the web (DuckDuckGo, no key needed) and fetch a page as readable text, with headings, lists, code and links kept and menus and scripts left out; long pages are read in parts. In chats without a workspace, the pages a message links to are read when it is sent and go along with it, so any model can use them.
+- **Searches and reads the web**: workspace chats can search the web (DuckDuckGo, no key needed) and fetch a page as readable text, with headings, lists, code and links kept and menus and scripts left out; long pages are read in parts. In chats without a workspace, the pages a message links to are read when it is sent and go along with it, so any model can use them; with the globe button on, Janus also searches the web for the message and sends the results and the top pages with it.
 
 ## Install and build
 

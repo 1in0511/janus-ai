@@ -42,6 +42,7 @@ pub(crate) enum Icon {
     Sparkle,
     Pin,
     Branch,
+    Globe,
 }
 
 impl Icon {
@@ -123,6 +124,12 @@ impl Icon {
                 "bytes://icons/branch.svg",
                 icon_svg!(
                     r#"<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10M18 8v1a5 5 0 0 1-5 5H9a3 3 0 0 0-3 3"/>"#
+                ),
+            ),
+            Self::Globe => (
+                "bytes://icons/globe.svg",
+                icon_svg!(
+                    r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>"#
                 ),
             ),
             Self::Check => (

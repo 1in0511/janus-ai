@@ -13,6 +13,8 @@ pub(crate) struct Composer<'a> {
     pub attachments: &'a [crate::domain::attachment::Attachment],
     /// What is being added to the message while the message waits for it.
     pub attaching: Option<&'static str>,
+    /// Whether the web is searched before sending, where it can be (no workspace).
+    pub web_search: Option<bool>,
     pub workspace: Option<&'a Path>,
     /// What this chat asks of the model on top of the default instructions.
     pub instructions: &'a str,
@@ -44,6 +46,8 @@ pub(crate) struct Action {
     pub workspace: Option<workspace_picker::Action>,
     /// Open this chat's instructions.
     pub instructions: bool,
+    /// Turn searching the web before sending on or off.
+    pub toggle_web_search: bool,
     /// Send this saved prompt with the message, in place of the `/` typed for it.
     pub pick_prompt: Option<usize>,
     /// Send the message without the prompt picked for it.
@@ -199,6 +203,9 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                         action.workspace = workspace_picker::show(ui, props.workspace);
                     });
                     action.instructions = instructions_button(ui, props.instructions).clicked();
+                    if let Some(on) = props.web_search {
+                        action.toggle_web_search = web_search_button(ui, on).clicked();
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let empty = props.text.trim().is_empty() && props.attachments.is_empty() && props.command.is_none();
                         if props.busy && empty {
@@ -285,6 +292,30 @@ mod tests;
 
 /// Opens this chat's instructions: an icon until there are some, then the icon and a
 /// word in the link colour, with the instructions in the tooltip.
+fn web_search_button(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    let tooltip = t!(
+        "联网搜索：发送前先搜索网页，把搜索结果和排名靠前的网页随消息发给模型",
+        "Web search: search the web before sending, and send the results and the top pages with the message"
+    );
+    if !on {
+        return atoms::circle_button(ui, Icon::Globe, tooltip, 32.);
+    }
+    let accent = ui.visuals().hyperlink_color;
+    let (uri, svg) = Icon::Globe.svg();
+    let image = egui::Image::from_bytes(uri, svg)
+        .tint(accent)
+        .fit_to_exact_size(egui::vec2(18., 18.));
+    ui.add(
+        egui::Button::image_and_text(
+            image,
+            egui::RichText::new(t!("联网搜索", "Web search")).color(accent),
+        )
+        .frame(false)
+        .min_size(egui::vec2(32., 32.)),
+    )
+    .on_hover_text(tooltip)
+}
+
 fn instructions_button(ui: &mut egui::Ui, instructions: &str) -> egui::Response {
     let instructions = instructions.trim();
     if instructions.is_empty() {

@@ -13,6 +13,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - `web_search` tool: workspace chats can search the web through DuckDuckGo, with no key to set up, and get titles, addresses and snippets to read further with `fetch_url`.
 - `view_image` tool: with a model the catalog lists as taking images, workspace chats can look at a PNG, JPEG or WebP picture in the workspace; large pictures are scaled down, and only the latest few stay in the request.
 - In chats without a workspace, the pages a message links to are read when it is sent and attached as text, so any model can use them; links in code and to local addresses are left alone, and it can be turned off under Settings → Workspace and tools.
+- Web search for chats without a workspace: with the globe button beside the message field on, Janus searches DuckDuckGo for the message, reads the top three pages and sends them with the results, dated, as one text attachment.
 - Optional approval before commands, MCP tools or file changes run.
 - Undo for the file changes a reply made with the file tools, and, when Git is installed, for the text files its shell commands changed or deleted; a command's step shows the files it changed, and lists the files it created, which undo keeps.
 - Find in the open chat with Cmd+F (Ctrl+F), with matches marked in replies, code and your own messages; chat search from the sidebar with Cmd+K (Ctrl+K), opening the chat on the match; it also finds chats by the name of their workspace folder.

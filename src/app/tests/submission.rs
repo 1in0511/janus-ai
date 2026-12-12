@@ -164,6 +164,7 @@ fn send_with_links(settings: &crate::domain::settings::Settings, draft: &str) ->
     use crate::domain::settings::{NetworkSettings, ProxyMode, ProxyScope};
     let mut app = app();
     app.state.settings.base_url = settings.base_url.clone();
+    app.state.settings.preferences = settings.preferences;
     app.state.settings.network = NetworkSettings {
         mode: ProxyMode::Custom,
         scope: ProxyScope::Tools,
@@ -268,4 +269,106 @@ fn links_are_not_read_with_a_workspace_or_with_the_preference_off() {
         );
         app.stop(1);
     }
+}
+
+#[test]
+fn with_web_search_on_a_message_goes_with_the_results_and_the_top_page() {
+    let results = r#"<div class="result"><h2 class="result__title"><a rel="nofollow" class="result__a"
+        href="//duckduckgo.com/l/?uddg=http%3A%2F%2Fexample.com%2Fnews&amp;rut=x">Egui news</a></h2>
+        <a class="result__snippet" href="//duckduckgo.com/l/?uddg=http%3A%2F%2Fexample.com%2Fnews">Version 0.40 is out.</a></div>"#;
+    let page = "<html><head><title>Egui news</title></head><body><main><p>Version 0.40 adds a new layout engine.</p></main></body></html>";
+    let reply = r#"{"choices":[{"message":{"content":"It adds a layout engine."},"finish_reason":"stop"}]}"#;
+    let (settings, server) = crate::inference::tests::support::scripted_service(vec![
+        ("200 OK", "text/html; charset=utf-8", results),
+        ("200 OK", "text/html; charset=utf-8", page),
+        ("200 OK", "application/json", reply),
+    ]);
+    let endpoint = settings.base_url.replace("/v1", "/html/");
+    *crate::workspace::tools::web_search_endpoint()
+        .lock()
+        .unwrap() = Some(endpoint);
+    let mut settings = settings;
+    settings.preferences.search_web = true;
+    let app = send_with_links(&settings, "what is new in egui?");
+    *crate::workspace::tools::web_search_endpoint()
+        .lock()
+        .unwrap() = None;
+    let requests = server.join().unwrap();
+    assert!(
+        requests[0].starts_with("GET /html/?q=what+is+new+in+egui%3F "),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("GET http://example.com/news "),
+        "{}",
+        requests[1]
+    );
+    let sent = &requests[2];
+    assert!(
+        sent.contains("# Web search: what is new in egui?"),
+        "{sent}"
+    );
+    assert!(sent.contains("1. Egui news — http://example.com/news"));
+    assert!(sent.contains("Version 0.40 is out."));
+    assert!(sent.contains("Version 0.40 adds a new layout engine."));
+    let chat = &app.state.chats[0];
+    let names: Vec<_> = chat.messages[0]
+        .attachments
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect();
+    assert_eq!(names, ["搜索 what is new in egui.md"]);
+    assert!(app.toast.is_none());
+}
+
+#[test]
+fn the_web_search_button_shows_without_a_workspace_and_turns_search_on_and_off() {
+    let mut app = app();
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    theme::apply(&context);
+    egui_extras::install_image_loaders(&context);
+    let label = "联网搜索：发送前先搜索网页，把搜索结果和排名靠前的网页随消息发给模型";
+    let find = |output: &egui::FullOutput| {
+        output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label().is_some_and(|l| l == label || l == "联网搜索"))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+    };
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, vec![]);
+    let bounds = find(&output).expect("the button in a chat without a workspace");
+    let pos = egui::pos2(
+        ((bounds.x0 + bounds.x1) / 2.) as f32,
+        ((bounds.y0 + bounds.y1) / 2.) as f32,
+    );
+    let press = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    chat_frame(
+        &mut app,
+        &context,
+        vec![egui::Event::PointerMoved(pos), press(true), press(false)],
+    );
+    assert!(app.state.settings.preferences.search_web);
+    assert!(app.settings_draft.preferences.search_web && app.dirty);
+    app.state.chats[0].workspace = Some(crate::workspace::fixture());
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, vec![]);
+    assert!(
+        find(&output).is_none(),
+        "workspace chats search with a tool instead"
+    );
 }

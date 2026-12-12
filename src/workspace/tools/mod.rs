@@ -7,7 +7,16 @@ mod search;
 mod transfer;
 mod undo;
 mod web;
-pub(crate) use web::{Page, read_page};
+pub(crate) use web::{
+    Page, read_page,
+    search::{Found, find},
+};
+
+/// Where `web_search` and web search in chats go, for tests to point elsewhere.
+#[cfg(test)]
+pub(crate) fn web_search_endpoint() -> &'static std::sync::Mutex<Option<String>> {
+    &web::search::TEST_ENDPOINT
+}
 
 use super::Workspace;
 use crate::domain::changes::FileChange;

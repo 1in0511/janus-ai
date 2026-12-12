@@ -40,6 +40,7 @@ fn frame_with_usage(
                         text,
                         attachments: &[],
                         attaching: None,
+                        web_search: None,
                         workspace: None,
                         instructions: "",
                         prompts: &settings.prompts,

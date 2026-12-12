@@ -227,13 +227,17 @@ impl JanusApp {
                         text: &mut chat.draft,
                         attachments: &chat.draft_attachments,
                         attaching: if self.links_reading.contains_key(&id) {
-                            Some(t!("正在读取链接…", "Reading links…"))
+                            Some(t!("正在读取网页…", "Reading from the web…"))
                         } else if self.attachments_loading.contains(&id) {
                             Some(t!("正在添加附件…", "Adding attachments…"))
                         } else {
                             None
                         },
                         workspace: chat.workspace.as_deref(),
+                        web_search: chat
+                            .workspace
+                            .is_none()
+                            .then_some(self.state.settings.preferences.search_web),
                         instructions: &chat.instructions,
                         prompts: &self.state.settings.prompts,
                         command: chat
@@ -339,6 +343,12 @@ impl JanusApp {
         }
         if action.stop {
             self.stop(id);
+        }
+        if action.toggle_web_search {
+            let on = !self.state.settings.preferences.search_web;
+            self.state.settings.preferences.search_web = on;
+            self.settings_draft.preferences.search_web = on;
+            self.dirty = true;
         }
         if action.send {
             self.start(self.state.chats[index].draft.clone());

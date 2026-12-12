@@ -56,6 +56,9 @@ pub(crate) struct Preferences {
     /// Read the web pages linked in a message to a chat without a workspace and send
     /// them along, so any model can use them.
     pub read_links: bool,
+    /// Search the web for each message in a chat without a workspace, and send the
+    /// results along.
+    pub search_web: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -72,6 +75,7 @@ impl Default for Preferences {
             follow_output: true,
             attention: true,
             read_links: true,
+            search_web: false,
         }
     }
 }
