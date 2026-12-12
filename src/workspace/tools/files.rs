@@ -257,14 +257,22 @@ pub(super) fn edited(before: &str, args: &Value) -> Result<String, String> {
     } else {
         (old.to_owned(), new.to_owned())
     };
+    // Line numbers copied from `read_file` along with the text are not in the file.
+    let (old, new) = match without_line_numbers(&old) {
+        Some(plain) if !before.contains(&old) => {
+            let new = without_line_numbers(&new).unwrap_or(new);
+            (plain, new)
+        }
+        _ => (old, new),
+    };
     let (old, new) = (old.as_str(), new.as_str());
     let count = before.matches(old).count();
     if count == 0 {
-        return Err(t!(
-            "未找到 old_text，文件可能已变化，请重新读取",
-            "old_text was not found; the file may have changed, read it again"
-        )
-        .into());
+        let after = loose_edit(before, old, new, flag(args, "replace_all"))?;
+        if after.len() > MAX_FILE_BYTES {
+            return Err(t!("修改后的文件超过 1 MiB", "The modified file exceeds 1 MiB").into());
+        }
+        return Ok(after);
     }
     if count > 1 && !flag(args, "replace_all") {
         return Err(tf!(
@@ -281,6 +289,168 @@ pub(super) fn edited(before: &str, args: &Value) -> Result<String, String> {
         return Err(t!("修改后的文件超过 1 MiB", "The modified file exceeds 1 MiB").into());
     }
     Ok(after)
+}
+
+/// `text` without the `N: ` that `read_file` puts before each line, when every line
+/// that has text starts with one and the numbers count up one at a time.
+fn without_line_numbers(text: &str) -> Option<String> {
+    let mut expected = None;
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        let rest = &line[digits..];
+        let rest = rest
+            .strip_prefix(": ")
+            .or_else(|| rest.strip_prefix(':').filter(|rest| rest.trim().is_empty()));
+        let (Some(rest), Ok(number)) = (rest, line[..digits].parse::<u64>()) else {
+            if line.trim().is_empty() {
+                lines.push(line);
+                continue;
+            }
+            return None;
+        };
+        if expected.is_some_and(|expected| expected != number) {
+            return None;
+        }
+        expected = Some(number + 1);
+        lines.push(rest);
+    }
+    expected.map(|_| lines.join("\n"))
+}
+
+/// Text shown back to the model from the file: at most this many bytes.
+const SHOWN_BYTES: usize = 4096;
+
+/// An edit whose `old` is not in `before` as written. Models often get the whitespace
+/// at the ends of lines wrong, so whole lines that match with it left out are replaced.
+/// Lines that match only with their indentation left out are not guessed at: the error
+/// shows how they read in the file, so the next try can copy them, and so does a first
+/// line found on its own.
+fn loose_edit(before: &str, old: &str, new: &str, all: bool) -> Result<String, String> {
+    let not_found = || -> String {
+        t!(
+            "未找到 old_text，文件可能已变化，请重新读取",
+            "old_text was not found; the file may have changed, read it again"
+        )
+        .into()
+    };
+    let lines = line_spans(before);
+    let whole = old.ends_with('\n');
+    let mut wanted: Vec<&str> = old
+        .split('\n')
+        .map(|line| line.trim_end_matches('\r'))
+        .collect();
+    if whole {
+        wanted.pop();
+    }
+    if wanted.iter().all(|line| line.trim().is_empty()) {
+        return Err(not_found());
+    }
+    let line = |index: usize| &before[lines[index].0..lines[index].1];
+    let find = |same: fn(&str, &str) -> bool| -> Vec<usize> {
+        (0..lines.len().saturating_sub(wanted.len() - 1))
+            .filter(|&start| {
+                wanted
+                    .iter()
+                    .enumerate()
+                    .all(|(offset, want)| same(line(start + offset), want))
+            })
+            .collect()
+    };
+    let shown = |start: usize, count: usize| -> String {
+        let end = (start + count).min(lines.len());
+        let text = &before[lines[start].0..lines[end - 1].1];
+        let mut cut = text.len().min(SHOWN_BYTES);
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        if cut < text.len() {
+            format!("{}\n…", &text[..cut])
+        } else {
+            text.to_owned()
+        }
+    };
+    let mut starts = find(|line, want| line.trim_end() == want.trim_end());
+    if starts.len() > 1 && !all {
+        return Err(tf!(
+            "old_text 忽略行尾空白后匹配 {} 处，请补充唯一上下文或设置 replace_all",
+            "old_text matches {} places when spaces at line ends are ignored; add context to make it unique or set replace_all",
+            starts.len()
+        ));
+    }
+    if !starts.is_empty() {
+        // Matches that overlap an earlier one are left for it.
+        let mut next = 0;
+        starts.retain(|&start| {
+            let free = start >= next;
+            if free {
+                next = start + wanted.len();
+            }
+            free
+        });
+        let mut after = String::with_capacity(before.len() + new.len());
+        let mut copied = 0;
+        for start in starts {
+            let last = lines[start + wanted.len() - 1];
+            after.push_str(&before[copied..lines[start].0]);
+            after.push_str(new);
+            copied = if whole { last.2 } else { last.1 };
+        }
+        after.push_str(&before[copied..]);
+        return Ok(after);
+    }
+    let indented = find(|line, want| line.trim() == want.trim());
+    if let [start] = indented[..] {
+        return Err(tf!(
+            "未找到 old_text 原文；忽略缩进后它在第 {}–{} 行。请按文件里的原样（包括缩进）重写 old_text：\n{}",
+            "old_text was not found as written; with indentation ignored it is at lines {}–{}. Write old_text again exactly as the file has it, indentation included:\n{}",
+            start + 1,
+            start + wanted.len(),
+            shown(start, wanted.len())
+        ));
+    }
+    // The first line that says something, found once on its own: show what follows it.
+    if let Some((offset, first)) = wanted
+        .iter()
+        .enumerate()
+        .find(|(_, want)| want.trim().chars().count() >= 4)
+    {
+        let hits: Vec<usize> = (0..lines.len())
+            .filter(|&index| line(index).trim() == first.trim())
+            .collect();
+        if let [hit] = hits[..]
+            && hit >= offset
+        {
+            return Err(tf!(
+                "未找到 old_text；它的第 {} 行在文件第 {} 行，但后面的内容不同。文件里那一段是：\n{}",
+                "old_text was not found; its line {} is line {} of the file, but what follows differs. That part of the file reads:\n{}",
+                offset + 1,
+                hit + 1,
+                shown(hit - offset, wanted.len())
+            ));
+        }
+    }
+    Err(not_found())
+}
+
+/// Each line of `text`: where it starts, where its text ends (before `\r\n` or `\n`),
+/// and where the next line starts.
+fn line_spans(text: &str) -> Vec<(usize, usize, usize)> {
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for (at, _) in text.match_indices('\n') {
+        let end = if at > start && text.as_bytes()[at - 1] == b'\r' {
+            at - 1
+        } else {
+            at
+        };
+        spans.push((start, end, at + 1));
+        start = at + 1;
+    }
+    if start < text.len() {
+        spans.push((start, text.len(), text.len()));
+    }
+    spans
 }
 
 pub(super) fn execute(

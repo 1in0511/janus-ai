@@ -486,3 +486,78 @@ fn text_in_gbk_is_read_and_said_to_be_gbk() {
     );
     assert!(edit.output.contains("error"), "{}", edit.output);
 }
+
+#[test]
+fn edits_forgive_spaces_at_line_ends_and_show_lines_indented_differently() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let source = "fn main() {\n\tlet a = 1;   \n\tlet b = 2;\n}\n";
+    fs::write(root.join("main.rs"), source).unwrap();
+    let error = |args: serde_json::Value| {
+        let result = workspace.execute("edit_file", &args.to_string());
+        let value: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+        value["error"].as_str().unwrap_or_default().to_owned()
+    };
+    // Spaces at the ends of lines, missing or extra, do not stop an edit of whole lines.
+    ok(
+        &workspace,
+        "edit_file",
+        json!({"path":"main.rs","old_text":"\tlet a = 1;\n\tlet b = 2;  \n","new_text":"\tlet c = 3;\n"}),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("main.rs")).unwrap(),
+        "fn main() {\n\tlet c = 3;\n}\n"
+    );
+    // Other indentation is not guessed at; the file's own lines come back.
+    let shown = error(
+        json!({"path":"main.rs","old_text":"    let c = 3;\n}","new_text":"    let d = 4;\n}"}),
+    );
+    assert!(
+        shown.contains("第 2–3 行") && shown.ends_with("\tlet c = 3;\n}"),
+        "{shown}"
+    );
+    // A first line found once shows what follows it in the file.
+    let shown =
+        error(json!({"path":"main.rs","old_text":"fn main() {\n\tlet x = 9;","new_text":""}));
+    assert!(
+        shown.contains("文件第 1 行") && shown.ends_with("fn main() {\n\tlet c = 3;"),
+        "{shown}"
+    );
+    assert!(
+        error(json!({"path":"main.rs","old_text":"nothing like it","new_text":""}))
+            .contains("未找到 old_text")
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("main.rs")).unwrap(),
+        "fn main() {\n\tlet c = 3;\n}\n"
+    );
+    // Line numbers copied from read_file are taken off, from the new text too.
+    ok(
+        &workspace,
+        "edit_file",
+        json!({"path":"main.rs","old_text":"2: \tlet c = 3;\n3: }","new_text":"2: \tlet e = 5;\n3: }"}),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("main.rs")).unwrap(),
+        "fn main() {\n\tlet e = 5;\n}\n"
+    );
+    // Numbers that do not count up are left in, and so not found.
+    assert!(
+        error(json!({"path":"main.rs","old_text":"2: \tlet e = 5;\n9: }","new_text":""}))
+            .contains("未找到 old_text")
+    );
+    // CRLF files keep their line endings, and the whole-line rule respects replace_all.
+    fs::write(root.join("win.txt"), "a  \r\nb\r\na\r\nb\r\n").unwrap();
+    assert!(
+        error(json!({"path":"win.txt","old_text":"a \nb","new_text":"c"})).contains("匹配 2 处")
+    );
+    ok(
+        &workspace,
+        "edit_file",
+        json!({"path":"win.txt","old_text":"a \nb","new_text":"c\nd","replace_all":true}),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("win.txt")).unwrap(),
+        "c\r\nd\r\nc\r\nd\r\n"
+    );
+}
