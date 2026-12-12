@@ -462,6 +462,15 @@ fn offline_commands_reach_only_this_computer() {
 
     workspace.network.offline_commands = true;
     assert!(workspace.instructions().contains("no network access"));
+    // A proxy, which would listen on this computer and reach out, is not passed on.
+    workspace.network.mode = crate::domain::settings::ProxyMode::Custom;
+    workspace.network.scope = crate::domain::settings::ProxyScope::Both;
+    workspace.network.proxy_url = "http://127.0.0.1:7890".into();
+    let proxy = command(
+        &workspace,
+        json!({"command":"printf '%s|%s|%s' \"$http_proxy\" \"$HTTPS_PROXY\" \"$no_proxy\""}),
+    );
+    assert_eq!(proxy["stdout"], "||*", "{proxy}");
     // An address outside this computer is refused at once, not after a timeout.
     let outside = command(
         &workspace,

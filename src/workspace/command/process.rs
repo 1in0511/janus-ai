@@ -45,8 +45,14 @@ pub(super) fn prepare(
         .into());
     }
     let sandbox = sandbox::Runtime::new(workspace)?;
-    let environment: sandbox::Environment =
-        workspace.network.tool_environment()?.into_iter().collect();
+    // Offline commands still reach this computer, where a proxy would take them out.
+    let environment: sandbox::Environment = match workspace.network.offline_commands {
+        true => ["NO_PROXY", "no_proxy"]
+            .into_iter()
+            .map(|name| (name.into(), "*".into()))
+            .collect(),
+        false => workspace.network.tool_environment()?.into_iter().collect(),
+    };
     // Windows PowerShell started with an encoded command takes over piped input itself,
     // so a process that reads input is started from a file instead.
     #[cfg(target_os = "windows")]
