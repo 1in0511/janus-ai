@@ -28,6 +28,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Find in the open chat with Cmd+F (Ctrl+F), with matches marked in replies, code and your own messages; chat search from the sidebar with Cmd+K (Ctrl+K), opening the chat on the match; it also finds chats by the name of their workspace folder.
 - Copy or export a chat as Markdown from the sidebar.
 - Pin chats to the top of the sidebar from their right-click menu.
+- In a workspace chat, `@` and part of a file name in the message field lists the workspace's files that match; Enter, Tab or a click writes the file's path into the message.
 - Continue from any reply in a new chat, keeping the original conversation as it was; editing an earlier message offers the same.
 - Copy a sent message from beside its edit button; the up arrow in an empty message field edits the last one.
 - Edit a reply's text in place, without asking the model again; later messages stay as they are and the next request sees the edited text.

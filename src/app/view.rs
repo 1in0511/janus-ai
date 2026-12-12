@@ -10,7 +10,7 @@ use crate::ui::{
     pages::{conversation, settings},
 };
 use eframe::egui;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 impl JanusApp {
     pub(super) fn question_open(&self) -> bool {
@@ -197,6 +197,24 @@ impl JanusApp {
         }
     }
 
+    /// Lists the files of the chat's workspace for `@`, unless they were listed in the
+    /// last few seconds.
+    fn list_workspace_files(&mut self, index: usize, context: &egui::Context) {
+        let Some(root) = self.state.chats[index].workspace.clone() else {
+            return;
+        };
+        if matches!(&self.workspace_files, Some((listed, at, _))
+            if *listed == root && at.elapsed() < Duration::from_secs(10))
+        {
+            return;
+        }
+        let files = crate::workspace::Workspace::open(&root)
+            .map(|workspace| workspace.files(5_000))
+            .unwrap_or_default();
+        self.workspace_files = Some((root, Instant::now(), files));
+        context.request_repaint();
+    }
+
     pub(super) fn composer(&mut self, ui: &mut egui::Ui) {
         let Some(index) = self.current_index() else {
             return;
@@ -208,6 +226,10 @@ impl JanusApp {
         let id = chat.id;
         let busy = self.active.contains_key(&id);
         let question_open = self.questions.contains_key(&id);
+        let files: &[String] = match (&self.workspace_files, &chat.workspace) {
+            (Some((root, _, files)), Some(workspace)) if root == workspace => files,
+            _ => &[],
+        };
         let usage = chat
             .context_usage
             .as_ref()
@@ -244,6 +266,7 @@ impl JanusApp {
                             .draft_command
                             .as_ref()
                             .map(|command| command.name.as_str()),
+                        files,
                         busy,
                         focus: &mut self.focus_input,
                         can_focus: self.page == Page::Chat && !dialog_open && !question_open,
@@ -283,6 +306,9 @@ impl JanusApp {
         }
         if action.attach {
             self.choose_attachments();
+        }
+        if action.wants_files {
+            self.list_workspace_files(index, ui.ctx());
         }
         if let Some(prompt) = action
             .pick_prompt

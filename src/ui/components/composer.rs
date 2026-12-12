@@ -21,6 +21,8 @@ pub(crate) struct Composer<'a> {
     /// The saved prompts `/` offers, and the name of the one picked for this message.
     pub prompts: &'a [crate::domain::settings::SavedPrompt],
     pub command: Option<&'a str>,
+    /// The workspace's files, relative and `/`-separated, that `@` offers.
+    pub files: &'a [String],
     pub busy: bool,
     pub focus: &'a mut bool,
     pub can_focus: bool,
@@ -52,6 +54,8 @@ pub(crate) struct Action {
     pub pick_prompt: Option<usize>,
     /// Send the message without the prompt picked for it.
     pub drop_command: bool,
+    /// An `@` is being typed in a workspace chat: the list of its files is wanted.
+    pub wants_files: bool,
     pub model: model_picker::Action,
 }
 
@@ -82,24 +86,46 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                     .filter(|query| !query.contains(char::is_whitespace))
                     .map(|query| prompt_matches(props.prompts, query))
                     .unwrap_or_default();
+                // In a workspace chat, `@` and part of a path at the end of the message
+                // lists the files that match, picked the same way.
+                let at_end = egui::TextEdit::load_state(ui.ctx(), edit_id)
+                    .and_then(|state| state.cursor.char_range())
+                    .is_none_or(|range| {
+                        range.primary.index == range.secondary.index
+                            && range.primary.index == props.text.chars().count()
+                    });
+                let mention = (props.workspace.is_some() && focused && at_end && matches.is_empty())
+                    .then(|| mention(props.text))
+                    .flatten();
+                action.wants_files = mention.is_some();
+                let files = mention
+                    .map(|(_, query)| file_matches(props.files, query))
+                    .unwrap_or_default();
+                let mention = mention.map(|(at, _)| at);
+                let mut pick_file = None;
                 let choice_id = edit_id.with("prompt-choice");
                 let mut choice = ui
                     .data(|data| data.get_temp::<usize>(choice_id))
                     .unwrap_or(0)
                     .min(matches.len().saturating_sub(1));
-                if focused && !matches.is_empty() {
+                let listed = matches.len().max(files.len());
+                choice = choice.min(listed.saturating_sub(1));
+                if focused && listed > 0 {
                     ui.input_mut(|input| {
-                        let count = matches.len();
                         if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                            choice = (choice + 1) % count;
+                            choice = (choice + 1) % listed;
                         }
                         if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                            choice = (choice + count - 1) % count;
+                            choice = (choice + listed - 1) % listed;
                         }
                         if input.consume_key(Modifiers::NONE, Key::Enter)
                             || input.consume_key(Modifiers::NONE, Key::Tab)
                         {
-                            action.pick_prompt = Some(matches[choice]);
+                            if matches.is_empty() {
+                                pick_file = Some(files[choice]);
+                            } else {
+                                action.pick_prompt = Some(matches[choice]);
+                            }
                         }
                     });
                 }
@@ -125,7 +151,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                         });
                     }
                 }
-                if !matches.is_empty() {
+                if listed > 0 {
                     ui.spacing_mut().item_spacing.y = 2.;
                 }
                 for (row, &index) in matches.iter().enumerate() {
@@ -137,9 +163,33 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                         action.pick_prompt = Some(index);
                     }
                 }
-                if !matches.is_empty() {
+                for (row, &index) in files.iter().enumerate() {
+                    let response = file_row(ui, &props.files[index], row == choice);
+                    if response.hovered() {
+                        choice = row;
+                    }
+                    if response.clicked() {
+                        pick_file = Some(index);
+                    }
+                }
+                if listed > 0 {
                     ui.add_space(6.);
                     ui.spacing_mut().item_spacing.y = ui.ctx().style().spacing.item_spacing.y;
+                }
+                if let (Some(index), Some(at)) = (pick_file, mention) {
+                    props.text.truncate(at);
+                    props.text.push('@');
+                    props.text.push_str(&props.files[index]);
+                    props.text.push(' ');
+                    action.draft_changed = true;
+                    // The field keeps the focus (Tab would move it on) with the cursor
+                    // after the path.
+                    ui.memory_mut(|memory| memory.request_focus(edit_id));
+                    let mut state = egui::TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                        egui::text::CCursor::new(props.text.chars().count()),
+                    )));
+                    state.store(ui.ctx(), edit_id);
                 }
                 ui.data_mut(|data| data.insert_temp(choice_id, choice));
                 if let Some(name) = props.command {
@@ -369,6 +419,69 @@ fn prompt_matches(prompts: &[crate::domain::settings::SavedPrompt], query: &str)
         .take(6)
         .map(|(_, index)| index)
         .collect()
+}
+
+/// The `@` being typed at the end of `text`: where it starts and what follows it, when
+/// it begins a word and no space has followed yet.
+fn mention(text: &str) -> Option<(usize, &str)> {
+    let at = text.rfind('@')?;
+    let query = &text[at + 1..];
+    let starts_word = text[..at]
+        .chars()
+        .next_back()
+        .is_none_or(char::is_whitespace);
+    (starts_word && !query.contains(char::is_whitespace)).then_some((at, query))
+}
+
+/// The files whose paths hold `query`, ignoring case: those whose name starts with it
+/// first, then those whose name holds it, then the rest, shorter paths first; at most
+/// six.
+fn file_matches(files: &[String], query: &str) -> Vec<usize> {
+    let query = query.to_lowercase();
+    let mut found: Vec<(u8, usize, usize)> = files
+        .iter()
+        .enumerate()
+        .filter_map(|(index, path)| {
+            let path = path.to_lowercase();
+            if !path.contains(&query) {
+                return None;
+            }
+            let name = path.rsplit('/').next().unwrap_or(&path);
+            let rank = if name.starts_with(&query) {
+                0
+            } else if name.contains(&query) {
+                1
+            } else {
+                2
+            };
+            Some((rank, path.len(), index))
+        })
+        .collect();
+    found.sort_unstable();
+    found.into_iter().take(6).map(|(.., index)| index).collect()
+}
+
+/// One file in the `@` list: its name, then the folder it is in.
+fn file_row(ui: &mut egui::Ui, path: &str, selected: bool) -> egui::Response {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    job.append(
+        &format!("@{name}"),
+        0.,
+        egui::TextFormat::simple(font.clone(), ui.visuals().text_color()),
+    );
+    job.append(
+        folder,
+        12.,
+        egui::TextFormat::simple(font, ui.visuals().weak_text_color()),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width() - 16.);
+    ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+        ui.spacing_mut().button_padding.y = 5.;
+        ui.add(egui::SelectableLabel::new(selected, job))
+    })
+    .inner
 }
 
 /// One saved prompt in the `/` list: its name, then the start of its text.

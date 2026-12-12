@@ -19,6 +19,19 @@ fn frame_with_usage(
     events: Vec<egui::Event>,
     usage: Option<(u64, crate::domain::context::UsageSource)>,
 ) -> (Action, f32, egui::FullOutput) {
+    frame_in(context, settings, text, focus, events, usage, None)
+}
+
+/// A frame of the field in a chat whose workspace holds `files`, when there are some.
+fn frame_in(
+    context: &egui::Context,
+    settings: &Settings,
+    text: &mut String,
+    focus: &mut bool,
+    events: Vec<egui::Event>,
+    usage: Option<(u64, crate::domain::context::UsageSource)>,
+    files: Option<&[String]>,
+) -> (Action, f32, egui::FullOutput) {
     let mut result = (Action::default(), 0.);
     let output = context.run(
         egui::RawInput {
@@ -41,10 +54,11 @@ fn frame_with_usage(
                         attachments: &[],
                         attaching: None,
                         web_search: None,
-                        workspace: None,
+                        workspace: files.map(|_| std::path::Path::new("/workspace")),
                         instructions: "",
                         prompts: &settings.prompts,
                         command: None,
+                        files: files.unwrap_or_default(),
                         busy: false,
                         focus,
                         can_focus: true,
@@ -267,4 +281,81 @@ fn enter_or_tab_takes_the_highlighted_prompt_instead_of_sending() {
     );
     assert_eq!(action.pick_prompt, None);
     assert!(action.send);
+}
+
+fn texts(output: &egui::FullOutput) -> Vec<String> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn at_lists_workspace_files_and_enter_writes_the_path() {
+    let context = egui::Context::default();
+    let settings = Settings::default();
+    let files: Vec<String> = [
+        "README.md",
+        "src/main.rs",
+        "src/ui/view.rs",
+        "docs/preview.md",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let mut focus = true;
+    let mut text = "look at @vie".to_owned();
+    let mut run = |text: &mut String, events| {
+        frame_in(
+            &context,
+            &settings,
+            text,
+            &mut focus,
+            events,
+            None,
+            Some(&files),
+        )
+    };
+    run(&mut text, vec![]);
+    let (action, _, output) = run(&mut text, vec![]);
+    assert!(action.wants_files);
+    let shown = texts(&output);
+    let first = shown
+        .iter()
+        .position(|t| t.starts_with("@view.rs"))
+        .unwrap();
+    let second = shown
+        .iter()
+        .position(|t| t.starts_with("@preview.md"))
+        .unwrap();
+    assert!(
+        first < second,
+        "names starting with it come first: {shown:?}"
+    );
+    let (action, ..) = run(&mut text, enter(Modifiers::NONE));
+    assert!(!action.send);
+    assert!(action.draft_changed);
+    assert_eq!(text, "look at @src/ui/view.rs ");
+    // After the space, or inside a word, `@` lists nothing and Enter sends.
+    let (action, _, output) = run(&mut text, vec![]);
+    assert!(!action.wants_files);
+    assert!(!texts(&output).iter().any(|t| t.starts_with("@view.rs")));
+    let mut mail = "write to me@vie".to_owned();
+    run(&mut mail, vec![]);
+    let (action, ..) = run(&mut mail, enter(Modifiers::NONE));
+    assert!(action.send && !action.wants_files);
+}
+
+#[test]
+fn at_lists_nothing_without_a_workspace() {
+    let context = egui::Context::default();
+    let settings = Settings::default();
+    let mut focus = true;
+    let mut text = "@main".to_owned();
+    frame(&context, &settings, &mut text, &mut focus, vec![]);
+    let (action, ..) = frame(&context, &settings, &mut text, &mut focus, vec![]);
+    assert!(!action.wants_files);
 }

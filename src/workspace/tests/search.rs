@@ -146,3 +146,39 @@ fn matches_can_come_with_the_lines_around_them() {
     assert_eq!(capped["matches"][0]["after"].as_array().unwrap().len(), 10);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn the_files_at_offers_skip_what_searches_skip() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    for folder in ["src/ui", "node_modules/x", ".hidden", "dist"] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    for file in [
+        "README.md",
+        "src/main.rs",
+        "src/ui/view.rs",
+        "node_modules/x/index.js",
+        ".hidden/secret",
+        "dist/app.js",
+    ] {
+        fs::write(root.join(file), "").unwrap();
+    }
+    fs::write(root.join(".gitignore"), "dist/\n").unwrap();
+    let files = workspace.files(100);
+    assert!(
+        files.starts_with(&["README.md".to_owned()]),
+        "shallower first: {files:?}"
+    );
+    for wanted in ["src/main.rs", "src/ui/view.rs"] {
+        assert!(files.iter().any(|file| file == wanted), "{files:?}");
+    }
+    for unwanted in ["node_modules", ".hidden", ".gitignore", "dist"] {
+        assert!(
+            !files.iter().any(|file| file.starts_with(unwanted)),
+            "{files:?}"
+        );
+    }
+    assert_eq!(workspace.files(2).len(), 2);
+    fs::remove_dir_all(root).unwrap();
+}

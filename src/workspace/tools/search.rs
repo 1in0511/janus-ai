@@ -247,3 +247,53 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     }
     Ok(json!({"matches":matches,"truncated":truncated,"skipped_files":skipped}))
 }
+
+impl Workspace {
+    /// The workspace's files, for `@` in the message field: relative, `/`-separated,
+    /// shallower ones first, skipping what searches skip; at most `limit`, looking at no
+    /// more than 20,000 entries.
+    pub(crate) fn files(&self, limit: usize) -> Vec<String> {
+        let Ok(dir) = self.dir() else {
+            return Vec::new();
+        };
+        let ignored = super::ignore::Ignored::load(&dir);
+        let mut files = Vec::new();
+        let mut folders = std::collections::VecDeque::from([PathBuf::from(".")]);
+        let mut visited = 0;
+        while let Some(folder) = folders.pop_front() {
+            let Ok(entries) = dir.read_dir(&folder) else {
+                continue;
+            };
+            let mut entries: Vec<_> = entries
+                .flatten()
+                .take(20_000_usize.saturating_sub(visited))
+                .collect();
+            visited += entries.len();
+            entries.sort_by_key(|entry| entry.file_name());
+            for entry in entries {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with('.') || ["node_modules", "target"].contains(&name.as_ref()) {
+                    continue;
+                }
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let path = folder.join(entry.file_name());
+                let relative = shown(&path);
+                if kind.is_symlink() || ignored.ignores(&relative, kind.is_dir()) {
+                    continue;
+                }
+                if kind.is_dir() {
+                    folders.push_back(path);
+                } else if files.len() < limit {
+                    files.push(relative);
+                }
+            }
+            if visited >= 20_000 || files.len() >= limit {
+                break;
+            }
+        }
+        files
+    }
+}
