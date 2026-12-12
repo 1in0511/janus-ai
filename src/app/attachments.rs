@@ -49,10 +49,21 @@ impl JanusApp {
     }
 
     pub(super) fn dropped_attachments(&mut self, context: &egui::Context) {
-        if self.page != Page::Chat || self.dialog_open() || self.question_open() {
+        let dropped = context.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
+        if dropped.is_empty() {
             return;
         }
-        let dropped = context.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
+        // Said, rather than dropped without a word.
+        if self.page != Page::Chat || self.dialog_open() || self.question_open() {
+            self.show_toast(
+                t!(
+                    "没有添加拖入的文件：先回到对话并关闭弹出的窗口，再拖入一次",
+                    "The dropped files were not added: go back to the chat and close the open dialog, then drop them again"
+                ),
+                true,
+            );
+            return;
+        }
         // A folder dropped on its own becomes the chat's workspace; with other files it
         // cannot go along as an attachment.
         let (folders, dropped): (Vec<_>, Vec<_>) = dropped

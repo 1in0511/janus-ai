@@ -236,6 +236,103 @@ fn a_message_can_wait_for_the_reply_and_goes_out_when_it_finishes() {
 }
 
 #[test]
+fn a_waiting_message_holds_while_a_restart_is_asked_about_and_goes_after_it() {
+    let (settings, server) = service(
+        "200 OK",
+        r#"{"choices":[{"message":{"content":"Again"},"finish_reason":"stop"}]}"#,
+        1,
+    );
+    let mut app = app();
+    app.state.settings.base_url = settings.base_url.clone();
+    app.state.chats[0].begin("First question".into());
+    app.state.chats[0].append_answer("First answer");
+    running(&mut app);
+    app.state.chats[0].draft = "Third question".into();
+    app.send_after.insert(1);
+    // Editing the first question deletes the turn after it, so the user is asked.
+    app.request_restart(0, "First question, reworded".into(), true, None);
+    assert!(app.confirm.is_some());
+    (app.emit)(Event::Finished {
+        chat: 1,
+        request: 9,
+        error: None,
+    });
+    app.events();
+    // The message waits for the answer rather than becoming a turn the dialog did not
+    // count and deleting it with the rest.
+    assert_eq!(app.state.chats[0].messages.len(), 4);
+    assert!(app.send_after.contains(&1));
+    assert_eq!(app.state.chats[0].draft, "Third question");
+    app.confirm_pending();
+    assert_eq!(
+        app.state.chats[0].messages[0].content,
+        "First question, reworded"
+    );
+    // Restarting takes it out of the queue, as any restart does; it stays in the field.
+    assert!(app.active.contains_key(&1));
+    assert_eq!(app.state.chats[0].messages.len(), 2);
+    assert_eq!(app.state.chats[0].draft, "Third question");
+    server.join().unwrap();
+    app.stop(1);
+}
+
+#[test]
+fn a_waiting_message_held_by_a_dialog_goes_when_the_dialog_is_closed() {
+    let (settings, server) = service(
+        "200 OK",
+        r#"{"choices":[{"message":{"content":"Done"},"finish_reason":"stop"}]}"#,
+        1,
+    );
+    let mut app = app();
+    app.state.settings.base_url = settings.base_url.clone();
+    app.state.chats[0].begin("First question".into());
+    app.state.chats[0].append_answer("First answer");
+    running(&mut app);
+    app.state.chats[0].draft = "Third question".into();
+    app.send_after.insert(1);
+    app.request_restart(0, "First question, reworded".into(), true, None);
+    (app.emit)(Event::Finished {
+        chat: 1,
+        request: 9,
+        error: None,
+    });
+    app.events();
+    assert_eq!(app.state.chats[0].messages.len(), 4);
+    app.dismiss_confirm();
+    assert_eq!(app.active[&1].request, 10);
+    assert_eq!(app.state.chats[0].messages[4].content, "Third question");
+    assert!(app.state.chats[0].draft.is_empty());
+    server.join().unwrap();
+    app.stop(1);
+}
+
+#[test]
+fn a_waiting_message_sent_in_the_chat_in_view_leaves_the_cursor_where_it_is() {
+    let (settings, server) = service(
+        "200 OK",
+        r#"{"choices":[{"message":{"content":"Done"},"finish_reason":"stop"}]}"#,
+        1,
+    );
+    let mut app = app();
+    app.state.settings.base_url = settings.base_url.clone();
+    running(&mut app);
+    app.state.chats[0].draft = "Next instruction".into();
+    app.send_after.insert(1);
+    // The user is typing somewhere else, such as an earlier message being edited.
+    app.focus_input = false;
+    (app.emit)(Event::Finished {
+        chat: 1,
+        request: 9,
+        error: None,
+    });
+    app.events();
+    assert_eq!(app.active[&1].request, 10);
+    assert!(!app.focus_input);
+    server.join().unwrap();
+    app.stop(1);
+}
+
+#[test]
 fn a_waiting_message_goes_once_the_attachments_added_meanwhile_are_in() {
     let (settings, server) = service(
         "200 OK",

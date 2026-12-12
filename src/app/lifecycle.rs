@@ -13,7 +13,7 @@ impl JanusApp {
             return;
         }
         if self.confirm.is_some() {
-            self.confirm = None;
+            self.dismiss_confirm();
         } else if let Some(field) = self.search_focus.take() {
             self.search.clear();
             context.memory_mut(|memory| memory.surrender_focus(field));
@@ -142,7 +142,9 @@ impl JanusApp {
         self.dropped_attachments(context);
         self.prepare_question(context);
         let question_open = self.question_open();
-        let blocked = question_open || self.confirm.is_some();
+        // Shortcuts wait while a dialog is open: switching chats would close it and
+        // lose what was typed in it.
+        let blocked = question_open || self.dialog_open();
         if !blocked && context.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
             self.new_chat();
         }

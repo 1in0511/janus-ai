@@ -32,8 +32,12 @@ impl JanusApp {
     /// Sends the message waiting in chat `id` for its reply, once the reply is over
     /// and the attachments being added are in.
     pub(super) fn send_waiting(&mut self, id: u64) {
+        // While the user is asked about restarting or undoing in this chat, the message
+        // waits: the dialog counted the turns it would delete without it, and closing
+        // the dialog sends it.
         if self.active.contains_key(&id)
             || self.attachments_loading.contains(&id)
+            || self.confirm_holds(id)
             || !self.send_after.remove(&id)
         {
             return;
@@ -66,7 +70,10 @@ impl JanusApp {
             );
             return;
         }
+        // Sent on its own, it leaves the cursor where the user is typing now.
+        let focus = self.focus_input;
         self.start_in(id, draft);
+        self.focus_input = focus;
     }
 
     /// Sends `text`, with the draft's attachments and saved prompt, in chat `id`, which

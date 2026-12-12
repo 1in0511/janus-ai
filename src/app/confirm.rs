@@ -37,10 +37,33 @@ pub(super) enum Pending {
     ImportSettings(Box<crate::domain::Settings>),
 }
 
+impl Pending {
+    /// The chat whose turns or files the dialog is about, where it is about one.
+    fn chat(&self) -> Option<u64> {
+        match self {
+            Pending::Restart { chat, .. } | Pending::Undo { chat, .. } => Some(*chat),
+            _ => None,
+        }
+    }
+}
+
 impl JanusApp {
     /// A dialog is open over the window, so the rest of it takes no input.
     pub(super) fn dialog_open(&self) -> bool {
         self.rename.is_some() || self.chat_instructions.is_some() || self.confirm.is_some()
+    }
+
+    /// Whether a dialog open now asks about restarting or undoing in chat `id`.
+    pub(super) fn confirm_holds(&self, id: u64) -> bool {
+        self.confirm.as_ref().and_then(Pending::chat) == Some(id)
+    }
+
+    /// Closes the dialog without doing what it asked; a message that waited for the
+    /// answer goes now.
+    pub(super) fn dismiss_confirm(&mut self) {
+        if let Some(chat) = self.confirm.take().as_ref().and_then(Pending::chat) {
+            self.send_waiting(chat);
+        }
     }
 
     /// Closing the window stops every reply being written, so while there are any it
@@ -227,6 +250,21 @@ impl JanusApp {
         let Some(pending) = self.confirm.take() else {
             return;
         };
+        let held = pending.chat();
+        self.confirm_dialog(context, pending);
+        // A message that waited for the answer goes now, or after the reply it started.
+        if let Some(chat) = held.filter(|_| self.confirm.is_none()) {
+            self.send_waiting(chat);
+        }
+    }
+
+    fn confirm_dialog(&mut self, context: &egui::Context, pending: Pending) {
+        // Every reply finished while the user was asked: nothing is left to stop.
+        if matches!(pending, Pending::Quit { unsaved: None }) && self.active.is_empty() {
+            self.quit_confirmed = true;
+            context.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         let alternative = match &pending {
             Pending::Restart { later: 0, .. } => {
                 Some(t!("保留改动并重新生成", "Keep the changes and regenerate"))
@@ -367,6 +405,11 @@ impl JanusApp {
                 // Redoing the latest exchange puts back what it changed first, newest
                 // reply first; if that cannot happen now, nothing is redone.
                 if later == 0 {
+                    // Checked before the reply is stopped, so it is not cut off for nothing.
+                    if self.workspace_busy(chat) {
+                        self.show_toast(workspace_busy(), true);
+                        return;
+                    }
                     self.stop(chat);
                     for reply in changed.into_iter().rev() {
                         if !self.undo_changes(chat, reply) {
@@ -429,7 +472,11 @@ impl JanusApp {
 impl JanusApp {
     pub(super) fn confirm_pending(&mut self) {
         if let Some(pending) = self.confirm.take() {
+            let held = pending.chat();
             self.confirmed(pending);
+            if let Some(chat) = held {
+                self.send_waiting(chat);
+            }
         }
     }
 }

@@ -94,6 +94,12 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 - Regenerating, or editing and resending, a workspace reply that changed files asks first: Restore the files and regenerate, or Keep the changes and regenerate. It used to drop the reply's undo for good and leave the new reply to start from files it did not know were changed. Restarting further back says when the turns it deletes changed files.
 - A regeneration stopped, failed or cut off by closing the app before it said or did anything puts the reply it replaced back, instead of leaving the question unanswered and the earlier replies out of reach.
+- A message waiting to be sent no longer goes out while Janus asks whether to restart or undo in its chat; it used to become a turn the dialog had not counted and be deleted with the rest. It goes once the dialog is closed.
+- A waiting message sent on its own leaves the cursor where the user is typing, instead of pulling it into the message field mid-word.
+- The rename and chat instructions dialogs are modal, and shortcuts wait while a dialog is open, so switching chats no longer throws away what was typed in them.
+- Restore the files and regenerate checks that the workspace is free before it stops the reply.
+- The quit dialog closes the window by itself once every reply it was about has finished.
+- Files dropped while the settings page or a dialog is open are said not to have been added, instead of disappearing.
 - History and backups:
   - A backup holding a picture saved by an earlier Janus larger than services take imports, with the picture made smaller, instead of failing as a whole with "The backup attachment info doesn't match its content".
   - An attachment whose stored id names no file (as a hand-edited backup can leave) shows as no longer available, instead of keeping the whole history from opening.
