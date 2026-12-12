@@ -122,3 +122,25 @@ fn common_fence_names_and_file_types_are_highlighted() {
         assert!(colors.len() > 1, "{fence} is not highlighted");
     }
 }
+
+/// A reply nested thousands of levels deep renders its text instead of overflowing the
+/// stack, which would abort Janus every time the chat holding it is opened.
+#[test]
+fn deeply_nested_markdown_renders_without_exhausting_the_stack() {
+    let cases = [
+        format!("{}quoted-end", "> ".repeat(5000)),
+        (0..1000)
+            .map(|i| format!("{}- item{i}\n", "  ".repeat(i)))
+            .collect(),
+        format!("{}stressed-end{}", "*".repeat(20_000), "*".repeat(20_000)),
+    ];
+    let ends = ["quoted-end", "item999", "stressed-end"];
+    for (text, end) in cases.into_iter().zip(ends) {
+        let context = egui::Context::default();
+        let (output, _) = frame(&context, &text, vec![]);
+        let shown = output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains(end))
+        });
+        assert!(shown, "{end} is not shown");
+    }
+}
