@@ -325,3 +325,38 @@ fn a_service_s_own_headers_go_with_every_request_and_replace_janus_s() {
         "{error}"
     );
 }
+
+#[test]
+fn a_service_without_a_model_list_is_tested_with_a_model_named_by_hand() {
+    let (mut settings, server) = scripted_service(vec![
+        (
+            "404 Not Found",
+            "application/json",
+            r#"{"error":{"message":"Not Found"}}"#,
+        ),
+        (
+            "200 OK",
+            "application/json",
+            r#"{"choices":[{"message":{"role":"assistant","content":"Hi"},"finish_reason":"stop"}]}"#,
+        ),
+    ]);
+    settings.model.clear();
+    settings.connection.custom_models = "my-deployment".into();
+    run_request(crate::inference::test_connection(&settings)).unwrap();
+    let requests = server.join().unwrap();
+    assert!(
+        requests[1].contains(r#""model":"my-deployment""#),
+        "{}",
+        requests[1]
+    );
+    // Without one, the missing list is the answer.
+    let (mut settings, server) = scripted_service(vec![(
+        "404 Not Found",
+        "application/json",
+        r#"{"error":{"message":"Not Found"}}"#,
+    )]);
+    settings.model.clear();
+    let error = run_request(crate::inference::test_connection(&settings)).unwrap_err();
+    assert!(error.contains("HTTP 404"), "{error}");
+    server.join().unwrap();
+}

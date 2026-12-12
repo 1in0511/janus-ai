@@ -27,7 +27,17 @@ pub(crate) async fn fetch_models(settings: &Settings) -> Result<Discovery> {
 }
 
 pub(crate) async fn test_connection(settings: &Settings) -> Result<()> {
-    let discovery = discover(settings).await?;
+    let discovery = match discover(settings).await {
+        Ok(discovery) => discovery,
+        // A service that lists no models is tried with one named by hand.
+        Err(_) if !settings.custom_model_names().is_empty() => Discovery {
+            models: settings.custom_model_names(),
+            contexts: Default::default(),
+            reasoning: Default::default(),
+            verified: false,
+        },
+        Err(error) => return Err(error),
+    };
     if discovery.verified {
         return Ok(());
     }
@@ -35,10 +45,12 @@ pub(crate) async fn test_connection(settings: &Settings) -> Result<()> {
     // need a small authenticated request when the user explicitly tests them.
     let mut probe = settings.clone();
     if probe.model.is_empty() {
-        probe.model = discovery
-            .models
-            .first()
-            .cloned()
+        // A model named by hand is one the user knows to work.
+        probe.model = settings
+            .custom_model_names()
+            .into_iter()
+            .chain(discovery.models)
+            .next()
             .ok_or(t!("请先选择模型", "Select a model first"))?;
     }
     probe.max_output_tokens = Some(32);

@@ -1476,3 +1476,31 @@ fn the_workspace_button_offers_the_folders_other_chats_used() {
     std::fs::remove_dir_all(first).unwrap();
     std::fs::remove_dir_all(second).unwrap();
 }
+
+#[test]
+fn models_named_by_hand_are_offered_with_the_listed_ones_and_when_listing_fails() {
+    let mut app = app();
+    let id = app.state.settings.id;
+    app.state.settings.connection.custom_models =
+        "my-deployment, gpt-fixture,\n my-deployment".into();
+    app.state.settings.connection.clear_models();
+    app.state.settings.chat_model.clear();
+    app.models_pending.insert(id);
+    app.models_received(id, Ok(vec!["gpt-fixture".into()]));
+    assert_eq!(
+        app.state.settings.connection.known_models,
+        ["gpt-fixture", "my-deployment"]
+    );
+    // A service that lists no models, such as one without /models: the named ones are
+    // offered, and the first is picked.
+    app.state.settings.connection.clear_models();
+    app.state.settings.chat_model.clear();
+    app.models_pending.insert(id);
+    app.models_received(id, Err("HTTP 404".into()));
+    assert_eq!(
+        app.state.settings.connection.known_models,
+        ["my-deployment", "gpt-fixture"]
+    );
+    assert_eq!(app.state.settings.selected_model(), "my-deployment");
+    assert!(app.models_error.is_some());
+}

@@ -30,25 +30,33 @@ impl JanusApp {
             return;
         }
         self.models_loading = !self.models_pending.is_empty();
-        match result {
-            Ok(models) => {
-                if let Some(target) = std::iter::once(&mut self.state.settings.connection)
-                    .chain(&mut self.state.settings.other_services)
-                    .find(|target| target.id == service)
-                {
-                    if !models.contains(&target.model) {
-                        target.model = first_chat_model(&models);
-                    }
-                    target.known_models = models;
+        let target = std::iter::once(&mut self.state.settings.connection)
+            .chain(&mut self.state.settings.other_services)
+            .find(|target| target.id == service);
+        match (result, target) {
+            (Ok(models), Some(target)) => {
+                let models = target.with_custom_models(models);
+                if !models.contains(&target.model) {
+                    target.model = first_chat_model(&models);
                 }
-                if self.state.settings.selected_model().is_empty() {
-                    self.state.settings.chat_model =
-                        first_chat_model(&self.state.settings.model_names());
-                }
-                self.sync_model_metadata(service);
+                target.known_models = models;
             }
-            Err(error) => self.models_error = Some(error),
+            (Ok(_), None) => {}
+            (Err(error), target) => {
+                // The models named by hand still work when the service lists none.
+                if let Some(target) = target.filter(|target| target.known_models.is_empty()) {
+                    target.known_models = target.custom_model_names();
+                    if target.model.is_empty() {
+                        target.model = first_chat_model(&target.known_models);
+                    }
+                }
+                self.models_error = Some(error);
+            }
         }
+        if self.state.settings.selected_model().is_empty() {
+            self.state.settings.chat_model = first_chat_model(&self.state.settings.model_names());
+        }
+        self.sync_model_metadata(service);
         self.dirty = true;
     }
 

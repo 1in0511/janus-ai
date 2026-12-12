@@ -58,8 +58,34 @@ pub(crate) struct ModelService {
     /// kept as written.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub headers: String,
+    /// Models offered besides those the service lists, separated by commas or lines,
+    /// such as Azure deployment names, a gateway's aliases, or any model of a service
+    /// that lists none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub custom_models: String,
 }
 impl ModelService {
+    /// The models named in `custom_models`, each once.
+    pub(crate) fn custom_model_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for name in self.custom_models.split([',', '\n']).map(str::trim) {
+            if !name.is_empty() && name.len() <= 256 && !names.iter().any(|n| n == name) {
+                names.push(name.to_owned());
+            }
+        }
+        names
+    }
+
+    /// The models the service listed, with the ones named by hand after them.
+    pub(crate) fn with_custom_models(&self, mut models: Vec<String>) -> Vec<String> {
+        for name in self.custom_model_names() {
+            if !models.contains(&name) {
+                models.push(name);
+            }
+        }
+        models
+    }
+
     /// The extra request headers, which replace any Janus would send under the same
     /// name, the API key's included.
     pub(crate) fn request_headers(&self) -> Result<reqwest::header::HeaderMap, String> {
@@ -137,6 +163,7 @@ impl Default for ModelService {
             reasoning_profiles: Default::default(),
             parameters: String::new(),
             headers: String::new(),
+            custom_models: String::new(),
         }
     }
 }

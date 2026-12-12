@@ -289,6 +289,22 @@ pub(super) fn show(
                 .weak(),
         );
         ui.add_space(4.);
+        ui.label(t!("自定义模型", "Custom models"));
+        action.edited |= ui
+            .add(
+                egui::TextEdit::singleline(&mut draft.custom_models)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(t!("模型名，用逗号分隔", "Model names, separated by commas")),
+            )
+            .changed();
+        ui.label(
+            RichText::new(t!(
+                "加在服务列出的模型之后，供模型列表里没有的模型使用，例如 Azure OpenAI 的部署名、网关的别名，或不提供模型列表的服务。",
+                "Added after the models the service lists, for models it does not list, such as Azure OpenAI deployment names, a gateway's aliases, or any model of a service that lists none."
+            ))
+            .weak(),
+        );
+        ui.add_space(4.);
         ui.label(t!("请求参数（JSON）", "Request parameters (JSON)"));
         action.edited |= ui
             .add(
