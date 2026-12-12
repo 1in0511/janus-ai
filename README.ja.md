@@ -72,7 +72,7 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 モデルが実行するコマンドはサンドボックス内で動きます。システムと一般的なツールチェーンを読めますが、書き込めるのはワークスペースと、コマンド専用のホーム・キャッシュだけです。ホームとキャッシュはワークスペースごとにユーザーのキャッシュディレクトリに保存されるので、インストールしたツールやダウンロードした依存関係は次のコマンドでも使えます。`.git/config` と `.git/hooks` は読み取り専用です。コマンドは既定でネットワークを使えます。「Settings → Workspace and tools → Commands can use the network」をオフにすると、このコンピューター（localhost）にしか接続できなくなり、モデルにもそう伝えます。Web 検索・Web ページを読むツールと MCP サーバーには影響しません。実行前に確認したい場合は、「Settings → Workspace and tools → Ask before running」で、コマンドと MCP ツール、またはファイルの変更も含めて、あなたの承認を待つように設定できます。1 回だけ許可、このリクエストの間は許可、拒否のいずれかを選べ、拒否された呼び出しは何も実行しません。
 
 - macOS：標準の `sandbox-exec` を使うため、追加のインストールは不要です。
-- Windows：WSL2 と、既定のディストリビューションへの Bubblewrap のインストールが必要です。コマンドからはワークスペースが `/workspace` に見えます。
+- Windows：WSL2 と、既定のディストリビューションへの Bubblewrap のインストールが必要です（管理者の PowerShell で `wsl --install` を実行して再起動し、WSL のターミナルで `sudo apt install bubblewrap` を実行）。コマンドからはワークスペースが `/workspace` に見えます。
 - Linux：Bubblewrap が必要です（`sudo apt install bubblewrap`）。コマンドからはワークスペースが `/workspace` に見えます。Ubuntu 23.10 以降は AppArmor で非特権ユーザー名前空間が制限されており、Bubblewrap はこれを必要とします。`bwrap` だけに許可するには：
 
 ```sh

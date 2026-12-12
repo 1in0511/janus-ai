@@ -6,7 +6,7 @@ case "$(cat /proc/sys/kernel/osrelease)" in
   *) echo 'Janus requires a WSL2 distribution.' >&2; exit 126 ;;
 esac
 if [ ! -x /usr/bin/bwrap ]; then
-  echo 'Install Bubblewrap (/usr/bin/bwrap) in the WSL2 distribution.' >&2
+  echo 'Install Bubblewrap (/usr/bin/bwrap) in the WSL2 distribution: run "sudo apt install bubblewrap" in its terminal (Ubuntu or Debian).' >&2
   exit 126
 fi
 # Bubblewrap before 0.8 refuses to start when given an option it does not know.

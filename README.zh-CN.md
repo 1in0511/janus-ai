@@ -72,7 +72,7 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 模型运行的命令在沙箱里执行：可以读取系统和常用工具链，只能写工作区和命令自己的主目录、缓存目录。每个工作区的主目录和缓存保存在用户缓存目录中，装好的工具和下载过的依赖下一条命令还能用。`.git/config` 和 `.git/hooks` 只读。命令默认可以联网；在 设置 → 工作区与工具 中关闭“命令可以联网”后，命令只能访问本机（localhost），模型也会被告知。搜索网页、读取网页工具和 MCP 服务器不受影响。如果想在执行前把关，可以在 设置 → 工作区与工具 → 执行前确认 中选择让命令和 MCP 工具、或者连同文件改动，都先等你确认；每次可以允许一次、在本次请求中都允许，或者拒绝，被拒绝的调用不会执行。
 
 - macOS：系统自带（`sandbox-exec`），无需安装。
-- Windows：需要 WSL2，并在默认发行版中安装 Bubblewrap；命令里工作区位于 `/workspace`。
+- Windows：需要 WSL2，并在默认发行版中安装 Bubblewrap（在管理员 PowerShell 中运行 `wsl --install`，重启后在 WSL 终端里运行 `sudo apt install bubblewrap`）；命令里工作区位于 `/workspace`。
 - Linux：需要 Bubblewrap（`sudo apt install bubblewrap`）；命令里工作区位于 `/workspace`。Ubuntu 23.10 起系统用 AppArmor 限制非特权用户命名空间，而 Bubblewrap 需要它；可以只为 `bwrap` 放开：
 
 ```sh

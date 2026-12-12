@@ -35,8 +35,8 @@ impl Runtime {
         let executable = PathBuf::from(system).join("System32/wsl.exe");
         if !executable.is_file() {
             return Err(t!(
-                "Windows 终端需要 WSL2 和其中安装的 Bubblewrap（bwrap）",
-                "The Windows terminal needs WSL2 with Bubblewrap (bwrap) installed in it"
+                "Windows 终端需要 WSL2 和其中安装的 Bubblewrap（bwrap）：在管理员 PowerShell 中运行 wsl --install，重启后在 WSL 终端里运行 sudo apt install bubblewrap",
+                "The Windows terminal needs WSL2 with Bubblewrap (bwrap) installed in it: run wsl --install in an administrator PowerShell, restart, then run sudo apt install bubblewrap in the WSL terminal"
             )
             .into());
         }
