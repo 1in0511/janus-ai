@@ -185,22 +185,10 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
     /// The connection dropped mid-response: close this attempt and its unfinished tool
     /// previews (none of them ran), then open a fresh step for the next attempt.
     fn restart(&mut self, attempt: usize, delay: std::time::Duration) {
-        let prefix = format!("{}:", self.model_id.replacen("model:", "tool:", 1));
-        for step in self.steps.values_mut() {
-            let preview = step.id.strip_prefix(&prefix).is_some_and(|index| {
-                !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
-            });
-            if preview && step.status == StepStatus::Running {
-                step.finish(
-                    StepStatus::Failed,
-                    t!(
-                        "连接中断，本次调用未执行",
-                        "Connection lost, this call did not run"
-                    ),
-                );
-                (self.emit)(step.clone().into());
-            }
-        }
+        self.calls_not_run(t!(
+            "连接中断，本次调用未执行",
+            "Connection lost, this call did not run"
+        ));
         if let Some(step) = self.steps.get_mut(&self.model_id) {
             step.finish(
                 StepStatus::Failed,
@@ -219,6 +207,21 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
         ));
     }
 
+    /// Closes the tool calls the current model call announced that never ran, saying
+    /// why. Left running, they would read as stopped by the user once the request ends.
+    pub(crate) fn calls_not_run(&mut self, detail: &str) {
+        let prefix = format!("{}:", self.model_id.replacen("model:", "tool:", 1));
+        for step in self.steps.values_mut() {
+            let preview = step.id.strip_prefix(&prefix).is_some_and(|index| {
+                !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
+            });
+            if preview && step.status == StepStatus::Running {
+                step.finish(StepStatus::Failed, detail);
+                (self.emit)(step.clone().into());
+            }
+        }
+    }
+
     fn model_detail(&mut self, detail: &str) {
         if let Some(step) = self.steps.get_mut(&self.model_id) {
             step.detail = detail.into();
@@ -227,6 +230,12 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
     }
 
     pub(crate) fn model_finished(&mut self, result: Result<&Turn, &str>) {
+        if result.is_err() {
+            self.calls_not_run(t!(
+                "模型调用失败，本次调用未执行",
+                "The model call failed, this call did not run"
+            ));
+        }
         if let Some(step) = self.steps.get_mut(&self.model_id) {
             if let Ok(turn) = result {
                 step.turn = Some(crate::domain::transcript::RecordedTurn {

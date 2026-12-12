@@ -84,17 +84,45 @@ impl Session<'_> {
                     return Ok(());
                 }
             }
-            let messages = super::context::fit(self.settings, without_tool_rounds(messages), None);
-            let mut context = super::context::Context::new(messages, self.interaction);
-            let mut streamed = String::new();
-            let mut report = |event: super::context::ModelEvent<'_>| match event {
-                ModelEvent::Text(text) => {
-                    streamed.push_str(&text);
-                    reply(Reply::Text(text))
+            let history = without_tool_rounds(messages);
+            let mut refitted: Option<(String, (usize, usize))> = None;
+            let (turn, streamed) = loop {
+                let messages = super::context::fit(self.settings, history.clone(), None);
+                let size = |messages: &[Message]| {
+                    let bytes = messages.iter().map(|m| m.content.len()).sum::<usize>();
+                    (messages.len(), bytes)
+                };
+                // Fitted again to what was refused, it would only be refused again.
+                if let Some((error, refused)) = &refitted
+                    && size(&messages) == *refused
+                {
+                    return Err(error.clone());
                 }
-                event => reporter.model_event(1, event),
+                let fitted = size(&messages);
+                let mut context = super::context::Context::new(messages, self.interaction);
+                let mut streamed = String::new();
+                let mut report = |event: super::context::ModelEvent<'_>| match event {
+                    ModelEvent::Text(text) => {
+                        streamed.push_str(&text);
+                        reply(Reply::Text(text))
+                    }
+                    event => reporter.model_event(1, event),
+                };
+                match context.turn(self.settings, &mut report).await {
+                    // Too long as the service counts it: the count is corrected, and the
+                    // history, fitted again, goes once more.
+                    Err(error)
+                        if refitted.is_none()
+                            && error.contains(crate::inference::CONTEXT_LIMIT_TAG) =>
+                    {
+                        if !streamed.is_empty() {
+                            reply(Reply::Retract(streamed.len()));
+                        }
+                        refitted = Some((error, fitted));
+                    }
+                    result => break (result?, streamed),
+                }
             };
-            let turn = context.turn(self.settings, &mut report).await?;
             // What is shown becomes exactly the reply's text, as for a tool round: thinking
             // the model closed without opening is known only at the end.
             let replaced = !turn.text.is_empty() || turn.thinking_taken_from_text();

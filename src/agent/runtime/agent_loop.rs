@@ -480,13 +480,23 @@ pub(super) fn fold(fixed: usize, rounds: &[Round], previous: Folding, budget: us
     }
 }
 
-/// Fold everything that may fold: the fallback when a frame still does not fit.
-fn fold_all(rounds: &[Round]) -> Folding {
-    let k = rounds.len().saturating_sub(1);
-    Folding {
-        folded: k,
-        terse: k,
+/// One step further than `folding`, for a frame that still does not fit: every earlier
+/// round to its labels and notes first, then the oldest notes, a quarter of those left
+/// at a time, to the one terse line; `None` once all that may fold has. Folding all at
+/// once would hide every note the model wrote for the rest of the request.
+fn fold_further(rounds: &[Round], folding: Folding) -> Option<Folding> {
+    let last = rounds.len().saturating_sub(1);
+    if folding.folded < last {
+        return Some(Folding {
+            folded: last,
+            terse: folding.terse.min(last),
+        });
     }
+    let left = folding.folded.saturating_sub(folding.terse);
+    (left > 0).then(|| Folding {
+        folded: folding.folded,
+        terse: folding.terse + left.div_ceil(4),
+    })
 }
 
 /// Told to a model that makes the same call, and gets the same result, round after round.
@@ -498,6 +508,11 @@ const REPEATED: &str = "This exact call returned exactly this in each of the las
 /// of the request on it; the ordinary fix-and-retest cycle, whose result changes or
 /// which edits between runs, is left alone.
 fn repeat_note(rounds: &[Round], call: &ToolCall, output: String) -> String {
+    // What something still running reports, such as a quiet build or server polled for
+    // its output, may change on the next call however alike it looks now.
+    if serde_json::from_str::<Value>(&output).is_ok_and(|value| still_running(&value, 3)) {
+        return output;
+    }
     let noted = |output: &str| match serde_json::from_str::<Value>(output) {
         Ok(Value::Object(mut fields)) => {
             fields.insert("repeated".into(), json!(REPEATED));
@@ -518,6 +533,22 @@ fn repeat_note(rounds: &[Round], call: &ToolCall, output: String) -> String {
         })
         .count();
     if same >= 2 { with_note } else { output }
+}
+
+/// Whether `value`, down to `depth` levels, reports a process still starting or running.
+fn still_running(value: &Value, depth: usize) -> bool {
+    match value {
+        Value::Object(fields) => {
+            matches!(
+                fields.get("status").and_then(Value::as_str),
+                Some("running" | "starting")
+            ) || depth > 0 && fields.values().any(|value| still_running(value, depth - 1))
+        }
+        Value::Array(items) => {
+            depth > 0 && items.iter().any(|value| still_running(value, depth - 1))
+        }
+        _ => false,
+    }
 }
 
 /// The messages for the next model call, rebuilt from scratch.
@@ -1150,22 +1181,20 @@ pub(super) async fn run(
         let (mut body, mut count) = body_for(&rounds, folding);
         let mut estimate = match fits(&body) {
             Ok(estimate) => estimate,
-            // Fold everything that may fold, then clip the latest round's results
-            // harder, before giving up.
-            Err(_) if !rounds.is_empty() => {
-                folding = fold_all(&rounds);
-                loop {
-                    (body, count) = body_for(&rounds, folding);
-                    match fits(&body) {
-                        Ok(estimate) => break estimate,
-                        Err(error) => {
-                            if !rounds.last_mut().is_some_and(Round::shrink) {
-                                return Err(error);
-                            }
-                        }
-                    }
+            // Fold further, step by step, then clip the latest round's results harder,
+            // before giving up.
+            Err(mut error) if !rounds.is_empty() => loop {
+                match fold_further(&rounds, folding) {
+                    Some(next) => folding = next,
+                    None if rounds.last_mut().is_some_and(Round::shrink) => {}
+                    None => return Err(error),
                 }
-            }
+                (body, count) = body_for(&rounds, folding);
+                match fits(&body) {
+                    Ok(estimate) => break estimate,
+                    Err(next) => error = next,
+                }
+            },
             Err(error) => return Err(error),
         };
         crate::trace::event(|| {
@@ -1177,23 +1206,27 @@ pub(super) async fn run(
         let mut result = stream_round(settings, &body, reporter, reply, !rounds.is_empty()).await;
         // The service counted more than estimated, as a lockfile or minified code after
         // a frame of prose can make it: from now on a quarter more is counted, and the
-        // round goes once more with every earlier round folded and the latest clipped
-        // to fit.
+        // round goes once more folded further, and the latest clipped, to fit.
         if result
             .as_ref()
             .is_err_and(|error| error.contains(inference::CONTEXT_LIMIT_TAG))
             && !rounds.is_empty()
         {
-            let counted = (estimate as f64 / scale) as usize;
+            // Never fewer than estimated: a count learned from other text, such as
+            // Chinese, says too little about this one.
+            let counted = ((estimate as f64 / scale) as usize).max(estimate);
             super::super::context::calibrate(settings, estimate, counted + counted / 4);
             scale = super::super::context::calibration(settings);
-            folding = fold_all(&rounds);
+            // At least one step: the same frame would only be refused again.
             let refit = loop {
+                match fold_further(&rounds, folding) {
+                    Some(next) => folding = next,
+                    None if rounds.last_mut().is_some_and(Round::shrink) => {}
+                    None => break None,
+                }
                 (body, count) = body_for(&rounds, folding);
-                match fits(&body) {
-                    Ok(estimate) => break Some(estimate),
-                    Err(_) if rounds.last_mut().is_some_and(Round::shrink) => {}
-                    Err(_) => break None,
+                if let Ok(estimate) = fits(&body) {
+                    break Some(estimate);
                 }
             };
             if let Some(refit) = refit {
@@ -1239,6 +1272,10 @@ pub(super) async fn run(
         if last {
             // The wrap-up round still asked for tools. Its calls are not run; whatever
             // it said, already shown, is the reply.
+            reporter.calls_not_run(t!(
+                "已到本次请求的轮数上限，这次调用没有执行",
+                "The request reached its round limit, so this call did not run"
+            ));
             if text.trim().is_empty() {
                 break;
             }

@@ -94,6 +94,13 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 - Regenerating, or editing and resending, a workspace reply that changed files asks first: Restore the files and regenerate, or Keep the changes and regenerate. It used to drop the reply's undo for good and leave the new reply to start from files it did not know were changed. Restarting further back says when the turns it deletes changed files.
 - A regeneration stopped, failed or cut off by closing the app before it said or did anything puts the reply it replaced back, instead of leaving the question unanswered and the earlier replies out of reach.
+- Agent runtime:
+  - Chats without a workspace, with or without MCP tools, recover when the service says a request is too long: the count is corrected and the history, fitted again with earlier turns left out, goes once more. A retry used to fail the same way every time. MCP chats also learn from the token counts services report.
+  - A count learned from one kind of text (say Chinese, which counts fewer tokens than estimated) is no longer trusted after the service refuses a request as too long.
+  - A frame that does not fit folds step by step, keeping the model's notes on earlier rounds as long as it can, instead of folding every round to one line for the rest of the request.
+  - Polling a quiet process that is still running is no longer called a repeat ("running it again will not change it"), which made models give up on slow builds and servers.
+  - A request that fails after its last model call completed (round limit, a reply that could not be used, a request grown too large) is marked unfinished to later requests, instead of reading as a finished answer.
+  - Tool calls a failed model call or the round limit left unrun are closed as not run, so the reply no longer reads as stopped by the user.
 - A message waiting to be sent no longer goes out while Janus asks whether to restart or undo in its chat; it used to become a turn the dialog had not counted and be deleted with the rest. It goes once the dialog is closed.
 - A waiting message sent on its own leaves the cursor where the user is typing, instead of pulling it into the message field mid-word.
 - The rename and chat instructions dialogs are modal, and shortcuts wait while a dialog is open, so switching chats no longer throws away what was typed in them.

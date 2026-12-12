@@ -387,3 +387,94 @@ fn the_newest_round_gives_up_its_pictures_but_keeps_its_results() {
     assert!(!shorten(&mut newest));
     assert_eq!(newest[0].replay.as_ref().unwrap().results, ["short result"]);
 }
+
+/// A context-limit refusal from the service, as OpenAI words it.
+const TOO_LONG: &str = r#"{"error":{"code":"context_length_exceeded","message":"Your input exceeds the context window of this model."}}"#;
+
+fn long_transcript() -> Vec<Message> {
+    let filler = "word ".repeat(700);
+    let mut transcript = vec![Message::text(Role::System, crate::domain::SYSTEM)];
+    for n in 0..4 {
+        transcript.push(Message::text(Role::User, format!("question {n} {filler}")));
+        transcript.push(Message::text(
+            Role::Assistant,
+            format!("answer {n} {filler}"),
+        ));
+    }
+    transcript.push(Message::text(Role::User, "CURRENT"));
+    transcript
+}
+
+#[test]
+fn a_request_the_service_finds_too_long_goes_once_more_with_room_made() {
+    let ok = answer("ok");
+    let (bodies, out) = drive_responses(
+        "toolong",
+        false,
+        8192,
+        &long_transcript(),
+        vec![
+            ("400 Bad Request", "application/json", TOO_LONG),
+            ("200 OK", "application/json", ok.as_str()),
+        ],
+    );
+    assert_eq!(out.unwrap(), "ok");
+    assert_eq!(bodies.len(), 2);
+    let sizes: Vec<usize> = bodies.iter().map(|body| body.to_string().len()).collect();
+    assert!(sizes[1] < sizes[0], "{sizes:?}");
+    assert!(bodies[1].to_string().contains("CURRENT"));
+}
+
+#[test]
+fn a_plain_chat_the_service_finds_too_long_is_fitted_again_and_sent_once_more() {
+    let ok = answer("ok");
+    let (mut settings, service) = scripted_service(vec![
+        ("400 Bad Request", "application/json", TOO_LONG),
+        ("200 OK", "application/json", ok.as_str()),
+    ]);
+    set_protocol(&mut settings, inference::Api::Chat);
+    settings.model = "fixture".into();
+    let context = crate::domain::model::ModelContext::new(
+        8192,
+        None,
+        crate::domain::model::ContextSource::ModelsDev,
+    )
+    .unwrap();
+    settings.model_contexts.insert("fixture".into(), context);
+    let transcript = long_transcript();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut out = String::new();
+    let result = runtime.block_on(
+        Session {
+            messages: &transcript,
+            settings: &settings,
+            workspace: None,
+            tools: None,
+            interaction: None,
+        }
+        .run(
+            |reply| crate::agent::session_fixture::apply(&mut out, reply),
+            |_| {},
+            &Cancellation::default(),
+        ),
+    );
+    result.unwrap();
+    assert_eq!(out, "ok");
+    let bodies: Vec<String> = service
+        .join()
+        .unwrap()
+        .iter()
+        .map(|request| request.split_once("\r\n\r\n").unwrap().1.to_owned())
+        .collect();
+    assert_eq!(bodies.len(), 2);
+    assert!(
+        bodies[1].len() < bodies[0].len(),
+        "{} {}",
+        bodies[0].len(),
+        bodies[1].len()
+    );
+    assert!(bodies[1].contains("CURRENT"));
+}

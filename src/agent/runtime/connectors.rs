@@ -55,32 +55,52 @@ pub(super) async fn run(
     // Where the messages that carry the tools' pictures are, from `first`, oldest first.
     let mut pictures: Vec<usize> = Vec::new();
     for round in 1..=MAX_ROUNDS {
-        let (body, estimate) = loop {
-            let mut body = inference::request_body(settings, &messages);
-            body["tools"] = specs.clone();
-            if let Some(interaction) = interaction {
-                body["_janus_cache_key"] = json!(inference::cache_key(settings, interaction.chat));
-            }
-            match super::super::context::validate_packet(settings, &body) {
-                Ok(estimate) => break (body, estimate),
-                Err(error) => {
+        let mut refitted = false;
+        let (turn, estimate) = loop {
+            let (body, estimate) = loop {
+                let mut body = inference::request_body(settings, &messages);
+                body["tools"] = specs.clone();
+                if let Some(interaction) = interaction {
+                    body["_janus_cache_key"] =
+                        json!(inference::cache_key(settings, interaction.chat));
+                }
+                match super::super::context::validate_packet(settings, &body) {
+                    Ok(estimate) => break (body, estimate),
+                    Err(error) => {
+                        if !make_room(&mut messages, &mut first) {
+                            return Err(error);
+                        }
+                    }
+                }
+            };
+            reporter.model_started(round);
+            match stream_round(settings, &body, reporter, reply, !refitted).await {
+                Ok(turn) => break (turn, estimate),
+                // A model that takes no tools says so at once; the request goes again without.
+                Err(error) if round == 1 && tools_refused(&error) => {
+                    remember_refusal(settings);
+                    crate::trace::event(|| json!({"event":"tools_refused","error":error}));
+                    return Ok(Outcome::NoTools);
+                }
+                // Longer than the service takes, as it counts (tool results of JSON or
+                // code count more than estimated): from now on a quarter more is
+                // counted, and earlier rounds make room before it goes once more.
+                Err(error) if !refitted && error.contains(inference::CONTEXT_LIMIT_TAG) => {
+                    refitted = true;
+                    let scale = super::super::context::calibration(settings);
+                    let counted = ((estimate as f64 / scale) as usize).max(estimate);
+                    super::super::context::calibrate(settings, estimate, counted + counted / 4);
+                    // The same request would only be refused again.
                     if !make_room(&mut messages, &mut first) {
                         return Err(error);
                     }
                 }
+                Err(error) => return Err(error),
             }
         };
-        reporter.model_started(round);
-        let turn = match stream_round(settings, &body, reporter, reply, false).await {
-            Ok(turn) => turn,
-            // A model that takes no tools says so at once; the request goes again without.
-            Err(error) if round == 1 && tools_refused(&error) => {
-                remember_refusal(settings);
-                crate::trace::event(|| json!({"event":"tools_refused","error":error}));
-                return Ok(Outcome::NoTools);
-            }
-            Err(error) => return Err(error),
-        };
+        if let Some(actual) = turn.usage.input_tokens().filter(|&n| n > 0) {
+            super::super::context::calibrate(settings, estimate, actual as usize);
+        }
         if let Some(interaction) = interaction {
             (interaction.emit)(crate::agent::Event::ContextUsage {
                 chat: interaction.chat,

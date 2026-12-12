@@ -88,8 +88,9 @@ impl Chat {
         })
     }
 
-    /// The reply at `position` ended with an error: its last model call never completed.
-    fn failed(&self, position: usize) -> bool {
+    /// The reply at `position` ended with an error: its last model call never completed,
+    /// or the request failed after it, as `Chat::finish` records.
+    pub(super) fn failed(&self, position: usize) -> bool {
         self.traces
             .iter()
             .filter(|trace| trace.message == position)

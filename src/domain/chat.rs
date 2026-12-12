@@ -355,6 +355,9 @@ impl Chat {
                 .as_deref()
                 .unwrap_or(t!("执行已停止", "Execution stopped")),
         );
+        if let Some(error) = &error {
+            self.record_failure(error);
+        }
         if self
             .messages
             .last()
@@ -371,6 +374,35 @@ impl Chat {
         }
         self.error = error;
         self.updated_at = now();
+    }
+
+    /// Records that the latest request ended with `error` where none of its steps says
+    /// so: one that failed after its last model call completed (a round limit, a reply
+    /// that could not be used, a request grown too large) would otherwise read as a
+    /// finished answer to the next request.
+    fn record_failure(&mut self, error: &str) {
+        let Some(last) = self.messages.len().checked_sub(1) else {
+            return;
+        };
+        if self.messages[last].role != Role::Assistant || self.failed(last) {
+            return;
+        }
+        let Some(position) = self
+            .traces
+            .iter()
+            .rposition(|trace| trace.message == last && !trace.steps.is_empty())
+        else {
+            return;
+        };
+        let mut step = crate::domain::execution::Step::new(
+            "model:error".into(),
+            crate::domain::execution::StepKind::Model,
+            t!("请求出错", "Request failed").into(),
+        );
+        step.finish(crate::domain::execution::StepStatus::Failed, error);
+        let trace = &mut self.traces[position];
+        trace.steps.push(step);
+        self.revisions.step(position, trace.steps.len() - 1);
     }
 
     pub(crate) fn start_trace(&mut self, request: u64) {

@@ -1112,6 +1112,82 @@ fn pages_fetched_in_one_round_are_read_at_the_same_time() {
 }
 
 #[test]
+fn a_frame_that_does_not_fit_folds_step_by_step_and_keeps_notes_while_it_can() {
+    let rounds: Vec<Round> = (0..9)
+        .map(|i| Round::new(i, None, format!("note {i}"), None, Vec::new(), Vec::new()))
+        .collect();
+    let mut folding = Folding::default();
+    let mut steps = Vec::new();
+    while let Some(next) = fold_further(&rounds, folding) {
+        steps.push((next.folded, next.terse));
+        folding = next;
+    }
+    // Every earlier round to its labels and notes first, none terse yet; then the
+    // oldest notes go a few at a time.
+    assert_eq!(steps[0], (8, 0));
+    assert_eq!(steps[1], (8, 2));
+    assert_eq!(steps.last(), Some(&(8, 8)));
+    assert!(steps.windows(2).all(|pair| pair[0].1 < pair[1].1));
+}
+
+#[test]
+fn calls_a_failed_model_call_announced_are_closed_as_not_run() {
+    use crate::domain::execution::{Step, StepStatus};
+    use crate::inference::TurnProgress;
+    let mut steps: Vec<Step> = Vec::new();
+    let mut reporter = Reporter::new(|step| step.record(&mut steps));
+    reporter.model_started(1);
+    reporter.progress(TurnProgress::ToolPreparing(ToolCall {
+        index: 0,
+        id: "c".into(),
+        name: "read_file".into(),
+        arguments: r#"{"path":"a.txt"}"#.into(),
+    }));
+    reporter.model_finished(Err("the request is too large"));
+    drop(reporter);
+    // Left running, the end of the request would mark it stopped by the user.
+    let latest = |prefix: &str| {
+        steps
+            .iter()
+            .rfind(|step| step.id.starts_with(prefix))
+            .unwrap()
+            .status
+    };
+    assert_eq!(latest("tool:"), StepStatus::Failed);
+    assert_eq!(latest("model:"), StepStatus::Failed);
+}
+
+#[test]
+fn a_quiet_process_polled_round_after_round_is_not_called_a_repeat() {
+    let poll = ToolCall {
+        index: 0,
+        id: "c".into(),
+        name: "read_process_output".into(),
+        arguments: r#"{"session_id":"term-1","cursor":12,"wait_ms":10000}"#.into(),
+    };
+    let snapshot = |status: &str| {
+        json!({"session_id":"term-1","status":status,"stdout":"","cursor":12}).to_string()
+    };
+    let rounds = |output: &str| -> Vec<Round> {
+        (0..2)
+            .map(|index| {
+                let exchange = Exchange::new(index, poll.clone(), output.into(), 4096);
+                Round::new(index, None, String::new(), None, Vec::new(), vec![exchange])
+            })
+            .collect()
+    };
+    // A build still running says nothing for a while; the next poll may well change.
+    let running = snapshot("running");
+    assert_eq!(
+        repeat_note(&rounds(&running), &poll, running.clone()),
+        running
+    );
+    // One that has exited says the same for good.
+    let exited = snapshot("exited");
+    assert!(repeat_note(&rounds(&exited), &poll, exited.clone()).contains("will not change"));
+}
+
+#[test]
 fn a_call_repeated_with_the_same_result_round_after_round_is_pointed_out() {
     let same = || call("read_file", json!({"path":"a.txt"}));
     let script = vec![same(), same(), same(), same(), answer("done")];

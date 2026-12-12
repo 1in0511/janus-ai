@@ -302,6 +302,31 @@ fn workspace_context_keeps_files_only_requests_and_what_unfinished_replies_said(
 }
 
 #[test]
+fn a_request_that_fails_after_its_last_model_call_is_marked_unfinished_later() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    let mut chat = Chat::new(1);
+    chat.set_workspace(Some(std::env::temp_dir()));
+    chat.begin("refactor the module".into());
+    chat.start_trace(1);
+    chat.append_answer("Moved the parser out.");
+    let mut model = Step::new("model:1".into(), StepKind::Model, "Model".into());
+    model.finish(StepStatus::Completed, "");
+    chat.update_step(1, model);
+    // The model call went through; the request failed after it, at the round limit.
+    chat.finish(Some("reached the round limit".into()));
+    chat.begin("go on".into());
+    let reply = &chat.context()[2];
+    assert_eq!(
+        reply.content,
+        "Moved the parser out.\n\n[This request ended with an error before it finished.]"
+    );
+    // A failure its own steps already show is not recorded twice.
+    let steps = chat.traces[0].steps.len();
+    chat.finish(Some("again".into()));
+    assert_eq!(chat.traces[0].steps.len(), steps);
+}
+
+#[test]
 fn chats_match_their_title_or_messages_ignoring_letter_case() {
     let mut chat = Chat::new(1);
     chat.title = "Deploy notes".into();

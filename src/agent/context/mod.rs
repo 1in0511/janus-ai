@@ -273,6 +273,12 @@ impl<'a> Context<'a> {
                 Ok(turn)
             }
             Err(error) => {
+                // Longer than the service takes, as it counts: from now on at least a
+                // quarter more than estimated is counted, so the next fit leaves room.
+                if error.contains(inference::CONTEXT_LIMIT_TAG) {
+                    let counted = budget::counted(settings, estimate).max(estimate);
+                    budget::calibrate(settings, estimate, counted + counted / 4);
+                }
                 self.publish_usage(settings, live.tokens(), source);
                 Err(error)
             }
