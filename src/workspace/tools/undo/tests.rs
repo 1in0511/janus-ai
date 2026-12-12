@@ -302,3 +302,36 @@ fn a_moved_folder_or_binary_file_is_reported_as_not_undoable() {
         written.output
     );
 }
+
+#[test]
+fn a_file_renamed_only_in_case_gets_its_old_name_back() {
+    let root = fixture();
+    fs::write(root.join("button.tsx"), "export {}\n").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let changes = request(
+        &workspace,
+        &[(
+            "move_path",
+            json!({"source":"button.tsx","destination":"Button.tsx"}),
+        )],
+    );
+    let undone = workspace.undo(&changes).unwrap();
+    assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+    let names: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    assert_eq!(names, ["button.tsx"]);
+    assert_eq!(
+        fs::read_to_string(root.join("button.tsx")).unwrap(),
+        "export {}\n"
+    );
+    let mut paths: Vec<_> = undone
+        .changes
+        .iter()
+        .map(|change| (change.path.as_str(), change.after.is_empty()))
+        .collect();
+    paths.sort();
+    assert_eq!(paths, [("Button.tsx", true), ("button.tsx", false)]);
+}

@@ -1,7 +1,10 @@
 //! Undoing the file changes a request made: each file goes back to what it held before,
 //! newest change first, but only while it still holds what the request left there. A
 //! file changed since, by the user or a later request, is left alone and reported.
-use super::files::{read_text, replace};
+use super::{
+    files::{read_text, replace},
+    transfer::same_entry,
+};
 use crate::{
     domain::changes::FileChange,
     workspace::{Workspace, paths::writable},
@@ -25,17 +28,54 @@ impl Workspace {
             changes: Vec::new(),
             skipped: Vec::new(),
         };
+        // Changes already put back with a later one: the old name of a file renamed
+        // only in case.
+        let mut done = vec![false; changes.len()];
         for (index, change) in changes.iter().enumerate().rev() {
+            if done[index] {
+                continue;
+            }
             // A file moved here goes only if it can go back where it came from: with that
             // place taken since, removing it would leave its text nowhere.
-            let moved_from = changes[..index].iter().rev().find(|earlier| {
-                change.before.is_none()
-                    && !change.after.is_empty()
-                    && earlier.path != change.path
-                    && earlier.after.is_empty()
-                    && earlier.before.as_deref() == Some(change.after.as_str())
-            });
-            if let Some(source) = moved_from
+            let moved_from = changes[..index]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, earlier)| {
+                    change.before.is_none()
+                        && !change.after.is_empty()
+                        && earlier.path != change.path
+                        && earlier.after.is_empty()
+                        && earlier.before.as_deref() == Some(change.after.as_str())
+                });
+            // On a file system that ignores case, a file renamed only in case is still
+            // found under its old name: it is renamed back rather than removed.
+            if let Some((source_index, source)) = moved_from
+                && let Some(renamed) = self.renamed_in_case(&dir, source, change)
+            {
+                done[source_index] = true;
+                match renamed {
+                    Ok(true) => undone.changes.extend([
+                        FileChange {
+                            path: change.path.clone(),
+                            before: Some(change.after.clone()),
+                            after: String::new(),
+                        },
+                        FileChange {
+                            path: source.path.clone(),
+                            before: None,
+                            after: change.after.clone(),
+                        },
+                    ]),
+                    Ok(false) => undone.skipped.push((
+                        change.path.clone(),
+                        t!("之后又被修改过", "changed since").into(),
+                    )),
+                    Err(error) => undone.skipped.push((change.path.clone(), error)),
+                }
+                continue;
+            }
+            if let Some((_, source)) = moved_from
                 && !self.holds(&dir, source)
             {
                 undone.skipped.push((
@@ -63,6 +103,35 @@ impl Workspace {
             }
         }
         Ok(undone)
+    }
+
+    /// Renames a file moved from `source` to `moved` back, when the two names differ
+    /// only in case and are one entry; `None` when they are two.
+    fn renamed_in_case(
+        &self,
+        dir: &Dir,
+        source: &FileChange,
+        moved: &FileChange,
+    ) -> Option<Result<bool, String>> {
+        if source.path.to_lowercase() != moved.path.to_lowercase() {
+            return None;
+        }
+        let from = self.locate(dir, &moved.path, true).ok()?;
+        let to = self.locate(dir, &source.path, true).ok()?;
+        match (dir.symlink_metadata(&from), dir.symlink_metadata(&to)) {
+            (Ok(a), Ok(b)) if same_entry(&a, &b) => {}
+            _ => return None,
+        }
+        Some((|| {
+            writable(&from)?;
+            writable(&to)?;
+            if !self.holds(dir, moved) {
+                return Ok(false);
+            }
+            dir.rename(&from, dir, &to)
+                .map_err(|error| tf!("无法改回原名：{error}", "Cannot rename it back: {error}"))?;
+            Ok(true)
+        })())
     }
 
     /// Whether a file still holds what `change` left there, nothing for a deleted one.
