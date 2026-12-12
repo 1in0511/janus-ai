@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 const MAX_ROUNDS: usize = 50;
 /// The largest tool result sent whole; a larger one keeps its head and tail.
 const RESULT_BYTES: usize = 32 * 1024;
+/// Pictures the tools returned that are sent again with each round: the latest ones.
+const MAX_IMAGES: usize = 4;
 
 pub(super) async fn run(
     settings: &Settings,
@@ -32,6 +34,8 @@ pub(super) async fn run(
         .into_iter()
         .map(|definition| json!({"type": "function", "function": definition}))
         .collect();
+    // Where the messages that carry the tools' pictures are, oldest first.
+    let mut pictures: Vec<usize> = Vec::new();
     for round in 1..=MAX_ROUNDS {
         let mut body = inference::request_body(settings, &messages);
         body["tools"] = json!(specs);
@@ -59,6 +63,7 @@ pub(super) async fn run(
             return Ok(());
         }
         let mut results = Vec::new();
+        let mut images = Vec::new();
         for call in &turn.calls {
             reporter.tool_started(call);
             if tools.needs_approval(&call.name, interaction.map(|i| i.request)) {
@@ -69,7 +74,11 @@ pub(super) async fn run(
                     reporter.tool_output(call, output)
                 })
                 .await;
+            let mut result = result;
             results.push(clipped(&result.output));
+            if let Some(image) = result.image.take() {
+                images.push((call.name.clone(), image));
+            }
             reporter.tool_completed(call, result);
         }
         // What the next round says starts a paragraph of its own.
@@ -101,11 +110,43 @@ pub(super) async fn run(
             content: turn.text.clone(),
             reasoning_content: turn.reasoning_content.clone(),
         });
+        if !images.is_empty() {
+            let names: Vec<&str> = images.iter().map(|(name, _)| name.as_str()).collect();
+            let text = format!(
+                "The images these tools returned, in order: {}",
+                names.join(", ")
+            );
+            pictures.push(messages.len());
+            messages.push(Message {
+                attachments: images.into_iter().map(|(_, image)| image).collect(),
+                ..Message::text(Role::User, text)
+            });
+            keep_latest(&mut messages, &pictures);
+        }
     }
     Err(tf!(
         "已达到单次请求的 {MAX_ROUNDS} 轮模型调用上限，任务未完成",
         "Reached the limit of {MAX_ROUNDS} model rounds for one request; the task is not finished"
     ))
+}
+
+const LEFT_OUT: &str = "\n\nSome of these images are no longer sent: only the latest ones are.";
+
+/// Leaves the pictures beyond the latest `MAX_IMAGES` out of the messages at `pictures`.
+fn keep_latest(messages: &mut [Message], pictures: &[usize]) {
+    let mut left = MAX_IMAGES;
+    for &at in pictures.iter().rev() {
+        let message = &mut messages[at];
+        let kept = message.attachments.len().min(left);
+        left -= kept;
+        let dropped = message.attachments.len() - kept;
+        if dropped > 0 {
+            message.attachments.drain(..dropped);
+            if !message.content.contains(LEFT_OUT) {
+                message.content.push_str(LEFT_OUT);
+            }
+        }
+    }
 }
 
 /// `output` whole, or its head and tail when it is longer than `RESULT_BYTES`.

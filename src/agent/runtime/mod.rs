@@ -41,6 +41,7 @@ impl Session<'_> {
             tools.set_disabled(&self.settings.disabled_tool_groups);
             tools.set_mcp(&self.settings.mcp_servers);
             tools.set_approval(self.settings.approval);
+            tools.set_images(self.settings.model_takes_images(&self.settings.model));
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Ok(()),

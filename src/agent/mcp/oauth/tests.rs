@@ -298,16 +298,16 @@ fn a_server_that_asks_is_signed_in_to_and_its_token_refreshed() {
     let tools = connect_once();
     let names: Vec<&str> = tools.iter().map(RemoteTool::name).collect();
     assert_eq!(names, ["mcp__signed__whoami"]);
-    let who = run_request(tools[0].call(json!({}))).unwrap();
+    let who = run_request(tools[0].run(json!({}))).unwrap();
     assert_eq!(who["result"], "Bearer tok1");
     // A token the server stops taking is refreshed once, and kept, however many requests
     // are turned away with it at once.
     *fake.valid.lock().unwrap() = "tok2".into();
     let answers = run_request(async {
         let (a, b, c) = tokio::join!(
-            tools[0].call(json!({})),
-            tools[0].call(json!({})),
-            tools[0].call(json!({}))
+            tools[0].run(json!({})),
+            tools[0].run(json!({})),
+            tools[0].run(json!({}))
         );
         Ok::<_, String>([a, b, c])
     })

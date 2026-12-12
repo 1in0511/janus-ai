@@ -2,7 +2,7 @@ mod authoring;
 mod directories;
 mod files;
 mod ignore;
-mod image;
+pub(crate) mod image;
 mod patch;
 mod search;
 mod transfer;

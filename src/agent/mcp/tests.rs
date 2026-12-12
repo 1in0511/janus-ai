@@ -53,6 +53,18 @@ fn fake_server() {
                 let result = match message["params"]["name"].as_str() {
                     // Never answers, until the client gives up on it.
                     Some("echo") if arguments["text"] == "wait" => continue,
+                    Some("echo") if arguments["text"] == "picture" => {
+                        use base64::Engine as _;
+                        let mut png = std::io::Cursor::new(Vec::new());
+                        image::RgbImage::from_pixel(3, 2, image::Rgb([0, 0, 255]))
+                            .write_to(&mut png, image::ImageFormat::Png)
+                            .unwrap();
+                        let data = base64::engine::general_purpose::STANDARD.encode(png.get_ref());
+                        json!({"content": [
+                            {"type": "text", "text": "a picture"},
+                            {"type": "image", "data": data, "mimeType": "image/png"},
+                        ]})
+                    }
                     Some("echo") => json!({"content": [
                         {"type": "text", "text": format!("{}:{}", arguments["text"].as_str().unwrap_or_default(), std::env::var("FAKE_TOKEN").unwrap_or_default())},
                         {"type": "image", "data": "AAAA", "mimeType": "image/png"},
@@ -130,10 +142,27 @@ fn a_server_program_lists_its_tools_page_by_page_and_runs_them() {
     assert_eq!(tools[2].definition["parameters"]["type"], "object");
     assert_eq!(states()["fake"], State::Ready { tools: 3 });
 
-    let echoed = run_request(tools[0].call(json!({"text": "hi"}))).unwrap();
+    let echoed = run_request(tools[0].run(json!({"text": "hi"}))).unwrap();
     assert_eq!(echoed["result"], "hi:t0k\n[image image/png: not shown]");
-    assert_eq!(run_request(tools[1].call(json!({}))).unwrap_err(), "broken");
-    let place = run_request(tools[2].call(json!({}))).unwrap();
+    // For a model that takes pictures, the first one comes back to send after the round.
+    let (shown, picture) = run_request(tools[0].call(json!({"text": "picture"}), true)).unwrap();
+    assert_eq!(
+        shown["result"],
+        "a picture\n[image image/png, 3x2: it follows in the next message]"
+    );
+    let picture = picture.expect("the picture is passed on");
+    assert_eq!(
+        (picture.media_type.as_str(), picture.name.as_str()),
+        ("image/png", "fake echo")
+    );
+    let (shown, none) = run_request(tools[0].call(json!({"text": "hi"}), true)).unwrap();
+    assert!(none.is_none());
+    assert!(
+        shown["result"].as_str().unwrap().contains("not shown, "),
+        "{shown}"
+    );
+    assert_eq!(run_request(tools[1].run(json!({}))).unwrap_err(), "broken");
+    let place = run_request(tools[2].run(json!({}))).unwrap();
     assert_eq!(
         PathBuf::from(place["result"]["cwd"].as_str().unwrap())
             .canonicalize()
@@ -149,7 +178,7 @@ fn a_server_program_lists_its_tools_page_by_page_and_runs_them() {
         Ok::<_, String>(
             tokio::time::timeout(
                 Duration::from_millis(200),
-                tools[0].call(json!({"text": "wait"})),
+                tools[0].run(json!({"text": "wait"})),
             )
             .await
             .is_err(),
@@ -157,7 +186,7 @@ fn a_server_program_lists_its_tools_page_by_page_and_runs_them() {
     })
     .unwrap();
     assert!(stopped);
-    let place = run_request(tools[2].call(json!({}))).unwrap();
+    let place = run_request(tools[2].run(json!({}))).unwrap();
     let cancelled = place["result"]["cancelled"].as_array().unwrap();
     assert_eq!(cancelled.len(), 1, "{place}");
     assert!(cancelled[0]["requestId"].as_u64().is_some());
@@ -236,7 +265,7 @@ fn a_server_that_cannot_start_or_stops_says_why() {
             params: json!({}),
         })
         .unwrap();
-    let error = run_request(tools[0].call(json!({"text": "x"}))).unwrap_err();
+    let error = run_request(tools[0].run(json!({"text": "x"}))).unwrap_err();
     assert!(!error.is_empty());
     let again = run_request(async {
         Ok::<_, String>(connect(&root, std::slice::from_ref(&config), &Default::default()).await)
@@ -244,7 +273,7 @@ fn a_server_that_cannot_start_or_stops_says_why() {
     .unwrap();
     assert!(!Arc::ptr_eq(&again[0].server, &first));
     assert_eq!(
-        run_request(again[0].call(json!({"text": "back"}))).unwrap()["result"],
+        run_request(again[0].run(json!({"text": "back"}))).unwrap()["result"],
         "back:t0k\n[image image/png: not shown]"
     );
 
@@ -262,14 +291,14 @@ pub(crate) fn retain_for(root: &Path, configs: &[McpServer]) {
 #[test]
 fn results_become_text_and_marked_errors_fail() {
     assert_eq!(
-        output(&json!({"content":[{"type":"resource","resource":{"uri":"file:///a","text":"body"}},{"type":"resource_link","uri":"file:///b","name":"b"}]})).unwrap()["result"],
+        output(&json!({"content":[{"type":"resource","resource":{"uri":"file:///a","text":"body"}},{"type":"resource_link","uri":"file:///b","name":"b"}]}), |_| None).unwrap()["result"],
         "body\n[resource b file:///b]"
     );
     assert_eq!(
-        output(&json!({"content":[],"structuredContent":{"n":1}})).unwrap()["result"]["n"],
+        output(&json!({"content":[],"structuredContent":{"n":1}}), |_| None).unwrap()["result"]["n"],
         1
     );
-    assert!(output(&json!({"isError":true})).is_err());
+    assert!(output(&json!({"isError":true}), |_| None).is_err());
     assert_eq!(exposed_name("a", &"x".repeat(80)).len(), 64);
     assert_eq!(
         behavior("mcp__github__create_issue").unwrap().label,
@@ -314,6 +343,17 @@ async fn a_workspace_chat_offers_and_runs_server_tools_unless_they_are_turned_of
     )
     .unwrap();
     assert_eq!(failed["error"], "broken");
+    // A picture goes along only for a model that takes pictures.
+    let picture = r#"{"text":"picture"}"#;
+    let result = session
+        .execute("mcp__session__echo", picture, None, |_| {})
+        .await;
+    assert!(result.image.is_none() && result.output.contains("not shown"));
+    session.set_images(true);
+    let result = session
+        .execute("mcp__session__echo", picture, None, |_| {})
+        .await;
+    assert_eq!(result.image.unwrap().media_type, "image/png");
 
     session.set_disabled(&["mcp".to_owned()].into());
     session.prepare().await.unwrap();
@@ -470,7 +510,7 @@ fn a_remote_server_answers_over_http_with_json_or_events_and_keeps_its_session()
     let tools = connect_once();
     let names: Vec<&str> = tools.iter().map(RemoteTool::name).collect();
     assert_eq!(names, ["mcp__remote__whoami", "mcp__remote__expire"]);
-    let who = run_request(tools[0].call(json!({}))).unwrap();
+    let who = run_request(tools[0].run(json!({}))).unwrap();
     assert_eq!(
         who["result"],
         format!("Bearer secret {PROTOCOL_VERSION} s-1")
@@ -488,7 +528,7 @@ fn a_remote_server_answers_over_http_with_json_or_events_and_keeps_its_session()
         );
     }
     // A session the server forgot fails the call, and the next request starts a new one.
-    let error = run_request(tools[1].call(json!({}))).unwrap_err();
+    let error = run_request(tools[1].run(json!({}))).unwrap_err();
     assert!(error.contains("404"), "{error}");
     assert!(matches!(states()["remote"], State::Failed(_)));
     let again = connect_once();

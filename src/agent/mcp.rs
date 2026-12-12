@@ -6,6 +6,7 @@
 //! It runs as the user, outside the command sandbox, as in other MCP clients.
 
 use crate::domain::{
+    attachment::Attachment,
     settings::{NetworkSettings, mcp::McpServer},
     tool::ToolBehavior,
 };
@@ -146,7 +147,13 @@ impl RemoteTool {
     pub(crate) fn name(&self) -> &str {
         self.definition["name"].as_str().unwrap_or_default()
     }
-    pub(crate) async fn call(&self, arguments: Value) -> Result<Value, String> {
+    /// The tool's result; with `images`, the first picture it returned, for the model to
+    /// look at after the round.
+    pub(crate) async fn call(
+        &self,
+        arguments: Value,
+        images: bool,
+    ) -> Result<(Value, Option<Attachment>), String> {
         let result = request(
             &self.server.outgoing,
             "tools/call",
@@ -155,7 +162,33 @@ impl RemoteTool {
         )
         .await
         .map_err(|error| self.server.reason(error))?;
-        output(&result)
+        let mut picture = None;
+        let output = output(&result, |item| {
+            if !images || picture.is_some() {
+                return None;
+            }
+            Some(self.picture(item).map(|(attachment, size)| {
+                picture = Some(attachment);
+                size
+            }))
+        })?;
+        Ok((output, picture))
+    }
+
+    /// The result as text, as a model that takes no pictures gets it.
+    #[cfg(test)]
+    pub(crate) async fn run(&self, arguments: Value) -> Result<Value, String> {
+        self.call(arguments, false).await.map(|(output, _)| output)
+    }
+
+    fn picture(&self, item: &Value) -> Result<(Attachment, Value), String> {
+        use base64::Engine as _;
+        let data = item["data"].as_str().unwrap_or_default();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data.trim())
+            .map_err(|_| t!("图片数据无效", "The image data is not valid"))?;
+        let name = format!("{} {}", self.server.config.name, self.tool);
+        crate::workspace::tools::image::picture(bytes, name)
     }
 }
 
@@ -786,7 +819,12 @@ fn parameters(schema: &Value) -> Value {
 }
 
 /// A tool result as text the model reads; a result the server marks as an error fails.
-pub(crate) fn output(result: &Value) -> Result<Value, String> {
+/// A result's content as text. `picture` takes an image the model is sent after the
+/// round, giving its size, or why it cannot be; `None` leaves it out.
+pub(crate) fn output(
+    result: &Value,
+    mut picture: impl FnMut(&Value) -> Option<Result<Value, String>>,
+) -> Result<Value, String> {
     let mut parts: Vec<String> = Vec::new();
     for item in result["content"].as_array().into_iter().flatten() {
         let kind = item["type"].as_str().unwrap_or_default();
@@ -807,6 +845,23 @@ pub(crate) fn output(result: &Value) -> Result<Value, String> {
                 item["name"].as_str().unwrap_or_default(),
                 item["uri"].as_str().unwrap_or_default()
             )),
+            "image" => {
+                let mime = item["mimeType"].as_str().unwrap_or("content");
+                parts.push(match picture(item) {
+                    Some(Ok(size)) => {
+                        let shown = size["shown_at"]
+                            .as_str()
+                            .map(|at| format!(", shown at {at}"))
+                            .unwrap_or_default();
+                        format!(
+                            "[image {mime}, {}x{}{shown}: it follows in the next message]",
+                            size["width"], size["height"]
+                        )
+                    }
+                    Some(Err(error)) => format!("[image {mime}: not shown, {error}]"),
+                    None => format!("[image {mime}: not shown]"),
+                })
+            }
             _ => parts.push(format!(
                 "[{kind} {}: not shown]",
                 item["mimeType"].as_str().unwrap_or("content")

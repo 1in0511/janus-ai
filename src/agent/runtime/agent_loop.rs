@@ -635,10 +635,11 @@ pub(super) fn render(frame: &Frame, rounds: &[Round], folding: Folding) -> Vec<M
             let names: Vec<String> = images
                 .iter()
                 .map(|exchange| {
+                    // A file viewed, or the MCP tool that returned the picture.
                     let path = serde_json::from_str::<Value>(&exchange.output)
                         .ok()
                         .and_then(|output| output["path"].as_str().map(str::to_owned))
-                        .unwrap_or_default();
+                        .unwrap_or_else(|| exchange.call.name.clone());
                     format!("[tool:{}] {path}", exchange_index(rounds, exchange))
                 })
                 .collect();

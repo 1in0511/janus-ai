@@ -38,6 +38,8 @@ struct Inner {
     mcp: Mutex<Vec<McpServer>>,
     remote: Mutex<Vec<Arc<super::mcp::RemoteTool>>>,
     approval: Mutex<Approval>,
+    /// Whether the model takes pictures, which MCP tools' results then pass on.
+    images: std::sync::atomic::AtomicBool,
     /// The request whose calls the user allowed all at once.
     trusted_request: Mutex<Option<u64>>,
     closed: watch::Sender<bool>,
@@ -83,6 +85,7 @@ impl SessionTools {
             mcp: Mutex::default(),
             remote: Mutex::default(),
             approval: Mutex::default(),
+            images: Default::default(),
             trusted_request: Mutex::default(),
             closed: watch::channel(false).0,
             git_baseline: std::sync::OnceLock::new(),
@@ -115,6 +118,9 @@ impl SessionTools {
     }
     pub(crate) fn set_approval(&self, approval: Approval) {
         *self.0.approval.lock().unwrap() = approval;
+    }
+    pub(crate) fn set_images(&self, images: bool) {
+        self.0.images.store(images, Ordering::Relaxed);
     }
     /// Whether this call waits for the user's go-ahead before it runs.
     pub(crate) fn needs_approval(&self, name: &str, request: Option<u64>) -> bool {
@@ -347,18 +353,25 @@ impl SessionTools {
             return ToolResult::new(result, Vec::new());
         }
         if super::mcp::is_remote(name) {
+            let images = self.0.images.load(Ordering::Relaxed);
             let result = match self.remote(name) {
                 Some(tool) => tokio::select! {
                     biased;
                     _ = closed.changed() => Err(t!("工具会话已关闭", "The tool session is closed").into()),
-                    result = tool.call(args) => result,
+                    result = tool.call(args, images) => result,
                 },
                 None => Err(tf!(
                     "MCP 工具不可用：{name}",
                     "MCP tool unavailable: {name}"
                 )),
             };
-            return ToolResult::new(result, Vec::new());
+            let (result, image) = match result {
+                Ok((output, image)) => (Ok(output), image),
+                Err(error) => (Err(error), None),
+            };
+            let mut result = ToolResult::new(result, Vec::new());
+            result.image = image;
+            return result;
         }
         let Some(tool) = catalog::get(name) else {
             return ToolResult::new(

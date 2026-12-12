@@ -214,11 +214,11 @@ fn a_server_on_the_older_transport_lists_and_runs_its_tools() {
         "{:?}",
         states()
     );
-    let who = run_request(tools[0].call(json!({}))).unwrap();
+    let who = run_request(tools[0].run(json!({}))).unwrap();
     assert_eq!(who["result"], "Bearer secret");
     // A message the server will not take is answered at once, not waited on.
     let started = std::time::Instant::now();
-    let error = run_request(tools[1].call(json!({}))).unwrap_err();
+    let error = run_request(tools[1].run(json!({}))).unwrap_err();
     assert!(error.contains("HTTP 500"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(5));
     {
@@ -237,7 +237,7 @@ fn a_server_on_the_older_transport_lists_and_runs_its_tools() {
     }
     // A server that no longer knows the session ends the connection, saying why, and
     // the next request connects again.
-    assert!(run_request(tools[2].call(json!({}))).is_err());
+    assert!(run_request(tools[2].run(json!({}))).is_err());
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !matches!(&states()["old"], State::Failed(reason) if reason.contains("HTTP 404: Could not find session"))
     {
@@ -254,7 +254,7 @@ fn a_server_on_the_older_transport_lists_and_runs_its_tools() {
     .unwrap();
     assert_eq!(again.len(), 3);
     assert_eq!(
-        run_request(again[0].call(json!({}))).unwrap()["result"],
+        run_request(again[0].run(json!({}))).unwrap()["result"],
         "Bearer secret"
     );
     drop((tools, again));

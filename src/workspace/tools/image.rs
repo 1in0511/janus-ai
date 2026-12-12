@@ -38,11 +38,20 @@ pub(super) fn view(workspace: &Workspace, args: &Value) -> Result<(Value, Attach
     file.take(MAX_FILE + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| t!("无法读取文件", "Cannot read the file"))?;
-    let (sent, media_type, width, height, scaled) = prepare(bytes)?;
     let name = Path::new(relative)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| relative.to_owned());
+    let (attachment, mut output) = picture(bytes, name)?;
+    output["path"] = json!(relative);
+    output["note"] = json!("The image follows in the next message.");
+    Ok((output, attachment))
+}
+
+/// A picture as the model is sent it, scaled down and re-encoded as needed, with its size
+/// and the size it is shown at, as `view_image` reports them. MCP tools' pictures too.
+pub(crate) fn picture(bytes: Vec<u8>, name: String) -> Result<(Attachment, Value), String> {
+    let (sent, media_type, width, height, scaled) = prepare(bytes)?;
     let attachment = Attachment {
         id: format!("view-image-{}", sent.len()),
         name,
@@ -51,16 +60,11 @@ pub(super) fn view(workspace: &Workspace, args: &Value) -> Result<(Value, Attach
         path: None,
         data: Some(Arc::from(sent)),
     };
-    let mut output = json!({
-        "path": relative,
-        "width": width,
-        "height": height,
-        "note": "The image follows in the next message.",
-    });
+    let mut size = json!({"width": width, "height": height});
     if let Some((sent_width, sent_height)) = scaled {
-        output["shown_at"] = json!(format!("{sent_width}x{sent_height}"));
+        size["shown_at"] = json!(format!("{sent_width}x{sent_height}"));
     }
-    Ok((output, attachment))
+    Ok((attachment, size))
 }
 
 /// The picture as it is sent: its bytes, media type, size, and the size it was scaled
