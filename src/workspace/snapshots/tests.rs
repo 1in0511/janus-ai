@@ -22,7 +22,7 @@ fn changes_between_snapshots_are_text_file_changes_byte_for_byte() {
     fs::write(root.join("gone.md"), "# Gone\n").unwrap();
     fs::write(root.join("same.txt"), "same").unwrap();
     fs::write(root.join("picture.bin"), [0xff, 0x00, 0xfe]).unwrap();
-    fs::write(root.join("nul.txt"), "plain").unwrap();
+    fs::write(root.join("zeros.txt"), "plain").unwrap();
     // The workspace's own attributes do not change what is kept.
     fs::write(root.join(".gitattributes"), "* text eol=lf\n").unwrap();
     fs::write(root.join(".gitignore"), "ignored.log\n").unwrap();
@@ -32,10 +32,8 @@ fn changes_between_snapshots_are_text_file_changes_byte_for_byte() {
     fs::remove_file(root.join("gone.md")).unwrap();
     fs::write(root.join("src/新文件.rs"), "fn main() {}\n").unwrap();
     fs::write(root.join("ignored.log"), "noise").unwrap();
-    // Git may see a change of contents only by the size on Windows, where its
-    // timestamps are coarse.
-    fs::write(root.join("picture.bin"), [0xff, 0x00, 0xfd, 0x00]).unwrap();
-    fs::write(root.join("nul.txt"), "pla\0in").unwrap();
+    fs::write(root.join("picture.bin"), [0xff, 0x00, 0xfd]).unwrap();
+    fs::write(root.join("zeros.txt"), "pla\0in").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
