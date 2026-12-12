@@ -29,6 +29,11 @@ impl JanusApp {
                 )),
             ),
         };
+        if let Some(store) = &store {
+            // Snapshots of workspaces not used for a while take room for nothing.
+            let folders = store.snapshot_folders();
+            std::thread::spawn(move || crate::workspace::snapshots::prune(&folders));
+        }
         state.settings.normalize();
         crate::i18n::apply(state.settings.preferences.language);
         state.settings.localize_default_names();

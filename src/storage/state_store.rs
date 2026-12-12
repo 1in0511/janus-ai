@@ -50,18 +50,29 @@ impl Store {
     /// Where the snapshots taken around commands in `workspace` are kept; commands
     /// cannot write there.
     pub(crate) fn snapshot_directory(&self, workspace: &Path) -> PathBuf {
-        self.cache("snapshots", workspace)
+        self.snapshot_folders()
+            .join(janus::paths::workspace_key(workspace))
+    }
+
+    /// The folder holding every workspace's snapshots.
+    pub(crate) fn snapshot_folders(&self) -> PathBuf {
+        self.cache_base().join("snapshots")
     }
 
     fn cache(&self, kind: &str, workspace: &Path) -> PathBuf {
-        let base = if self.path == Self::default_path() {
+        self.cache_base()
+            .join(kind)
+            .join(janus::paths::workspace_key(workspace))
+    }
+
+    fn cache_base(&self) -> PathBuf {
+        if self.path == Self::default_path() {
             janus::paths::cache_directory()
         } else {
             self.path
                 .parent()
                 .map_or_else(janus::paths::cache_directory, Path::to_path_buf)
-        };
-        base.join(kind).join(janus::paths::workspace_key(workspace))
+        }
     }
 
     pub(crate) fn load(&self) -> io::Result<SavedState> {

@@ -73,6 +73,54 @@ fn too_large() -> MutexGuard<'static, HashMap<PathBuf, Instant>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The stores commands are using now, by how many: one is never started over, or
+/// pruned, while a command still has to take its second snapshot there.
+fn in_use() -> MutexGuard<'static, HashMap<PathBuf, usize>> {
+    static IN_USE: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+    IN_USE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Removes the stores in `base` no command has opened for a day or more. Each holds
+/// copies of a workspace's text files, and one for a workspace not used again would
+/// otherwise stay for good; a store in use starts over after a day, so its marker is
+/// never older than that.
+pub(crate) fn prune(base: &Path) {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let store = entry.path();
+        let age = std::fs::metadata(store.join("janus-created"))
+            .or_else(|_| entry.metadata())
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok());
+        if !age.is_some_and(|age| age > 2 * LIFETIME) {
+            continue;
+        }
+        let _lock = lock();
+        if !in_use().contains_key(&store) {
+            // A link is removed itself, never what it leads to.
+            let _ = std::fs::remove_dir_all(&store);
+        }
+    }
+}
+
+impl Drop for Snapshots {
+    fn drop(&mut self) {
+        let mut used = in_use();
+        if let Some(count) = used.get_mut(&self.store) {
+            *count -= 1;
+            if *count == 0 {
+                used.remove(&self.store);
+            }
+        }
+    }
+}
+
 impl Snapshots {
     /// `None` when the workspace has no place for snapshots or Git is not installed.
     pub(crate) fn open(workspace: &Workspace) -> Option<Self> {
@@ -84,21 +132,30 @@ impl Snapshots {
         {
             return None;
         }
+        let git = git()?;
+        let _lock = lock();
+        let busy = {
+            let mut used = in_use();
+            let count = used.entry(store.clone()).or_default();
+            *count += 1;
+            *count > 1
+        };
         let snapshots = Self {
-            git: git()?,
+            git,
             store,
             root: workspace.root.clone(),
         };
-        let _lock = lock();
-        snapshots.prepare().then_some(snapshots)
+        snapshots.prepare(busy).then_some(snapshots)
     }
 
-    fn prepare(&self) -> bool {
+    /// Makes the store ready, starting it over once it is a day old unless another
+    /// command is using it.
+    fn prepare(&self, busy: bool) -> bool {
         let marker = self.store.join("janus-created");
         let fresh = std::fs::metadata(&marker)
             .and_then(|metadata| metadata.modified())
             .is_ok_and(|created| created.elapsed().is_ok_and(|age| age < LIFETIME));
-        if fresh && self.store.join("HEAD").is_file() {
+        if (fresh || busy) && self.store.join("HEAD").is_file() {
             return true;
         }
         let _ = std::fs::remove_dir_all(&self.store);

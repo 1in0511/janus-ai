@@ -237,3 +237,54 @@ fn snapshots_go_on_after_a_file_becomes_a_folder_or_git_was_stopped() {
 fn json_args(command: &str) -> String {
     serde_json::json!({ "command": command }).to_string()
 }
+
+/// Makes a store's marker look `age` old.
+fn age_store(store: &Path, age: Duration) {
+    let marker = fs::File::options()
+        .write(true)
+        .open(store.join("janus-created"))
+        .unwrap();
+    marker
+        .set_modified(std::time::SystemTime::now() - age)
+        .unwrap();
+}
+
+#[test]
+fn a_store_in_use_is_not_started_over_and_old_unused_ones_are_pruned() {
+    let Some((workspace, store)) = workspace() else {
+        return;
+    };
+    let folder = store.join("snapshots");
+    fs::write(workspace.root.join("a.txt"), "one\n").unwrap();
+    let first = Snapshots::open(&workspace).unwrap();
+    let before = first.take().unwrap();
+    // A day later another command opens the same store while the first still runs.
+    age_store(&folder, LIFETIME + Duration::from_secs(60));
+    let second = Snapshots::open(&workspace).unwrap();
+    drop(second);
+    fs::write(workspace.root.join("a.txt"), "two\n").unwrap();
+    let after = first.take().unwrap();
+    let changed = first.changes(&before, &after);
+    assert_eq!(
+        changed.changes.len(),
+        1,
+        "the first command's snapshot is kept"
+    );
+
+    // Pruning leaves a store in use and a recent one, and removes an old one.
+    let old = store.join("old");
+    fs::create_dir(&old).unwrap();
+    fs::write(old.join("janus-created"), "").unwrap();
+    age_store(&old, 3 * LIFETIME);
+    age_store(&folder, 3 * LIFETIME);
+    let recent = store.join("recent");
+    fs::create_dir(&recent).unwrap();
+    fs::write(recent.join("janus-created"), "").unwrap();
+    prune(&store);
+    assert!(folder.join("HEAD").is_file(), "a store in use stays");
+    assert!(recent.is_dir() && !old.exists());
+    drop(first);
+    prune(&store);
+    assert!(!folder.exists(), "once unused, an old store goes");
+    fs::remove_dir_all(store).unwrap();
+}
