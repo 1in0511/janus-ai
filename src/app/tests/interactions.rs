@@ -268,6 +268,43 @@ fn crash_reports_from_an_earlier_run_are_pointed_out_until_dismissed() {
 }
 
 #[test]
+fn a_newer_release_found_on_start_is_pointed_out_and_can_be_skipped() {
+    let mut app = app();
+    app.updates.notice = Some("99.0.0".into());
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                time: Some(context.input(|input| input.time) + 1. / 60.),
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let shows = |output: &egui::FullOutput| {
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.job.text.starts_with("Janus 99.0.0 已发布"))
+        })
+    };
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    assert!(shows(&output));
+    frame(&mut app, click(&output, "跳过这个版本"));
+    assert!(app.updates.notice.is_none() && app.dirty);
+    assert_eq!(app.state.settings.preferences.skipped_update, [99, 0, 0]);
+    assert_eq!(app.settings_draft.preferences.skipped_update, [99, 0, 0]);
+    let output = frame(&mut app, vec![]);
+    assert!(!shows(&output));
+}
+
+#[test]
 fn the_search_shortcut_opens_the_sidebar_and_focuses_the_search() {
     let mut app = app();
     app.state.sidebar_open = false;

@@ -126,7 +126,7 @@ pub(crate) fn show(
                                     }
                                     Tab::Data => action.data = data::show(ui, info),
                                     Tab::About => {
-                                        action.check_updates = about::show(ui, update_status)
+                                        about::show(ui, update_status, draft, &mut action)
                                     }
                                 }
                                 ui.add_space(24.);

@@ -233,6 +233,10 @@ impl JanusApp {
         if self.crashes > 0 {
             self.crash_notice(context);
         }
+        self.updates.poll();
+        if let Some(version) = self.updates.notice.clone() {
+            self.update_notice(context, &version);
+        }
         if self.page == Page::Settings {
             self.settings_page(context);
         } else {
@@ -333,6 +337,40 @@ impl JanusApp {
         }
         if dismiss || report {
             self.crashes = 0;
+        }
+    }
+
+    /// Points out a newer release found when Janus started, until it is answered.
+    fn update_notice(&mut self, context: &egui::Context, version: &str) {
+        let (mut download, mut skip, mut later) = (false, false, false);
+        egui::TopBottomPanel::bottom("update-notice").show(context, |ui| {
+            ui.add(
+                egui::Label::new(tf!(
+                    "Janus {version} 已发布，当前版本是 {}。",
+                    "Janus {version} is out; this is {}.",
+                    env!("CARGO_PKG_VERSION")
+                ))
+                .wrap(),
+            );
+            ui.horizontal(|ui| {
+                download = ui.button(t!("下载新版本", "Download")).clicked();
+                skip = ui.button(t!("跳过这个版本", "Skip this version")).clicked();
+                later = ui.button(t!("以后再说", "Not now")).clicked();
+            });
+        });
+        if download {
+            context.open_url(egui::OpenUrl::new_tab(concat!(
+                env!("CARGO_PKG_REPOSITORY"),
+                "/releases/latest"
+            )));
+        }
+        if skip && let Some(numbers) = super::updates::numbers(version) {
+            self.state.settings.preferences.skipped_update = numbers;
+            self.settings_draft.preferences.skipped_update = numbers;
+            self.dirty = true;
+        }
+        if download || skip || later {
+            self.updates.notice = None;
         }
     }
 }

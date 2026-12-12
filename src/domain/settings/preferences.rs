@@ -59,6 +59,10 @@ pub(crate) struct Preferences {
     /// Search the web for each message in a chat without a workspace, and send the
     /// results along.
     pub search_web: bool,
+    /// Ask GitHub for the latest release when Janus starts, and point out a newer one.
+    pub check_updates: bool,
+    /// The release the user chose not to be told about again: major, minor, patch.
+    pub skipped_update: [u64; 3],
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -76,6 +80,8 @@ impl Default for Preferences {
             attention: true,
             read_links: true,
             search_web: false,
+            check_updates: true,
+            skipped_update: [0; 3],
         }
     }
 }

@@ -88,6 +88,7 @@ fn pending_checks_are_not_restarted_and_failures_allow_retry() {
     let mut state = State {
         status: UpdateStatus::Checking,
         pending: Some(receive),
+        ..Default::default()
     };
     state.check(&egui::Context::default(), NetworkSettings::default());
     state.poll();
@@ -113,4 +114,57 @@ fn pending_checks_are_not_restarted_and_failures_allow_retry() {
     state.poll();
     assert!(matches!(state.status, UpdateStatus::Failed(_)));
     assert!(state.pending.is_none());
+}
+
+#[test]
+fn checks_on_start_stay_quiet_on_failure_and_point_out_versions_not_skipped() {
+    let available = || UpdateStatus::Available("99.0.0".into());
+    for (automatic, result, skipped, status, notice) in [
+        (
+            true,
+            Err("offline".to_string()),
+            [0; 3],
+            UpdateStatus::Idle,
+            None,
+        ),
+        (true, Ok(available()), [0; 3], available(), Some("99.0.0")),
+        (
+            true,
+            Ok(available()),
+            [98, 0, 0],
+            available(),
+            Some("99.0.0"),
+        ),
+        (true, Ok(available()), [99, 0, 0], available(), None),
+        (
+            true,
+            Ok(UpdateStatus::UpToDate),
+            [0; 3],
+            UpdateStatus::UpToDate,
+            None,
+        ),
+        (false, Ok(available()), [0; 3], available(), None),
+        (
+            false,
+            Err("offline".to_string()),
+            [0; 3],
+            UpdateStatus::Failed("offline".into()),
+            None,
+        ),
+    ] {
+        let (send, receive) = mpsc::channel();
+        let mut state = State {
+            pending: Some(receive),
+            automatic,
+            skipped,
+            ..Default::default()
+        };
+        send.send(result).unwrap();
+        state.poll();
+        assert_eq!(state.status, status);
+        assert_eq!(state.notice.as_deref(), notice);
+        assert!(!state.automatic);
+    }
+    assert_eq!(numbers("1.2.3"), Some([1, 2, 3]));
+    assert_eq!(numbers("v1"), None);
 }

@@ -16,7 +16,12 @@ pub(crate) enum UpdateStatus {
     Failed(String),
 }
 
-pub(super) fn show(ui: &mut egui::Ui, status: &UpdateStatus) -> bool {
+pub(super) fn show(
+    ui: &mut egui::Ui,
+    status: &UpdateStatus,
+    draft: &mut crate::domain::Settings,
+    action: &mut super::Action,
+) {
     ui.horizontal(|ui| {
         ui.add(
             egui::Image::from_bytes("bytes://janus/app.svg", identity::icon_svg().as_bytes())
@@ -38,7 +43,7 @@ pub(super) fn show(ui: &mut egui::Ui, status: &UpdateStatus) -> bool {
         "A desktop agent for your workspace."
     ));
     ui.add_space(12.);
-    let check = ui
+    action.check_updates = ui
         .horizontal(|ui| {
             let checking = matches!(status, UpdateStatus::Checking);
             let clicked = ui
@@ -77,6 +82,17 @@ pub(super) fn show(ui: &mut egui::Ui, status: &UpdateStatus) -> bool {
         }
         UpdateStatus::Idle | UpdateStatus::Checking => {}
     }
+    ui.add_space(4.);
+    action.edited |= ui
+        .checkbox(
+            &mut draft.preferences.check_updates,
+            t!("启动时检查更新", "Check for updates when Janus starts"),
+        )
+        .on_hover_text(t!(
+            "启动时向 GitHub 查询一次最新发行版，有新版本时在窗口底部提示；不发送任何聊天内容或个人数据",
+            "Asks GitHub for the latest release once at startup and points out a newer one at the bottom of the window. No chats or personal data are sent."
+        ))
+        .changed();
     ui.add_space(24.);
 
     shortcuts(ui);
@@ -121,7 +137,6 @@ pub(super) fn show(ui: &mut egui::Ui, status: &UpdateStatus) -> bool {
     if let Some(copyright) = NOTICE.lines().find(|line| line.starts_with("Copyright ")) {
         ui.label(RichText::new(copyright).weak());
     }
-    check
 }
 
 fn shortcuts(ui: &mut egui::Ui) {

@@ -15,6 +15,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - In chats without a workspace, the pages a message links to are read when it is sent and attached as text, so any model can use them; links in code and to local addresses are left alone, and it can be turned off under Settings → Workspace and tools.
 - Web search for chats without a workspace: with the globe button beside the message field on, Janus searches DuckDuckGo for the message, reads the top three pages and sends them with the results, dated, as one text attachment.
 - Models are told today's date on your computer's clock, so questions about the latest version or how long until a day come out right.
+- A bar points out a newer release when Janus starts, with a download link and a way to skip that version; the check can be turned off under Settings → About.
 - Optional approval before commands, MCP tools or file changes run.
 - Undo for the file changes a reply made with the file tools, and, when Git is installed, for the text files its shell commands changed or deleted; a command's step shows the files it changed, and lists the files it created, which undo keeps.
 - Find in the open chat with Cmd+F (Ctrl+F), with matches marked in replies, code and your own messages; chat search from the sidebar with Cmd+K (Ctrl+K), opening the chat on the match; it also finds chats by the name of their workspace folder.

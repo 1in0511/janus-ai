@@ -137,6 +137,14 @@ impl JanusApp {
         if app.needs_service() {
             app.background_requests.push(BackgroundRequest::LocalOllama);
         }
+        let preferences = app.state.settings.preferences;
+        if preferences.check_updates {
+            app.updates.check_on_start(
+                &cc.egui_ctx,
+                app.state.settings.network.clone(),
+                preferences.skipped_update,
+            );
+        }
         Ok(app)
     }
 }

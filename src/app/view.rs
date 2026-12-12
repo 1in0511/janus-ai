@@ -472,7 +472,6 @@ impl JanusApp {
     }
 
     pub(super) fn settings_page(&mut self, context: &egui::Context) {
-        self.updates.poll();
         let info = self.data_info(context);
         let action = settings::show(
             context,

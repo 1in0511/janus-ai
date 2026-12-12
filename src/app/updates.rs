@@ -14,13 +14,36 @@ const LATEST_RELEASE: &str = "https://api.github.com/repos/1in0511/janus-ai/rele
 pub(super) struct State {
     pub status: UpdateStatus,
     pending: Option<mpsc::Receiver<Result<UpdateStatus, String>>>,
+    /// The check running was started by Janus, not from the About page: a failure
+    /// stays quiet, and a new version is pointed out with a bar.
+    automatic: bool,
+    /// A newer version the bar points out, until it is answered.
+    pub notice: Option<String>,
+    skipped: [u64; 3],
 }
 
 impl State {
+    /// Checks once when Janus starts, unless that is turned off. Versions the user
+    /// chose to skip are not pointed out.
+    pub(super) fn check_on_start(
+        &mut self,
+        context: &egui::Context,
+        settings: NetworkSettings,
+        skipped: [u64; 3],
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.check(context, settings);
+        self.automatic = true;
+        self.skipped = skipped;
+    }
+
     pub(super) fn check(&mut self, context: &egui::Context, settings: NetworkSettings) {
         if self.pending.is_some() {
             return;
         }
+        self.automatic = false;
         let (send, receive) = mpsc::channel();
         self.pending = Some(receive);
         self.status = UpdateStatus::Checking;
@@ -59,8 +82,25 @@ impl State {
             .into()),
         };
         self.pending = None;
-        self.status = result.unwrap_or_else(UpdateStatus::Failed);
+        let automatic = std::mem::take(&mut self.automatic);
+        self.status = match result {
+            Err(_) if automatic => UpdateStatus::Idle,
+            result => result.unwrap_or_else(UpdateStatus::Failed),
+        };
+        if let UpdateStatus::Available(version) = &self.status
+            && automatic
+            && numbers(version) != Some(self.skipped)
+        {
+            self.notice = Some(version.clone());
+        }
     }
+}
+
+/// A version's major, minor and patch numbers, as a skipped version is kept.
+pub(super) fn numbers(version: &str) -> Option<[u64; 3]> {
+    Version::parse(version)
+        .ok()
+        .map(|version| [version.major, version.minor, version.patch])
 }
 
 fn client(settings: &NetworkSettings) -> Result<Client, String> {
