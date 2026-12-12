@@ -8,7 +8,7 @@ use crate::{
     domain::{
         Message, Role, Settings,
         execution::StepUpdate,
-        transcript::{RecordedCall, RecordedTurn, Replay, clipped},
+        transcript::{RecordedCall, RecordedTurn, Replay, clipped, clipped_to},
     },
     inference,
 };
@@ -19,6 +19,13 @@ const MAX_ROUNDS: usize = 50;
 /// Pictures the tools returned that are sent again with each round: the latest ones.
 const MAX_IMAGES: usize = 4;
 
+/// How a request went: done, or refused by a model that takes no tools before anything
+/// happened, to be sent again without them.
+pub(super) enum Outcome {
+    Done,
+    NoTools,
+}
+
 pub(super) async fn run(
     settings: &Settings,
     messages: Vec<Message>,
@@ -26,7 +33,10 @@ pub(super) async fn run(
     interaction: Option<&Interaction>,
     reporter: &mut Reporter<impl FnMut(StepUpdate)>,
     reply: &mut impl FnMut(Reply),
-) -> Result<(), String> {
+) -> Result<Outcome, String> {
+    if refuses_tools(settings) {
+        return Ok(Outcome::NoTools);
+    }
     let specs: Vec<Value> = tools
         .definitions()
         .into_iter()
@@ -34,12 +44,17 @@ pub(super) async fn run(
         .collect();
     let specs = json!(specs);
     let mut messages = super::super::context::fit(settings, messages, Some(&specs));
+    if let Some(system) = messages.first_mut().filter(|m| m.role == Role::System) {
+        system.content =
+            system
+                .content
+                .replacen(crate::domain::NO_TOOLS, crate::domain::WITH_TOOLS, 1);
+    }
     // This request's rounds start here.
-    let first = messages.len();
-    // Where the messages that carry the tools' pictures are, oldest first.
+    let mut first = messages.len();
+    // Where the messages that carry the tools' pictures are, from `first`, oldest first.
     let mut pictures: Vec<usize> = Vec::new();
     for round in 1..=MAX_ROUNDS {
-        // Results that no longer fit the window give way, oldest first.
         let (body, estimate) = loop {
             let mut body = inference::request_body(settings, &messages);
             body["tools"] = specs.clone();
@@ -49,14 +64,23 @@ pub(super) async fn run(
             match super::super::context::validate_packet(settings, &body) {
                 Ok(estimate) => break (body, estimate),
                 Err(error) => {
-                    if !leave_out_oldest(&mut messages[first..]) {
+                    if !make_room(&mut messages, &mut first) {
                         return Err(error);
                     }
                 }
             }
         };
         reporter.model_started(round);
-        let turn = stream_round(settings, &body, reporter, reply).await?;
+        let turn = match stream_round(settings, &body, reporter, reply).await {
+            Ok(turn) => turn,
+            // A model that takes no tools says so at once; the request goes again without.
+            Err(error) if round == 1 && tools_refused(&error) => {
+                remember_refusal(settings);
+                crate::trace::event(|| json!({"event":"tools_refused","error":error}));
+                return Ok(Outcome::NoTools);
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(interaction) = interaction {
             (interaction.emit)(crate::agent::Event::ContextUsage {
                 chat: interaction.chat,
@@ -72,7 +96,7 @@ pub(super) async fn run(
                 }
                 return Err(error);
             }
-            return Ok(());
+            return Ok(Outcome::Done);
         }
         let mut results = Vec::new();
         let mut images = Vec::new();
@@ -128,12 +152,12 @@ pub(super) async fn run(
                 "The images these tools returned, in order: {}",
                 names.join(", ")
             );
-            pictures.push(messages.len());
+            pictures.push(messages.len() - first);
             messages.push(Message {
                 attachments: images.into_iter().map(|(_, image)| image).collect(),
                 ..Message::text(Role::User, text)
             });
-            keep_latest(&mut messages, &pictures);
+            keep_latest(&mut messages[first..], &pictures);
         }
     }
     Err(tf!(
@@ -142,12 +166,102 @@ pub(super) async fn run(
     ))
 }
 
-/// What a result that no longer fits is sent as.
-const RESULT_LEFT_OUT: &str = "[This result was left out to fit the model's context window. \
-     Call the tool again if you need it.]";
+/// Models that refused tools in this run of Janus, by service address and model.
+static REFUSED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
 
-/// Leaves out the oldest tool result or picture of this request's rounds still sent,
-/// whether there was one.
+fn refusal_key(settings: &Settings) -> String {
+    format!("{} {}", settings.connection.base_url, settings.model)
+}
+
+fn refuses_tools(settings: &Settings) -> bool {
+    REFUSED.lock().unwrap().contains(&refusal_key(settings))
+}
+
+fn remember_refusal(settings: &Settings) {
+    REFUSED.lock().unwrap().insert(refusal_key(settings));
+}
+
+/// Whether a service refused the request for its tools, as Ollama does for a model
+/// without tool support ("does not support tools") and others do for function calling.
+fn tools_refused(error: &str) -> bool {
+    let error = error.to_lowercase();
+    (error.contains("http 400") || error.contains("http 422"))
+        && ["tool", "function call", "function_call", "functions"]
+            .iter()
+            .any(|word| error.contains(word))
+}
+
+/// Makes the request smaller when it no longer fits the window, in this order: the
+/// chat's earlier exchanges, this request's older results and pictures, then the newest
+/// round's results, cut shorter. Whether anything gave way.
+fn make_room(messages: &mut Vec<Message>, first: &mut usize) -> bool {
+    if drop_earlier_exchange(messages, first) {
+        return true;
+    }
+    let newest = messages
+        .iter()
+        .rposition(|message| message.replay.is_some())
+        .filter(|&at| at >= *first)
+        .unwrap_or(messages.len());
+    leave_out_oldest(&mut messages[*first..newest]) || shorten(&mut messages[newest..])
+}
+
+/// Leaves out the oldest exchange before the current request, keeping the first one,
+/// where a conversation is usually set up, until it is the last left.
+fn drop_earlier_exchange(messages: &mut Vec<Message>, first: &mut usize) -> bool {
+    let current = first.saturating_sub(1);
+    let system = messages
+        .iter()
+        .take_while(|message| message.role == Role::System)
+        .count();
+    let starts: Vec<usize> = (system..current)
+        .filter(|&at| messages[at].role == Role::User)
+        .collect();
+    let (from, to) = match starts.as_slice() {
+        [] => return false,
+        [only] => (*only, current),
+        [_, second, rest @ ..] => (*second, rest.first().copied().unwrap_or(current)),
+    };
+    messages.drain(from..to);
+    *first -= to - from;
+    if let Some(system) = messages.first_mut().filter(|m| m.role == Role::System)
+        && !system.content.contains(LEFT_OUT_HISTORY)
+    {
+        system.content.push_str("\n\n[Some");
+        system.content.push_str(LEFT_OUT_HISTORY);
+        system
+            .content
+            .push_str(": it has grown longer than the model's context window.]");
+    }
+    true
+}
+
+/// How the system message says earlier messages were left out, as `fit` also does.
+const LEFT_OUT_HISTORY: &str = " earlier messages of this conversation are not included";
+
+/// Cuts the longest result of the newest round to half, or drops its pictures once every
+/// result is short. Whether anything gave way.
+fn shorten(newest: &mut [Message]) -> bool {
+    const SHORTEST: usize = 512;
+    if let Some(result) = newest
+        .iter_mut()
+        .filter_map(|message| message.replay.as_mut())
+        .flat_map(|replay| replay.results.iter_mut())
+        .filter(|result| result.len() > SHORTEST)
+        .max_by_key(|result| result.len())
+    {
+        *result = clipped_to(result, result.len() / 2);
+        return true;
+    }
+    leave_out_oldest(newest)
+}
+
+/// What a result that no longer fits is sent as.
+const RESULT_LEFT_OUT: &str = "[Left out to fit the model's context window.]";
+
+/// Leaves out the oldest tool result or picture of these rounds still sent, whether
+/// there was one.
 fn leave_out_oldest(rounds: &mut [Message]) -> bool {
     for message in rounds {
         if let Some(replay) = &mut message.replay

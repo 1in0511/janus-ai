@@ -53,12 +53,21 @@ fn drive_with(
     transcript: &[Message],
     script: &[String],
 ) -> (Vec<Value>, Result<String, String>) {
-    let (mut settings, service) = scripted_service(
-        script
-            .iter()
-            .map(|body| ("200 OK", "application/json", body.as_str()))
-            .collect(),
-    );
+    let responses = script
+        .iter()
+        .map(|body| ("200 OK", "application/json", body.as_str()))
+        .collect();
+    drive_responses(server, takes_images, window, transcript, responses)
+}
+
+fn drive_responses(
+    server: &str,
+    takes_images: bool,
+    window: u64,
+    transcript: &[Message],
+    responses: Vec<(&str, &str, &str)>,
+) -> (Vec<Value>, Result<String, String>) {
+    let (mut settings, service) = scripted_service(responses);
     set_protocol(&mut settings, inference::Api::Chat);
     settings.model = "fixture".into();
     let mut context = crate::domain::model::ModelContext::new(
@@ -188,7 +197,7 @@ fn only_the_latest_pictures_are_sent_again() {
 #[test]
 fn a_long_chat_leaves_room_for_the_tool_list_and_results_give_way() {
     let filler = "word ".repeat(700);
-    let mut transcript = Vec::new();
+    let mut transcript = vec![Message::text(Role::System, crate::domain::SYSTEM)];
     for n in 0..4 {
         transcript.push(Message::text(Role::User, format!("question {n} {filler}")));
         transcript.push(Message::text(
@@ -213,8 +222,53 @@ fn a_long_chat_leaves_room_for_the_tool_list_and_results_give_way() {
     );
     assert!(bodies[0].to_string().contains("CURRENT"));
     let results = tool_results(&bodies[2]);
-    assert_eq!(results[0], RESULT_LEFT_OUT, "{results:?}");
     assert!(results[1].contains("small:t0k"), "{results:?}");
+    // The tools are offered, and the system message no longer says there are none.
+    let system = bodies[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains(crate::domain::WITH_TOOLS), "{system}");
+    assert!(!system.contains(crate::domain::NO_TOOLS));
+    mcp::tests::retain_for(std::path::Path::new(""), &[]);
+}
+
+#[test]
+fn the_newest_result_is_cut_shorter_never_left_out() {
+    let transcript = [Message::text(Role::User, "CURRENT")];
+    let script = [
+        call("mcp__shorter__echo", json!({"text": "y ".repeat(6000)})),
+        answer("ok"),
+    ];
+    let (bodies, out) = drive_with("shorter", false, 8192, &transcript, &script);
+    assert_eq!(out.unwrap(), "Let me check.\n\nok");
+    let results = tool_results(&bodies[1]);
+    assert_ne!(results[0], RESULT_LEFT_OUT);
+    assert!(
+        results[0].contains("bytes left out"),
+        "{}",
+        results[0].len()
+    );
+    assert!(results[0].contains(":t0k"), "the tail is kept");
+    mcp::tests::retain_for(std::path::Path::new(""), &[]);
+}
+
+#[test]
+fn a_model_that_takes_no_tools_is_answered_without_them() {
+    let refused =
+        r#"{"error":{"message":"registry.ollama.ai/library/gemma3:4b does not support tools"}}"#;
+    let plain = answer("plain answer");
+    let transcript = [Message::text(Role::User, "hello")];
+    let (bodies, out) = drive_responses(
+        "refused",
+        false,
+        128_000,
+        &transcript,
+        vec![
+            ("400 Bad Request", "application/json", refused),
+            ("200 OK", "application/json", plain.as_str()),
+        ],
+    );
+    assert_eq!(out.unwrap(), "plain answer");
+    assert!(!tool_names(&bodies[0]).is_empty());
+    assert!(bodies[1].get("tools").is_none(), "{}", bodies[1]);
     mcp::tests::retain_for(std::path::Path::new(""), &[]);
 }
 
@@ -244,6 +298,9 @@ fn without_tools_earlier_rounds_go_out_as_their_text() {
         replayed("One more."),
         Message::text(Role::Assistant, "\n\nIt is 4."),
         Message::text(Role::User, "and now?"),
+        // Rounds that said nothing, in a reply stopped before it said anything.
+        replayed(""),
+        Message::text(Role::User, "again"),
     ];
     let plain = super::super::without_tool_rounds(messages);
     let contents: Vec<&str> = plain.iter().map(|m| m.content.as_str()).collect();
@@ -252,7 +309,8 @@ fn without_tools_earlier_rounds_go_out_as_their_text() {
         [
             "look it up",
             "Let me check.\n\nOne more.\n\nIt is 4.",
-            "and now?"
+            "and now?",
+            "again"
         ]
     );
     assert!(plain.iter().all(|m| m.replay.is_none()));

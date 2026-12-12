@@ -24,6 +24,9 @@ pub(crate) use session::SavedState;
 pub(crate) use settings::Settings;
 
 pub(crate) const SYSTEM: &str = "You are a helpful interactive assistant. Answer in the user's language. Retain conversation context. No external action tools are connected: do not claim to have run commands, visited websites, or changed files.";
+/// The part of `SYSTEM` a chat whose MCP servers offer tools says otherwise.
+pub(crate) const NO_TOOLS: &str = "No external action tools are connected: do not claim to have run commands, visited websites, or changed files.";
+pub(crate) const WITH_TOOLS: &str = "Tools from the user's MCP servers are offered with this request: use them when they help, and do not claim to have done anything they did not do.";
 
 pub(crate) fn now() -> u64 {
     SystemTime::now()

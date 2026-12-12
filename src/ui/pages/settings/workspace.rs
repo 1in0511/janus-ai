@@ -310,7 +310,11 @@ fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
             starting |= sign_in(ui, server, &draft.network);
         }
         if !listed.is_empty() {
-            changed |= tool_switches(ui, &mut draft.mcp_servers[index], &listed);
+            // Switches change what is applied; edits not applied yet come first.
+            let server = &mut draft.mcp_servers[index];
+            changed |= ui
+                .add_enabled_ui(!pending, |ui| tool_switches(ui, server, &listed))
+                .inner;
         }
     }
     if starting {

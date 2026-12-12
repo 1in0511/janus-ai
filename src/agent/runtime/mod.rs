@@ -70,15 +70,18 @@ impl Session<'_> {
                 .await;
             }
             if let Some(tools) = connectors {
-                return connectors::run(
+                let outcome = connectors::run(
                     self.settings,
-                    messages,
+                    messages.clone(),
                     tools,
                     self.interaction,
                     &mut reporter,
                     &mut reply,
                 )
-                .await;
+                .await?;
+                if let connectors::Outcome::Done = outcome {
+                    return Ok(());
+                }
             }
             let messages = super::context::fit(self.settings, without_tool_rounds(messages), None);
             let mut context = super::context::Context::new(messages, self.interaction);
@@ -116,6 +119,13 @@ impl Session<'_> {
 /// goes back together.
 fn without_tool_rounds(messages: Vec<Message>) -> Vec<Message> {
     let mut out: Vec<Message> = Vec::with_capacity(messages.len());
+    // A reply whose rounds said nothing, and that stopped before it did, is no message:
+    // services refuse empty text.
+    let messages = messages.into_iter().filter(|message| {
+        message.role != Role::Assistant
+            || !message.content.trim().is_empty()
+            || !message.attachments.is_empty()
+    });
     for mut message in messages {
         message.replay = None;
         match out.last_mut() {

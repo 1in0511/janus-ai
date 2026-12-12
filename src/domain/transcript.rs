@@ -30,9 +30,20 @@ pub(crate) struct Replay {
 /// its head and tail, in the request that called it and in every later one.
 pub(crate) const RESULT_BYTES: usize = 32 * 1024;
 
+/// What a tool result says of a picture sent after its round.
+pub(crate) const PICTURE_FOLLOWS: &str = ": it follows in the next message]";
+/// What it says once the picture is no longer sent, in later requests.
+pub(crate) const PICTURE_SENT_BEFORE: &str =
+    ": it was shown when the tool ran and is no longer sent]";
+
 /// `output` whole, or its head and tail when it is longer than `RESULT_BYTES`.
 pub(crate) fn clipped(output: &str) -> String {
-    if output.len() <= RESULT_BYTES {
+    clipped_to(output, RESULT_BYTES)
+}
+
+/// `output` whole, or its head and tail when it is longer than `bytes`.
+pub(crate) fn clipped_to(output: &str, bytes: usize) -> String {
+    if output.len() <= bytes {
         return output.to_owned();
     }
     let boundary = |mut at: usize| {
@@ -41,8 +52,8 @@ pub(crate) fn clipped(output: &str) -> String {
         }
         at
     };
-    let head = boundary(RESULT_BYTES * 3 / 4);
-    let tail = boundary(output.len() - RESULT_BYTES / 4);
+    let head = boundary(bytes * 3 / 4);
+    let tail = boundary(output.len() - bytes / 4).max(head);
     format!(
         "{}\n[… {} bytes left out …]\n{}",
         &output[..head],

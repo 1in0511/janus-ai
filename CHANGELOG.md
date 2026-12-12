@@ -77,6 +77,9 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- MCP tools in chats without a workspace: a model that refuses tools is answered without them, and Janus remembers this for that model; the system message no longer tells the model that no tools are connected when they are; when a request outgrows the context window, older history goes first, then older tool results, and the newest result is shortened rather than left out; empty replies between tool rounds are no longer sent again.
+- Pictures from MCP tools: a failed call no longer promises a picture; base64 with line breaks, a `data:` prefix, missing padding or the URL-safe alphabet is read; a picture over 20 MiB is refused before it is decoded, and decoding no longer holds up other requests; a picture already sent is described as such when the chat continues.
+- An MCP server's tool switches wait while its JSON has unapplied edits, which a switch used to throw away.
 - A picture a model drew that is over 10 MB, or is not the type the service called it, is still shown but no longer goes back with later messages, where it stopped the chat from sending; pictures are named for what their bytes are, and an archive of exactly 65,535 files imports.
 - Reading a PDF, Word, Excel or PowerPoint file stops a little past its text limit, so a small crafted file can no longer fill memory or run for minutes: shared strings repeated in every cell, long runs of `&`, font width and ToUnicode tables, forms that draw themselves, and pages sharing one large stream are all bounded; forms and fonts are read once per document.
 - An object saved again in a later part of a PDF replaces the earlier copy; letters with accents named in a font's encoding (`eacute`, `Udieresis`) come out; Word text boxes are read once, not twice.

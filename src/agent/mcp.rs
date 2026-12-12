@@ -9,6 +9,7 @@ use crate::domain::{
     attachment::Attachment,
     settings::{NetworkSettings, mcp::McpServer},
     tool::ToolBehavior,
+    transcript::PICTURE_FOLLOWS,
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -177,16 +178,30 @@ impl RemoteTool {
         )
         .await
         .map_err(|error| self.server.reason(error))?;
+        // The first picture that reads goes along; a failed call sends none.
         let mut picture = None;
-        let output = output(&result, |item| {
-            if !images || picture.is_some() {
-                return None;
+        let mut sizes: HashMap<usize, Result<Value, String>> = HashMap::new();
+        let failed = result["isError"].as_bool() == Some(true);
+        let items = result["content"].as_array().cloned().unwrap_or_default();
+        for (index, item) in items.into_iter().enumerate() {
+            if !images || failed || picture.is_some() || item["type"] != "image" {
+                continue;
             }
-            Some(self.picture(item).map(|(attachment, size)| {
-                picture = Some(attachment);
-                size
-            }))
-        })?;
+            let name = format!("{} {}", self.server.config.name, self.tool);
+            // Decoding and scaling a large screenshot takes a while; the request goes on
+            // being answered meanwhile.
+            let read = tokio::task::spawn_blocking(move || read_picture(&item, name))
+                .await
+                .unwrap_or_else(|_| Err(t!("无法读取图片", "Could not read the image").into()));
+            sizes.insert(
+                index,
+                read.map(|(attachment, size)| {
+                    picture = Some(attachment);
+                    size
+                }),
+            );
+        }
+        let output = output(&result, |index| sizes.remove(&index))?;
         Ok((output, picture))
     }
 
@@ -195,16 +210,39 @@ impl RemoteTool {
     pub(crate) async fn run(&self, arguments: Value) -> Result<Value, String> {
         self.call(arguments, false).await.map(|(output, _)| output)
     }
+}
 
-    fn picture(&self, item: &Value) -> Result<(Attachment, Value), String> {
-        use base64::Engine as _;
-        let data = item["data"].as_str().unwrap_or_default();
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data.trim())
-            .map_err(|_| t!("图片数据无效", "The image data is not valid"))?;
-        let name = format!("{} {}", self.server.config.name, self.tool);
-        crate::workspace::tools::image::picture(bytes, name)
+/// A picture in a tool's result, as the model is sent it, with its size.
+fn read_picture(item: &Value, name: String) -> Result<(Attachment, Value), String> {
+    let data = item["data"].as_str().unwrap_or_default();
+    // Base64 takes four characters for three bytes.
+    if data.len() > MAX_PICTURE / 3 * 4 + 1024 {
+        return Err(t!("图片超过 20 MiB", "The image exceeds 20 MiB").into());
     }
+    let bytes = base64_bytes(data).ok_or(t!("图片数据无效", "The image data is not valid"))?;
+    crate::workspace::tools::image::picture(bytes, name)
+}
+
+/// The largest picture a tool may return.
+const MAX_PICTURE: usize = 20 << 20;
+
+/// Base64 as servers send it: padded or not, wrapped in lines, URL-safe, or as a data URL.
+fn base64_bytes(data: &str) -> Option<Vec<u8>> {
+    use base64::{
+        Engine as _, alphabet,
+        engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
+    };
+    let data = data.trim();
+    let data = data
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(','))
+        .map_or(data, |(_, data)| data);
+    let compact: String = data.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let config =
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
+    [alphabet::STANDARD, alphabet::URL_SAFE]
+        .iter()
+        .find_map(|alphabet| GeneralPurpose::new(alphabet, config).decode(&compact).ok())
 }
 
 /// Stops the servers that are no longer configured, or whose configuration changed.
@@ -843,10 +881,15 @@ fn parameters(schema: &Value) -> Value {
 /// round, giving its size, or why it cannot be; `None` leaves it out.
 pub(crate) fn output(
     result: &Value,
-    mut picture: impl FnMut(&Value) -> Option<Result<Value, String>>,
+    mut picture: impl FnMut(usize) -> Option<Result<Value, String>>,
 ) -> Result<Value, String> {
     let mut parts: Vec<String> = Vec::new();
-    for item in result["content"].as_array().into_iter().flatten() {
+    for (index, item) in result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
         let kind = item["type"].as_str().unwrap_or_default();
         match kind {
             "text" => parts.push(item["text"].as_str().unwrap_or_default().into()),
@@ -867,14 +910,14 @@ pub(crate) fn output(
             )),
             "image" => {
                 let mime = item["mimeType"].as_str().unwrap_or("content");
-                parts.push(match picture(item) {
+                parts.push(match picture(index) {
                     Some(Ok(size)) => {
                         let shown = size["shown_at"]
                             .as_str()
                             .map(|at| format!(", shown at {at}"))
                             .unwrap_or_default();
                         format!(
-                            "[image {mime}, {}x{}{shown}: it follows in the next message]",
+                            "[image {mime}, {}x{}{shown}{PICTURE_FOLLOWS}",
                             size["width"], size["height"]
                         )
                     }

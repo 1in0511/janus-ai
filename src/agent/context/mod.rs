@@ -65,9 +65,26 @@ pub(super) fn fit(
     messages: Vec<Message>,
     tools: Option<&Value>,
 ) -> Vec<Message> {
+    let reserve = tools.map_or(0, |_| (input_limit(settings) / 8).min(4096));
+    match fit_within(settings, messages, tools, reserve) {
+        Ok(messages) => messages,
+        // The room kept for results is the first to give way.
+        Err(messages) if reserve > 0 => {
+            fit_within(settings, messages, tools, 0).unwrap_or_else(|messages| messages)
+        }
+        Err(messages) => messages,
+    }
+}
+
+/// `fit` with `reserve` tokens kept free; the messages back as they were when no cut fits.
+fn fit_within(
+    settings: &Settings,
+    messages: Vec<Message>,
+    tools: Option<&Value>,
+    reserve: usize,
+) -> Result<Vec<Message>, Vec<Message>> {
     use crate::domain::Role;
     let limit = input_limit(settings);
-    let reserve = tools.map_or(0, |_| (limit / 8).min(4096));
     let fits_in = |messages: &[Message]| {
         let mut body = inference::request_body(settings, messages);
         if let Some(tools) = tools {
@@ -77,7 +94,7 @@ pub(super) fn fit(
         size.bytes <= MAX_REQUEST_BYTES && size.tokens + reserve <= limit
     };
     if fits_in(&messages) {
-        return messages;
+        return Ok(messages);
     }
     let system = messages
         .iter()
@@ -87,7 +104,7 @@ pub(super) fn fit(
         .filter(|&i| messages[i].role == Role::User)
         .collect();
     let Some(&current) = starts.last() else {
-        return messages;
+        return Err(messages);
     };
     let second = starts.get(1).copied().unwrap_or(current);
     let build = |head: bool, tail: usize| {
@@ -144,9 +161,9 @@ pub(super) fn fit(
         crate::trace::event(
             || serde_json::json!({"event":"history_fitted","kept_head":head,"from":options[low]}),
         );
-        return build(head, options[low]);
+        return Ok(build(head, options[low]));
     }
-    messages
+    Err(messages)
 }
 
 pub(super) struct Context<'a> {

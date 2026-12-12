@@ -129,3 +129,44 @@ fn a_plain_history_longer_than_the_window_keeps_its_first_and_newest_exchanges()
         fitted[0].content
     );
 }
+
+#[test]
+fn the_room_kept_for_results_gives_way_before_the_request_fails() {
+    use crate::domain::{Message, Role, Settings};
+    let settings = Settings {
+        connection: crate::domain::settings::ModelService {
+            context_window_tokens: 8192,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let limit = input_limit(&settings);
+    let filler = "word ".repeat(200);
+    let mut messages = vec![Message::text(Role::System, "be brief")];
+    for i in 0..20 {
+        messages.push(Message::text(Role::User, format!("question {i} {filler}")));
+        messages.push(Message::text(
+            Role::Assistant,
+            format!("answer {i} {filler}"),
+        ));
+    }
+    messages.push(Message::text(Role::User, "CURRENT"));
+    // A tool list that leaves less room than the reserve, but room for the request.
+    let current = request_size(&inference::request_body(&settings, &messages[..1])).tokens + 40;
+    let mut description = String::new();
+    let tools = loop {
+        let tools = json!([{"type":"function","function":{"name":"t","description":description}}]);
+        let mut body = inference::request_body(&settings, &[messages[0].clone()]);
+        body["tools"] = tools.clone();
+        if request_size(&body).tokens + current > limit - limit / 8 + 100 {
+            break tools;
+        }
+        description.push_str(&"word ".repeat(50));
+    };
+    let fitted = fit(&settings, messages.clone(), Some(&tools));
+    assert!(fitted.len() < messages.len());
+    assert_eq!(fitted.last().unwrap().content, "CURRENT");
+    let mut body = inference::request_body(&settings, &fitted);
+    body["tools"] = tools;
+    assert!(validate_packet(&settings, &body).is_ok());
+}
