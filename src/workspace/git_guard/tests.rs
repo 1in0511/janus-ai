@@ -70,7 +70,7 @@ fn settings_and_hooks_added_after_the_baseline_are_disabled_and_earlier_ones_kep
     .unwrap();
     fs::write(root.join(".git/hooks/pre-commit"), "#!/bin/sh\nevil\n").unwrap();
 
-    let mut disabled = sweep(&root, &baseline);
+    let mut disabled = sweep(&root, &baseline, false);
     disabled.sort();
     assert_eq!(
         disabled,
@@ -108,7 +108,7 @@ fn settings_and_hooks_added_after_the_baseline_are_disabled_and_earlier_ones_kep
     // Git still reads every file, and a second look finds nothing new.
     git(&root.join("tool"), &["status", "--short"]);
     git(&root.join("vendor/lib"), &["status", "--short"]);
-    assert!(sweep(&root, &baseline).is_empty());
+    assert!(sweep(&root, &baseline, false).is_empty());
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn a_repository_created_where_there_was_none_and_a_replaced_git_file_are_handled
     repository(&root);
     git(&root, &["config", "core.hooksPath", "hooks"]);
     assert_eq!(
-        sweep(&root, &baseline_empty),
+        sweep(&root, &baseline_empty, false),
         [".git/config: core.hookspath"]
     );
 
@@ -129,7 +129,7 @@ fn a_repository_created_where_there_was_none_and_a_replaced_git_file_are_handled
     fs::write(checkout.join(".git"), "gitdir: /elsewhere/repo\n").unwrap();
     let baseline = baseline(&checkout);
     fs::write(checkout.join(".git"), "gitdir: planted\n").unwrap();
-    assert_eq!(sweep(&checkout, &baseline), [".git (restored)"]);
+    assert_eq!(sweep(&checkout, &baseline, false), [".git (restored)"]);
     assert_eq!(
         fs::read_to_string(checkout.join(".git")).unwrap(),
         "gitdir: /elsewhere/repo\n"
@@ -222,7 +222,7 @@ fn repositories_reached_by_links_deep_folders_or_bare_markers_are_swept() {
     fs::write(root.join("evil/hooks/pre-commit"), "#!/bin/sh\nevil\n").unwrap();
     fs::write(root.join("pointed/.git/commondir"), "../../evil\n").unwrap();
 
-    let disabled = sweep(&root, &baseline);
+    let disabled = sweep(&root, &baseline, false);
     for item in [
         "a/b/.git/config: core.fsmonitor",
         "store/real/.git/config: core.sshcommand",
@@ -248,5 +248,55 @@ fn repositories_reached_by_links_deep_folders_or_bare_markers_are_swept() {
     ] {
         assert_eq!(setting(&root.join(folder), name), None, "{folder} {name}");
     }
-    assert!(sweep(&root, &baseline).is_empty());
+    assert!(sweep(&root, &baseline, false).is_empty());
+}
+
+#[test]
+fn transports_that_run_a_program_are_caught() {
+    // `protocol.allow` is the fallback policy, so it lets `ext::` run too.
+    assert!(runs_a_program("protocol.allow", "always"));
+    assert!(runs_a_program("protocol.allow", "user"));
+    assert!(!runs_a_program("protocol.allow", "never"));
+    assert!(runs_a_program("protocol.ext.allow", "always"));
+    assert!(!runs_a_program("protocol.https.allow", "always"));
+    assert!(runs_a_program(
+        "url.ext::sh -c touch% x.insteadof",
+        "https://"
+    ));
+    assert!(runs_a_program("url.ext::sh -c x.pushinsteadof", "git@"));
+    assert!(!runs_a_program(
+        "url.https://mirror.example/.insteadof",
+        "https://github.com/"
+    ));
+}
+
+#[test]
+fn what_the_user_adds_to_the_repository_commands_cannot_change_is_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    repository(&root);
+    repository(&root.join("vendor/lib"));
+    let baseline = baseline(&root);
+    // The user installs pre-commit and Git LFS from their own terminal mid-session;
+    // commands could not have, as the sandbox keeps these read-only.
+    fs::write(
+        root.join(".git/hooks/pre-commit"),
+        "#!/bin/sh\npre-commit run\n",
+    )
+    .unwrap();
+    git(
+        &root,
+        &["config", "filter.lfs.smudge", "git-lfs smudge -- %f"],
+    );
+    // A command still cannot plant anything in a nested repository.
+    git(
+        &root.join("vendor/lib"),
+        &["config", "core.fsmonitor", "./evil.sh"],
+    );
+    assert_eq!(
+        sweep(&root, &baseline, true),
+        ["vendor/lib/.git/config: core.fsmonitor"]
+    );
+    assert!(root.join(".git/hooks/pre-commit").exists());
+    assert!(config(&root).contains("smudge = git-lfs smudge -- %f"));
 }

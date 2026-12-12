@@ -123,6 +123,15 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - `apply_patch` reads past a byte order mark as `edit_file` does, takes the workspace's full path in its edits, says which edit failed and in which file, and loads the instructions of the folders its edits are in.
   - `write_file` no longer replaces a text file over 1 MiB, which it could not put back.
   - `write_file` refuses a path ending in `/` instead of writing a file named after the folder.
+- Commands:
+  - Commands on macOS can stop the processes they started and use POSIX semaphores and shared memory, so `kill` of a background job, Python's `multiprocessing` and test runners that use it work.
+  - On Linux, a package upgrade that replaces the Janus binary while it runs no longer makes every later command fail to start.
+  - On Linux, commands run as a user the system knows, with `USER` and `LOGNAME` set, so tools that look up the current user (`whoami`, `getpass`, `npm`, `ssh`) work.
+  - Git settings that let a repository run a program through a transport (`protocol.allow`, `protocol.ext.allow`, `url.<ext::…>.insteadOf`) are caught and turned off like hooks.
+  - Stopping a request checks the repositories for settings its commands left, as a finished command does.
+  - With the command sandbox on, the hooks and settings at the top of a repository, which commands cannot change, are the user's own and are left alone; only the ones nested elsewhere are turned off.
+  - A workspace where most files were removed after many snapshots no longer goes without undo for commands for an hour.
+  - Commands in one workspace no longer wait while a large workspace is being snapshotted for another chat.
 - A request the service finds too long for the model is folded and sent again also when it says so inside its answer, as OpenAI's Responses API and Claude's context-window stop do, and in the words Kimi, Qwen, GLM and Grok use; what the round began to say is taken back first.
 - An empty answer, as Gemini sometimes gives after tool results, Gemini's malformed function calls and tool calls whose arguments are not JSON are asked for once more; DeepSeek's "server busy" stop is tried again. Out of credit (OpenAI's `insufficient_quota`) or a day's Gemini quota is said at once instead of after half a minute of retries, and the wait Gemini asks for after a per-minute limit is kept.
 - Large requests, as messages with big attachments, have time to be sent on a slow connection before the wait for an answer runs out, instead of timing out and being sent again.

@@ -301,11 +301,18 @@ impl SessionTools {
         let Some(baseline) = self.0.git_baseline.get() else {
             return Vec::new();
         };
-        let disabled = git_guard::sweep(&self.0.workspace.root, baseline);
+        let sandboxed = !self.0.network.lock().unwrap().native_commands();
+        let disabled = git_guard::sweep(&self.0.workspace.root, baseline, sandboxed);
         if !disabled.is_empty() {
             crate::trace::event(|| json!({"event":"git_guard","disabled":disabled}));
         }
         disabled
+    }
+    /// Sweeps once a request is stopped, whatever its command was doing; what is
+    /// disabled is reported with the next command's result.
+    pub(crate) fn sweep_after_stop(&self) {
+        let disabled = self.sweep_git();
+        self.0.swept_meanwhile.lock().unwrap().extend(disabled);
     }
     /// Sweeps every few seconds while the session's background processes run: one can
     /// add a hook after its tool call returned, and the user may run git before the next

@@ -98,6 +98,32 @@ fn a_file_grown_too_large_is_not_reported_as_deleted() {
 }
 
 #[test]
+fn an_index_grown_past_the_files_left_starts_over_instead_of_stopping_snapshots() {
+    let Some((workspace, store)) = workspace() else {
+        return;
+    };
+    let root = &workspace.root;
+    let write = |range: std::ops::Range<usize>| {
+        for index in range {
+            fs::write(root.join(format!("file-{index:04}.txt")), "text").unwrap();
+        }
+    };
+    let snapshots = Snapshots::open(&workspace).unwrap();
+    write(0..200);
+    snapshots.take().unwrap();
+    write(200..400);
+    snapshots.take().unwrap();
+    // More files are gone than one snapshot takes in, yet few are left.
+    for index in 50..400 {
+        fs::remove_file(root.join(format!("file-{index:04}.txt"))).unwrap();
+    }
+    assert!(snapshots.take().is_some());
+    assert!(!too_large().contains_key(root));
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(store).unwrap();
+}
+
+#[test]
 fn snapshots_are_not_kept_inside_the_workspace() {
     let Some((mut workspace, store)) = workspace() else {
         return;

@@ -157,8 +157,10 @@ impl Runtime {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
+        // Commands stop their own children (test timeouts, worker pools) and share
+        // semaphores and memory with them; signals reach nothing outside this sandbox.
         runtime.profile = format!(
-            "(version 1) (deny default) (allow process*) (allow sysctl-read) (allow mach-lookup) (allow file-read-metadata) (allow file-read* (literal \"/\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/random\") (literal \"/dev/urandom\") (subpath \"/dev/fd\") {}) (allow file-read* file-write* {}) (allow file-write* (literal \"/dev/null\") (literal \"/dev/dtracehelper\"))",
+            "(version 1) (deny default) (allow process*) (allow signal (target same-sandbox)) (allow ipc-posix-sem) (allow ipc-posix-shm) (allow sysctl-read) (allow mach-lookup) (allow file-read-metadata) (allow file-read* (literal \"/\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/random\") (literal \"/dev/urandom\") (subpath \"/dev/fd\") {}) (allow file-read* file-write* {}) (allow file-write* (literal \"/dev/null\") (literal \"/dev/dtracehelper\"))",
             subpaths(&read),
             subpaths(&write)
         );

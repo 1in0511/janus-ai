@@ -11,14 +11,14 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Mutex, MutexGuard, OnceLock},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant},
 };
 
 /// Files larger than this are left out, as the file tools leave them.
 const MAX_FILE: u64 = super::tools::MAX_FILE_BYTES as u64;
 /// A workspace with more files than this to take in at once is not snapshotted.
-const MAX_FILES: usize = 20_000;
+const MAX_FILES: usize = if cfg!(test) { 300 } else { 20_000 };
 /// At most this many changes, holding at most this much text, are kept per command.
 const MAX_CHANGES: usize = 200;
 const MAX_TEXT: usize = 8 * 1_048_576;
@@ -42,6 +42,9 @@ pub(crate) struct Snapshots {
     git: PathBuf,
     store: PathBuf,
     root: PathBuf,
+    /// Held while Git works in the store: its index takes one writer, and a lock left
+    /// by a stopped Git is only cleared while no other is at work there.
+    writing: Arc<Mutex<()>>,
 }
 
 #[derive(Default)]
@@ -56,11 +59,23 @@ pub(crate) struct Changed {
     pub untracked: usize,
 }
 
-/// One snapshot at a time across all workspaces: Git's index takes one writer, and a
-/// lock left by a stopped Git is only cleared while no other is at work.
+/// Held while stores are opened, started over or pruned, which is quick; taking a
+/// snapshot holds only its own store's lock, so a slow workspace keeps no other waiting.
 fn lock() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The lock of one store, shared by every command using it.
+fn writing(store: &Path) -> Arc<Mutex<()>> {
+    static STORES: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    STORES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(store.to_path_buf())
+        .or_default()
+        .clone()
 }
 
 /// Workspaces found too large to snapshot, and when; they are not walked again for a
@@ -142,6 +157,7 @@ impl Snapshots {
         };
         let snapshots = Self {
             git,
+            writing: writing(&store),
             store,
             root: workspace.root.clone(),
         };
@@ -185,23 +201,22 @@ impl Snapshots {
     /// Takes in the workspace as it is now and names the snapshot, or `None` when it
     /// is too large or Git failed.
     pub(crate) fn take(&self) -> Option<String> {
-        let _lock = lock();
+        let _lock = self.write();
         // The first snapshot reads every file; later ones only what changed.
         let limit = match self.store.join("index").is_file() {
             true => SLOW,
             false => TIMEOUT,
         };
+        let indexed = limit == SLOW;
         let started = Instant::now();
         let taken = match self.take_once() {
             // Git's index can be left where a later update cannot go on from it: a lock
             // from a Git that was stopped, or a file that became a folder. Starting it
             // over only costs reading the files in again, unless reading them is what
-            // took too long.
-            Taken::Failed if started.elapsed() < limit => {
-                let _ = std::fs::remove_file(self.store.join("index.lock"));
-                let _ = std::fs::remove_file(self.store.join("index"));
-                self.take_once()
-            }
+            // took too long. An index grown over many snapshots can also list more
+            // changes than the workspace now holds files, after most were removed.
+            Taken::Failed if started.elapsed() < limit => self.start_over(),
+            Taken::TooLarge if indexed && started.elapsed() < limit => self.start_over(),
             taken => taken,
         };
         // Every command waits for two snapshots, so a workspace that is slow to take in
@@ -213,6 +228,18 @@ impl Snapshots {
             Taken::Tree(tree) => Some(tree),
             _ => None,
         }
+    }
+
+    fn write(&self) -> MutexGuard<'_, ()> {
+        self.writing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn start_over(&self) -> Taken {
+        let _ = std::fs::remove_file(self.store.join("index.lock"));
+        let _ = std::fs::remove_file(self.store.join("index"));
+        self.take_once()
     }
 
     fn take_once(&self) -> Taken {
@@ -302,7 +329,7 @@ impl Snapshots {
         if before == after {
             return changed;
         }
-        let _lock = lock();
+        let _lock = self.write();
         let Some(raw) = self.run(
             &["diff-tree", "-r", "-z", "--no-renames", before, after],
             None,

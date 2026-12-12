@@ -154,6 +154,11 @@ impl Session<'_> {
                 if let (Some(tools), Some(before)) = (tools, &running_before) {
                     tools.terminals().stop_since(before);
                 }
+                // A command stopped midway never reached the sweep after it; what it
+                // planted in a repository would run the next time the user runs git.
+                if let Some(tools) = tools {
+                    tools.sweep_after_stop();
+                }
                 Ok(())
             }
             result = work => {

@@ -36,6 +36,11 @@ pub(super) struct Lifetime {
 
 impl Lifetime {
     pub fn new(directory: &Path) -> Result<Self, String> {
+        // On Linux the running program itself: once a package update replaces the file,
+        // the path the program was started from names nothing until Janus restarts.
+        #[cfg(target_os = "linux")]
+        let executable = std::path::PathBuf::from("/proc/self/exe");
+        #[cfg(not(target_os = "linux"))]
         let executable = std::env::current_exe()
             .map_err(|_| t!("无法定位进程守护程序", "Could not locate the process guard"))?;
         let mut command = Command::new(executable);

@@ -103,6 +103,29 @@ fn builds_and_runs_cpp_in_a_relative_working_directory() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS command sandbox")]
+fn commands_can_stop_their_own_children_and_use_shared_memory() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    // Test runners time out their children; build tools stop their workers.
+    let result = command(
+        &workspace,
+        json!({"command":"sleep 5 & kill $! && wait $!; echo stopped:$?"}),
+    );
+    assert!(
+        result["stdout"].as_str().unwrap().contains("stopped:143"),
+        "{result}"
+    );
+    // Process pools share semaphores and memory.
+    let result = command(
+        &workspace,
+        json!({"command":"command -v python3 >/dev/null || exit 0; python3 -c 'import multiprocessing as m; m.Lock(); from multiprocessing import shared_memory as s; x = s.SharedMemory(create=True, size=16); x.close(); x.unlink(); print(\"shared\")'"}),
+    );
+    assert_eq!(result["exit_code"], 0, "{result}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn sandbox_denies_outside_reads_writes_and_symlink_escapes() {
     let root = fixture();
     let outside = fixture();

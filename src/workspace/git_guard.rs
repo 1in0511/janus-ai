@@ -99,11 +99,26 @@ pub(crate) fn baseline(root: &Path) -> Baseline {
 }
 
 /// Disable what the commands since `baseline` added; returns what was disabled, as paths
-/// relative to the workspace.
-pub(crate) fn sweep(root: &Path, baseline: &Baseline) -> Vec<String> {
+/// relative to the workspace. `sandboxed`: commands ran in the sandbox, which keeps the
+/// workspace repository's own `config` and `hooks` read-only.
+pub(crate) fn sweep(root: &Path, baseline: &Baseline, sandboxed: bool) -> Vec<String> {
     let Ok(root) = root.canonicalize() else {
         return Vec::new();
     };
+    // No command could change those, so what changed there the user did, such as
+    // installing pre-commit or Git LFS during the session: it is left alone. Only a real
+    // folder and file count; through a link a command could have written them.
+    let own = |name: &str, folder: bool| {
+        let path = root.join(".git").join(name);
+        let real = fs::symlink_metadata(root.join(".git")).is_ok_and(|m| m.is_dir())
+            && fs::symlink_metadata(&path).is_ok_and(|m| match folder {
+                true => m.is_dir(),
+                false => m.is_file(),
+            });
+        (sandboxed && real).then_some(path)
+    };
+    let own_config = own("config", false);
+    let own_hooks = own("hooks", true);
     let Ok(dir) = Dir::open_ambient_dir(&root, ambient_authority()) else {
         return Vec::new();
     };
@@ -124,6 +139,9 @@ pub(crate) fn sweep(root: &Path, baseline: &Baseline) -> Vec<String> {
     }
     for repository in &found.repositories {
         for config in configs(&root, repository) {
+            if own_config.as_ref() == Some(&config) {
+                continue;
+            }
             let Ok(bytes) = read_bytes(&config, MAX_FILE_BYTES) else {
                 continue;
             };
@@ -171,6 +189,9 @@ pub(crate) fn sweep(root: &Path, baseline: &Baseline) -> Vec<String> {
             }
         }
         for (hook, digest) in hooks(&root, repository) {
+            if own_hooks.is_some() && hook.parent() == own_hooks.as_deref() {
+                continue;
+            }
             if !baseline.hooks.contains(&(hook.clone(), digest)) && set_aside(&root, &dir, &hook) {
                 disabled.push(relative(&hook));
             }
@@ -840,8 +861,16 @@ fn runs_a_program(name: &str, value: &str) -> bool {
                         || word.starts_with("--exec-path")
                 })
         }
-        ("protocol", "allow") => subsection == Some("ext") && value != "never",
+        // `protocol.allow` is the policy for every protocol without one of its own, `ext`
+        // included: `always` or `user` lets the `ext::` transport run a program.
+        ("protocol", "allow") => {
+            matches!(subsection, None | Some("ext")) && !value.eq_ignore_ascii_case("never")
+        }
         ("remote", "url" | "pushurl") => value.starts_with("ext::"),
+        // `url."ext::sh -c …".insteadOf = https://` turns every fetch into a program.
+        ("url", "insteadof" | "pushinsteadof") => {
+            subsection.is_some_and(|base| base.starts_with("ext::"))
+        }
         _ => false,
     }
 }

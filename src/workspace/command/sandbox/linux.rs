@@ -150,6 +150,25 @@ impl Runtime {
         };
         super::user::furnish(&private_home, home.as_deref());
         let certificates = super::user::certificates(&workspace.network, &guest).is_some();
+        // The user by name, as `whoami`, Python's `getpass`, Node's `os.userInfo()`, ssh
+        // and git look them up; the real files would show every account on the machine.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let name = user_name();
+        let accounts = [
+            (
+                "passwd",
+                format!("{name}:x:{uid}:{gid}::/janus-tmp/home:/bin/sh\n"),
+            ),
+            ("group", format!("{name}:x:{gid}:\n")),
+        ];
+        for (file, text) in accounts {
+            fs::write(directory.path().join(file), text).map_err(|_| {
+                t!(
+                    "无法初始化命令环境",
+                    "Could not set up the command environment"
+                )
+            })?;
+        }
         Ok(Self {
             directory,
             workspace: workspace.root.clone(),
@@ -211,6 +230,12 @@ impl Runtime {
                 command.arg("--ro-bind").arg(system).arg(system);
             }
         }
+        for file in ["passwd", "group"] {
+            command
+                .arg("--ro-bind")
+                .arg(self.directory().join(file))
+                .arg(Path::new("/etc").join(file));
+        }
         // Allow a short list of user toolchain directories, never the user's home.
         if let Some(home) = &self.home {
             for tool in USER_TOOLS {
@@ -243,6 +268,9 @@ impl Runtime {
             )
         })?;
         variables.insert("PATH".into(), path);
+        let name = user_name();
+        variables.insert("USER".into(), name.clone().into());
+        variables.insert("LOGNAME".into(), name.into());
         variables.extend(
             [
                 ("LANG", "C.UTF-8"),
@@ -287,4 +315,19 @@ impl Runtime {
             .args(["--", "/bin/sh", "-c", source]);
         Ok(command)
     }
+}
+
+/// The user's name for commands: the one Janus runs as, or `user` where it is not known
+/// or would not fit in a passwd line.
+fn user_name() -> String {
+    ["USER", "LOGNAME"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        })
+        .unwrap_or_else(|| "user".into())
 }
