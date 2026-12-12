@@ -108,12 +108,19 @@ fn workbooks_give_each_sheet_as_numbered_rows() {
         <row r="1" spans="1:3"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
         <row r="3"><c r="A3" t="s"><v>2</v></c><c r="B3"><f>SUM(1,2)</f><v>3</v></c><c r="C3" t="b"><v>1</v></c><c r="D3" s="1"/></row>
         <row r="4"><c r="C4" t="inlineStr"><is><t>inline</t></is></c><c r="AA4" t="s"><v>3</v></c></row>
+        <row r="5"><c r="A5" s="1"><v>45366</v></c><c r="B5" s="2"><v>0.5625</v></c><c r="C5" s="3"><v>45366.5625</v></c><c r="D5" s="4"><v>12.5</v></c></row>
         </sheetData></worksheet>"#;
+    // Style 1 a date by its own format code, 2 a time and 3 a date and time by Excel's
+    // built-in ones, 4 a plain number.
+    let styles = r#"<styleSheet><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy&quot;年&quot;m&quot;月&quot;d&quot;日&quot;"/></numFmts>
+        <cellStyleXfs count="1"><xf numFmtId="14"/></cellStyleXfs>
+        <cellXfs count="5"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="20"><alignment/></xf><xf numFmtId="22"/><xf numFmtId="4"/></cellXfs></styleSheet>"#;
     let file = zip(
         &[
             ("xl/workbook.xml", workbook),
             ("xl/_rels/workbook.xml.rels", relationships),
             ("xl/sharedStrings.xml", strings),
+            ("xl/styles.xml", styles),
             ("xl/worksheets/sheet1.xml", sheet),
             (
                 "xl/worksheets/sheet2.xml",
@@ -127,7 +134,8 @@ fn workbooks_give_each_sheet_as_numbered_rows() {
     assert_eq!(
         text,
         format!(
-            "## Sheet: Sales & costs\nRow,{}\n1,Region,Sales\n3,東京,3,TRUE\n4,,,inline{commas}\"a, \"\"b\"\"\"\n\n\
+            "## Sheet: Sales & costs\nRow,{}\n1,Region,Sales\n3,東京,3,TRUE\n4,,,inline{commas}\"a, \"\"b\"\"\"\n\
+             5,2024-03-15,13:30,2024-03-15 13:30,12.5\n\n\
              ## Sheet: Empty\n(empty)",
             (0..27).map(column_name).collect::<Vec<_>>().join(",")
         )

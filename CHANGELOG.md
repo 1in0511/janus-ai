@@ -221,6 +221,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A PDF of more than 100 pages, or one whose pages would take most of the model's window, goes as its text, which fits where the file would be refused.
 - In workspace chats, files attached to earlier requests are named beside them, so the model still knows they were sent.
 - A PDF with a stray line or byte order mark before its header can be attached.
+- Dates and times in Excel workbooks reach the model as `2024-03-15`, `13:30` or `2024-03-15 13:30`, as their cells show them, instead of serial numbers such as 45366; lengths of time (`[h]:mm`) as hours, and 1904 workbooks too.
 
 ### Release
 

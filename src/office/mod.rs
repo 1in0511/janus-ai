@@ -4,6 +4,7 @@
 //! and tables (as Markdown-like lines); workbooks become one block of comma-separated
 //! rows per sheet, numbered as in Excel; presentations give each slide's text.
 
+mod dates;
 #[cfg(test)]
 pub(crate) mod tests;
 mod xml;
@@ -356,6 +357,7 @@ const MAX_COLUMNS: usize = 256;
 
 fn excel(archive: &Archive, budget: usize) -> Option<String> {
     let strings = shared_strings(archive, budget);
+    let dates = dates::Dates::load(archive);
     let sheets = sheets(archive);
     if sheets.is_empty() {
         return None;
@@ -373,7 +375,8 @@ fn excel(archive: &Archive, budget: usize) -> Option<String> {
         let mut held = out.len();
         let mut rows: Vec<(String, Vec<String>)> = Vec::new();
         let mut row = (String::new(), Vec::<String>::new());
-        let mut cell: Option<(Option<usize>, String)> = None;
+        // Where a cell goes, its type and its style.
+        let mut cell: Option<(Option<usize>, String, Option<usize>)> = None;
         let mut value = String::new();
         let (mut reading, mut phonetic) = (false, false);
         for token in tokens(&xml) {
@@ -390,8 +393,10 @@ fn excel(archive: &Archive, budget: usize) -> Option<String> {
                     "c" => {
                         let reference = attribute(attributes, "r").unwrap_or_default();
                         let kind = attribute(attributes, "t").unwrap_or_default();
+                        let style = attribute(attributes, "s")
+                            .and_then(|style| style.trim().parse::<usize>().ok());
                         value.clear();
-                        cell = (!empty).then(|| (column(&reference), kind.into_owned()));
+                        cell = (!empty).then(|| (column(&reference), kind.into_owned(), style));
                     }
                     "v" | "t" if !empty && cell.is_some() => reading = true,
                     "rPh" => phonetic = !empty,
@@ -401,7 +406,7 @@ fn excel(archive: &Archive, budget: usize) -> Option<String> {
                     "v" | "t" => reading = false,
                     "rPh" => phonetic = false,
                     "c" => {
-                        let Some((place, kind)) = cell.take() else {
+                        let Some((place, kind, style)) = cell.take() else {
                             continue;
                         };
                         let shown = match kind.as_str() {
@@ -413,6 +418,10 @@ fn excel(archive: &Archive, budget: usize) -> Option<String> {
                                 .cloned()
                                 .unwrap_or_default(),
                             "b" => if value.trim() == "1" { "TRUE" } else { "FALSE" }.into(),
+                            "" | "n" => {
+                                let number = std::mem::take(&mut value);
+                                dates.show(style, &number).unwrap_or(number)
+                            }
                             _ => std::mem::take(&mut value),
                         };
                         let place = place.unwrap_or(row.1.len());
