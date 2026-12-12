@@ -1,7 +1,7 @@
 use super::{
     Result,
     decoder::{Decoder, response_text},
-    errors::{Secrets, error_detail, http_error, service_message},
+    errors::{Secrets, error_detail, service_message},
     transport::{client, next_chunk, read_json, send_chat_request},
     types::{Turn, TurnProgress},
     watch::{Limits, StreamWatch},
@@ -17,6 +17,8 @@ use std::{
 const MAX_REPLY_BYTES: usize = 4 << 20;
 /// What one reply's stream may carry, protocol framing included.
 const MAX_STREAM_BYTES: usize = 64 << 20;
+/// Tries an answer the model got wrong gets on a service, the first included.
+const UNUSABLE_TRIES: usize = 2;
 
 /// One model turn whose text streams straight to the reader: once any of it has been
 /// shown, a failure is reported rather than tried again.
@@ -169,10 +171,15 @@ async fn recover(
                         first.clone_from(&last);
                     }
                     let shown = visible.swap(false, std::sync::atomic::Ordering::Relaxed);
-                    if !error.retryable || shown && !limits.restart {
+                    if !error.retryable
+                        || shown && !limits.restart
+                        || error.unusable && attempt >= UNUSABLE_TRIES - 1
+                    {
                         return Err(last);
                     }
-                    super::recovery::failed(route);
+                    if !error.unusable {
+                        super::recovery::failed(route);
+                    }
                     let again_here = attempt + 1 < tries;
                     if !again_here && final_route {
                         break;
@@ -235,7 +242,9 @@ async fn attempt_turn(
     if !response.status().is_success() {
         let status = response.status();
         let retry_after = super::recovery::retry_after(response.headers());
-        let error = http_error(response, &Secrets::of(settings)).await;
+        let refusal = super::errors::refusal(response, &Secrets::of(settings)).await;
+        let (error, quota) = (refusal.message, refusal.quota);
+        let retry_after = retry_after.or(refusal.delay);
         // Decided by the first refusal: another protocol tried after it may fail for
         // reasons of its own.
         let first_hint = super::errors::picture_hint(settings, &body, status.as_u16(), &error);
@@ -251,11 +260,13 @@ async fn attempt_turn(
         };
         let wire = codec.retry(settings, &body, status.as_u16(), &error)?;
         let Some(wire) = wire else {
-            return Err(super::recovery::Failure::http(
+            let mut failure = super::recovery::Failure::http(
                 status.as_u16(),
                 explained(status.as_u16(), error),
                 retry_after,
-            ));
+            );
+            failure.retryable &= !quota;
+            return Err(failure);
         };
         progress(TurnProgress::Requesting);
         response = super::transport::send_wire(&http, settings, &codec, wire).await?;
@@ -264,19 +275,23 @@ async fn attempt_turn(
             // The other protocol not being there either says nothing new: the first
             // refusal, such as a model that does not exist, is the one to read.
             if matches!(second, 404 | 405 | 501) {
-                return Err(super::recovery::Failure::http(
+                let mut failure = super::recovery::Failure::http(
                     status.as_u16(),
                     explained(status.as_u16(), error),
                     retry_after,
-                ));
+                );
+                failure.retryable &= !quota;
+                return Err(failure);
             }
             let retry_after = super::recovery::retry_after(response.headers());
-            let error = http_error(response, &Secrets::of(settings)).await;
-            return Err(super::recovery::Failure::http(
+            let refusal = super::errors::refusal(response, &Secrets::of(settings)).await;
+            let mut failure = super::recovery::Failure::http(
                 second,
-                explained(second, error),
-                retry_after,
-            ));
+                explained(second, refusal.message),
+                retry_after.or(refusal.delay),
+            );
+            failure.retryable &= !refusal.quota;
+            return Err(failure);
         }
     }
     progress(TurnProgress::Connected);
@@ -316,14 +331,23 @@ async fn attempt_turn(
                 "服务未说明错误原因",
                 "The service gave no reason for the error"
             ));
+            let mut message = tf!(
+                "模型服务返回错误：{}",
+                "The model service returned an error: {}",
+                error_detail(detail, &Secrets::of(settings))
+            );
+            if super::errors::context_limit(&value) {
+                message.push(' ');
+                message.push_str(super::errors::CONTEXT_LIMIT_TAG);
+            }
+            if super::errors::unusable(&value) {
+                return Err(super::recovery::Failure::unusable(message));
+            }
             return Err(super::recovery::Failure {
-                message: tf!(
-                    "模型服务返回错误：{}",
-                    "The model service returned an error: {}",
-                    error_detail(detail, &Secrets::of(settings))
-                ),
+                message,
                 retryable: super::errors::transient(&value),
                 delay: None,
+                unusable: false,
             });
         }
         if let Some(error) = decoder.error.take() {
@@ -336,7 +360,7 @@ async fn attempt_turn(
             )
             .into());
         }
-        let turn = decoder.into_turn(text).validate()?;
+        let turn = checked(decoder.into_turn(text))?;
         if !turn.thinking.is_empty() {
             progress(TurnProgress::Reasoning(
                 crate::domain::execution::TextUpdate {
@@ -350,7 +374,10 @@ async fn attempt_turn(
             progress(TurnProgress::ToolPreparing(call.clone()));
         }
         if !has_text && turn.calls.is_empty() {
-            return Err(t!("模型未返回文本回复", "The model returned no text reply").into());
+            return Err(super::recovery::Failure::unusable(t!(
+                "模型未返回文本回复",
+                "The model returned no text reply"
+            )));
         }
         return Ok(turn);
     }
@@ -483,9 +510,13 @@ async fn attempt_turn(
             "The model connection ended early; the received content is kept, and you can click retry."
         )));
     }
-    let turn = decoder.into_turn(answer).validate()?;
+    let turn = checked(decoder.into_turn(answer))?;
     if !received && turn.calls.is_empty() {
-        return Err(t!("模型未返回文本回复", "The model returned no text reply").into());
+        // As Gemini sometimes answers tool results: asking again usually gets a reply.
+        return Err(super::recovery::Failure::unusable(t!(
+            "模型未返回文本回复",
+            "The model returned no text reply"
+        )));
     }
     for call in &turn.calls {
         progress(TurnProgress::ToolPreparing(call.clone()));
@@ -493,12 +524,31 @@ async fn attempt_turn(
     Ok(turn)
 }
 
+/// A finished turn as it can be used; DeepSeek's "server busy" finish is tried again,
+/// as the next try usually goes through.
+fn checked(turn: Turn) -> super::recovery::Result<Turn> {
+    let busy = turn.finish_reason.as_deref() == Some("insufficient_system_resource");
+    turn.validate().map_err(|error| match busy {
+        true => super::recovery::Failure::transient(error),
+        false => error.into(),
+    })
+}
+
 /// An error the service reported inside its response, retried when it says to try
 /// again later.
 fn stream_failure(decoder: &Decoder, error: &str, secrets: &Secrets) -> super::recovery::Failure {
+    let mut message = error_detail(error, secrets);
+    if decoder.error_context_limit {
+        message.push(' ');
+        message.push_str(super::errors::CONTEXT_LIMIT_TAG);
+    }
+    if decoder.error_unusable {
+        return super::recovery::Failure::unusable(message);
+    }
     super::recovery::Failure {
-        message: error_detail(error, secrets),
+        message,
         retryable: decoder.error_transient,
         delay: None,
+        unusable: false,
     }
 }

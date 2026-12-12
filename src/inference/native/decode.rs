@@ -360,7 +360,7 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
             .and_then(Value::as_str),
     ) {
         (Api::Gemini, Some(reason)) if !matches!(reason, "STOP" | "MAX_TOKENS") => {
-            response["error"] = json!({"message":tf!("Gemini 中断了输出（{reason}），未执行本轮工具", "Gemini cut off the output ({reason}), so no tools were run this turn")});
+            response["error"] = json!({"message":tf!("Gemini 中断了输出（{reason}），未执行本轮工具", "Gemini cut off the output ({reason}), so no tools were run this turn"),"code":gemini_code(reason)});
         }
         _ => {}
     }
@@ -386,9 +386,10 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
             done = value["janus_stream_done"] == true || state["finish"].is_string();
             return Ok(json!({"events":[],"done":done,"reasoning_finished":done}));
         }
+        // Some services send an empty reason with every part: only a real one ends it.
         if let Some(r) = value
             .pointer("/choices/0/finish_reason")
-            .filter(|v| v.is_string())
+            .filter(|v| v.as_str().is_some_and(|reason| !reason.is_empty()))
         {
             state["finish"] = r.clone();
         }
@@ -619,10 +620,13 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
             }
             if let Some(r) = candidate["finishReason"].as_str() {
                 if !matches!(r, "STOP" | "MAX_TOKENS") {
-                    failure = Some(tf!(
-                        "Gemini 中断了输出（{r}），未执行本轮工具",
-                        "Gemini cut off the output ({r}), so no tools were run this turn"
-                    ));
+                    failure = Some(json!({
+                        "message": tf!(
+                            "Gemini 中断了输出（{r}），未执行本轮工具",
+                            "Gemini cut off the output ({r}), so no tools were run this turn"
+                        ),
+                        "code": gemini_code(r),
+                    }));
                 }
                 done = true;
                 finish = json!(reason(api, r));
@@ -782,9 +786,18 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
     let mut events =
         vec![json!({"choices":[{"delta":delta,"finish_reason":finish}],"usage":metrics})];
     if let Some(failure) = failure {
-        events.push(json!({"error":{"message":failure}}));
+        events.push(json!({ "error": failure }));
     }
     Ok(json!({"events":events,"done":done,"reasoning_finished":finished,"opaque_patches":patches}))
+}
+
+/// The code an error Gemini's finish reason stands for gets: a malformed function call
+/// is an answer asking again may fix.
+fn gemini_code(reason: &str) -> Value {
+    match reason {
+        "MALFORMED_FUNCTION_CALL" => json!(crate::inference::errors::UNUSABLE),
+        _ => Value::Null,
+    }
 }
 
 pub(crate) fn http_error(args: &Value) -> Value {
@@ -807,8 +820,48 @@ pub(crate) fn http_error(args: &Value) -> Value {
         .pointer("/error/code")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let text = format!("{code} {detail}").to_ascii_lowercase();
-    let limit = [
+    let limit = mentions_context_limit(&format!("{code} {detail}"));
+    // Out of credit, or a day's quota used up: no retry soon will go through.
+    let kind = body
+        .pointer("/error/type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let details = body
+        .pointer("/error/details")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let quota = [code, kind].iter().any(|word| {
+        matches!(
+            *word,
+            "insufficient_quota" | "billing_hard_limit_reached" | "billing_not_active"
+        )
+    }) || details.iter().any(|detail| {
+        detail["violations"].as_array().is_some_and(|violations| {
+            violations.iter().any(|violation| {
+                violation["quotaId"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("PerDay"))
+            })
+        })
+    });
+    // How long Gemini says to wait, as "45s".
+    let retry_seconds = details.iter().find_map(|detail| {
+        detail["retryDelay"]
+            .as_str()?
+            .strip_suffix('s')?
+            .parse::<f64>()
+            .ok()
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.)
+    });
+    json!({"message":detail,"context_limit":limit,"quota":quota,"retry_seconds":retry_seconds})
+}
+
+/// Whether an error's code and message say the request was too long for the model, in
+/// the words the services Janus has presets for use.
+pub(crate) fn mentions_context_limit(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    [
         "context_length_exceeded",
         "context_window_exceeded",
         "maximum context length",
@@ -820,10 +873,13 @@ pub(crate) fn http_error(args: &Value) -> Value {
         "too many input tokens",
         "exceeds the maximum number of tokens",
         "exceed context limit",
+        "exceeded model token limit",
+        "range of input length should be",
+        "prompt exceeds max length",
+        "maximum prompt length",
         "上下文长度超",
         "上下文窗口超",
     ]
     .iter()
-    .any(|s| text.contains(s));
-    json!({"message":detail,"context_limit":limit})
+    .any(|s| text.contains(s))
 }

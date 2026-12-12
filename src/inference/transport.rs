@@ -103,6 +103,11 @@ fn response_wait(settings: &Settings) -> Duration {
     })
 }
 
+/// About how long sending `bytes` takes on a slow connection, of 64 KiB a second.
+fn upload_time(bytes: usize) -> Duration {
+    Duration::from_secs((bytes >> 16) as u64)
+}
+
 pub(crate) fn client_for(settings: &Settings, target: &str) -> Result<Client> {
     let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(settings.requests.connect_seconds))
@@ -304,8 +309,15 @@ pub(super) async fn send_wire(
         Some(key) => request.header("session-id", key),
         None => request,
     };
-    let request = authenticate(request.json(&wire.body), &codec.auth(), settings)?;
-    let response = tokio::time::timeout(response_wait(settings), send(request))
+    let body = serde_json::to_vec(&wire.body).map_err(|error| error.to_string())?;
+    // The wait for a response covers sending the request, which with large attachments
+    // over a slow connection takes a while of its own.
+    let wait = response_wait(settings) + upload_time(body.len());
+    let request = request
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body);
+    let request = authenticate(request, &codec.auth(), settings)?;
+    let response = tokio::time::timeout(wait, send(request))
         .await
         .map_err(|_| {
             super::recovery::Failure::transient(t!(
@@ -409,5 +421,12 @@ mod wait_tests {
         settings.connection.base_url = "http://192.168.1.20:11434".into();
         settings.connection.provider = crate::domain::settings::Provider::Ollama;
         assert!(response_wait(&settings) > remote);
+    }
+
+    #[test]
+    fn a_large_request_has_time_to_be_sent() {
+        assert_eq!(upload_time(20_000), Duration::ZERO);
+        // About 27 MB of attachments, as base64 makes 20 MB: several minutes more.
+        assert!(upload_time(27 << 20) >= Duration::from_secs(400));
     }
 }

@@ -1174,7 +1174,7 @@ pub(super) async fn run(
                    "budget":budget,"scale":scale,"frame_bytes":body.to_string().len()})
         });
         reporter.model_started(round);
-        let mut result = stream_round(settings, &body, reporter, reply).await;
+        let mut result = stream_round(settings, &body, reporter, reply, !rounds.is_empty()).await;
         // The service counted more than estimated, as a lockfile or minified code after
         // a frame of prose can make it: from now on a quarter more is counted, and the
         // round goes once more with every earlier round folded and the latest clipped
@@ -1202,7 +1202,7 @@ pub(super) async fn run(
                     || json!({"event":"loop_refit","round":round,"messages":count,"scale":scale}),
                 );
                 reporter.model_started(round);
-                result = stream_round(settings, &body, reporter, reply).await;
+                result = stream_round(settings, &body, reporter, reply, false).await;
             }
         }
         let mut turn = result?;
@@ -1340,11 +1340,14 @@ pub(super) async fn run(
 /// Asks the model for one round of a tool loop, its text shown as it arrives. A round
 /// asked again after its stream broke takes back what the abandoned attempt said first,
 /// so nothing is shown twice, and what is shown ends up exactly the round's text.
+/// With `refit`, the caller sends the round again, folded, when the service finds it too
+/// long; what it began to say is then taken back, to be said again.
 pub(super) async fn stream_round(
     settings: &Settings,
     body: &Value,
     reporter: &mut Reporter<impl FnMut(StepUpdate)>,
     reply: &mut impl FnMut(Reply),
+    refit: bool,
 ) -> Result<inference::Turn, String> {
     let streamed = std::cell::RefCell::new(String::new());
     let shown = std::cell::RefCell::new(&mut *reply);
@@ -1367,6 +1370,14 @@ pub(super) async fn stream_round(
     )
     .await;
     let streamed = streamed.into_inner();
+    if refit
+        && !streamed.is_empty()
+        && result
+            .as_ref()
+            .is_err_and(|error| error.contains(inference::CONTEXT_LIMIT_TAG))
+    {
+        reply(Reply::Retract(streamed.len()));
+    }
     if let Ok(turn) = &mut result {
         // Some providers report the text only at the end, or differently from what
         // they streamed; what is shown becomes exactly the round's text.

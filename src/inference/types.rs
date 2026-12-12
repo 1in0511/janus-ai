@@ -113,10 +113,13 @@ impl Turn {
     pub(super) fn validate(mut self) -> Result<Self> {
         match self.finish_reason.as_deref() {
             Some("context_window_exceeded") => {
-                return Err(
-                    t!("模型上下文窗口超限（context_window_exceeded），未执行本轮工具。", "The model's context window was exceeded (context_window_exceeded), so no tools were run this turn.").into(),
-                );
+                return Err(tf!(
+                    "模型上下文窗口超限（context_window_exceeded），未执行本轮工具。 {}",
+                    "The model's context window was exceeded (context_window_exceeded), so no tools were run this turn. {}",
+                    super::errors::CONTEXT_LIMIT_TAG
+                ));
             }
+
             Some("length") => {
                 return Err(t!("模型输出达到长度限制（finish_reason=length），本轮未完成，未执行本轮工具；已保留收到的文本，可继续或调整模型输出限制。", "The model output hit the length limit (finish_reason=length), so this turn is incomplete and no tools were run; the received text is kept, and you can continue or raise the output limit.").into());
             }

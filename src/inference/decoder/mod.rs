@@ -28,7 +28,13 @@ pub(super) struct Decoder {
     pub(super) error: Option<String>,
     /// The service's error says to try again later (overloaded, rate limited, down).
     pub(super) error_transient: bool,
+    /// The service's error says the request was too long for the model.
+    pub(super) error_context_limit: bool,
+    /// The service's error says the model's answer was unusable, as a malformed call.
+    pub(super) error_unusable: bool,
     pub(super) tool_calls: BTreeMap<u64, ToolCall>,
+    /// Which of `tool_calls` a Chat Completions delta's index stands for now.
+    call_slots: std::collections::HashMap<u64, u64>,
     reasoning: Reasoning,
     inline: inline::Inline,
     /// The thinking taken out of the reply, which goes back to the same model with it.
@@ -57,7 +63,10 @@ impl Decoder {
             finish_reason: None,
             error: None,
             error_transient: false,
+            error_context_limit: false,
+            error_unusable: false,
             tool_calls: Default::default(),
+            call_slots: Default::default(),
             reasoning: Default::default(),
             inline: Default::default(),
             inline_thinking: String::new(),

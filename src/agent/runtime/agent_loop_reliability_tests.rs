@@ -716,6 +716,20 @@ fn a_round_the_service_finds_too_long_goes_once_more_folded_and_clipped() {
     );
     assert!(result.unwrap_err().contains("context_length_exceeded"));
     assert_eq!(sent.len(), 3);
+    // Said inside an answer that otherwise went through, it is refitted the same way.
+    let failed = r#"{"error":{"code":"context_length_exceeded","message":"Your input exceeds the context window of this model."}}"#;
+    let (result, sent) = drive_files_with(
+        window(32_768),
+        vec![
+            call("read_file", json!({"path":"big.txt"})),
+            failed.into(),
+            answer("done"),
+        ],
+        vec![Message::text(Role::User, "read big.txt")],
+        &files,
+    );
+    assert_eq!(result.unwrap(), "done");
+    assert_eq!(sent.len(), 3);
 }
 
 #[test]

@@ -457,3 +457,53 @@ fn unreachable_services_are_told_apart_and_rejected_certificates_are_not_retried
     assert!(message.contains("127.0.0.1"), "{message}");
     assert!(message.contains("拒绝"), "{message}");
 }
+
+#[test]
+fn an_empty_answer_is_asked_for_once_more_and_used_up_quota_not_at_all() {
+    let empty = r#"{"choices":[{"message":{"content":""},"finish_reason":"stop"}]}"#;
+    let ask = |script: Vec<(&'static str, &'static str, &'static str)>| {
+        let (mut settings, server) = scripted_service(script);
+        settings.model = "retry-fixture".into();
+        let result = run_request(super::super::request_turn(
+            &settings,
+            || crate::inference::request_body(&settings, &[]),
+            |_| {},
+            |_| {},
+        ));
+        (result, server.join().unwrap().len())
+    };
+    // Asked again once: the second answer is used.
+    let (result, requests) = ask(vec![
+        ("200 OK", "application/json", empty),
+        ("200 OK", "application/json", DONE),
+    ]);
+    assert_eq!(result.unwrap().text, "done");
+    assert_eq!(requests, 2);
+    // Empty again: no third try.
+    let (result, requests) = ask(vec![
+        ("200 OK", "application/json", empty),
+        ("200 OK", "application/json", empty),
+    ]);
+    assert!(result.is_err());
+    assert_eq!(requests, 2);
+    // Out of credit: said at once.
+    let (result, requests) = ask(vec![(
+        "429 Too Many Requests",
+        "application/json",
+        r#"{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","code":"insufficient_quota"}}"#,
+    )]);
+    assert!(result.err().unwrap().contains("quota"));
+    assert_eq!(requests, 1);
+    // DeepSeek's "server busy" finish is tried again (here before it showed anything:
+    // text already shown is taken back only where the caller allows restarts).
+    let (result, requests) = ask(vec![
+        (
+            "200 OK",
+            "application/json",
+            r#"{"choices":[{"message":{"content":""},"finish_reason":"insufficient_system_resource"}]}"#,
+        ),
+        ("200 OK", "application/json", DONE),
+    ]);
+    assert_eq!(result.unwrap().text, "done");
+    assert_eq!(requests, 2);
+}

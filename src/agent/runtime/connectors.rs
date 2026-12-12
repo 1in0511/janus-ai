@@ -71,7 +71,7 @@ pub(super) async fn run(
             }
         };
         reporter.model_started(round);
-        let turn = match stream_round(settings, &body, reporter, reply).await {
+        let turn = match stream_round(settings, &body, reporter, reply, false).await {
             Ok(turn) => turn,
             // A model that takes no tools says so at once; the request goes again without.
             Err(error) if round == 1 && tools_refused(&error) => {

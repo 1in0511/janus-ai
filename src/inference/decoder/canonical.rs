@@ -22,6 +22,8 @@ impl Decoder {
     pub(super) fn canonical_event(&mut self, value: &Value) -> Result<Vec<String>> {
         if value.get("error").is_some_and(|e| !e.is_null()) {
             self.error_transient = crate::inference::errors::transient(value);
+            self.error_context_limit = crate::inference::errors::context_limit(value);
+            self.error_unusable = crate::inference::errors::unusable(value);
             self.error = Some(
                 crate::inference::errors::service_message(value)
                     .unwrap_or(t!(
@@ -45,9 +47,7 @@ impl Decoder {
         self.generated_bytes += bytes;
         if let Some(calls) = delta["tool_calls"].as_array() {
             for call in calls {
-                let index = call["index"]
-                    .as_u64()
-                    .ok_or(t!("工具调用缺少序号", "The tool call is missing its index"))?;
+                let index = self.call_slot(call);
                 let entry = self.tool_calls.entry(index).or_default();
                 let replace = call["replace"] == true;
                 for (key, target) in [
@@ -62,7 +62,9 @@ impl Decoder {
                     };
                     if let Some(chunk) = value.and_then(Value::as_str) {
                         self.generated_bytes += chunk.len();
-                        if replace {
+                        // No service splits an id or a name, while some repeat them
+                        // with every part of the arguments.
+                        if replace || key != "arguments" && !chunk.is_empty() {
                             *target = chunk.into();
                         } else {
                             target.push_str(chunk);
@@ -94,5 +96,56 @@ impl Decoder {
             self.take_split(split, &mut output);
         }
         Ok(output)
+    }
+}
+
+impl Decoder {
+    /// Which call a Chat Completions tool-call delta adds to. Its index names it, except
+    /// that a delta under an index already in use that names a tool and has an id of its
+    /// own starts another call, as from services that number parallel calls all 0; one
+    /// with no index adds to the call with its id, or else to the latest one.
+    fn call_slot(&mut self, call: &Value) -> u64 {
+        let id = call["id"].as_str().filter(|id| !id.is_empty());
+        let starts = call["function"]["name"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty());
+        let next = self
+            .tool_calls
+            .keys()
+            .next_back()
+            .map_or(0, |last| last + 1);
+        let Some(wire) = call["index"].as_u64() else {
+            let known = id.and_then(|id| {
+                self.tool_calls
+                    .iter()
+                    .find(|(_, known)| known.id == id)
+                    .map(|(slot, _)| *slot)
+            });
+            return match (known, id, self.tool_calls.keys().next_back()) {
+                (Some(slot), _, _) => slot,
+                (None, Some(_), _) | (None, None, None) => next,
+                (None, None, Some(last)) => *last,
+            };
+        };
+        if call["replace"] == true {
+            return wire;
+        }
+        let slot = match self.call_slots.get(&wire) {
+            Some(&slot)
+                if starts
+                    && id.is_some_and(|id| {
+                        self.tool_calls
+                            .get(&slot)
+                            .is_some_and(|known| !known.id.is_empty() && known.id != id)
+                    }) =>
+            {
+                next
+            }
+            Some(&slot) => slot,
+            None if self.tool_calls.contains_key(&wire) => next,
+            None => wire,
+        };
+        self.call_slots.insert(wire, slot);
+        slot
     }
 }

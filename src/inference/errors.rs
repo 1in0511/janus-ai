@@ -23,12 +23,39 @@ pub(super) fn service_message(value: &Value) -> Option<&str> {
 /// An error reported inside a response that says to try again later: overloaded, rate
 /// limited or temporarily down, as a status would over HTTP.
 pub(super) fn transient(value: &Value) -> bool {
+    codes(value).iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "overloaded_error"
+                | "api_error"
+                | "server_error"
+                | "internal_error"
+                | "internal_server_error"
+                | "rate_limit_error"
+                | "rate_limit_exceeded"
+                | "server_is_overloaded"
+                | "slow_down"
+                | "service_unavailable"
+                | "unavailable"
+                | "resource_exhausted"
+                | "429"
+                | "500"
+                | "502"
+                | "503"
+                | "504"
+                | "529"
+        )
+    })
+}
+
+/// The type, code and status of an error reported inside a response, in lowercase.
+fn codes(value: &Value) -> Vec<String> {
     let Some(error) = value
         .get("error")
         .or_else(|| value.pointer("/response/error"))
         .filter(|error| !error.is_null())
     else {
-        return false;
+        return Vec::new();
     };
     ["/type", "/code", "/status"]
         .into_iter()
@@ -38,30 +65,28 @@ pub(super) fn transient(value: &Value) -> bool {
             Value::Number(number) => number.to_string(),
             _ => String::new(),
         })
-        .any(|word| {
-            matches!(
-                word.as_str(),
-                "overloaded_error"
-                    | "api_error"
-                    | "server_error"
-                    | "internal_error"
-                    | "internal_server_error"
-                    | "rate_limit_error"
-                    | "rate_limit_exceeded"
-                    | "server_is_overloaded"
-                    | "slow_down"
-                    | "service_unavailable"
-                    | "unavailable"
-                    | "resource_exhausted"
-                    | "429"
-                    | "500"
-                    | "502"
-                    | "503"
-                    | "504"
-                    | "529"
-            )
-        })
+        .collect()
 }
+
+/// An error reported inside a response that says the request was too long for the
+/// model, as OpenAI's `response.failed` with `context_length_exceeded` does.
+pub(super) fn context_limit(value: &Value) -> bool {
+    let text = format!(
+        "{} {}",
+        codes(value).join(" "),
+        service_message(value).unwrap_or_default()
+    );
+    super::native::decode::mentions_context_limit(&text)
+}
+
+/// An error reported inside a response that says the model's answer was unusable, as
+/// Gemini's malformed function call: worth asking again, though the service is fine.
+pub(super) fn unusable(value: &Value) -> bool {
+    codes(value).iter().any(|code| code == UNUSABLE)
+}
+
+/// The code Janus gives an answer the model got wrong in a way asking again may fix.
+pub(crate) const UNUSABLE: &str = "malformed_function_call";
 
 /// What must not appear in an error shown to the user: the API key, and the values of
 /// the service's own request headers, which may carry keys of their own.
@@ -221,6 +246,19 @@ fn missing_version(url: &reqwest::Url) -> Option<&'static str> {
 }
 
 pub(super) async fn http_error(response: reqwest::Response, secrets: &Secrets) -> String {
+    refusal(response, secrets).await.message
+}
+
+/// What a service said when it refused a request.
+pub(super) struct Refusal {
+    pub message: String,
+    /// It is out of credit or a day's quota: trying again soon will not help.
+    pub quota: bool,
+    /// How long it said to wait before trying again, in its body.
+    pub delay: Option<std::time::Duration>,
+}
+
+pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> Refusal {
     let status = response.status();
     let unversioned = (status.as_u16() == 404)
         .then(|| missing_version(response.url()))
@@ -264,22 +302,26 @@ pub(super) async fn http_error(response: reqwest::Response, secrets: &Secrets) -
             Value::String(body.into_owned())
         }
     });
-    let detail = {
-        let sanitized = redact(&raw, secrets);
-        let value = super::native::decode::http_error(
-            &serde_json::json!({"status":status.as_u16(),"body":sanitized}),
-        );
-        if value["context_limit"] == true {
-            message.push(' ');
-            message.push_str(CONTEXT_LIMIT_TAG);
-        }
-        value["message"].as_str().map(|s| error_detail(s, secrets))
-    };
+    let sanitized = redact(&raw, secrets);
+    let value = super::native::decode::http_error(
+        &serde_json::json!({"status":status.as_u16(),"body":sanitized}),
+    );
+    if value["context_limit"] == true {
+        message.push(' ');
+        message.push_str(CONTEXT_LIMIT_TAG);
+    }
+    let detail = value["message"].as_str().map(|s| error_detail(s, secrets));
     if let Some(detail) = detail.filter(|text| !text.is_empty()) {
         message.push('\n');
         message.push_str(&detail);
     }
-    message
+    Refusal {
+        message,
+        quota: value["quota"] == true,
+        delay: value["retry_seconds"]
+            .as_f64()
+            .map(std::time::Duration::from_secs_f64),
+    }
 }
 
 /// Ends the message of an error the service gave because the request was too long for

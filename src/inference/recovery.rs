@@ -10,6 +10,9 @@ pub(super) struct Failure {
     pub message: String,
     pub retryable: bool,
     pub delay: Option<Duration>,
+    /// The service answered, but the model's answer was unusable, as an empty one: asked
+    /// again once on the same service, which is not held to be failing for it.
+    pub unusable: bool,
 }
 impl Failure {
     pub(super) fn transient(message: impl Into<String>) -> Self {
@@ -17,6 +20,13 @@ impl Failure {
             message: message.into(),
             retryable: true,
             delay: None,
+            unusable: false,
+        }
+    }
+    pub(super) fn unusable(message: impl Into<String>) -> Self {
+        Self {
+            unusable: true,
+            ..Self::transient(message)
         }
     }
     pub(super) fn http(status: u16, message: String, retry_after: Option<Duration>) -> Self {
@@ -26,6 +36,7 @@ impl Failure {
             // to reach the service.
             retryable: matches!(status, 408 | 429 | 500 | 502..=504 | 520..=524 | 529),
             delay: retry_after,
+            unusable: false,
         }
     }
     pub(super) fn connection(error: reqwest::Error) -> Self {
@@ -37,6 +48,7 @@ impl Failure {
             message: super::transport::connection_error(error),
             retryable,
             delay: None,
+            unusable: false,
         }
     }
 }
@@ -46,6 +58,7 @@ impl From<String> for Failure {
             message,
             retryable: false,
             delay: None,
+            unusable: false,
         }
     }
 }

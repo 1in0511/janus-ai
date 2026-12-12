@@ -226,3 +226,119 @@ fn a_refusal_beside_empty_content_is_shown() {
     let complete = serde_json::json!({"choices":[{"message":{"content":"","refusal":"No."}}]});
     assert_eq!(crate::inference::decoder::response_text(&complete), "No.");
 }
+
+#[test]
+fn a_request_too_long_said_inside_the_stream_is_marked_for_refitting() {
+    // OpenAI's Responses API fails a streamed request this way.
+    let mut decoder = Decoder::new(crate::inference::Api::Responses);
+    decoder
+        .feed(b"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Your input exceeds the context window of this model.\"}}}\n\n")
+        .unwrap();
+    assert!(decoder.error_context_limit);
+    assert!(!decoder.error_transient);
+    // Claude stops when the window fills up.
+    let turn = crate::inference::types::Turn {
+        finish_reason: Some("context_window_exceeded".into()),
+        ..Default::default()
+    };
+    let error = turn.validate().err().unwrap();
+    assert!(
+        error.contains(crate::inference::CONTEXT_LIMIT_TAG),
+        "{error}"
+    );
+    // Words other services use.
+    for text in [
+        "Invalid request: Your request exceeded model token limit: 131072",
+        "Range of input length should be [1, 98304]",
+        "Prompt exceeds max length",
+    ] {
+        assert!(
+            crate::inference::native::decode::mentions_context_limit(text),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_malformed_gemini_call_is_an_answer_to_ask_for_again() {
+    let mut decoder = Decoder::new(crate::inference::Api::Gemini);
+    decoder
+        .feed(b"data: {\"candidates\":[{\"content\":{\"parts\":[]},\"finishReason\":\"MALFORMED_FUNCTION_CALL\"}]}\n\n")
+        .unwrap();
+    assert!(decoder.error.is_some());
+    assert!(decoder.error_unusable);
+}
+
+#[test]
+fn chat_tool_calls_come_together_however_their_parts_are_numbered() {
+    let calls = |source: &str| {
+        let mut decoder = Decoder::default();
+        decoder.feed(source.as_bytes()).unwrap();
+        decoder
+            .tool_calls
+            .values()
+            .map(|call| (call.id.clone(), call.name.clone(), call.arguments.clone()))
+            .collect::<Vec<_>>()
+    };
+    // The id and name repeated with every part of the arguments.
+    let repeated = calls(concat!(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"\\\"a.rs\\\"}\"}}]}}]}\n\n",
+    ));
+    assert_eq!(
+        repeated,
+        [(
+            "call_1".into(),
+            "read_file".into(),
+            r#"{"path":"a.rs"}"#.into()
+        )]
+    );
+    // Parallel calls all numbered 0, each with an id of its own.
+    let parallel = calls(concat!(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_b\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"b\\\"}\"}}]}}]}\n\n",
+    ));
+    assert_eq!(parallel.len(), 2, "{parallel:?}");
+    assert_eq!(parallel[1].2, r#"{"path":"b"}"#);
+    // Parts with no index add to the call they belong to.
+    let unnumbered = calls(concat!(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_x\",\"function\":{\"name\":\"list_directory\",\"arguments\":\"{\\\"path\\\"\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\":\\\".\\\"}\"}}]}}]}\n\n",
+    ));
+    assert_eq!(
+        unnumbered,
+        [(
+            "call_x".into(),
+            "list_directory".into(),
+            r#"{"path":"."}"#.into()
+        )]
+    );
+}
+
+#[test]
+fn quota_used_up_is_final_and_a_wait_gemini_asks_for_is_kept() {
+    use crate::inference::native::decode::http_error;
+    let openai = http_error(
+        &json!({"status":429,"body":{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota","code":"insufficient_quota"}}}),
+    );
+    assert_eq!(openai["quota"], true);
+    let gemini = |quota_id: &str| {
+        http_error(
+            &json!({"status":429,"body":{"error":{"code":429,"message":"You exceeded your current quota.","status":"RESOURCE_EXHAUSTED","details":[
+                {"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":quota_id}]},
+                {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"45s"}
+            ]}}}),
+        )
+    };
+    let minute = gemini("GenerateRequestsPerMinutePerProjectPerModel-FreeTier");
+    assert_eq!(minute["quota"], false);
+    assert_eq!(minute["retry_seconds"], 45.0);
+    assert_eq!(
+        gemini("GenerateRequestsPerDayPerProjectPerModel-FreeTier")["quota"],
+        true
+    );
+    let busy = http_error(
+        &json!({"status":429,"body":{"error":{"message":"Rate limit reached","type":"requests","code":"rate_limit_exceeded"}}}),
+    );
+    assert_eq!(busy["quota"], false);
+}
