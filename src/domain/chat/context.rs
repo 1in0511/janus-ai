@@ -229,7 +229,7 @@ impl Chat {
                         attachments: Vec::new(),
                         reasoning_content: None,
                         role: Role::User,
-                        content: format!("此前结构化提问与我的回答：{value}"),
+                        content: format!("My answers to your earlier questions: {value}"),
                     });
                 }
             }

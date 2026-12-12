@@ -33,7 +33,10 @@ struct Catalog(BTreeMap<String, ProviderCatalog>);
 
 impl Catalog {
     fn parse(value: &Value) -> Result<Self> {
-        let providers = value.as_object().ok_or("模型信息目录格式无效")?;
+        let providers = value.as_object().ok_or(t!(
+            "模型信息目录格式无效",
+            "The model information catalog is not in the expected format"
+        ))?;
         let mut catalog = BTreeMap::new();
         for (provider, value) in providers {
             let Some(models) = value["models"].as_object() else {
@@ -80,7 +83,7 @@ impl Catalog {
             }
         }
         if catalog.is_empty() {
-            return Err("模型信息目录为空".into());
+            return Err(t!("模型信息目录为空", "The model information catalog is empty").into());
         }
         Ok(Self(catalog))
     }
@@ -109,18 +112,41 @@ async fn fetch(settings: &Settings, url: &str) -> Result<Arc<Catalog>> {
             .timeout(Duration::from_secs(15));
         let mut response = crate::inference::transport::send(request)
             .await
-            .map_err(|_| "模型信息目录下载失败")?
+            .map_err(|_| {
+                t!(
+                    "模型信息目录下载失败",
+                    "Could not download the model information catalog"
+                )
+            })?
             .error_for_status()
-            .map_err(|_| "模型信息目录暂不可用")?;
+            .map_err(|_| {
+                t!(
+                    "模型信息目录暂不可用",
+                    "The model information catalog is unavailable for now"
+                )
+            })?;
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| "模型信息目录读取失败")?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|_| {
+            t!(
+                "模型信息目录读取失败",
+                "Could not read the model information catalog"
+            )
+        })? {
             if bytes.len() + chunk.len() > 16 * 1024 * 1024 {
-                return Err("模型信息目录过大".into());
+                return Err(t!(
+                    "模型信息目录过大",
+                    "The model information catalog is too large"
+                )
+                .into());
             }
             bytes.extend_from_slice(&chunk);
         }
-        let value: Value = serde_json::from_slice(&bytes).map_err(|_| "模型信息目录格式无效")?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
+            t!(
+                "模型信息目录格式无效",
+                "The model information catalog is not in the expected format"
+            )
+        })?;
         Catalog::parse(&value).map(Arc::new)
     }
     .await;
