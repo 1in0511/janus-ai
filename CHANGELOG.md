@@ -209,6 +209,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - An MCP server that sends a message over 64 MiB, or a line that never ends, is stopped with an error saying so instead of filling the memory, and a large message arriving in many pieces over HTTP is no longer searched again with each piece.
 - Exporting chats no longer fails as a whole when their attachments pass 40 MiB or one of them can no longer be read: attachments up to 160 MiB are included and the rest left out, with a note saying how many, and the export may be up to 256 MiB. Importing such a backup keeps the attachments it does not hold in their messages, as no longer available, and says how many.
 - An attachment that is gone from an earlier message, such as one left out of a backup or deleted from the data folder, no longer stops every later request in the chat: it goes to the model as a note saying it is no longer available.
+- Searches, file globs and the `@` file list follow the `.gitignore` files of folders inside the workspace too, each for what is below its folder, as Git does, so a package's own build output in a monorepo is skipped like the root's.
 
 ### Release
 

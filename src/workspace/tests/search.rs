@@ -53,6 +53,64 @@ fn search_and_globs_are_bounded_skip_binary_and_do_not_follow_symlinks() {
 }
 
 #[test]
+fn a_folder_s_own_gitignore_applies_below_it() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    for folder in ["packages/web/dist", "packages/web/src", "other/dist"] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+    fs::write(
+        root.join("packages/web/.gitignore"),
+        "dist/\n/notes.txt\n!keep.log\n",
+    )
+    .unwrap();
+    for file in [
+        "packages/web/dist/bundle.js",
+        "packages/web/src/app.js",
+        "packages/web/notes.txt",
+        "packages/web/src/notes.txt",
+        "packages/web/keep.log",
+        "packages/web/debug.log",
+        "other/dist/x.js",
+        "top.log",
+    ] {
+        fs::write(root.join(file), "needle\n").unwrap();
+    }
+    let get = |args: serde_json::Value| -> Vec<String> {
+        let result: serde_json::Value =
+            serde_json::from_str(&workspace.execute("search_files", &args.to_string()).output)
+                .unwrap();
+        result["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let expected = [
+        "other/dist/x.js",
+        "packages/web/keep.log",
+        "packages/web/src/app.js",
+        "packages/web/src/notes.txt",
+    ];
+    assert_eq!(get(json!({"pattern":"needle"})), expected);
+    // Searching inside the folder, or below it, follows the same files.
+    assert_eq!(
+        get(json!({"path":"packages/web","pattern":"needle"})),
+        expected[1..]
+    );
+    assert_eq!(
+        get(json!({"path":"packages/web/src","pattern":"needle"})),
+        expected[2..]
+    );
+    let mut files = workspace.files(100);
+    files.sort();
+    assert_eq!(files, expected);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn searches_skip_what_gitignore_lists_and_clip_long_lines() {
     let root = fixture();
     let workspace = Workspace::open(&root).unwrap();

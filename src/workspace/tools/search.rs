@@ -174,12 +174,12 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
         root.parent().unwrap_or(Path::new("")).to_path_buf()
     };
     let everything = flag(args, "include_hidden");
-    let ignored = if everything {
-        super::ignore::Ignored::default()
+    let ignores = if everything {
+        super::ignore::Ignores::default()
     } else {
-        super::ignore::Ignored::load(&dir)
+        super::ignore::Ignores::above(&dir, &root)
     };
-    let mut stack: Vec<(PathBuf, usize)> = vec![(root, 0)];
+    let mut stack: Vec<(PathBuf, usize, super::ignore::Ignores)> = vec![(root, 0, ignores)];
     let mut matches = Vec::new();
     let mut visited = 0;
     let mut bytes = 0;
@@ -187,7 +187,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     let mut gitignored = 0;
     let mut hidden = 0;
     let mut truncated = false;
-    'walk: while let Some((path, depth)) = stack.pop() {
+    'walk: while let Some((path, depth, ignores)) = stack.pop() {
         visited += 1;
         if visited > 20_000 || depth > 64 {
             truncated = true;
@@ -205,6 +205,10 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
             continue;
         }
         if metadata.is_dir() {
+            let ignores = match everything {
+                true => ignores,
+                false => ignores.within(&dir, &path),
+            };
             let mut entries = Vec::new();
             for entry in dir
                 .read_dir(&path)
@@ -227,7 +231,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                 }
                 let path = path.join(entry.file_name());
                 if !everything
-                    && ignored.ignores(
+                    && ignores.ignores(
                         &shown(&path),
                         entry.file_type().is_ok_and(|kind| kind.is_dir()),
                     )
@@ -238,7 +242,12 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                 entries.push(path);
             }
             entries.sort();
-            stack.extend(entries.into_iter().rev().map(|p| (p, depth + 1)));
+            stack.extend(
+                entries
+                    .into_iter()
+                    .rev()
+                    .map(|p| (p, depth + 1, ignores.clone())),
+            );
             continue;
         }
         if !metadata.is_file() {
@@ -355,11 +364,14 @@ impl Workspace {
         let Ok(dir) = self.dir() else {
             return Vec::new();
         };
-        let ignored = super::ignore::Ignored::load(&dir);
         let mut files = Vec::new();
-        let mut folders = std::collections::VecDeque::from([PathBuf::from(".")]);
+        let mut folders = std::collections::VecDeque::from([(
+            PathBuf::from("."),
+            super::ignore::Ignores::default(),
+        )]);
         let mut visited = 0;
-        while let Some(folder) = folders.pop_front() {
+        while let Some((folder, ignores)) = folders.pop_front() {
+            let ignores = ignores.within(&dir, &folder);
             let Ok(entries) = dir.read_dir(&folder) else {
                 continue;
             };
@@ -380,11 +392,11 @@ impl Workspace {
                 };
                 let path = folder.join(entry.file_name());
                 let relative = shown(&path);
-                if kind.is_symlink() || ignored.ignores(&relative, kind.is_dir()) {
+                if kind.is_symlink() || ignores.ignores(&relative, kind.is_dir()) {
                     continue;
                 }
                 if kind.is_dir() {
-                    folders.push_back(path);
+                    folders.push_back((path, ignores.clone()));
                 } else if files.len() < limit {
                     files.push(relative);
                 }

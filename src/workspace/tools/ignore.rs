@@ -1,11 +1,16 @@
-//! The workspace's own `.gitignore`, so searches skip what the project leaves out of
-//! its repository (build output, dependencies, caches) the way `git grep` would. Only
-//! the root file is read; patterns follow Git's rules for the common cases: `!` takes a
-//! path back, a trailing `/` means directories only, and a `/` elsewhere anchors the
-//! pattern to the workspace root.
+//! The workspace's `.gitignore` files, so searches skip what the project leaves out of
+//! its repository (build output, dependencies, caches) the way `git grep` would: the
+//! root's and those of the folders below it, each for what is under its own folder.
+//! Patterns follow Git's rules for the common cases: `!` takes a path back, a trailing
+//! `/` means directories only, and a `/` elsewhere anchors the pattern to the folder of
+//! its file.
 use cap_std::fs::Dir;
 use glob::{MatchOptions, Pattern};
-use std::io::Read;
+use std::{
+    io::Read,
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
 
 /// A `.gitignore` larger than this is not read.
 const MAX_BYTES: u64 = 64 * 1024;
@@ -25,24 +30,88 @@ struct Rule {
     anchored: bool,
 }
 
+/// The `.gitignore` files that apply in a folder, outermost first, each with its
+/// folder: `/`-separated from the workspace root, empty for the root.
+#[derive(Clone, Default)]
+pub(super) struct Ignores(Arc<Vec<(String, Arc<Ignored>)>>);
+
+impl Ignores {
+    /// Those of the folders above `path`, the workspace root included: what applies to
+    /// `path` itself, before its own `.gitignore` is added by `within`.
+    pub(super) fn above(dir: &Dir, path: &Path) -> Self {
+        let parts: Vec<_> = path
+            .components()
+            .filter(|part| matches!(part, Component::Normal(_)))
+            .collect();
+        let Some((_, folders)) = parts.split_last() else {
+            return Self::default();
+        };
+        let mut folder = PathBuf::new();
+        let mut ignores = Self::default().within(dir, &folder);
+        for part in folders {
+            folder.push(part);
+            ignores = ignores.within(dir, &folder);
+        }
+        ignores
+    }
+
+    /// These and the `.gitignore` of the folder `path`, if it has one: what applies
+    /// to the entries in it.
+    pub(super) fn within(&self, dir: &Dir, path: &Path) -> Self {
+        let Some(rules) = Ignored::load(dir, &path.join(".gitignore")) else {
+            return self.clone();
+        };
+        let mut all = (*self.0).clone();
+        all.push((relative(path), Arc::new(rules)));
+        Self(Arc::new(all))
+    }
+
+    /// Whether the entry at `path` (from the workspace root, `/`-separated) is left out.
+    /// The last rule that matches decides, a deeper file's after the root's, as in Git.
+    pub(super) fn ignores(&self, path: &str, is_dir: bool) -> bool {
+        let mut ignored = false;
+        for (folder, rules) in self.0.iter() {
+            let inside = if folder.is_empty() {
+                Some(path)
+            } else {
+                path.strip_prefix(folder.as_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+            };
+            if let Some(verdict) = inside.and_then(|inside| rules.verdict(inside, is_dir)) {
+                ignored = verdict;
+            }
+        }
+        ignored
+    }
+}
+
+/// `path` as `Ignores` keeps it: `/`-separated, without `.` parts.
+fn relative(path: &Path) -> String {
+    path.components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => Some(name.to_string_lossy()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 #[derive(Default)]
 pub(super) struct Ignored {
     rules: Vec<Rule>,
 }
 
 impl Ignored {
-    /// The rules of the `.gitignore` at the root of `dir`; none when there is none.
-    pub(super) fn load(dir: &Dir) -> Self {
+    /// The rules of the `.gitignore` at `file`; none when there is none, or it has none.
+    fn load(dir: &Dir, file: &Path) -> Option<Self> {
         let mut text = String::new();
-        let read = dir
-            .open(".gitignore")
+        dir.open(file)
             .ok()
-            .filter(|file| file.metadata().is_ok_and(|m| m.is_file()))
-            .map(|file| file.take(MAX_BYTES).read_to_string(&mut text));
-        match read {
-            Some(Ok(_)) => Self::parse(&text),
-            _ => Self::default(),
-        }
+            .filter(|file| file.metadata().is_ok_and(|m| m.is_file()))?
+            .take(MAX_BYTES)
+            .read_to_string(&mut text)
+            .ok()?;
+        Some(Self::parse(&text)).filter(|ignored| !ignored.rules.is_empty())
     }
 
     fn parse(text: &str) -> Self {
@@ -89,21 +158,26 @@ impl Ignored {
         Self { rules }
     }
 
-    /// Whether the entry at `relative` (from the workspace root, `/`-separated) is
-    /// left out. The last rule that matches decides, as in Git.
-    pub(super) fn ignores(&self, relative: &str, is_dir: bool) -> bool {
+    /// Whether the entry at `relative` (from this file's folder, `/`-separated) is left
+    /// out, if one of the rules says: the last that matches decides, as in Git.
+    fn verdict(&self, relative: &str, is_dir: bool) -> Option<bool> {
         let name = relative.rsplit('/').next().unwrap_or(relative);
-        let mut ignored = false;
+        let mut verdict = None;
         for rule in &self.rules {
             if rule.directories_only && !is_dir {
                 continue;
             }
             let target = if rule.anchored { relative } else { name };
             if rule.pattern.matches_with(target, OPTIONS) {
-                ignored = !rule.negated;
+                verdict = Some(!rule.negated);
             }
         }
-        ignored
+        verdict
+    }
+
+    #[cfg(test)]
+    fn ignores(&self, relative: &str, is_dir: bool) -> bool {
+        self.verdict(relative, is_dir).unwrap_or(false)
     }
 }
 
