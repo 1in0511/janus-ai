@@ -49,6 +49,8 @@ impl JanusApp {
             // Only a running request is stopped: an idle chat's background
             // processes, such as a dev server, are meant to outlive its replies.
             self.stop(id);
+        } else if let Some(id) = self.state.selected {
+            self.stop_reading(id);
         }
     }
 

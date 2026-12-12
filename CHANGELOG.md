@@ -91,6 +91,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Reading the pages a message links to, or searching the web for it, can be stopped with Escape or the Stop button beside "Reading from the web…": the message stays in the field and goes without them when sent. Sending used to be locked for up to a minute while a slow site timed out.
 - Interrupt and send now interrupts when the message links a page or web search is on: the reply used to go on while the pages were read, the message waited for it, and was dropped if it ended in an error.
 - Files dropped or pasted while a message's pages are read go with that message, as they do with a message waiting for a reply; they used to arrive in the empty field after it went.
 - The message field no longer looks up the folders other chats used in every frame: a folder on a network share that is gone could hold up the window in every chat.

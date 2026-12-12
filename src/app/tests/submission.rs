@@ -694,8 +694,13 @@ fn the_read_only_button_shows_in_workspace_chats_and_turns_read_only_on_and_off(
 fn pages_read_for_a_message_wait_for_a_reply_started_meanwhile() {
     let mut app = app();
     app.state.chats[0].draft = "what does https://example.com/a say?".into();
-    app.links_reading
-        .insert(1, "what does https://example.com/a say?".into());
+    app.links_reading.insert(
+        1,
+        (
+            "what does https://example.com/a say?".into(),
+            vec!["https://example.com/a".into()],
+        ),
+    );
     app.attachments_loading.insert(1);
     // Regenerated while the page was read.
     let mut cancelled = running(&mut app);
@@ -720,6 +725,8 @@ fn files_dropped_while_pages_are_read_are_added_after() {
     std::fs::create_dir_all(&directory).unwrap();
     let note = directory.join("note.txt");
     std::fs::write(&note, "hello").unwrap();
+    app.links_reading
+        .insert(1, ("an earlier draft".into(), Vec::new()));
     app.attachments_loading.insert(1);
     let context = egui::Context::default();
     let _ = context.run(
@@ -780,7 +787,8 @@ fn files_dropped_while_pages_are_read_go_with_the_message_waiting_for_them() {
     std::fs::write(&note, "hello").unwrap();
     let draft = "what does https://example.com/a say?";
     app.state.chats[0].draft = draft.into();
-    app.links_reading.insert(1, draft.into());
+    app.links_reading
+        .insert(1, (draft.into(), vec!["https://example.com/a".into()]));
     app.attachments_loading.insert(1);
     let context = egui::Context::default();
     let _ = context.run(
@@ -822,8 +830,13 @@ fn files_dropped_while_pages_are_read_go_with_the_message_waiting_for_them() {
 fn deleting_a_chat_forgets_the_files_and_pages_waiting_for_it() {
     let mut app = app();
     app.attachments_loading.insert(1);
-    app.links_reading
-        .insert(1, "see https://example.com".into());
+    app.links_reading.insert(
+        1,
+        (
+            "see https://example.com".into(),
+            vec!["https://example.com".into()],
+        ),
+    );
     app.links_read.insert(1, vec!["https://example.com".into()]);
     app.waiting_inputs.insert(
         1,
@@ -847,4 +860,78 @@ fn a_folder_dropped_on_a_chat_writing_a_reply_says_why_it_stays() {
     let toast = app.toast.as_ref().expect("the user is told");
     assert!(toast.message.contains("工作区"), "{}", toast.message);
     app.stop(1);
+}
+
+#[test]
+fn reading_pages_can_be_stopped_and_the_message_then_goes_without_them() {
+    let (settings, server) = service(
+        "200 OK",
+        r#"{"choices":[{"message":{"content":"Answered"},"finish_reason":"stop"}]}"#,
+        1,
+    );
+    let mut app = app();
+    app.state.settings.base_url = settings.base_url.clone();
+    let directory = attach_store(&mut app);
+    let draft = "what does https://example.com/slow say?";
+    let keys = vec!["https://example.com/slow".to_owned()];
+    app.state.chats[0].draft = draft.into();
+    app.links_reading.insert(1, (draft.into(), keys.clone()));
+    app.attachments_loading.insert(1);
+    // Escape stops waiting; the message stays in the field.
+    let context = egui::Context::default();
+    let _ = context.run(
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |context| app.escape(context),
+    );
+    assert!(app.links_reading.is_empty() && app.attachments_loading.is_empty());
+    assert_eq!(app.state.chats[0].draft, draft);
+    assert!(app.state.chats[0].messages.is_empty());
+    // The pages that arrive later are let go.
+    let late = crate::storage::attachments::Repository::new(&app.store.as_ref().unwrap().path)
+        .add_bytes("Slow page.md", b"late")
+        .unwrap();
+    let late_path = late.path.clone().unwrap();
+    app.links_read(1, keys, vec![late], Vec::new());
+    assert!(app.state.chats[0].draft_attachments.is_empty());
+    assert!(!late_path.exists());
+    // Sent now, the message goes at once, without reading the link again.
+    app.start(draft.into());
+    assert!(app.links_reading.is_empty());
+    assert_eq!(app.state.chats[0].messages[0].content, draft);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !app.active.is_empty() && std::time::Instant::now() < deadline {
+        app.events();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let requests = server.join().unwrap();
+    assert!(!requests[0].contains("Source:"));
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn the_stop_button_beside_reading_from_the_web_stops_waiting() {
+    let mut app = app();
+    let draft = "what does https://example.com/slow say?";
+    app.state.chats[0].draft = draft.into();
+    app.links_reading
+        .insert(1, (draft.into(), vec!["https://example.com/slow".into()]));
+    app.attachments_loading.insert(1);
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    theme::apply(&context);
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, vec![]);
+    chat_frame(&mut app, &context, click_named(&output, "停止"));
+    assert!(app.links_reading.is_empty() && app.attachments_loading.is_empty());
+    assert_eq!(app.state.chats[0].draft, draft);
+    assert_eq!(app.links_read[&1], ["https://example.com/slow"]);
 }

@@ -97,8 +97,9 @@ pub(crate) struct JanusApp {
     attachments_loading: std::collections::HashSet<u64>,
     /// Files dropped or pasted in a chat while it was reading others, by chat.
     waiting_inputs: std::collections::HashMap<u64, Vec<attachments::Input>>,
-    /// Chats whose message waits for the pages it links to, with the message as sent.
-    links_reading: HashMap<u64, String>,
+    /// Chats whose message waits for the pages it links to, with the message as sent
+    /// and what is being read for it: its links, and its search.
+    links_reading: HashMap<u64, (String, Vec<String>)>,
     /// The links already read for each chat's next message.
     links_read: HashMap<u64, Vec<String>>,
     /// The folders other chats used that the workspace button offers, with a hash of

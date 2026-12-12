@@ -283,9 +283,9 @@ impl JanusApp {
                         text: &mut chat.draft,
                         attachments: &chat.draft_attachments,
                         attaching: if self.links_reading.contains_key(&id) {
-                            Some(t!("正在读取网页…", "Reading from the web…"))
+                            Some((t!("正在读取网页…", "Reading from the web…"), true))
                         } else if self.attachments_loading.contains(&id) {
-                            Some(t!("正在添加附件…", "Adding attachments…"))
+                            Some((t!("正在添加附件…", "Adding attachments…"), false))
                         } else {
                             None
                         },
@@ -444,6 +444,9 @@ impl JanusApp {
                 self.send_after.insert(id);
             }
             self.focus_input = true;
+        }
+        if action.stop_reading {
+            self.stop_reading(id);
         }
         if action.send {
             self.start(self.state.chats[index].draft.clone());

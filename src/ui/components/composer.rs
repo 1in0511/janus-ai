@@ -11,8 +11,9 @@ pub(crate) struct Composer<'a> {
     pub chat: u64,
     pub text: &'a mut String,
     pub attachments: &'a [crate::domain::attachment::Attachment],
-    /// What is being added to the message while the message waits for it.
-    pub attaching: Option<&'static str>,
+    /// What is being added to the message while the message waits for it, and whether
+    /// it can be stopped, as reading pages can.
+    pub attaching: Option<(&'static str, bool)>,
     /// Whether the web is searched before sending, where it can be (no workspace).
     pub web_search: Option<bool>,
     /// Whether workspace chats only read, in a workspace chat.
@@ -86,6 +87,8 @@ pub(crate) struct Action {
     pub paste_image: bool,
     pub remove_attachment: Option<usize>,
     pub stop: bool,
+    /// Stop waiting for the pages the message links to.
+    pub stop_reading: bool,
     pub draft_changed: bool,
     /// Up arrow in an empty field: edit the last message sent.
     pub edit_last: bool,
@@ -303,7 +306,21 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                 action.remove_attachment = ui.push_id(("draft-attachments", props.chat), |ui| {
                     super::attachments::show(ui, props.attachments, true)
                 }).inner;
-                if let Some(label) = props.attaching { ui.horizontal(|ui| { ui.spinner(); ui.weak(label); }); }
+                if let Some((label, stoppable)) = props.attaching {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.weak(label);
+                        if stoppable {
+                            action.stop_reading = ui
+                                .small_button(t!("停止", "Stop"))
+                                .on_hover_text(t!(
+                                    "不再等待：消息留在输入框里，发送时不带这些网页",
+                                    "Stop waiting: the message stays in the field and goes without the pages when sent"
+                                ))
+                                .clicked();
+                        }
+                    });
+                }
                 if let Some(note) = picture_note(props.settings, props.attachments) {
                     ui.add(egui::Label::new(egui::RichText::new(note).small().weak()).wrap());
                 }

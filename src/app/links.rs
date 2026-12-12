@@ -62,8 +62,10 @@ impl JanusApp {
         let message = text.to_owned();
         let chat = &self.state.chats[index];
         let id = chat.id;
+        let mut keys = links.clone();
+        keys.extend(query.as_deref().map(searched));
         self.attachments_loading.insert(id);
-        self.links_reading.insert(id, text.to_owned());
+        self.links_reading.insert(id, (text.to_owned(), keys));
         let network = self.state.settings.network.clone();
         let database = self
             .store
@@ -176,8 +178,17 @@ impl JanusApp {
         added: Vec<Attachment>,
         failed: Vec<String>,
     ) {
+        // Pages of a reading stopped since, or of a chat deleted, are let go.
+        if self
+            .links_reading
+            .get(&id)
+            .is_none_or(|(_, reading)| *reading != links)
+        {
+            discard(&added);
+            return;
+        }
         self.attachments_loading.remove(&id);
-        let pending = self.links_reading.remove(&id);
+        let pending = self.links_reading.remove(&id).map(|(text, _)| text);
         self.links_read.entry(id).or_default().extend(links);
         let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) else {
             discard(&added);
@@ -217,6 +228,22 @@ impl JanusApp {
             // message goes after it, and in a chat out of view only if it can.
             self.send_after.insert(id);
             self.send_waiting(id);
+        }
+    }
+}
+
+impl JanusApp {
+    /// Stops waiting for the pages chat `id`'s message links to. The message stays in
+    /// the field and goes without them when sent; files dropped meanwhile come in.
+    pub(super) fn stop_reading(&mut self, id: u64) {
+        let Some((_, keys)) = self.links_reading.remove(&id) else {
+            return;
+        };
+        self.attachments_loading.remove(&id);
+        self.links_read.entry(id).or_default().extend(keys);
+        self.add_waiting_attachments(id);
+        if self.state.selected == Some(id) {
+            self.focus_input = true;
         }
     }
 }
