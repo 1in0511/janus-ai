@@ -350,3 +350,69 @@ fn a_first_start_without_a_service_points_to_adding_one() {
     assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
         egui::Shape::Text(text) if text.galley.job.text == "添加模型服务")));
 }
+
+#[test]
+#[ignore = "synthetic many-chats benchmark"]
+fn many_chats_benchmark() {
+    let mut app = app();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let paragraph = "A reply paragraph about some topic, with words and more words. ".repeat(18);
+    let now = crate::domain::now();
+    for id in 2..3002u64 {
+        let mut chat = Chat::new(id);
+        chat.title = format!("Chat number {id}");
+        for turn in 0..15 {
+            chat.messages.push(crate::domain::Message::text(
+                crate::domain::Role::User,
+                format!("Question {turn} in chat {id}"),
+            ));
+            chat.messages.push(crate::domain::Message::text(
+                crate::domain::Role::Assistant,
+                paragraph.clone(),
+            ));
+        }
+        chat.updated_at = now - id * 3600;
+        app.state.chats.push(chat);
+    }
+    let bytes: usize = app
+        .state
+        .chats
+        .iter()
+        .flat_map(|chat| &chat.messages)
+        .map(|message| message.content.len())
+        .sum();
+    eprintln!(
+        "{} chats, {} MiB of text",
+        app.state.chats.len(),
+        bytes >> 20
+    );
+    let start = Instant::now();
+    chat_frame(&mut app, &context, vec![]);
+    eprintln!("first frame: {:?}", start.elapsed());
+    let start = Instant::now();
+    chat_frame(&mut app, &context, vec![]);
+    eprintln!("next frame: {:?}", start.elapsed());
+    for query in ["z", "zq", "zqx"] {
+        app.search = query.into();
+        let start = Instant::now();
+        chat_frame(&mut app, &context, vec![]);
+        eprintln!("search {query:?}: {:?}", start.elapsed());
+    }
+    app.search.clear();
+    let directory = std::env::temp_dir().join(format!("janus-many-chats-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let store = crate::storage::Store::new(directory.join("state.sqlite3"));
+    let start = Instant::now();
+    store.save(&app.state).unwrap();
+    eprintln!("first save: {:?}", start.elapsed());
+    app.state.chats[5].draft = "changed".into();
+    let start = Instant::now();
+    store.save(&app.state).unwrap();
+    eprintln!("save of one change: {:?}", start.elapsed());
+    let start = Instant::now();
+    let loaded = store.load().unwrap();
+    eprintln!("load: {:?} ({} chats)", start.elapsed(), loaded.chats.len());
+    std::fs::remove_dir_all(&directory).unwrap();
+}

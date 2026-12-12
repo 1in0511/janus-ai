@@ -112,7 +112,19 @@ pub(super) fn show(
         official => official,
     };
     action.edited |= atoms::text_input(ui, &mut draft.base_url, hint, false);
-    ui.label("API Key");
+    ui.horizontal(|ui| {
+        ui.label("API Key");
+        // The provider's key page, while the address is still the provider's own.
+        let official = draft.base_url.trim().trim_end_matches('/');
+        if let Some(page) = draft.provider.key_page()
+            && (official.is_empty() || official == draft.provider.base_url())
+        {
+            ui.hyperlink_to(
+                RichText::new(t!("获取 API Key", "Get an API key")).small(),
+                page,
+            );
+        }
+    });
     action.edited |= atoms::text_input(
         ui,
         &mut draft.api_key,

@@ -91,6 +91,31 @@ impl Provider {
         }
     }
 
+    /// Where an account at the provider gets an API key; none for local services.
+    pub(crate) fn key_page(self) -> Option<&'static str> {
+        Some(match self {
+            Self::OpenAi => "https://platform.openai.com/api-keys",
+            Self::Anthropic => "https://platform.claude.com/settings/keys",
+            Self::Gemini => "https://aistudio.google.com/apikey",
+            Self::DeepSeek => "https://platform.deepseek.com/api_keys",
+            Self::Qwen => "https://bailian.console.aliyun.com/?tab=model#/api-key",
+            Self::Moonshot => "https://platform.kimi.ai/console/api-keys",
+            Self::Zhipu => "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
+            Self::Zai => "https://z.ai/manage-apikey/apikey-list",
+            Self::MiniMax => {
+                "https://www.minimax.io/platform/user-center/basic-information/interface-key"
+            }
+            Self::Doubao => "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
+            Self::Xai => "https://console.x.ai/",
+            Self::Mistral => "https://console.mistral.ai/api-keys",
+            Self::Groq => "https://console.groq.com/keys",
+            Self::Together => "https://api.together.ai/settings/api-keys",
+            Self::OpenRouter => "https://openrouter.ai/settings/keys",
+            Self::SiliconFlow => "https://cloud.siliconflow.cn/account/ak",
+            Self::Ollama => return None,
+        })
+    }
+
     pub(crate) fn protocol(self) -> ApiProtocol {
         match self {
             Self::OpenAi | Self::Xai => ApiProtocol::Responses,

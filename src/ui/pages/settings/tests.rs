@@ -260,3 +260,42 @@ fn mcp_servers_are_applied_from_pasted_json_and_bad_json_is_explained() {
     assert!(find(&output, "应用").is_none());
     assert!(find(&output, "未启动").is_some());
 }
+
+#[test]
+fn the_api_key_page_is_linked_only_for_the_providers_own_address() {
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let info = DataInfo {
+        path: None,
+        database_bytes: 0,
+        image_bytes: 0,
+        conversations: 0,
+        busy: false,
+        usage: Vec::new(),
+    };
+    let link = |draft: &mut Settings| {
+        context.data_mut(|data| data.insert_temp(egui::Id::new("settings-tab"), Tab::Services));
+        let output = context.run(egui::RawInput::default(), |context| {
+            show(
+                context,
+                draft,
+                &ConnectionStatus::Idle,
+                None,
+                &info,
+                &UpdateStatus::Idle,
+            );
+        });
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "获取 API Key")
+        })
+    };
+    let mut draft = Settings::default();
+    draft.connection.provider = crate::domain::settings::Provider::DeepSeek;
+    draft.connection.base_url = "https://api.deepseek.com/v1/".into();
+    assert!(link(&mut draft));
+    draft.base_url = "https://gateway.example.com/v1".into();
+    assert!(!link(&mut draft));
+    draft.provider = crate::domain::settings::Provider::Ollama;
+    draft.base_url.clear();
+    assert!(!link(&mut draft));
+}

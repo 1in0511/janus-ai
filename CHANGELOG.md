@@ -49,6 +49,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - The model menu has a search field once it lists more than eight models; Enter picks the first match.
 - Each reply shows how many tokens its model calls used and, when models.dev lists the model's price, about what they cost (or, for OpenRouter and similar gateways, at the prices they list); hovering shows input, cached input and output. The context figure in the message box also gives the whole chat's total.
 - Settings → Data shows usage month by month: calls, tokens and estimated cost across all chats, broken down by model.
+- A "Get an API key" link beside the key field opens the chosen provider's key page, while the address is still the provider's own.
 
 ### Changed
 
