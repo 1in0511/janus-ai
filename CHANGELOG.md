@@ -89,6 +89,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Closing the window saves first, and if the latest changes cannot be saved it asks before quitting instead of losing them without a word.
 - Workspace commands find the programs on your login shell's `PATH`, such as those of Homebrew, nvm, pyenv, Bun, Conda or `~/.local/bin`, not only the system's and Cargo's; the folders those programs live in become readable to commands, never the home folder itself or folders of secrets such as `.ssh`. What a command installs with `cargo install` or `pipx` is found by the next one.
 - Commits that commands make carry the name and email from your git config instead of a name git made up from the computer's.
 - In the Auto proxy mode, commands use the proxy your login shell exports or, on macOS, the one set in System Settings, with its exceptions, when Janus itself was opened without one; each proxy is passed in both cases, as curl reads only `http_proxy`. Extra trusted root certificates from the network settings reach commands too.

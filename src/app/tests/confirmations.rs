@@ -446,6 +446,33 @@ fn the_undo_question_names_the_files_that_go_back() {
 }
 
 #[test]
+fn closing_the_window_with_changes_that_cannot_be_saved_asks_first() {
+    let mut app = app();
+    let directory = attach_store(&mut app);
+    let context = egui::Context::default();
+    app.dirty = true;
+    app.close_requested(&context);
+    assert!(
+        app.confirm.is_none() && !app.dirty,
+        "a save that works closes at once"
+    );
+    let blocker = directory.join("not-a-folder");
+    std::fs::write(&blocker, "a file where the data folder would be").unwrap();
+    app.store = Some(Store::new(blocker.join("state.sqlite3")));
+    app.dirty = true;
+    app.close_requested(&context);
+    let Some(Pending::Quit {
+        unsaved: Some(error),
+    }) = &app.confirm
+    else {
+        panic!("no question");
+    };
+    assert!(error.starts_with("保存失败"), "{error}");
+    assert!(app.dirty, "the changes are still there to save");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn closing_the_window_while_a_reply_is_written_waits_for_confirmation() {
     let close = |app: &mut JanusApp, context: &egui::Context, events: Vec<egui::Event>| {
         let mut input = egui::RawInput {
@@ -481,7 +508,7 @@ fn closing_the_window_while_a_reply_is_written_waits_for_confirmation() {
     app.active.insert(1, Active::reply(3, cancel));
     let commands = close(&mut app, &context, vec![]);
     assert!(commands.contains(&egui::ViewportCommand::CancelClose));
-    assert!(matches!(app.confirm, Some(Pending::Quit)));
+    assert!(matches!(app.confirm, Some(Pending::Quit { unsaved: None })));
     // Escape keeps the window, and the reply goes on.
     escape(&mut app, &context);
     assert!(app.confirm.is_none() && app.active.contains_key(&1));

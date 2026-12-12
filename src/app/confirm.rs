@@ -21,8 +21,11 @@ pub(super) enum Pending {
         /// The files that go back, by path.
         files: Vec<String>,
     },
-    /// Close the window, stopping the replies being written.
-    Quit,
+    /// Close the window, stopping the replies being written or leaving changes that
+    /// could not be saved, with the reason why.
+    Quit {
+        unsaved: Option<String>,
+    },
     /// Replace every setting with those read from a file.
     ImportSettings(Box<crate::domain::Settings>),
 }
@@ -34,16 +37,25 @@ impl JanusApp {
     }
 
     /// Closing the window stops every reply being written, so while there are any it
-    /// waits for the user to say so. Cmd+Q on macOS goes through the system menu and
-    /// never asks; what was written is kept either way.
+    /// waits for the user to say so, as it does when the latest changes cannot be saved:
+    /// they are saved now, while there is still a window to say they were not. Cmd+Q on
+    /// macOS goes through the system menu and never asks; what was written is kept
+    /// either way.
     pub(super) fn close_requested(&mut self, context: &egui::Context) {
-        if self.quit_confirmed || self.active.is_empty() {
+        if self.quit_confirmed {
+            return;
+        }
+        let unsaved = match self.store.is_some() {
+            true => self.save_state().err(),
+            false => None,
+        };
+        if unsaved.is_none() && self.active.is_empty() {
             return;
         }
         context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         // A question already open is answered first; it is not dropped for this one.
         if self.confirm.is_none() {
-            self.confirm = Some(Pending::Quit);
+            self.confirm = Some(Pending::Quit { unsaved });
         }
     }
 
@@ -190,20 +202,27 @@ impl JanusApp {
                 undo_body(files),
                 t!("撤销改动", "Undo changes"),
             ),
-            Pending::Quit => (
+            Pending::Quit { unsaved } => (
                 t!("退出 Janus？", "Quit Janus?").to_owned(),
-                match self.active.len() {
-                    1 => t!(
+                match (unsaved, self.active.len()) {
+                    (Some(error), _) => tf!(
+                        "最近的改动没能保存（{error}），现在退出会丢失它们。可以先取消，在 设置 → 数据 里打开数据目录看看。",
+                        "The latest changes could not be saved ({error}), and quitting now loses them. Cancel to look at the data folder from Settings → Data first."
+                    ),
+                    (None, 1) => t!(
                         "还有回复正在进行，退出会中断它。已写出的内容和工具记录会保留，之后可以让模型接着做。",
                         "A reply is still being written, and quitting stops it. What it has written and its tool records are kept, and the model can pick up from there later."
                     )
                     .to_owned(),
-                    count => tf!(
+                    (None, count) => tf!(
                         "还有 {count} 个对话的回复正在进行，退出会中断它们。已写出的内容和工具记录会保留，之后可以让模型接着做。",
                         "Replies are still being written in {count} chats, and quitting stops them. What they have written and their tool records are kept, and the model can pick up from there later."
                     ),
                 },
-                t!("退出", "Quit"),
+                match unsaved {
+                    Some(_) => t!("仍然退出", "Quit anyway"),
+                    None => t!("退出", "Quit"),
+                },
             ),
             Pending::ImportSettings(_) => (
                 t!("导入设置？", "Import settings?").to_owned(),
@@ -217,7 +236,7 @@ impl JanusApp {
         };
         match confirm_dialog::show(context, &title, &body, confirm, alternative) {
             confirm_dialog::Action::Confirm => {
-                let quit = matches!(pending, Pending::Quit);
+                let quit = matches!(pending, Pending::Quit { .. });
                 self.confirmed(pending);
                 if quit {
                     context.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -243,7 +262,7 @@ impl JanusApp {
                 }
             }
             Pending::Undo { chat, position, .. } => self.undo_changes(chat, position),
-            Pending::Quit => self.quit_confirmed = true,
+            Pending::Quit { .. } => self.quit_confirmed = true,
             Pending::ImportSettings(settings) => self.replace_settings(*settings),
         }
     }
