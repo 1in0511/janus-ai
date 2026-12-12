@@ -59,8 +59,19 @@ async fn fetch_from(
         .to_ascii_lowercase();
     let mut body = Vec::new();
     let mut truncated_body = false;
-    while let Some(chunk) = response.chunk().await.map_err(|error| describe(&error))? {
-        body.extend_from_slice(&chunk);
+    // A page that stops arriving part way, by timing out or a closed connection, is
+    // read as far as it came.
+    let mut cut_short = None;
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(None) => break,
+            Err(error) if status.is_success() && !body.is_empty() => {
+                cut_short = Some(error.is_timeout());
+                break;
+            }
+            Err(error) => return Err(describe(&error)),
+        }
         if body.len() > BODY_BYTES {
             body.truncate(BODY_BYTES);
             truncated_body = true;
@@ -87,7 +98,9 @@ async fn fetch_from(
         || kind.contains("json")
         || kind.contains("xml")
         || kind.contains("javascript")
-        || kind.is_empty();
+        || kind.is_empty()
+        // Servers send source files and logs they do not know as bytes.
+        || (kind.starts_with("application/octet-stream") && plain_text(&body));
     if !textual {
         return Err(tf!(
             "不支持的内容类型 {kind}：fetch_url 只读取网页和文本",
@@ -117,7 +130,29 @@ async fn fetch_from(
     if truncated_body {
         output["note"] = json!("The page was cut off after 5 MiB.");
     }
+    if let Some(timed_out) = cut_short {
+        output["note"] = json!(format!(
+            "The page stopped arriving after {} KiB ({}), so it ends early.",
+            body.len().div_ceil(1024),
+            if timed_out {
+                "the request timed out"
+            } else {
+                "the connection closed"
+            }
+        ));
+    }
     Ok(output)
+}
+
+/// Whether bytes of no named type read as UTF-8 text: no NUL byte and valid UTF-8 near
+/// the start, a character cut off at its end allowed.
+fn plain_text(body: &[u8]) -> bool {
+    let start = &body[..body.len().min(8192)];
+    !start.contains(&0)
+        && match std::str::from_utf8(start) {
+            Ok(_) => true,
+            Err(error) => error.error_len().is_none(),
+        }
 }
 
 /// A web page read for a message, as readable text.

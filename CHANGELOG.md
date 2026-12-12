@@ -90,6 +90,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 ### Fixed
 
 - `fetch_url` and pages read for a message: inline scripts and styles no longer hide the rest of the page (a script's `i<n` or `'it\'s'` used to swallow it), a tag left open no longer makes reading take minutes, the longest `<article>` is taken as the content with ones nested inside it kept, and a link around a block in preformatted text no longer stops the request.
+- A page whose connection drops or times out part way is read as far as it came, with a note saying so, instead of failing; text a server sends with no type of its own (`application/octet-stream`), such as source files and logs, is read too.
 - Pages in GBK, GB2312, Big5, Shift_JIS, EUC-JP, EUC-KR, Windows-125x and other charsets they or their server name are read in that charset, through the system's converter, instead of as garbled text.
 - A page on the internet that `fetch_url` reads can no longer redirect it to this computer or the local network, and addresses that only looked public are recognized: `localhost.`, IPv4 written as IPv6 (`[::ffff:127.0.0.1]`), shared CGNAT addresses (`100.64.0.0/10`, as Tailscale uses) and `0.0.0.0/8`.
 - In the Auto proxy mode, the web tools use the same proxy as commands, the login shell's included; a certificate the site's chain does not reach is reported as such, pointing at the extra root certificates setting.

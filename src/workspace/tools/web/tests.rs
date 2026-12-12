@@ -368,3 +368,54 @@ fn pages_are_read_in_the_charset_they_name() {
         .collect();
     assert_eq!(body_text(&utf16, ""), "页");
 }
+
+#[test]
+fn a_page_that_stops_arriving_part_way_is_read_as_far_as_it_came() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buffer = [0; 4096];
+        let _ = stream.read(&mut buffer);
+        let start = "<html><body><p>The first part of a long page.</p>";
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 100000\r\n\r\n{start}"
+        );
+    });
+    let network = NetworkSettings::default();
+    let args = json!({"url": format!("http://{address}/long")});
+    let page = crate::agent::run_request(async move { fetch(&network, &args).await }).unwrap();
+    assert_eq!(page["text"], "The first part of a long page.", "{page}");
+    assert!(
+        page["note"].as_str().unwrap().contains("connection closed"),
+        "{page}"
+    );
+}
+
+#[test]
+fn text_sent_as_bytes_of_no_type_is_read_and_binary_files_are_not() {
+    let address = serve(vec![
+        (
+            "200 OK",
+            "application/octet-stream",
+            "fn main() {\n    println!(\"héllo\");\n}\n".into(),
+        ),
+        (
+            "200 OK",
+            "application/octet-stream",
+            "PK\u{3}\u{4}\0\0data".into(),
+        ),
+    ]);
+    let network = NetworkSettings::default();
+    let run = |path: &str| {
+        let network = network.clone();
+        let args = json!({"url": format!("{address}/{path}")});
+        crate::agent::run_request(async move { fetch(&network, &args).await })
+    };
+    let source = run("main.rs").unwrap();
+    assert_eq!(source["text"], "fn main() {\n    println!(\"héllo\");\n}\n");
+    let archive = run("files.zip").unwrap_err();
+    assert!(archive.contains("application/octet-stream"), "{archive}");
+}
