@@ -10,6 +10,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Dark appearance that follows the system, or can be fixed to light or dark.
 - MCP tools in workspace chats, from local servers or remote ones over Streamable HTTP, set up with the usual `mcpServers` JSON.
 - `fetch_url` tool: workspace chats can read a web page as text.
+- `web_search` tool: workspace chats can search the web through DuckDuckGo, with no key to set up, and get titles, addresses and snippets to read further with `fetch_url`.
 - `view_image` tool: with a model the catalog lists as taking images, workspace chats can look at a PNG, JPEG or WebP picture in the workspace; large pictures are scaled down, and only the latest few stay in the request.
 - In chats without a workspace, the pages a message links to are read when it is sent and attached as text, so any model can use them; links in code and to local addresses are left alone, and it can be turned off under Settings → Workspace and tools.
 - Optional approval before commands, MCP tools or file changes run.

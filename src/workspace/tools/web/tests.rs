@@ -131,3 +131,58 @@ fn pages_are_fetched_read_in_parts_and_refused_when_not_text() {
         assert!(run(json!({"url": url})).is_err(), "{url}");
     }
 }
+
+const RESULTS: &str = r#"<div id="links" class="results">
+<div class="result results_links result--ad"><h2 class="result__title">
+<a rel="nofollow" class="result__a" href="https://duckduckgo.com/y.js?ad_domain=shop.example&amp;u3=x">Buy now</a></h2>
+<a class="result__snippet" href="https://duckduckgo.com/y.js?x">An ad</a></div>
+<div class="result results_links web-result"><h2 class="result__title">
+<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.egui.rs%2F&amp;rut=abc">egui - An immediate mode GUI written in <b>Rust</b></a></h2>
+<a class="result__url" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.egui.rs%2F&amp;rut=abc">www.egui.rs</a>
+<a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.egui.rs%2F&amp;rut=abc">egui is a simple, fast, and highly portable <b>immediate mode</b> GUI library &amp; more.</a></div>
+<div class="result results_links web-result"><h2 class="result__title">
+<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2Fegui%2Flatest%2Fegui%2F%3Fsearch%3Da%26b&amp;rut=def">egui - Rust</a></h2>
+</div>
+<div class="result results_links web-result"><h2 class="result__title">
+<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.egui.rs%2F&amp;rut=ghi">egui again</a></h2></div>
+<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=javascript%3Aalert(1)">Bad</a></div>
+</div>"#;
+
+#[test]
+fn search_results_keep_titles_addresses_and_snippets_and_leave_out_ads() {
+    let results = search::results(RESULTS);
+    assert_eq!(
+        results,
+        [
+            json!({"title":"egui - An immediate mode GUI written in Rust","url":"https://www.egui.rs/",
+                "snippet":"egui is a simple, fast, and highly portable immediate mode GUI library & more."}),
+            json!({"title":"egui - Rust","url":"https://docs.rs/egui/latest/egui/?search=a&b","snippet":""}),
+        ]
+    );
+}
+
+#[test]
+fn searching_asks_the_endpoint_and_reports_a_refusal() {
+    let challenge = "<html><body><div class=\"anomaly-modal\">Are you a robot?</div></body></html>";
+    let address = serve(vec![
+        ("200 OK", "text/html; charset=utf-8", RESULTS.into()),
+        ("202 Accepted", "text/html", challenge.into()),
+        ("200 OK", "text/html", challenge.into()),
+    ]);
+    let network = NetworkSettings::default();
+    let run = |query: &str| {
+        let network = network.clone();
+        let endpoint = format!("{address}/html/");
+        let args = json!({ "query": query });
+        crate::agent::run_request(
+            async move { search::search_at(&network, &endpoint, &args).await },
+        )
+    };
+    let found = run("rust egui").unwrap();
+    assert_eq!(found["query"], "rust egui");
+    assert_eq!(found["count"], 2);
+    assert_eq!(found["results"][0]["url"], "https://www.egui.rs/");
+    assert!(run("again").unwrap_err().contains("HTTP 202"));
+    assert!(run("again").unwrap_err().contains("fetch_url"));
+    assert!(run("   ").unwrap_err().contains("为空"));
+}

@@ -151,6 +151,12 @@ impl Workspace {
                 }
             }
             ToolResult::new(result, changes)
+        } else if name == "web_search" {
+            let result = match arguments(source) {
+                Ok(args) => web::search::search(&self.network, &args).await,
+                Err(error) => Err(error),
+            };
+            ToolResult::new(result, Vec::new())
         } else if name == "fetch_url" {
             let result = match arguments(source) {
                 Ok(args) => web::fetch(&self.network, &args).await,

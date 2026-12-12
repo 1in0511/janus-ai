@@ -6,6 +6,8 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+pub(super) mod search;
+
 /// What one call returns; `start` reads further.
 const PAGE_CHARS: usize = 40_000;
 /// What a response may carry before reading stops.

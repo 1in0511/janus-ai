@@ -40,7 +40,7 @@
 - **Token use and cost per reply**: beside the model's name each reply shows the tokens it used and, priced from models.dev, about what it cost, cache reads included.
 - **MCP tools**: workspace chats can use the tools of local or remote MCP servers, set up with the same `mcpServers` JSON other clients document.
 - **Looks at images**: with a model that takes images, workspace chats can view a picture in the workspace, such as a chart a script drew or a screenshot, scaled down to what the model needs.
-- **Reads web pages**: workspace chats can fetch a page as readable text, with headings, lists, code and links kept and menus and scripts left out; long pages are read in parts. In chats without a workspace, the pages a message links to are read when it is sent and go along with it, so any model can use them.
+- **Searches and reads the web**: workspace chats can search the web (DuckDuckGo, no key needed) and fetch a page as readable text, with headings, lists, code and links kept and menus and scripts left out; long pages are read in parts. In chats without a workspace, the pages a message links to are read when it is sent and go along with it, so any model can use them.
 
 ## Install and build
 
@@ -69,7 +69,7 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 
 ## Workspace commands
 
-Commands the model runs are sandboxed. They read the system and common toolchains, and write only to the workspace and to a home and cache of their own. Each workspace keeps that home and cache in the user cache directory, so installed tools and downloaded packages are still there for the next command. `.git/config` and `.git/hooks` stay read-only. Commands can use the network unless Settings → Workspace and tools → Commands can use the network is turned off; then they reach only this computer (localhost), and the model is told so. The web page tool and MCP servers are not affected. To review calls before they run, choose under Settings → Workspace and tools → Ask before running whether commands and MCP tools, or also file changes, wait for your go-ahead; each can be allowed once, allowed for the rest of the request, or declined, and a declined call runs nothing.
+Commands the model runs are sandboxed. They read the system and common toolchains, and write only to the workspace and to a home and cache of their own. Each workspace keeps that home and cache in the user cache directory, so installed tools and downloaded packages are still there for the next command. `.git/config` and `.git/hooks` stay read-only. Commands can use the network unless Settings → Workspace and tools → Commands can use the network is turned off; then they reach only this computer (localhost), and the model is told so. The web search and web page tools and MCP servers are not affected. To review calls before they run, choose under Settings → Workspace and tools → Ask before running whether commands and MCP tools, or also file changes, wait for your go-ahead; each can be allowed once, allowed for the rest of the request, or declined, and a declined call runs nothing.
 
 - macOS: works out of the box (`sandbox-exec`).
 - Windows: needs WSL2 with Bubblewrap installed in the default distribution; commands see the workspace at `/workspace`.
