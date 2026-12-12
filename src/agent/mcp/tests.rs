@@ -760,3 +760,31 @@ fn placeholders_are_filled_in_as_other_clients_write_them() {
     stop(|r, _| r == workspace);
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+#[test]
+fn a_null_error_beside_a_result_is_no_error() {
+    assert_eq!(
+        outcome(&json!({"jsonrpc":"2.0","id":1,"result":{"ok":true},"error":null})),
+        Ok(json!({"ok":true}))
+    );
+    assert_eq!(
+        outcome(
+            &json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}})
+        ),
+        Err("Method not found".into())
+    );
+}
+
+#[test]
+fn a_huge_result_keeps_its_start_and_end() {
+    let text = "前".repeat(400_000) + "END";
+    let result = json!({"content":[{"type":"text","text":text}]});
+    let clipped = output(&result, |_| None).unwrap();
+    let kept = clipped["result"].as_str().unwrap();
+    assert!(kept.len() < 1_100_000, "{}", kept.len());
+    assert!(kept.starts_with("前前") && kept.ends_with("END"));
+    assert!(kept.contains("bytes of the result left out"));
+    let structured = json!({"content":[],"structuredContent":{"rows":"x".repeat(2_000_000)}});
+    let clipped = output(&structured, |_| None).unwrap();
+    assert!(clipped["result"].as_str().unwrap().len() < 1_100_000);
+}

@@ -166,8 +166,17 @@ pub(super) async fn serve(
                     } => {
                         let message =
                             json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+                        // A call stopped or timed out is dropped with its stream: a
+                        // server sends no answer to a cancelled request, and the open
+                        // response would otherwise stay for as long as it runs.
                         tokio::spawn(async move {
-                            let _ = reply.send(endpoint.call(message).await);
+                            let mut reply = reply;
+                            tokio::select! {
+                                result = endpoint.call(message) => {
+                                    let _ = reply.send(result);
+                                }
+                                _ = reply.closed() => {}
+                            }
                         });
                     }
                     // Sent in order, before what follows: a server may refuse a request

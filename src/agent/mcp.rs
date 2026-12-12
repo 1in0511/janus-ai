@@ -796,7 +796,8 @@ async fn pump(
 
 /// A response's result, or its error's message.
 fn outcome(message: &Value) -> Result<Value, String> {
-    match message.get("error") {
+    // Some JSON-RPC libraries write `"error": null` beside a result.
+    match message.get("error").filter(|error| !error.is_null()) {
         Some(error) => Err(error["message"]
             .as_str()
             .map(str::to_owned)
@@ -1082,7 +1083,7 @@ pub(crate) fn output(
             )),
         }
     }
-    let text = parts.join("\n");
+    let text = clip(parts.join("\n"));
     if result["isError"].as_bool() == Some(true) {
         return Err(if text.is_empty() {
             t!("工具报告失败", "The tool reported a failure").into()
@@ -1092,9 +1093,40 @@ pub(crate) fn output(
     }
     let mut output = json!({ "result": text });
     if let Some(structured) = result.get("structuredContent").filter(|_| text.is_empty()) {
-        output["result"] = structured.clone();
+        let written = structured.to_string();
+        output["result"] = match written.len() > MAX_RESULT {
+            true => json!(clip(written)),
+            false => structured.clone(),
+        };
     }
     Ok(output)
+}
+
+/// The most of a tool's result kept: the model sees less still, but the whole result
+/// is saved with the chat, and a page snapshot or a table dumped whole on every call
+/// would make it hundreds of megabytes.
+const MAX_RESULT: usize = 1 << 20;
+
+/// `text` cut to `MAX_RESULT`, keeping its start and end with a note of what is left
+/// out between them.
+fn clip(text: String) -> String {
+    if text.len() <= MAX_RESULT {
+        return text;
+    }
+    let mut head = MAX_RESULT * 7 / 8;
+    while !text.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = text.len() - MAX_RESULT / 8;
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    format!(
+        "{}\n[… {} bytes of the result left out …]\n{}",
+        &text[..head],
+        tail - head,
+        &text[tail..]
+    )
 }
 
 /// Programs are found in the login shell's PATH: an app opened from the Finder or a

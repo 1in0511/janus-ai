@@ -32,7 +32,7 @@ struct Inner {
     terminals: TerminalManager,
     /// Whether commands can start, found by the first one: in the sandbox, and in
     /// Windows PowerShell where the user chose it.
-    shell_health: [tokio::sync::OnceCell<Result<(), String>>; 2],
+    shell_health: [tokio::sync::Mutex<Option<ShellHealth>>; 2],
     network: Mutex<crate::domain::settings::NetworkSettings>,
     disabled: Mutex<std::collections::BTreeSet<String>>,
     knowledge: Mutex<crate::workspace::knowledge::Knowledge>,
@@ -55,6 +55,13 @@ struct Inner {
     /// What sweeps between tool calls disabled, told with the next command's result.
     swept_meanwhile: Mutex<Vec<String>>,
 }
+
+/// What the first command found: commands start, or why not and when that was seen.
+type ShellHealth = Result<(), (String, std::time::Instant)>;
+
+/// A sandbox that could not start, as WSL starting slowly the first time, is tried again
+/// after this long rather than leaving the chat without commands.
+const SHELL_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// While background processes run, the Git settings they add are swept this often.
 const WATCH_EVERY: std::time::Duration =
@@ -158,8 +165,31 @@ impl SessionTools {
             _ => false,
         }
     }
-    fn shell_health(&self) -> &tokio::sync::OnceCell<Result<(), String>> {
+    fn shell_health(&self) -> &tokio::sync::Mutex<Option<ShellHealth>> {
         &self.0.shell_health[usize::from(self.native_commands())]
+    }
+    /// Whether commands were found not to start, lately enough not to try again yet.
+    fn shell_failed(&self) -> bool {
+        self.shell_health().try_lock().is_ok_and(
+            |health| matches!(&*health, Some(Err((_, at))) if at.elapsed() < SHELL_RETRY),
+        )
+    }
+    /// Checks that commands start, once they did for good, and again a while after
+    /// they did not.
+    async fn check_shell(&self, workspace: &Workspace) -> Result<(), String> {
+        let mut health = self.shell_health().lock().await;
+        match &*health {
+            Some(Ok(())) => return Ok(()),
+            Some(Err((reason, at))) if at.elapsed() < SHELL_RETRY => return Err(reason.clone()),
+            _ => {}
+        }
+        let result = probe_shell(workspace).await;
+        *health = Some(
+            result
+                .clone()
+                .map_err(|reason| (reason, std::time::Instant::now())),
+        );
+        result
     }
     /// Whether this call waits for the user's go-ahead before it runs.
     pub(crate) fn needs_approval(&self, name: &str, request: Option<u64>) -> bool {
@@ -264,9 +294,7 @@ impl SessionTools {
         if self.0.connectors_only && !super::mcp::is_remote(name) {
             return false;
         }
-        if matches!(name, "start_process" | "run_command")
-            && self.shell_health().get().is_some_and(Result::is_err)
-        {
+        if matches!(name, "start_process" | "run_command") && self.shell_failed() {
             return false;
         }
         catalog::group(name).is_some_and(|group| !self.0.disabled.lock().unwrap().contains(group))
@@ -417,12 +445,8 @@ impl SessionTools {
             // Probed as commands now run, which the settings of this request decide.
             let mut workspace = self.0.workspace.clone();
             workspace.network = self.0.network.lock().unwrap().clone();
-            if let Err(reason) = self
-                .shell_health()
-                .get_or_init(|| probe_shell(&workspace))
-                .await
-            {
-                return ToolResult::new(Err(reason.clone()), Vec::new());
+            if let Err(reason) = self.check_shell(&workspace).await {
+                return ToolResult::new(Err(reason), Vec::new());
             }
         }
         if !self.allowed(name) {
@@ -669,12 +693,12 @@ async fn probe_shell(workspace: &Workspace) -> Result<(), String> {
     let detail = detail.chars().take(350).collect::<String>();
     if native {
         return Err(tf!(
-            "Windows PowerShell 无法运行命令：{detail}。修复后重新打开工作区。",
-            "Windows PowerShell cannot run commands: {detail}. Fix it and reopen the workspace."
+            "Windows PowerShell 无法运行命令：{detail}。修复后半分钟内会再试。",
+            "Windows PowerShell cannot run commands: {detail}. Fix it; commands are tried again in half a minute."
         ));
     }
     Err(tf!(
-        "{backend} 沙箱不可用：{detail}。修复后重新打开工作区。",
-        "The {backend} sandbox is unavailable: {detail}. Fix it and reopen the workspace."
+        "{backend} 沙箱不可用：{detail}。修复后半分钟内会再试。",
+        "The {backend} sandbox is unavailable: {detail}. Fix it; commands are tried again in half a minute."
     ))
 }

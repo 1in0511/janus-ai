@@ -102,6 +102,10 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - The undo question says what undo leaves: changes it could not record (new, binary or large files, including ones the file tools moved, copied or overwrote, moved folders, or every change of a command run where the workspace could not be snapshotted), and that a command's changes include whatever you or other programs changed while it ran. A command's step says when its changes could not be recorded.
 - Undo waits while another chat is writing a reply in the same workspace, whose changes would be tangled with the files it puts back.
 - Git hooks and settings that a background process adds after its tool call returned are disabled within seconds while it runs, not only at the next command or request, since you may run git in between; the next command's result tells the model about them.
+- MCP servers whose answers carry `"error": null` beside the result, as some JSON-RPC libraries write them, connect and work instead of failing with "null".
+- A remote MCP call that was stopped or timed out no longer keeps its connection open for as long as the server runs.
+- MCP tool results over 1 MiB keep their start and end with a note of what was left out, so a page snapshot or table on every call no longer makes the chat hundreds of megabytes.
+- A sandbox that does not start the first time, as WSL starting slowly can, is tried again half a minute later instead of leaving the chat without commands until Janus restarts.
 - OpenAI reasoning models that think for minutes before writing anything, such as GPT-5 at high effort, are no longer taken for a stalled stream after the idle limit and asked again from the start; until they begin, only the overall limit applies.
 - A Responses stream that fails part way with a server error or rate limit is tried again, as the same error over HTTP is.
 - Qwen3 Coder and Qwen3 Instruct models on Ollama no longer fail every request: they do not think, and Ollama refused the thinking switch Janus sent them.

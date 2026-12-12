@@ -37,13 +37,7 @@ impl Drop for Fixture {
 async fn live_unavailable_wsl_is_shared_between_shell_tools() {
     let fixture = Fixture::new();
     let first = fixture.call("run_command", json!({"command":"true"})).await;
-    assert!(
-        fixture
-            .session
-            .shell_health()
-            .get()
-            .is_some_and(Result::is_err)
-    );
+    assert!(fixture.session.shell_failed());
     let second = fixture
         .call("start_process", json!({"command":"true"}))
         .await;
@@ -427,4 +421,32 @@ async fn commands_in_powershell_start_and_ask_every_time() {
         async { allow(receive.recv().await.unwrap()) },
     );
     assert!(asked.contains("again"), "{asked}");
+}
+
+#[tokio::test]
+async fn a_sandbox_that_did_not_start_is_tried_again_after_a_while() {
+    let fixture = Fixture::new();
+    let offered = |fixture: &Fixture| {
+        fixture
+            .session
+            .definitions()
+            .iter()
+            .any(|d| d["name"] == "run_command")
+    };
+    let failed = |ago: std::time::Duration| {
+        Some(Err((
+            "WSL took too long".to_owned(),
+            std::time::Instant::now() - ago,
+        )))
+    };
+    *fixture.session.shell_health().lock().await = failed(std::time::Duration::ZERO);
+    assert!(
+        !offered(&fixture),
+        "a sandbox that just failed offers no commands"
+    );
+    *fixture.session.shell_health().lock().await = failed(SHELL_RETRY);
+    assert!(
+        offered(&fixture),
+        "and offers them again once it may be tried again"
+    );
 }
