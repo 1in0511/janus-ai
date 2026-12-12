@@ -129,6 +129,43 @@ fn a_file_changed_after_the_request_is_left_alone_and_reported() {
 }
 
 #[test]
+fn a_moved_file_whose_old_place_is_taken_since_is_kept() {
+    let root = fixture();
+    fs::write(root.join("config.js"), "original\n").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let changes = request(
+        &workspace,
+        &[(
+            "move_path",
+            json!({"source":"config.js","destination":"config.legacy.js"}),
+        )],
+    );
+    // A generator then writes a new file where the old one was.
+    fs::write(root.join("config.js"), "generated\n").unwrap();
+    let undone = workspace.undo(&changes).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("config.legacy.js")).unwrap(),
+        "original\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("config.js")).unwrap(),
+        "generated\n"
+    );
+    assert!(undone.changes.is_empty(), "{:?}", undone.changes.len());
+    assert_eq!(undone.skipped.len(), 2);
+    // With its old place free, it goes back there.
+    fs::remove_file(root.join("config.js")).unwrap();
+    let undone = workspace.undo(&changes).unwrap();
+    assert_eq!(undone.changes.len(), 2);
+    assert_eq!(
+        fs::read_to_string(root.join("config.js")).unwrap(),
+        "original\n"
+    );
+    assert!(!root.join("config.legacy.js").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_deleted_file_comes_back_even_when_its_directory_is_gone() {
     let root = fixture();
     fs::create_dir_all(root.join("docs/old")).unwrap();

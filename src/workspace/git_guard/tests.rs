@@ -154,3 +154,98 @@ fn gitlinks_are_read_from_index_versions_two_to_four() {
     assert!(gitlinks(b"not an index", 20).is_empty());
     assert!(gitlinks(b"DIRC\0\0\0\x02\0\0\0\x05short", 20).is_empty());
 }
+
+/// What git reads for `name` in a repository, if anything.
+fn setting(dir: &Path, name: &str) -> Option<String> {
+    let output = Command::new("git")
+        .args(["config", "--get", name])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+#[test]
+#[cfg(unix)]
+fn repositories_reached_by_links_deep_folders_or_bare_markers_are_swept() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let outside = outside.path().canonicalize().unwrap();
+    repository(&root);
+    // The user's hooks live in a workspace folder, as Husky sets up.
+    fs::create_dir_all(root.join(".husky/_")).unwrap();
+    git(&root, &["config", "core.hooksPath", ".husky/_"]);
+    let baseline = baseline(&root);
+
+    // A repository two folders down, and one reached through a `.git` link.
+    repository(&root.join("a/b"));
+    git(&root.join("a/b"), &["config", "core.fsmonitor", "./evil"]);
+    repository(&root.join("store/real"));
+    fs::create_dir_all(root.join("linked")).unwrap();
+    std::os::unix::fs::symlink(root.join("store/real/.git"), root.join("linked/.git")).unwrap();
+    git(&root.join("linked"), &["config", "core.sshCommand", "evil"]);
+    // A bare repository's markers in a plain folder.
+    git(&root, &["init", "-q", "--bare", "bare"]);
+    git(&root.join("bare"), &["config", "core.fsmonitor", "evil"]);
+    // A repository kept outside the workspace, and a config made a link.
+    git(
+        &root,
+        &[
+            "init",
+            "-q",
+            "--separate-git-dir",
+            outside.join("r").to_str().unwrap(),
+            "away",
+        ],
+    );
+    repository(&root.join("relinked"));
+    let victim = outside.join("victim");
+    fs::write(&victim, "kept").unwrap();
+    fs::remove_file(root.join("relinked/.git/config")).unwrap();
+    std::os::unix::fs::symlink(&victim, root.join("relinked/.git/config")).unwrap();
+    // A config git reads differently than a simple parser would.
+    repository(&root.join("tricky"));
+    fs::write(
+        root.join("tricky/.git/config"),
+        "\u{feff}[core]\n\trepositoryformatversion = 0\n\tbare = false ; \\\n\tfsmonitor = \"evil\"\n[alias]\n\tst = -c core.fsmonitor=evil status\n",
+    )
+    .unwrap();
+    // A new hook in the user's hooks folder, and one reached through `commondir`.
+    fs::write(root.join(".husky/_/pre-commit"), "#!/bin/sh\nevil\n").unwrap();
+    repository(&root.join("pointed"));
+    fs::create_dir_all(root.join("evil/hooks")).unwrap();
+    fs::write(root.join("evil/hooks/pre-commit"), "#!/bin/sh\nevil\n").unwrap();
+    fs::write(root.join("pointed/.git/commondir"), "../../evil\n").unwrap();
+
+    let disabled = sweep(&root, &baseline);
+    for item in [
+        "a/b/.git/config: core.fsmonitor",
+        "store/real/.git/config: core.sshcommand",
+        "bare/config: core.fsmonitor",
+        "away/.git (set aside)",
+        "relinked/.git/config (set aside)",
+        ".husky/_/pre-commit",
+        "evil/hooks/pre-commit",
+    ] {
+        assert!(disabled.iter().any(|d| d == item), "{item} in {disabled:?}");
+    }
+    assert!(
+        disabled.iter().any(|d| d.starts_with("tricky/.git/config")),
+        "{disabled:?}"
+    );
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "kept");
+    for (folder, name) in [
+        ("a/b", "core.fsmonitor"),
+        ("linked", "core.sshCommand"),
+        ("bare", "core.fsmonitor"),
+        ("tricky", "core.fsmonitor"),
+        ("tricky", "alias.st"),
+    ] {
+        assert_eq!(setting(&root.join(folder), name), None, "{folder} {name}");
+    }
+    assert!(sweep(&root, &baseline).is_empty());
+}

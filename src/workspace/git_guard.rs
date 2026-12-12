@@ -3,37 +3,67 @@
 //!
 //! The command sandbox keeps the workspace repository's `config` and `hooks` read-only,
 //! but a command can still create or change other repositories that the user's own git
-//! or editor runs in later, outside any sandbox: a nested repository registered in the
-//! index (`git status` descends into it), one directly under the workspace (editors open
-//! those on their own), a repository it created where there was none, or one under
-//! `.git/modules`. After each command those repositories are checked against what they
-//! held before the session's first command: a new setting that runs a program is
-//! commented out, a new hook is renamed so it no longer runs, and a replaced `.git` file
-//! is put back. What was there before is left alone.
+//! or editor runs in later, outside any sandbox: nested ones, at any of the first few
+//! levels or registered in an index, bare ones, linked worktrees and submodules under
+//! `.git`, and a repository it created where there was none. After each command those
+//! repositories are checked against what they held before the session's first command:
+//! a new setting that runs a program is commented out, or, where git reads the file
+//! differently than this module does, the earlier file is put back; a new hook is renamed
+//! so it no longer runs; a `.git`, `commondir` or config that newly leads outside the
+//! workspace, or a config made a link, is set aside; a replaced `.git` file is put back.
+//! What was there before is left alone. Every change is made without following links
+//! a command may have swapped in, so none of it can land outside the workspace.
 
+use cap_std::{ambient_authority, fs::Dir};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 /// Marks a setting commented out here.
 const DISABLED_SETTING: &str = "# disabled by Janus: ";
-/// Appended to the name of a hook disabled here.
+/// Appended to the name of a hook, or anything else, disabled here.
 const DISABLED_HOOK: &str = ".disabled-by-janus";
 /// Repositories looked at, at most; bounds a walk through nested gitlinks.
 const MAX_REPOSITORIES: usize = 256;
 const MAX_NESTING: usize = 4;
+/// How deep, and through how many folders, the workspace is searched for repositories.
+const MAX_DEPTH: usize = 3;
+const MAX_FOLDERS: usize = 10_000;
 /// Config and hook files larger than this are not git's; they are skipped.
 const MAX_FILE_BYTES: u64 = 1 << 20;
 
-/// The settings that run programs and the hooks found before the first command.
+/// What the repositories held before the first command.
 #[derive(Default)]
 pub(crate) struct Baseline {
+    /// Settings that run programs, by file and text.
     settings: HashSet<(PathBuf, String)>,
+    /// Every config file's content.
+    configs: HashMap<PathBuf, Vec<u8>>,
+    /// `.git` links and files, `commondir` files and linked configs, with what they held.
+    pointers: HashSet<(PathBuf, Vec<u8>)>,
     hooks: HashSet<(PathBuf, u64)>,
     git_file: Option<Vec<u8>>,
+    /// Config contents git has already read: the settings that run programs in each.
+    parsed: Mutex<HashMap<u64, Option<HashSet<String>>>>,
+}
+
+/// A git directory, and the folder it is the repository of when it has one.
+struct Repository {
+    git: PathBuf,
+    worktree: Option<PathBuf>,
+}
+
+/// What a look through the workspace finds.
+#[derive(Default)]
+struct Found {
+    repositories: Vec<Repository>,
+    /// Pointers to repositories and linked configs: path, what it holds, and whether it
+    /// leads outside the workspace (a linked config always counts as doing so).
+    pointers: Vec<(PathBuf, Vec<u8>, bool)>,
 }
 
 pub(crate) fn baseline(root: &Path) -> Baseline {
@@ -43,17 +73,25 @@ pub(crate) fn baseline(root: &Path) -> Baseline {
     };
     let top = root.join(".git");
     if fs::symlink_metadata(&top).is_ok_and(|m| m.is_file()) {
-        baseline.git_file = fs::read(&top).ok();
+        baseline.git_file = read_bytes(&top, MAX_FILE_BYTES).ok();
     }
-    for git in repositories(&root) {
-        for config in configs(&root, &git) {
-            if let Ok(text) = read(&config) {
-                for entry in entries(&text).into_iter().filter(|e| e.dangerous) {
+    let found = look(&root);
+    for (path, held, _) in &found.pointers {
+        baseline.pointers.insert((path.clone(), held.clone()));
+    }
+    for repository in &found.repositories {
+        for config in configs(&root, repository) {
+            if let Ok(bytes) = read_bytes(&config, MAX_FILE_BYTES) {
+                for entry in entries(&String::from_utf8_lossy(&bytes))
+                    .into_iter()
+                    .filter(|e| e.dangerous)
+                {
                     baseline.settings.insert((config.clone(), entry.text));
                 }
+                baseline.configs.insert(config, bytes);
             }
         }
-        for (hook, digest) in hooks(&git) {
+        for (hook, digest) in hooks(&root, repository) {
             baseline.hooks.insert((hook, digest));
         }
     }
@@ -66,6 +104,9 @@ pub(crate) fn sweep(root: &Path, baseline: &Baseline) -> Vec<String> {
     let Ok(root) = root.canonicalize() else {
         return Vec::new();
     };
+    let Ok(dir) = Dir::open_ambient_dir(&root, ambient_authority()) else {
+        return Vec::new();
+    };
     let relative = |path: &Path| {
         path.strip_prefix(&root)
             .unwrap_or(path)
@@ -73,12 +114,24 @@ pub(crate) fn sweep(root: &Path, baseline: &Baseline) -> Vec<String> {
             .replace('\\', "/")
     };
     let mut disabled = Vec::new();
-    restore_git_file(&root, baseline, &mut disabled);
-    for git in repositories(&root) {
-        for config in configs(&root, &git) {
-            let Ok(text) = read(&config) else {
+    restore_git_file(&root, &dir, baseline, &mut disabled);
+    let found = look(&root);
+    for (path, held, outside) in &found.pointers {
+        let known = baseline.pointers.contains(&(path.clone(), held.clone()));
+        if *outside && !known && set_aside(&root, &dir, path) {
+            disabled.push(format!("{} (set aside)", relative(path)));
+        }
+    }
+    for repository in &found.repositories {
+        for config in configs(&root, repository) {
+            let Ok(bytes) = read_bytes(&config, MAX_FILE_BYTES) else {
                 continue;
             };
+            let before = baseline.configs.get(&config);
+            if before == Some(&bytes) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&bytes);
             let added: Vec<Entry> = entries(&text)
                 .into_iter()
                 .filter(|e| {
@@ -88,10 +141,28 @@ pub(crate) fn sweep(root: &Path, baseline: &Baseline) -> Vec<String> {
                             .contains(&(config.clone(), e.text.clone()))
                 })
                 .collect();
-            if added.is_empty() {
-                continue;
-            }
-            if fs::write(&config, comment_out(&text, &added)).is_ok() {
+            let fixed = match added.is_empty() {
+                true => bytes.clone(),
+                false => comment_out(&text, &added).into_bytes(),
+            };
+            // What git itself reads still running a program that the earlier file did
+            // not: the file is not what this module takes it for.
+            let allowed = before
+                .map(|before| baseline.parsed(before))
+                .unwrap_or(Some(HashSet::new()));
+            let still = baseline
+                .parsed(&fixed)
+                .zip(allowed)
+                .is_some_and(|(now, allowed)| !now.is_subset(&allowed));
+            if still {
+                let done = match before {
+                    Some(before) => write(&root, &dir, &config, before),
+                    None => set_aside(&root, &dir, &config),
+                };
+                if done {
+                    disabled.push(format!("{} (put back)", relative(&config)));
+                }
+            } else if !added.is_empty() && write(&root, &dir, &config, &fixed) {
                 disabled.extend(
                     added
                         .iter()
@@ -99,13 +170,8 @@ pub(crate) fn sweep(root: &Path, baseline: &Baseline) -> Vec<String> {
                 );
             }
         }
-        for (hook, digest) in hooks(&git) {
-            if baseline.hooks.contains(&(hook.clone(), digest)) {
-                continue;
-            }
-            let mut target = hook.clone().into_os_string();
-            target.push(DISABLED_HOOK);
-            if fs::rename(&hook, &target).is_ok() {
+        for (hook, digest) in hooks(&root, repository) {
+            if !baseline.hooks.contains(&(hook.clone(), digest)) && set_aside(&root, &dir, &hook) {
                 disabled.push(relative(&hook));
             }
         }
@@ -113,87 +179,247 @@ pub(crate) fn sweep(root: &Path, baseline: &Baseline) -> Vec<String> {
     disabled
 }
 
+impl Baseline {
+    /// The settings that run programs in a config with this content, as git itself reads
+    /// it; `None` without git.
+    fn parsed(&self, bytes: &[u8]) -> Option<HashSet<String>> {
+        let mut digest = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut digest);
+        let key = digest.finish();
+        if let Some(known) = self.parsed.lock().unwrap().get(&key) {
+            return known.clone();
+        }
+        let parsed = git_settings(bytes);
+        self.parsed.lock().unwrap().insert(key, parsed.clone());
+        parsed
+    }
+}
+
+/// The settings that run programs in a config file, read by git: `name=value` each.
+fn git_settings(bytes: &[u8]) -> Option<HashSet<String>> {
+    let git = super::snapshots::git()?;
+    let mut child = std::process::Command::new(git)
+        .args(["config", "--no-includes", "--null", "--list", "--file", "-"])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut input = child.stdin.take()?;
+    let bytes = bytes.to_vec();
+    // Written beside the reading: git lists settings as it reads them.
+    let writer = std::thread::spawn(move || std::io::Write::write_all(&mut input, &bytes));
+    let output = child.wait_with_output().ok()?;
+    let _ = writer.join();
+    // A file git cannot read at all makes git stop there, running nothing.
+    let text = String::from_utf8_lossy(&output.stdout);
+    Some(
+        text.split('\0')
+            .filter_map(|pair| {
+                let (name, value) = pair.split_once('\n').unwrap_or((pair, ""));
+                runs_a_program(name, value).then(|| format!("{name}={value}"))
+            })
+            .collect(),
+    )
+}
+
+/// Writes `bytes` to `path` in the workspace through a new file renamed over it, never
+/// through a link a command put on the way.
+fn write(root: &Path, dir: &Dir, path: &Path, bytes: &[u8]) -> bool {
+    let (Ok(relative), Some(name)) = (path.strip_prefix(root), path.file_name()) else {
+        return false;
+    };
+    let staged = relative.with_file_name(format!(".{}.janus", name.to_string_lossy()));
+    let _ = dir.remove_file(&staged);
+    let written = dir.write(&staged, bytes).is_ok() && dir.rename(&staged, dir, relative).is_ok();
+    if !written {
+        let _ = dir.remove_file(&staged);
+    }
+    written
+}
+
+/// Renames what is at `path` in the workspace aside, so git no longer finds it.
+fn set_aside(root: &Path, dir: &Dir, path: &Path) -> bool {
+    let (Ok(relative), Some(name)) = (path.strip_prefix(root), path.file_name()) else {
+        return false;
+    };
+    let mut aside = name.to_os_string();
+    aside.push(DISABLED_HOOK);
+    dir.rename(relative, dir, relative.with_file_name(aside))
+        .is_ok()
+}
+
 /// A workspace that is itself a linked worktree or submodule checkout has a `.git` file
 /// naming its repository; a command must not point it elsewhere.
-fn restore_git_file(root: &Path, baseline: &Baseline, disabled: &mut Vec<String>) {
+fn restore_git_file(root: &Path, dir: &Dir, baseline: &Baseline, disabled: &mut Vec<String>) {
     let Some(original) = &baseline.git_file else {
         return;
     };
     let top = root.join(".git");
-    let current = fs::symlink_metadata(&top);
-    let unchanged = current.as_ref().is_ok_and(|m| m.is_file())
-        && fs::read(&top).is_ok_and(|bytes| &bytes == original);
-    if unchanged {
-        return;
-    }
-    if current.is_ok() {
-        let mut aside = top.clone().into_os_string();
-        aside.push(DISABLED_HOOK);
-        if fs::rename(&top, &aside).is_err() {
-            return;
-        }
-    }
-    if fs::write(&top, original).is_ok() {
+    let unchanged = fs::symlink_metadata(&top).is_ok_and(|m| m.is_file())
+        && read_bytes(&top, MAX_FILE_BYTES).is_ok_and(|bytes| &bytes == original);
+    if !unchanged && write(root, dir, &top, original) {
         disabled.push(".git (restored)".into());
     }
 }
 
-/// The git directories a user's git or editor may run in: the workspace's own, those
-/// directly under it, those its index (and theirs, a few levels deep) registers as
-/// gitlinks, and submodule repositories under `.git/modules`. Only directories inside
-/// the workspace are returned.
-fn repositories(root: &Path) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = Vec::new();
+/// The repositories a user's git or editor may run in: the workspace's own, those in its
+/// first few levels of folders, bare ones there too, those its index (and theirs, a few
+/// levels deep) registers as gitlinks, and the submodules and linked worktrees under
+/// each. Only repositories inside the workspace are returned; pointers that lead out of
+/// it are listed.
+fn look(root: &Path) -> Found {
+    let mut found = Found::default();
     let mut seen = HashSet::new();
-    let mut pending: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
-    if let Ok(children) = fs::read_dir(root) {
-        let mut children: Vec<PathBuf> = children
+    let mut queue = VecDeque::from([(root.to_path_buf(), 0)]);
+    let mut folders = 0;
+    while let Some((folder, depth)) = queue.pop_front() {
+        folders += 1;
+        if folders > MAX_FOLDERS || found.repositories.len() >= MAX_REPOSITORIES {
+            break;
+        }
+        look_in(root, &folder, &mut found, &mut seen);
+        if depth >= MAX_DEPTH {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        let mut children: Vec<PathBuf> = entries
             .filter_map(Result::ok)
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
             .map(|entry| entry.path())
-            .filter(|path| path.file_name().is_some_and(|name| name != ".git"))
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name != ".git" && name != "node_modules")
+            })
             .collect();
         children.sort();
-        pending.extend(children.into_iter().map(|child| (child, 1)));
+        queue.extend(children.into_iter().map(|child| (child, depth + 1)));
     }
+    // Gitlinks deeper than the walk, which `git status` descends into all the same.
+    let mut pending: Vec<(PathBuf, usize)> = found
+        .repositories
+        .iter()
+        .filter_map(|repository| Some((repository.worktree.clone()?, 0)))
+        .collect();
     while let Some((worktree, depth)) = pending.pop() {
-        if found.len() >= MAX_REPOSITORIES {
-            break;
+        if depth >= MAX_NESTING || found.repositories.len() >= MAX_REPOSITORIES {
+            continue;
         }
-        let Some(git) = git_dir(root, &worktree) else {
+        let Some(git) = found
+            .repositories
+            .iter()
+            .find(|r| r.worktree.as_deref() == Some(&worktree))
+            .map(|r| r.git.clone())
+        else {
             continue;
         };
-        if !seen.insert(git.clone()) {
-            continue;
-        }
-        if depth < MAX_NESTING {
-            let format = object_format(root, &git);
-            if let Ok(index) = read_bytes(&git.join("index"), 64 << 20) {
-                for link in gitlinks(&index, format) {
-                    pending.push((worktree.join(link), depth + 1));
+        let format = object_format(&git);
+        if let Ok(index) = read_bytes(&git.join("index"), 64 << 20) {
+            for link in gitlinks(&index, format) {
+                let nested = worktree.join(link);
+                if look_in(root, &nested, &mut found, &mut seen) {
+                    pending.push((nested, depth + 1));
                 }
             }
         }
-        found.push(git);
     }
-    modules(root, &root.join(".git/modules"), 0, &mut found);
+    // Submodules, linked worktrees and common directories under each repository.
+    let mut index = 0;
+    while index < found.repositories.len() && found.repositories.len() < MAX_REPOSITORIES {
+        let git = found.repositories[index].git.clone();
+        index += 1;
+        // Git reads a linked config wherever it leads; one a command links is set aside.
+        for name in ["config", "config.worktree"] {
+            let config = git.join(name);
+            if let Ok(link) = fs::read_link(&config) {
+                let held = link.into_os_string().into_encoded_bytes();
+                found.pointers.push((config, held, true));
+            }
+        }
+        let common = git.join("commondir");
+        if let Ok(held) = read_bytes(&common, MAX_FILE_BYTES) {
+            let target = git.join(String::from_utf8_lossy(&held).trim());
+            let inside = inside(root, &target);
+            found.pointers.push((common, held, inside.is_none()));
+            if let Some(target) = inside {
+                add(&mut found, &mut seen, target, None);
+            }
+        }
+        if let Ok(worktrees) = fs::read_dir(git.join("worktrees")) {
+            let mut linked: Vec<PathBuf> = worktrees
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path())
+                .collect();
+            linked.sort();
+            for worktree in linked {
+                if let Some(worktree) = inside(root, &worktree) {
+                    add(&mut found, &mut seen, worktree, None);
+                }
+            }
+        }
+        let mut modules = Vec::new();
+        submodules(root, &git.join("modules"), 0, &mut modules);
+        for module in modules {
+            add(&mut found, &mut seen, module, None);
+        }
+    }
     found
 }
 
-/// The git directory of a worktree: `.git` itself, or where a `.git` file points.
-fn git_dir(root: &Path, worktree: &Path) -> Option<PathBuf> {
-    let dot = worktree.join(".git");
-    let metadata = fs::symlink_metadata(&dot).ok()?;
-    let path = if metadata.is_dir() {
-        dot
-    } else if metadata.is_file() {
-        let text = read(&dot).ok()?;
-        let target = text.trim().strip_prefix("gitdir:")?.trim();
-        worktree.join(target)
-    } else {
-        return None;
+/// Notes the repository of `folder`, if it has one: a `.git` folder, a `.git` file or link
+/// naming one, or the folder itself as a bare repository. Whether one was found.
+fn look_in(root: &Path, folder: &Path, found: &mut Found, seen: &mut HashSet<PathBuf>) -> bool {
+    let dot = folder.join(".git");
+    let Ok(metadata) = fs::symlink_metadata(&dot) else {
+        let bare = fs::symlink_metadata(folder.join("HEAD")).is_ok_and(|m| m.is_file())
+            && folder.join("objects").is_dir()
+            && folder.join("refs").is_dir();
+        if bare && let Some(git) = inside(root, folder) {
+            return add(found, seen, git, None);
+        }
+        return false;
     };
-    inside(root, &path)
+    let target = if metadata.is_dir() {
+        Some(dot)
+    } else if metadata.is_symlink() {
+        let held = fs::read_link(&dot)
+            .map(|link| link.into_os_string().into_encoded_bytes())
+            .unwrap_or_default();
+        let target = inside(root, &dot);
+        found.pointers.push((dot, held, target.is_none()));
+        target
+    } else {
+        let held = read_bytes(&dot, MAX_FILE_BYTES).unwrap_or_default();
+        let text = String::from_utf8_lossy(&held).into_owned();
+        let target = text
+            .trim()
+            .strip_prefix("gitdir:")
+            .and_then(|path| inside(root, &folder.join(path.trim())));
+        found.pointers.push((dot, held, target.is_none()));
+        target
+    };
+    match target.and_then(|git| inside(root, &git)) {
+        Some(git) => add(found, seen, git, Some(folder.to_path_buf())),
+        None => false,
+    }
+}
+
+fn add(
+    found: &mut Found,
+    seen: &mut HashSet<PathBuf>,
+    git: PathBuf,
+    worktree: Option<PathBuf>,
+) -> bool {
+    if !seen.insert(git.clone()) {
+        return false;
+    }
+    found.repositories.push(Repository { git, worktree });
+    true
 }
 
 /// `path` resolved, if it is a directory inside the workspace.
@@ -202,7 +428,7 @@ fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
     (path.starts_with(root) && path.is_dir()).then_some(path)
 }
 
-fn modules(root: &Path, directory: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+fn submodules(root: &Path, directory: &Path, depth: usize, found: &mut Vec<PathBuf>) {
     if depth > 8 || found.len() >= MAX_REPOSITORIES {
         return;
     }
@@ -221,65 +447,117 @@ fn modules(root: &Path, directory: &Path, depth: usize, found: &mut Vec<PathBuf>
                 if !found.contains(&git) {
                     found.push(git.clone());
                 }
-                modules(root, &git.join("modules"), depth + 1, found);
+                submodules(root, &git.join("modules"), depth + 1, found);
             }
         } else {
-            modules(root, &child, depth + 1, found);
+            submodules(root, &child, depth + 1, found);
         }
     }
 }
 
 /// The config files git reads for a repository: its own, the per-worktree one, and the
-/// common directory's when `commondir` points to one inside the workspace.
-fn configs(root: &Path, git: &Path) -> Vec<PathBuf> {
-    let mut configs = vec![git.join("config"), git.join("config.worktree")];
-    if let Ok(common) = read(&git.join("commondir")) {
-        if let Some(common) = inside(root, &git.join(common.trim())) {
-            configs.push(common.join("config"));
+/// files they include that lie in the workspace. A config that is a link is left out;
+/// `look` lists it as a pointer.
+fn configs(root: &Path, repository: &Repository) -> Vec<PathBuf> {
+    let mut configs: Vec<PathBuf> = ["config", "config.worktree"]
+        .iter()
+        .map(|name| repository.git.join(name))
+        .filter(|path| fs::symlink_metadata(path).is_ok_and(|m| m.is_file()))
+        .collect();
+    let mut included = Vec::new();
+    for config in &configs {
+        let Ok(text) = read(config) else {
+            continue;
+        };
+        for entry in entries(&text) {
+            let include = entry.name == "include.path"
+                || (entry.name.starts_with("includeif.") && entry.name.ends_with(".path"));
+            if !include || entry.value.starts_with('~') {
+                continue;
+            }
+            let base = config.parent().unwrap_or(root);
+            if let Ok(file) = base.join(&entry.value).canonicalize()
+                && file.starts_with(root)
+                && fs::symlink_metadata(&file).is_ok_and(|m| m.is_file())
+                && !configs.contains(&file)
+                && !included.contains(&file)
+            {
+                included.push(file);
+            }
         }
     }
+    configs.extend(included);
     configs
-        .into_iter()
-        .filter(|path| fs::symlink_metadata(path).is_ok_and(|m| m.is_file()))
-        .collect()
 }
 
-/// The hooks in a repository's `hooks` directory that git would run, with a digest of
-/// each: every regular file but git's own `.sample` ones and those disabled here.
-fn hooks(git: &Path) -> Vec<(PathBuf, u64)> {
-    let Ok(entries) = fs::read_dir(git.join("hooks")) else {
-        return Vec::new();
-    };
-    entries
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .file_type()
-                .is_ok_and(|kind| kind.is_file() || kind.is_symlink())
-        })
-        .map(|entry| entry.path())
-        .filter(|path| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            !name.ends_with(".sample") && !name.ends_with(DISABLED_HOOK)
-        })
-        .map(|path| {
-            let mut digest = std::collections::hash_map::DefaultHasher::new();
-            read_bytes(&path, MAX_FILE_BYTES)
-                .unwrap_or_default()
-                .hash(&mut digest);
-            fs::read_link(&path).ok().hash(&mut digest);
-            (path, digest.finish())
-        })
-        .collect()
+/// The hooks git would run for a repository, with a digest of each: every regular file
+/// or link in its `hooks` folder, and in a `core.hooksPath` folder in the workspace, but
+/// git's own `.sample` ones and those disabled here.
+fn hooks(root: &Path, repository: &Repository) -> Vec<(PathBuf, u64)> {
+    let mut folders = vec![repository.git.join("hooks")];
+    for config in configs(root, repository) {
+        let Ok(text) = read(&config) else {
+            continue;
+        };
+        for entry in entries(&text) {
+            if entry.name != "core.hookspath" || entry.value.starts_with('~') {
+                continue;
+            }
+            let base = repository.worktree.as_deref().unwrap_or(&repository.git);
+            if let Some(folder) = inside(root, &base.join(&entry.value))
+                && !folders.contains(&folder)
+            {
+                folders.push(folder);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for folder in folders {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        found.extend(
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_type()
+                        .is_ok_and(|kind| kind.is_file() || kind.is_symlink())
+                })
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    !name.ends_with(".sample") && !name.ends_with(DISABLED_HOOK)
+                })
+                .map(|path| {
+                    let mut digest = std::collections::hash_map::DefaultHasher::new();
+                    read_bytes(&path, MAX_FILE_BYTES)
+                        .unwrap_or_default()
+                        .hash(&mut digest);
+                    fs::read_link(&path).ok().hash(&mut digest);
+                    (path, digest.finish())
+                }),
+        );
+    }
+    found
 }
 
 fn read(path: &Path) -> std::io::Result<String> {
     read_bytes(path, MAX_FILE_BYTES).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Up to `limit` bytes of a regular file, opened without following a link or waiting on
+/// a pipe a command may have put in its place.
 fn read_bytes(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
-    let file = fs::File::open(path)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    let file = options.open(path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
@@ -289,13 +567,10 @@ fn read_bytes(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
 }
 
 /// The length of an object id in this repository's index: 32 bytes under SHA-256.
-fn object_format(root: &Path, git: &Path) -> usize {
-    let sha256 = configs(root, git).iter().any(|config| {
-        read(config).is_ok_and(|text| {
-            entries(&text).iter().any(|entry| {
-                entry.name == "extensions.objectformat"
-                    && entry.value.eq_ignore_ascii_case("sha256")
-            })
+fn object_format(git: &Path) -> usize {
+    let sha256 = read(&git.join("config")).is_ok_and(|text| {
+        entries(&text).iter().any(|entry| {
+            entry.name == "extensions.objectformat" && entry.value.eq_ignore_ascii_case("sha256")
         })
     });
     if sha256 { 32 } else { 20 }
@@ -396,7 +671,11 @@ fn entries(text: &str) -> Vec<Entry> {
     let mut index = 0;
     while index < lines.len() {
         let line = lines[index];
-        let mut rest = line.trim_start();
+        // Git skips a byte-order mark in front of the first line.
+        let mut rest = match index {
+            0 => line.trim_start_matches('\u{feff}').trim_start(),
+            _ => line.trim_start(),
+        };
         let mut behind_header = None;
         if rest.starts_with('[') {
             let Some(close) = header_end(rest) else {
@@ -416,21 +695,21 @@ fn entries(text: &str) -> Vec<Entry> {
             .find(|c: char| c == '=' || c.is_whitespace())
             .unwrap_or(content.len());
         let key = content[..key_end].to_ascii_lowercase();
-        let mut value = content[key_end..]
+        let raw = content[key_end..]
             .trim_start()
             .strip_prefix('=')
-            .unwrap_or("")
-            .trim()
-            .to_owned();
+            .unwrap_or("");
+        let mut quoted = false;
+        let (mut value, mut more) = value_part(raw, &mut quoted);
         let first = index;
         index += 1;
-        // A value continues on the next line after an unquoted trailing backslash.
-        while value.ends_with('\\') && index < lines.len() {
-            value.pop();
-            value.push_str(lines[index].trim());
+        while more && index < lines.len() {
+            let (part, next) = value_part(lines[index], &mut quoted);
+            value.push_str(&part);
+            more = next;
             index += 1;
         }
-        let value = value.trim_matches('"').to_owned();
+        let value = value.trim().to_owned();
         let name = format!("{section}.{key}");
         let own = &lines[first][behind_header.unwrap_or(0)..];
         let text = std::iter::once(own)
@@ -448,6 +727,29 @@ fn entries(text: &str) -> Vec<Entry> {
         });
     }
     entries
+}
+
+/// A value's text on one line, as git reads it: quotes dropped, escapes undone, a comment
+/// left out; and whether a backslash at its end carries it on to the next line, which
+/// one inside a comment or escaped does not.
+fn value_part(text: &str, quoted: &mut bool) -> (String, bool) {
+    let mut out = String::new();
+    let mut chars = text.trim_end_matches(['\n', '\r']).chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                None => return (out, true),
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('b') => out.push('\u{8}'),
+                Some(other) => out.push(other),
+            },
+            '"' => *quoted = !*quoted,
+            '#' | ';' if !*quoted => break,
+            _ => out.push(c),
+        }
+    }
+    (out, false)
 }
 
 /// Where a section header's `]` is, quotes in a subsection name allowed.
@@ -520,8 +822,24 @@ fn runs_a_program(name: &str, value: &str) -> bool {
         | ("browser" | "man" | "difftool" | "mergetool", "cmd" | "path")
         | ("web", "browser")
         | ("init", "templatedir")
+        | ("gpg", "defaultkeycommand")
+        | ("tar", "command")
+        | ("guitool", "cmd")
+        | ("trailer", "command" | "cmd")
+        | ("instaweb", "httpd")
         | ("pager", _) => true,
-        ("alias", _) => value.trim_start().starts_with('!'),
+        ("sendemail", key) => key.ends_with("cmd") || (key == "smtpserver" && value.contains('/')),
+        ("submodule", "update") => value.trim_start().starts_with('!'),
+        // A shell alias, or one that sets options of its own: `-c core.fsmonitor=…`.
+        ("alias", _) => {
+            value.trim_start().starts_with('!')
+                || value.split_whitespace().any(|word| {
+                    word == "-c"
+                        || (word.starts_with("-c") && word.contains('='))
+                        || word.starts_with("--config-env")
+                        || word.starts_with("--exec-path")
+                })
+        }
         ("protocol", "allow") => subsection == Some("ext") && value != "never",
         ("remote", "url" | "pushurl") => value.starts_with("ext::"),
         _ => false,

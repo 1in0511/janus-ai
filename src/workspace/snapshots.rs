@@ -478,7 +478,7 @@ fn finish(mut command: Command, input: Option<&[u8]>) -> Option<Vec<u8>> {
 }
 
 /// Where Git is installed, looked up once.
-fn git() -> Option<PathBuf> {
+pub(crate) fn git() -> Option<PathBuf> {
     static GIT: OnceLock<Option<PathBuf>> = OnceLock::new();
     GIT.get_or_init(|| {
         let name = if cfg!(windows) { "git.exe" } else { "git" };

@@ -25,7 +25,29 @@ impl Workspace {
             changes: Vec::new(),
             skipped: Vec::new(),
         };
-        for change in changes.iter().rev() {
+        for (index, change) in changes.iter().enumerate().rev() {
+            // A file moved here goes only if it can go back where it came from: with that
+            // place taken since, removing it would leave its text nowhere.
+            let moved_from = changes[..index].iter().rev().find(|earlier| {
+                change.before.is_none()
+                    && !change.after.is_empty()
+                    && earlier.path != change.path
+                    && earlier.after.is_empty()
+                    && earlier.before.as_deref() == Some(change.after.as_str())
+            });
+            if let Some(source) = moved_from
+                && !self.holds(&dir, source)
+            {
+                undone.skipped.push((
+                    change.path.clone(),
+                    tf!(
+                        "从 {} 移来，而那里已有别的文件，所以保留",
+                        "moved from {}, where another file is now, so it was kept",
+                        source.path
+                    ),
+                ));
+                continue;
+            }
             match self.undo_one(&dir, change) {
                 Ok(true) => undone.changes.push(FileChange {
                     path: change.path.clone(),
@@ -41,6 +63,20 @@ impl Workspace {
             }
         }
         Ok(undone)
+    }
+
+    /// Whether a file still holds what `change` left there, nothing for a deleted one.
+    fn holds(&self, dir: &Dir, change: &FileChange) -> bool {
+        let Ok(path) = self.locate(dir, &change.path, true) else {
+            return change.after.is_empty();
+        };
+        match dir.symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {
+                read_text(dir, &path).is_ok_and(|text| text == change.after)
+            }
+            Ok(_) => false,
+            Err(error) => error.kind() == io::ErrorKind::NotFound && change.after.is_empty(),
+        }
     }
 
     /// Puts one file back; `false` when it no longer holds what the change left.
