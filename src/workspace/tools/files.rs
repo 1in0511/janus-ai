@@ -675,18 +675,19 @@ pub(super) fn execute(
         }
         return Ok(output);
     }
+    // A path ending in a separator names a folder, whether or not its folder is there.
+    if name == "write_file" && relative.ends_with(['/', '\\']) {
+        return Err(t!(
+            "write_file 需要文件路径，不能以 / 结尾",
+            "write_file needs a file path, not one ending in /"
+        )
+        .into());
+    }
     let path = match workspace.locate(&dir, relative, name == "write_file") {
         Err(error) if name == "write_file" => {
             // Folders missing on the way to a new file are made first, as
             // create_directory would make them; only for a write that can go through,
             // so a failed one leaves nothing behind.
-            if relative.ends_with(['/', '\\']) {
-                return Err(t!(
-                    "write_file 需要文件路径，不能以 / 结尾",
-                    "write_file needs a file path, not one ending in /"
-                )
-                .into());
-            }
             if string(args, "content")?.len() > MAX_FILE_BYTES {
                 return Err(t!(
                     "单次写入不能超过 1 MiB",

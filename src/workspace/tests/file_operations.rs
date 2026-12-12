@@ -983,4 +983,12 @@ fn review_fixes_for_crlf_marks_patch_errors_and_large_files() {
     );
     assert!(refused.output.contains("error"), "{}", refused.output);
     assert_eq!(fs::read_to_string(root.join("big.txt")).unwrap(), big);
+    // A path ending in a separator names a folder, also when the folder above it exists.
+    fs::create_dir(root.join("src")).unwrap();
+    let folder = workspace.execute(
+        "write_file",
+        &json!({"path":"src/new/","content":"x"}).to_string(),
+    );
+    assert!(folder.output.contains("error"), "{}", folder.output);
+    assert!(!root.join("src/new").exists());
 }

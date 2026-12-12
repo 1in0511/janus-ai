@@ -101,6 +101,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - `edit_file` in a CRLF file no longer leaves a stray `\r` when the old text starts with a line break.
   - `apply_patch` reads past a byte order mark as `edit_file` does, takes the workspace's full path in its edits, says which edit failed and in which file, and loads the instructions of the folders its edits are in.
   - `write_file` no longer replaces a text file over 1 MiB, which it could not put back.
+  - `write_file` refuses a path ending in `/` instead of writing a file named after the folder.
 - A request the service finds too long for the model is folded and sent again also when it says so inside its answer, as OpenAI's Responses API and Claude's context-window stop do, and in the words Kimi, Qwen, GLM and Grok use; what the round began to say is taken back first.
 - An empty answer, as Gemini sometimes gives after tool results, Gemini's malformed function calls and tool calls whose arguments are not JSON are asked for once more; DeepSeek's "server busy" stop is tried again. Out of credit (OpenAI's `insufficient_quota`) or a day's Gemini quota is said at once instead of after half a minute of retries, and the wait Gemini asks for after a per-minute limit is kept.
 - Large requests, as messages with big attachments, have time to be sent on a slow connection before the wait for an answer runs out, instead of timing out and being sent again.
