@@ -86,6 +86,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Pictures in chats no longer stay in memory for the rest of the run: one not drawn for 30 seconds is released and loads again when it comes back into view. egui keeps every decoded picture at full size, even behind a small attachment thumbnail, so going through chats with photos or screenshots could take gigabytes.
 - An API address that answers with a web page, such as a website, a sign-in page or a gateway's start page, is now reported as such, with the page's title and a hint to check the address, instead of looking like a dropped connection and being retried; listing models and testing the connection say the same.
 - A 404 from an address with no version in its path, as when `/v1` was left off an OpenAI-compatible base URL, says that it usually ends in `/v1`.
 - A code block over about 100 KB in a reply shows without highlighting, instead of holding up the window for seconds when it is first drawn (a 2 MB block took about 5 s).

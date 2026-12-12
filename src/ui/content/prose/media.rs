@@ -42,9 +42,12 @@ pub(super) fn image(ui: &mut egui::Ui, node: &Node<'_>, style: InlineStyle<'_>) 
         Source::Unavailable => None,
     };
     let source_uri = match &source {
-        Some(egui::ImageSource::Uri(uri)) => uri.to_string(),
+        Some(egui::ImageSource::Uri(uri) | egui::ImageSource::Bytes { uri, .. }) => uri.to_string(),
         _ => String::new(),
     };
+    if !source_uri.is_empty() {
+        crate::ui::pictures::drawn(ui.ctx(), &source_uri);
+    }
     let result = source.and_then(|source| {
         let image = egui::Image::new(source)
             .max_width(ui.available_width())

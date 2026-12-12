@@ -109,16 +109,21 @@ fn preview(ui: &mut egui::Ui, attachment: &Attachment, rect: Rect) {
     if attachment.is_image() {
         // The loader in egui 0.31 expects a literal filesystem path, not a
         // percent-encoded URL. Stored paths include "Application Support".
-        let image = if let Some(bytes) = &attachment.data {
-            Some(egui::Image::from_bytes(
-                format!("bytes://attachments/{}", attachment.id),
-                bytes.clone(),
-            ))
+        let uri = if attachment.data.is_some() {
+            Some(format!("bytes://attachments/{}", attachment.id))
         } else {
             attachment
                 .path
                 .as_ref()
-                .map(|path| egui::Image::new(format!("file://{}", path.display())))
+                .map(|path| format!("file://{}", path.display()))
+        };
+        if let Some(uri) = &uri {
+            crate::ui::pictures::drawn(ui.ctx(), uri);
+        }
+        let image = match (&attachment.data, uri) {
+            (Some(bytes), Some(uri)) => Some(egui::Image::from_bytes(uri, bytes.clone())),
+            (None, Some(uri)) => Some(egui::Image::new(uri)),
+            _ => None,
         };
         if let Some(image) = image {
             let image = image.fit_to_exact_size(rect.size()).corner_radius(5);

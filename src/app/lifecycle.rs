@@ -290,6 +290,7 @@ impl JanusApp {
         self.chat_instructions_window(context);
         self.confirm_window(context);
         self.sync_preview(context);
+        crate::ui::pictures::release_unseen(context);
         self.autosave_settings(context);
         #[cfg(target_os = "macos")]
         let unobstructed = !self.dialog_open();
