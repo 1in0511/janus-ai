@@ -190,3 +190,28 @@ fn a_page_opens_in_the_browser_from_a_file_marked_as_utf8() {
     assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Text(text) if text.galley.job.text == "浏览器")));
 }
+
+#[test]
+fn only_code_short_enough_to_draw_at_once_is_highlighted() {
+    let context = egui::Context::default();
+    let sections = |source: &str| {
+        let mut render = |ui: &mut egui::Ui, preview: &mut Option<PreviewRequest>| {
+            code(ui, source, "rust", None, preview)
+        };
+        content_frame(&context, vec![], &mut render);
+        let (output, _) = content_frame(&context, vec![], &mut render);
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == source => {
+                    Some(text.galley.job.sections.len())
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let line = "let value: u32 = compute(42); // note\n";
+    assert!(sections(&line.repeat(10)) > 10, "short code is highlighted");
+    assert_eq!(sections(&line.repeat(5000)), 1, "long code is shown plain");
+}

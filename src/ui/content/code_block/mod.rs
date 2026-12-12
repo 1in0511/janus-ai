@@ -15,6 +15,10 @@ use diff::{DiffComputer, diff_layout};
 use eframe::egui::{self, Frame, Margin, RichText};
 use std::sync::Arc;
 
+/// Code longer than this shows without highlighting: highlighting a large block holds up
+/// the window for seconds the first time it is drawn (about 2 s per MiB).
+const MAX_HIGHLIGHTED_BYTES: usize = 100_000;
+
 pub(crate) fn code(
     ui: &mut egui::Ui,
     source: &str,
@@ -181,7 +185,7 @@ fn code_block(
             let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
                 let mut job = if let Some(diff) = diff {
                     diff_layout(ui, diff)
-                } else if language == "text" {
+                } else if language == "text" || text.len() > MAX_HIGHLIGHTED_BYTES {
                     egui::text::LayoutJob::simple(
                         text.into(),
                         egui::FontId::monospace(font_size),
