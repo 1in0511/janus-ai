@@ -111,6 +111,20 @@ fn code_block(
                         });
                         ui.ctx().request_repaint();
                     }
+                    if let Some(request) = &request
+                        && ui
+                            .small_button(
+                                RichText::new(t!("浏览器", "Browser"))
+                                    .size(code_font_size(ui.ctx())),
+                            )
+                            .on_hover_text(t!(
+                                "在浏览器中打开：页面可以联网，加载它引用的脚本和样式",
+                                "Open in the browser, where the page can reach the network for the scripts and styles it uses"
+                            ))
+                            .clicked()
+                    {
+                        open_in_browser(ui.ctx(), &request.html);
+                    }
                     if let Some(diff) = diff {
                         ui.label(
                             RichText::new(format!("−{}", diff.removed))
@@ -228,4 +242,23 @@ fn code_block(
             }
         });
     ui.add_space(4.);
+}
+
+/// Opens a page in the browser, where unlike the preview it may reach the network, as
+/// pages that load a chart or style library from a CDN need. It is saved under a name
+/// of its contents in the temporary folder, marked as UTF-8 for pages that do not say.
+fn open_in_browser(context: &egui::Context, html: &str) {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    html.hash(&mut hash);
+    let directory = std::env::temp_dir().join("janus-preview");
+    let path = directory.join(format!("{:016x}.html", hash.finish()));
+    let saved = std::fs::create_dir_all(&directory)
+        .and_then(|()| std::fs::write(&path, format!("\u{feff}{html}")));
+    if let Ok(url) = saved
+        .map_err(drop)
+        .and_then(|()| reqwest::Url::from_file_path(&path))
+    {
+        context.open_url(egui::OpenUrl::new_tab(url));
+    }
 }

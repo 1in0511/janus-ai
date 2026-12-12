@@ -161,3 +161,32 @@ fn edits_show_red_green_lines_and_preview_and_copy_the_updated_source() {
         egui::Shape::Text(text) if text.galley.job.text == "-old\n+new\n"
             && text.galley.job.sections.iter().any(|section| section.format.color == ADDED_TEXT))));
 }
+
+#[test]
+fn a_page_opens_in_the_browser_from_a_file_marked_as_utf8() {
+    let context = egui::Context::default();
+    let page = "```html\n<h1>图表</h1><script src=\"https://cdn.example/chart.js\"></script>\n```";
+    frame(&context, page, vec![]);
+    let (output, _) = frame(&context, page, vec![]);
+    let (output, _) = frame(&context, page, click(position(&output, "浏览器")));
+    let url = output
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+            _ => None,
+        })
+        .expect("the page opens in the browser");
+    let path = reqwest::Url::parse(&url)
+        .unwrap()
+        .to_file_path()
+        .expect("a file address");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.starts_with('\u{feff}'), "{saved}");
+    assert!(saved.contains("<h1>图表</h1>") && saved.contains("chart.js"));
+    // A block that is not a page has no such button.
+    let (output, _) = frame(&context, "```rust\nfn main() {}\n```", vec![]);
+    assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.job.text == "浏览器")));
+}
