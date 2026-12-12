@@ -230,6 +230,14 @@ impl JanusApp {
                 }
             }
         }
+        // Showing, adding or removing another service in Settings leaves the model chats
+        // use as it was, though it was never picked by hand.
+        if next.chat_model.is_empty() {
+            let previous = self.state.settings.selected_model();
+            if next.model_names().iter().any(|model| model == previous) {
+                next.chat_model = previous.to_owned();
+            }
+        }
         let discovery_changed = next.services().count() != self.state.settings.services().count()
             || next.services().any(|service| {
                 self.state
@@ -252,7 +260,18 @@ impl JanusApp {
             if next.mcp_servers != self.state.settings.mcp_servers {
                 crate::agent::mcp::retain(&next.mcp_servers);
             }
-            self.settings_draft = next.clone();
+            let typed = std::mem::replace(&mut self.settings_draft, next.clone());
+            // The address and key fields keep what is being typed in them, such as the
+            // slash of `https://` or of `…/` before `v1`: saved, they are trimmed, which
+            // changes nothing in what is sent.
+            for service in std::iter::once(&mut self.settings_draft.connection)
+                .chain(&mut self.settings_draft.other_services)
+            {
+                if let Some(typed) = typed.services().find(|typed| typed.id == service.id) {
+                    service.base_url.clone_from(&typed.base_url);
+                    service.api_key.clone_from(&typed.api_key);
+                }
+            }
             self.state.settings = next;
             self.refresh_tool_groups();
             if discovery_changed {

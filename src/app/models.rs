@@ -53,8 +53,16 @@ impl JanusApp {
                 self.models_error = Some(error);
             }
         }
-        if self.state.settings.selected_model().is_empty() {
-            self.state.settings.chat_model = first_chat_model(&self.state.settings.model_names());
+        // The chat model is named outright once models are known: left empty, it would
+        // follow whichever service Settings shows.
+        let settings = &mut self.state.settings;
+        if settings.chat_model.is_empty() {
+            settings.chat_model =
+                if !settings.model.is_empty() && settings.service_available(&settings.connection) {
+                    settings.model.clone()
+                } else {
+                    first_chat_model(&settings.model_names())
+                };
         }
         self.sync_model_metadata(service);
         self.dirty = true;

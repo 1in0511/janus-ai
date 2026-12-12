@@ -1516,3 +1516,43 @@ fn models_named_by_hand_are_offered_with_the_listed_ones_and_when_listing_fails(
     assert_eq!(app.state.settings.selected_model(), "my-deployment");
     assert!(app.models_error.is_some());
 }
+
+#[test]
+fn a_chat_model_never_picked_by_hand_stays_put_as_settings_shows_other_services() {
+    let mut app = app();
+    app.state.settings.chat_model.clear();
+    app.settings_draft = app.state.settings.clone();
+    let first = app.state.settings.id;
+    app.models_pending.insert(first);
+    app.models_received(first, Ok(vec!["model-a".into(), "model-b".into()]));
+    // The service's model was not listed, so its first one is taken, and named.
+    assert_eq!(app.state.settings.chat_model, "model-a");
+    let chosen = app.state.settings.chat_model.clone();
+    // Settings adds a service and shows it: chats keep the model they had.
+    app.settings_draft.add_service();
+    app.settings_edited();
+    app.save_settings();
+    assert_eq!(app.state.settings.chat_model, chosen);
+    assert_eq!(app.state.settings.selected_model(), chosen);
+    // Shown again, the first service changes nothing either.
+    app.settings_draft.switch_service(first);
+    app.settings_edited();
+    app.save_settings();
+    assert_eq!(app.state.settings.selected_model(), chosen);
+}
+
+#[test]
+fn a_saved_address_keeps_its_slash_in_the_field_while_it_is_typed() {
+    let mut app = app();
+    app.settings_draft = app.state.settings.clone();
+    app.settings_draft.connection.base_url = "https://api.example.com/".into();
+    app.settings_edited();
+    app.save_settings();
+    assert_eq!(app.state.settings.base_url, "https://api.example.com");
+    assert_eq!(app.settings_draft.base_url, "https://api.example.com/");
+    // Typing on from there gives what was meant.
+    app.settings_draft.connection.base_url.push_str("v1");
+    app.settings_edited();
+    app.save_settings();
+    assert_eq!(app.state.settings.base_url, "https://api.example.com/v1");
+}

@@ -67,6 +67,15 @@ pub(super) fn show(
     if selected != draft.id {
         action.edited |= draft.switch_service(selected);
     }
+    // Each service's fields keep their own state, undo history included, so Cmd+Z in
+    // one never brings back what was typed in another's.
+    let service = draft.id;
+    ui.push_id(("service-fields", service), |ui| {
+        fields(ui, draft, status, action)
+    });
+}
+
+fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, action: &mut Action) {
     ui.add_space(12.);
     let previous_provider = draft.provider;
     action.edited |= controls::choice_with(
@@ -246,13 +255,26 @@ pub(super) fn show(
             ui, t!("上下文窗口", "Context window"), &mut draft.auto_context_window,
             &[(true, t!("自动识别", "Detect automatically")), (false, t!("手动设置", "Set manually"))],
         );
-        if let Some(context) = draft.detected_context() {
+        // The model chats use, when this service knows its window; otherwise the
+        // service's own first model, named either way.
+        let chat_model = draft
+            .connection
+            .model_contexts
+            .get(&draft.chat_model)
+            .filter(|context| draft.auto_context_window && context.valid())
+            .map(|context| (draft.chat_model.clone(), context));
+        let shown = chat_model.or_else(|| {
+            draft
+                .detected_context()
+                .map(|context| (draft.model.clone(), context))
+        });
+        if let Some((name, context)) = shown {
             let source = match context.source {
                 crate::domain::model::ContextSource::Service => t!("模型服务", "Model services"),
                 crate::domain::model::ContextSource::ModelsDev => "Models.dev",
                 crate::domain::model::ContextSource::ModelsDevAlias => t!("Models.dev（别名估算）", "Models.dev (alias estimate)"),
             };
-            ui.label(RichText::new(tf!("当前模型：{} tokens · {source}", "Current model: {} tokens · {source}", context.window)).weak());
+            ui.label(RichText::new(tf!("{name}：{} tokens · {source}", "{name}: {} tokens · {source}", context.window)).weak());
         }
         let window_label = if draft.auto_context_window { t!("备用窗口 token", "Fallback window tokens") } else { t!("上下文窗口 token", "Context window tokens") };
         action.edited |= controls::number(

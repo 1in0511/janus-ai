@@ -217,7 +217,14 @@ impl JanusApp {
             .settings
             .chat_model
             .clone_from(&settings.chat_model);
+        // The interface takes the imported language at once, as when it is picked.
+        let language = settings.preferences.language;
+        let relabel = language != self.state.settings.preferences.language;
         self.settings_draft = settings;
+        if relabel {
+            crate::i18n::apply(language);
+            self.settings_draft.localize_default_names();
+        }
         self.settings_changed_at = Some(std::time::Instant::now());
         self.save_settings();
         if !self.toast.as_ref().is_some_and(|toast| toast.error) {
