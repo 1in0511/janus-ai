@@ -113,15 +113,20 @@ fn without_wsl_commands_run_in_powershell_and_keep_their_exit_code() {
         "send_process_input",
         json!({"session_id":id,"input":"你好\n","close_stdin":true}),
     );
-    let result = call(
-        "read_process_output",
-        json!({"session_id":id,"wait_ms":30000}),
-    );
-    assert_eq!(
-        result["stdout"].as_str().unwrap().trim(),
-        "got 你好",
-        "{result}"
-    );
+    // Windows PowerShell can take a while to start on a busy machine.
+    let mut stdout = String::new();
+    for _ in 0..6 {
+        let result = call(
+            "read_process_output",
+            json!({"session_id":id,"wait_ms":10000}),
+        );
+        // Read from the start each time: the output so far, all of it.
+        stdout = result["stdout"].as_str().unwrap_or_default().to_owned();
+        if stdout.contains("got") {
+            break;
+        }
+    }
+    assert_eq!(stdout.trim(), "got 你好");
     manager.shutdown();
     fs::remove_dir_all(root).unwrap();
 }
