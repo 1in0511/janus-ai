@@ -209,6 +209,42 @@ fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
         }
         Ok(_) => {}
     }
+    // Added to what is applied; edits not applied yet come first.
+    let pending = !matches!(mcp::parse(&text), Ok(servers) if servers == draft.mcp_servers);
+    ui.add_enabled_ui(!pending, |ui| {
+        egui::CollapsingHeader::new(t!("添加常用服务器", "Add a common server"))
+            .id_salt("settings-mcp-presets")
+            .show(ui, |ui| {
+                for (json, about) in presets() {
+                    let Ok(mut parsed) = mcp::parse(json) else {
+                        continue;
+                    };
+                    let server = parsed.remove(0);
+                    let added = draft.mcp_servers.iter().any(|s| s.name == server.name);
+                    ui.horizontal_wrapped(|ui| {
+                        let label = if added {
+                            t!("已添加", "Added")
+                        } else {
+                            t!("添加", "Add")
+                        };
+                        if ui
+                            .add_enabled(!added, egui::Button::new(label).small())
+                            .clicked()
+                        {
+                            draft.mcp_servers.push(server.clone());
+                            changed = true;
+                        }
+                        ui.label(RichText::new(&server.name).strong());
+                        ui.add(egui::Label::new(RichText::new(about).weak()).wrap());
+                    });
+                }
+            });
+    })
+    .response
+    .on_disabled_hover_text(t!(
+        "请先应用或撤销上面的修改",
+        "Apply or undo the edits above first"
+    ));
     ui.data_mut(|data| data.insert_temp(id, (text, base)));
     let states = crate::agent::mcp::states();
     let mut starting = false;
@@ -282,6 +318,61 @@ fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
             .request_repaint_after(std::time::Duration::from_millis(500));
     }
     changed
+}
+
+/// Servers many people use, as `mcpServers` JSON, with what each does and needs.
+pub(super) fn presets() -> [(&'static str, &'static str); 7] {
+    [
+        (
+            r#"{"playwright":{"command":"npx","args":["-y","@playwright/mcp@latest"]}}"#,
+            t!(
+                "操作浏览器：打开网页、点击、填表、截图（需要 Node.js）",
+                "Drives a browser: opens pages, clicks, fills in forms, takes screenshots (needs Node.js)"
+            ),
+        ),
+        (
+            r#"{"context7":{"url":"https://mcp.context7.com/mcp"}}"#,
+            t!(
+                "查阅常用库和框架的最新文档",
+                "Looks up current documentation for common libraries and frameworks"
+            ),
+        ),
+        (
+            r#"{"memory":{"command":"npx","args":["-y","@modelcontextprotocol/server-memory"]}}"#,
+            t!(
+                "在对话之间记住人和事（需要 Node.js）",
+                "Remembers people and facts from one chat to the next (needs Node.js)"
+            ),
+        ),
+        (
+            r#"{"github":{"url":"https://api.githubcopilot.com/mcp/","headers":{"Authorization":"Bearer <your GitHub token>"},"disabled":true}}"#,
+            t!(
+                "仓库、issue 和 PR：在上面的配置里填入 GitHub 令牌并删除 \"disabled\" 后应用",
+                "Repositories, issues and pull requests: put a GitHub token in the configuration above, remove \"disabled\" and apply"
+            ),
+        ),
+        (
+            r#"{"notion":{"url":"https://mcp.notion.com/mcp"}}"#,
+            t!(
+                "Notion 页面和数据库（需要登录）",
+                "Notion pages and databases (sign-in needed)"
+            ),
+        ),
+        (
+            r#"{"linear":{"url":"https://mcp.linear.app/mcp"}}"#,
+            t!(
+                "Linear 的 issue 和项目（需要登录）",
+                "Linear issues and projects (sign-in needed)"
+            ),
+        ),
+        (
+            r#"{"sentry":{"url":"https://mcp.sentry.dev/mcp"}}"#,
+            t!(
+                "Sentry 的错误和性能问题（需要登录）",
+                "Sentry errors and performance issues (sign-in needed)"
+            ),
+        ),
+    ]
 }
 
 /// Which of a connected server's tools the model is offered; each one it is offered takes

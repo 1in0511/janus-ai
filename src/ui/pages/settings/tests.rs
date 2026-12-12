@@ -465,3 +465,78 @@ fn a_connected_server_lists_its_tools_to_switch_off_one_by_one() {
     mcp::tests::retain_for(&root, &[]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn common_servers_are_added_with_one_click_once_edits_are_applied() {
+    let presets = workspace::presets();
+    let mut names = std::collections::BTreeSet::new();
+    for (json, about) in presets {
+        let servers = crate::domain::settings::mcp::parse(json).unwrap();
+        assert_eq!(servers.len(), 1, "{json}");
+        assert!(names.insert(servers[0].name.clone()) && !about.is_empty());
+    }
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let mut draft = Settings::default();
+    let mut time = 0.;
+    let mut frame = |draft: &mut Settings, events: Vec<egui::Event>| {
+        let mut changed = false;
+        // A folded list opens over a few frames.
+        time += 1.;
+        let output = context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700., 2400.),
+                )),
+                events,
+                time: Some(time),
+                ..Default::default()
+            },
+            |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    changed = workspace::show(ui, draft, None);
+                });
+            },
+        );
+        (output, changed)
+    };
+    let all = |output: &egui::FullOutput, label: &str| -> Vec<egui::Pos2> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    Some(text.pos + egui::vec2(6., 4.))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let click = |pos: egui::Pos2| {
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(pos), press(true), press(false)]
+    };
+    let (output, _) = frame(&mut draft, vec![]);
+    let header = all(&output, "添加常用服务器")[0];
+    frame(&mut draft, click(header));
+    frame(&mut draft, vec![]);
+    let (output, _) = frame(&mut draft, vec![]);
+    let adds = all(&output, "添加");
+    assert_eq!(adds.len(), presets.len());
+    let (_, changed) = frame(&mut draft, click(adds[0]));
+    assert!(changed);
+    assert_eq!(draft.mcp_servers.len(), 1);
+    assert_eq!(draft.mcp_servers[0].name, "playwright");
+    let (output, _) = frame(&mut draft, vec![]);
+    assert_eq!(all(&output, "已添加").len(), 1);
+    assert_eq!(all(&output, "添加").len(), presets.len() - 1);
+    // The configuration text shows it, ready to edit.
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.job.text.contains("@playwright/mcp"))));
+}
