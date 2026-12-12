@@ -126,8 +126,11 @@ impl Document {
             };
             let kind = dict.get(b"Type".as_slice()).and_then(Object::name);
             // Cross-reference streams are never encrypted, nor metadata the dictionary
-            // leaves in the clear.
-            if kind == Some(b"XRef") || kind == Some(b"Metadata") && !encrypt_metadata {
+            // leaves in the clear; pictures, most of a scan's bytes, are never read.
+            if kind == Some(b"XRef")
+                || kind == Some(b"Metadata") && !encrypt_metadata
+                || dict.get(b"Subtype".as_slice()).and_then(Object::name) == Some(b"Image")
+            {
                 continue;
             }
             let generation = generations.get(number).copied().unwrap_or(0);
