@@ -191,7 +191,8 @@ impl JanusApp {
         self.active
             .insert(id, Active::reply(request, cancel).routed(route));
         self.dirty = true;
-        self.focus_input = true;
+        // A message that waited for a reply in another chat leaves the cursor alone.
+        self.focus_input |= self.state.selected == Some(id);
     }
 
     pub(super) fn edit_message(&mut self, position: usize) {

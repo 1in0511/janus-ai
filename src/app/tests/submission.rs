@@ -174,8 +174,11 @@ fn a_message_can_wait_for_the_reply_and_goes_out_when_it_finishes() {
     ));
     assert_eq!(app.active[&1].request, 9);
     assert_eq!(app.state.chats[0].draft, "Next instruction");
-    // It can still change before it goes.
+    // It can still change before it goes, and goes while another chat is in view.
     app.state.chats[0].draft.push_str(", in Rust");
+    app.state.chats.push(Chat::new(2));
+    app.state.selected = Some(2);
+    app.focus_input = false;
     (app.emit)(Event::Delta {
         chat: 1,
         request: 9,
@@ -189,6 +192,10 @@ fn a_message_can_wait_for_the_reply_and_goes_out_when_it_finishes() {
     app.events();
     assert!(app.send_after.is_empty());
     assert_eq!(app.active[&1].request, 10);
+    assert!(
+        !app.focus_input,
+        "the chat in view keeps the cursor where it was"
+    );
     assert!(app.state.chats[0].draft.is_empty());
     let messages: Vec<&str> = app.state.chats[0]
         .messages
