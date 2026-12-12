@@ -32,6 +32,19 @@ if [ -n "$home_windows" ]; then
   set -- "$@" --bind "$(wslpath -a "$home_windows")" /janus-tmp/home \
     --bind "$(wslpath -a "$cache_windows")" /janus-tmp/cache
 fi
+# Commits carry the name and email of the distribution's git config, not a made-up one.
+home=$base/guest/home
+if [ -n "$home_windows" ]; then
+  home=$(wslpath -a "$home_windows")
+fi
+if [ -x /usr/bin/git ] && ! /usr/bin/git config --file "$home/.gitconfig" user.name >/dev/null 2>&1; then
+  for key in user.name user.email; do
+    value=$(/usr/bin/git config --global "$key" 2>/dev/null || :)
+    if [ -n "$value" ]; then
+      /usr/bin/git config --file "$home/.gitconfig" "$key" "$value" 2>/dev/null || :
+    fi
+  done
+fi
 # Git metadata stays read-only; `.git` itself becomes a mount point, which cannot be
 # renamed away and replaced. Each line of $guards is a mount and a workspace path.
 while IFS= read -r guard; do
