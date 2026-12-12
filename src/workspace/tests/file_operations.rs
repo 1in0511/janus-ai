@@ -927,3 +927,60 @@ fn absolute_paths_inside_the_workspace_and_backslashes_name_workspace_files() {
         );
     }
 }
+
+#[test]
+fn review_fixes_for_crlf_marks_patch_errors_and_large_files() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    // An edit whose old text starts with a line break leaves no stray \r.
+    fs::write(
+        root.join("app.py"),
+        "import os\r\n\r\ndef main():\r\n    pass\r\n",
+    )
+    .unwrap();
+    ok(
+        &workspace,
+        "edit_file",
+        json!({"path":"app.py","old_text":"\ndef main():","new_text":"\ndef helper():\n    pass\n\ndef main():"}),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("app.py")).unwrap(),
+        "import os\r\n\r\ndef helper():\r\n    pass\r\n\r\ndef main():\r\n    pass\r\n"
+    );
+    // apply_patch reads past a byte order mark, as edit_file does, and keeps it; a
+    // workspace path written in full names the same file.
+    fs::write(root.join("marked.txt"), "\u{feff}first\nsecond\n").unwrap();
+    let absolute = root.join("marked.txt").display().to_string();
+    ok(
+        &workspace,
+        "apply_patch",
+        json!({"edits":[{"path":absolute,"old_text":"1: first","new_text":"one"}]}),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("marked.txt")).unwrap(),
+        "\u{feff}one\nsecond\n"
+    );
+    // A failing edit says which one it is.
+    let failed = workspace.execute(
+        "apply_patch",
+        &json!({"edits":[
+            {"path":"marked.txt","old_text":"one","new_text":"1"},
+            {"path":"app.py","old_text":"MISSING","new_text":"x"}
+        ]})
+        .to_string(),
+    );
+    assert!(
+        failed.output.contains("edits[1]") && failed.output.contains("app.py"),
+        "{}",
+        failed.output
+    );
+    // A text file over 1 MiB is not rewritten from memory.
+    let big = "line\n".repeat(300_000);
+    fs::write(root.join("big.txt"), &big).unwrap();
+    let refused = workspace.execute(
+        "write_file",
+        &json!({"path":"big.txt","content":"short"}).to_string(),
+    );
+    assert!(refused.output.contains("error"), "{}", refused.output);
+    assert_eq!(fs::read_to_string(root.join("big.txt")).unwrap(), big);
+}

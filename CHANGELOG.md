@@ -94,6 +94,13 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 - Regenerating, or editing and resending, a workspace reply that changed files asks first: Restore the files and regenerate, or Keep the changes and regenerate. It used to drop the reply's undo for good and leave the new reply to start from files it did not know were changed. Restarting further back says when the turns it deletes changed files.
 - A regeneration stopped, failed or cut off by closing the app before it said or did anything puts the reply it replaced back, instead of leaving the question unanswered and the earlier replies out of reach.
+- File tools:
+  - A folder that cannot be read no longer makes the whole search fail; it is left out and counted.
+  - Files in GBK and the other encodings `read_file` reads are searched too.
+  - A search that finds nothing says what it left out, such as `node_modules` and `target` folders or unreadable files, and that a pattern with a line break can never match, since files are searched line by line.
+  - `edit_file` in a CRLF file no longer leaves a stray `\r` when the old text starts with a line break.
+  - `apply_patch` reads past a byte order mark as `edit_file` does, takes the workspace's full path in its edits, says which edit failed and in which file, and loads the instructions of the folders its edits are in.
+  - `write_file` no longer replaces a text file over 1 MiB, which it could not put back.
 - A request the service finds too long for the model is folded and sent again also when it says so inside its answer, as OpenAI's Responses API and Claude's context-window stop do, and in the words Kimi, Qwen, GLM and Grok use; what the round began to say is taken back first.
 - An empty answer, as Gemini sometimes gives after tool results, Gemini's malformed function calls and tool calls whose arguments are not JSON are asked for once more; DeepSeek's "server busy" stop is tried again. Out of credit (OpenAI's `insufficient_quota`) or a day's Gemini quota is said at once instead of after half a minute of retries, and the wait Gemini asks for after a per-minute limit is kept.
 - Large requests, as messages with big attachments, have time to be sent on a slow connection before the wait for an answer runs out, instead of timing out and being sent again.

@@ -366,3 +366,48 @@ fn globs_may_repeat_the_path_and_never_walk_into_git_or_folders_they_cannot_reac
         "src/*.ts", "src/app"
     ));
 }
+
+#[test]
+fn a_folder_that_cannot_be_read_is_left_out_and_gbk_text_is_searched() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/main.c"), "int needle = 1;\n").unwrap();
+    // "你好 needle" in GBK, as a legacy Chinese project keeps its sources.
+    fs::write(root.join("src/legacy.c"), b"\xc4\xe3\xba\xc3 needle\n").unwrap();
+    fs::create_dir(root.join("pgdata")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root.join("pgdata"), fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let get = |args: serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(&workspace.execute("search_files", &args.to_string()).output).unwrap()
+    };
+    let found = get(json!({"pattern":"needle"}));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root.join("pgdata"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert!(found.get("error").is_none(), "{found}");
+    let paths: Vec<&str> = found["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["src/legacy.c", "src/main.c"], "{found}");
+    assert!(
+        found["matches"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("你好")
+    );
+    // A pattern over two lines can never match: the model is told why.
+    let lines = get(json!({"pattern":"needle = 1;\nint"}));
+    assert!(
+        lines["note"].as_str().unwrap().contains("line by line"),
+        "{lines}"
+    );
+}

@@ -938,7 +938,7 @@
   },
   {
     "name": "search_files",
-    "description": "Search UTF-8 file contents. Literal matching by default; set regex for a regular expression. Returns paths, line numbers, and matching lines; a very long line comes back as the part around the match. context_lines adds up to that many lines before and after each match as `before` and `after`; lines already shown with the previous match are not repeated. glob narrows the files, e.g. 'src/**/*.{js,jsx}'. Skips symlinks, large/binary files, hidden files and directories (unless glob names them), node_modules, target, and what the workspace's .gitignore files list unless include_hidden is set.",
+    "description": "Search file contents, line by line: a pattern matches within one line. Text files in GBK and the other encodings read_file reads are searched as text. Literal matching by default; set regex for a regular expression. Returns paths, line numbers, and matching lines; a very long line comes back as the part around the match. context_lines adds up to that many lines before and after each match as `before` and `after`; lines already shown with the previous match are not repeated. glob narrows the files, e.g. 'src/**/*.{js,jsx}'. Skips symlinks, large/binary files, hidden files and directories (unless glob names them), node_modules, target, and what the workspace's .gitignore files list unless include_hidden is set.",
     "parameters": {
       "additionalProperties": false,
       "required": [

@@ -21,17 +21,31 @@ pub(super) fn execute(
         ))?;
     let dir = workspace.dir()?;
     let mut plan: Vec<(PathBuf, FileChange)> = Vec::new();
-    for edit in edits {
-        let relative = string(edit, "path")?;
-        let path = workspace.locate(&dir, relative, false)?;
-        writable(&path)?;
+    for (index, edit) in edits.iter().enumerate() {
+        // Which edit failed, among many in several files, is said with why.
+        let which = |error: String| {
+            let path = edit["path"].as_str().unwrap_or_default();
+            tf!(
+                "edits[{}]（{}）：{}",
+                "edits[{}] ({}): {}",
+                index,
+                path,
+                error
+            )
+        };
+        let relative = string(edit, "path").map_err(which)?;
+        let path = workspace.locate(&dir, relative, false).map_err(which)?;
+        writable(&path).map_err(which)?;
         // The same file named twice, perhaps in another case on a file system that
         // ignores it, is edited once, each edit on what the earlier ones left.
         if let Some((_, change)) = plan.iter_mut().find(|(p, _)| same_file(&dir, p, &path)) {
-            change.after = files::edited_by(&change.after, edit, false)?;
+            change.after =
+                files::with_mark(&change.after, |body| files::edited_by(body, edit, false))
+                    .map_err(which)?;
         } else {
-            let before = files::read_text(&dir, &path)?;
-            let after = files::edited(&before, edit)?;
+            let before = files::read_text(&dir, &path).map_err(which)?;
+            let after =
+                files::with_mark(&before, |body| files::edited(body, edit)).map_err(which)?;
             plan.push((
                 path,
                 FileChange {

@@ -85,10 +85,7 @@ impl Workspace {
     /// Tool arguments with their paths made relative where a model wrote the workspace's
     /// own absolute path, and, outside Windows, with `\\` separators as `/`.
     fn local_paths(&self, mut args: Value) -> Value {
-        for key in ["path", "source", "destination"] {
-            let Some(Value::String(path)) = args.get_mut(key) else {
-                continue;
-            };
+        let local = |path: &mut String| {
             if let Ok(inside) = Path::new(path.as_str()).strip_prefix(&self.root) {
                 let inside = inside.to_string_lossy();
                 *path = if inside.is_empty() {
@@ -99,6 +96,19 @@ impl Workspace {
             }
             if cfg!(not(windows)) && path.contains('\\') {
                 *path = path.replace('\\', "/");
+            }
+        };
+        for key in ["path", "source", "destination"] {
+            if let Some(Value::String(path)) = args.get_mut(key) {
+                local(path);
+            }
+        }
+        // apply_patch names its files in its edits.
+        if let Some(Value::Array(edits)) = args.get_mut("edits") {
+            for edit in edits {
+                if let Some(Value::String(path)) = edit.get_mut("path") {
+                    local(path);
+                }
             }
         }
         args

@@ -191,17 +191,23 @@ impl Knowledge {
         workspace: &Workspace,
         args: &Value,
     ) -> Result<Option<Value>, String> {
-        for key in [
+        // apply_patch names its files in its edits.
+        let edited = args["edits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|edit| edit["path"].as_str());
+        let named = [
             "path",
             "directory",
             "working_directory",
             "cwd",
             "source",
             "destination",
-        ] {
-            let Some(path) = args[key].as_str() else {
-                continue;
-            };
+        ]
+        .into_iter()
+        .filter_map(|key| args[key].as_str());
+        for path in named.chain(edited) {
             if path.contains(['*', '?', '[', '{']) {
                 continue;
             }

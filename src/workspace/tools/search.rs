@@ -190,12 +190,18 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     let mut gitignored = 0;
     let mut hidden = 0;
     let mut truncated = false;
+    let mut left_out = 0;
     'walk: while let Some((path, depth, ignores)) = stack.pop() {
         visited += 1;
-        if visited > walk_limit || depth > 64 {
+        if visited > walk_limit {
             truncated = true;
             walk_stopped = true;
             break;
+        }
+        // A folder this deep is most likely a link loop's copies: the rest goes on.
+        if depth > 64 {
+            skipped += 1;
+            continue;
         }
         let metadata = match dir.symlink_metadata(&path) {
             Ok(m) => m,
@@ -214,23 +220,34 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                 false => ignores.within(&dir, &path),
             };
             let mut entries = Vec::new();
-            for entry in dir
-                .read_dir(&path)
-                .map_err(|_| t!("无法搜索目录", "Cannot search the directory"))?
-            {
+            // A folder that cannot be read, as another user's database files, is left
+            // out; only the folder searched must be readable.
+            let listing = match dir.read_dir(&path) {
+                Ok(listing) => listing,
+                Err(_) if depth > 0 => {
+                    skipped += 1;
+                    continue;
+                }
+                Err(_) => return Err(t!("无法搜索目录", "Cannot search the directory").into()),
+            };
+            for entry in listing {
                 if entries.len() + visited > walk_limit {
                     truncated = true;
                     walk_stopped = true;
                     break;
                 }
-                let entry =
-                    entry.map_err(|_| t!("无法读取目录项", "Cannot read a directory entry"))?;
+                let Ok(entry) = entry else {
+                    skipped += 1;
+                    continue;
+                };
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 // A repository's own store is never what is looked for.
-                if name == ".git"
-                    || !everything && ["node_modules", "target"].contains(&name.as_ref())
-                {
+                if name == ".git" {
+                    continue;
+                }
+                if !everything && ["node_modules", "target"].contains(&name.as_ref()) {
+                    left_out += 1;
                     continue;
                 }
                 if !everything && !names_hidden && name.starts_with('.') {
@@ -291,7 +308,8 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                 skipped += 1;
                 continue;
             }
-            let text = match super::files::read_text(&dir, &path) {
+            // Text in another encoding, as GBK, is searched as read_file reads it.
+            let text = match super::files::read_any_text(&dir, &path) {
                 Ok(t) => t,
                 Err(_) => {
                     skipped += 1;
@@ -364,6 +382,26 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     if hidden > 0 {
         notes.push(format!(
             "{hidden} hidden files or folders (names starting with '.') were not looked in; name them in the glob, as '**/.eslintrc*' or '.github/**', or set include_hidden."
+        ));
+    }
+    if name == "search_files"
+        && args["pattern"]
+            .as_str()
+            .is_some_and(|pattern| pattern.contains('\n'))
+    {
+        notes.push(
+            "The pattern holds a line break, but files are searched line by line; search for one line of the text."
+                .to_owned(),
+        );
+    }
+    if left_out > 0 {
+        notes.push(format!(
+            "{left_out} folders named node_modules or target were not looked in; set include_hidden to search them too."
+        ));
+    }
+    if skipped > 0 {
+        notes.push(format!(
+            "{skipped} files or folders could not be searched: links, binary files, files over 1 MiB, or ones that cannot be read."
         ));
     }
     if found_none && !notes.is_empty() {

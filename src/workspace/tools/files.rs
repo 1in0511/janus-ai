@@ -19,6 +19,19 @@ pub(super) fn read_text(dir: &Dir, path: &Path) -> Result<String, String> {
     text(read_small(dir, path)?)
 }
 
+/// A text file in the workspace, at most 1 MiB, in UTF-8 or another encoding read_file
+/// reads, such as GBK.
+pub(super) fn read_any_text(dir: &Dir, path: &Path) -> Result<String, String> {
+    let bytes = read_small(dir, path)?;
+    match std::str::from_utf8(&bytes) {
+        Ok(_) => text(bytes),
+        Err(_) => match crate::platform::encoding::decode(&bytes) {
+            Some((text, _)) => Ok(text),
+            None => text(bytes),
+        },
+    }
+}
+
 /// A regular file in the workspace, at most 1 MiB.
 fn read_small(dir: &Dir, path: &Path) -> Result<Vec<u8>, String> {
     let file = dir
@@ -293,6 +306,18 @@ pub(super) fn edited_by(before: &str, args: &Value, by_number: bool) -> Result<S
     Ok(after)
 }
 
+/// `text` edited by `edit` without its byte order mark, which read_file does not show,
+/// and with the mark kept.
+pub(super) fn with_mark(
+    text: &str,
+    edit: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<String, String> {
+    match text.strip_prefix('\u{feff}') {
+        Some(body) => Ok(format!("\u{feff}{}", edit(body)?)),
+        None => edit(text),
+    }
+}
+
 /// `before` with `old` replaced by `new`: as written; else in the file's CRLF line
 /// endings, which `read_file` does not show; else whole lines with the spaces at their
 /// ends left out; else, when `old` was copied with `read_file`'s line numbers, the lines
@@ -304,12 +329,17 @@ fn edit_text(
     all: bool,
     by_number: bool,
 ) -> Result<String, String> {
-    let crlf_new = if uses_crlf(before) {
-        to_crlf(new)
+    // In a CRLF file the CRLF spelling goes first: old text that begins or ends with a
+    // line break matches the `\n` of a `\r\n` as written, and would leave its `\r`.
+    let tries = if uses_crlf(before) {
+        [(to_crlf(old), to_crlf(new)), (old.to_owned(), to_crlf(new))]
     } else {
-        new.to_owned()
+        [
+            (old.to_owned(), new.to_owned()),
+            (to_crlf(old), to_crlf(new)),
+        ]
     };
-    for (old, new) in [(old.to_owned(), crlf_new), (to_crlf(old), to_crlf(new))] {
+    for (old, new) in tries {
         if let Some(after) = exact_edit(before, &old, &new, all)? {
             return Ok(after);
         }
@@ -830,21 +860,24 @@ pub(super) fn execute(
                 .into());
             }
         };
-        // read_file does not show a byte order mark; the edit keeps it.
-        let (mark, body) = match text.strip_prefix('\u{feff}') {
-            Some(body) => ("\u{feff}", body),
-            None => ("", text.as_str()),
-        };
-        format!("{mark}{}", edited(body, args)?)
+        with_mark(text, |body| edited(body, args))?
     } else {
         // The start of a file read_text cannot take, for its line endings and mark.
         let head = match before {
             Some(Err(_)) => read_head(&dir, &path),
             _ => Vec::new(),
         };
+        // Over 1 MiB, read_file shows it only in part and edit_file does not take it:
+        // rewritten from what the model remembers, it could not be put back.
+        let large = || {
+            dir.metadata(&path)
+                .is_ok_and(|metadata| metadata.len() > MAX_FILE_BYTES as u64)
+                .then(|| t!("超过 1 MiB 的文件", "file over 1 MiB"))
+        };
         if before.as_ref().is_some_and(Result::is_err)
             && let Some(kind) = document(&path)
                 .or_else(|| head.contains(&0).then(|| t!("二进制文件", "binary file")))
+                .or_else(large)
         {
             return Err(tf!(
                 "{} 是{}，write_file 会把它换成纯文本，无法撤销；请写到新文件，确实要替换时先用 delete_file 删除它",
