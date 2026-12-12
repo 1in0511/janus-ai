@@ -22,20 +22,21 @@ pub(in crate::ui::content::prose) fn append(
         return false;
     };
     let size = formula.size(font_size(ui), (ui.available_width() - 6.).max(1.));
-    // One indivisible, blank glyph reserves the formula's exact inline width.
-    // Its explicit line height keeps fractions and radicals clear of adjacent
-    // lines. The SVG is painted in that slot after normal paragraph wrapping.
-    let reference = FontId::proportional(16.);
-    let advance = ui
-        .fonts(|fonts| fonts.glyph_width(&reference, '\u{a0}'))
-        .max(1.);
-    let font_id = FontId::proportional(size.x * 16. / advance);
+    // Two non-breaking spaces, which egui never splits across lines, reserve the
+    // formula's exact width: the space between them makes up the rest. They are in the
+    // paragraph's own font, so no font of a new size is made for each formula, which
+    // would put a large glyph in egui's font atlas each time. Their explicit line height
+    // keeps fractions and radicals clear of adjacent lines. The SVG is painted in that
+    // slot after normal paragraph wrapping.
+    let font_id = FontId::proportional(font_size(ui));
+    let advance = ui.fonts(|fonts| fonts.glyph_width(&font_id, '\u{a0}'));
     let section = job.sections.len();
     job.append(
-        "\u{a0}",
+        "\u{a0}\u{a0}",
         0.,
         egui::TextFormat {
             font_id,
+            extra_letter_spacing: size.x - 2. * advance,
             line_height: Some((size.y + 4.).max(line_height(ui))),
             color: Color32::TRANSPARENT,
             valign: egui::Align::Center,

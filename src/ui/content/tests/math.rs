@@ -133,3 +133,47 @@ fn dashes_and_rules_stay_as_written() {
         "{text}"
     );
 }
+
+#[test]
+fn inline_formulas_take_their_width_without_filling_the_font_atlas() {
+    let source: String = (1..40)
+        .map(|n| {
+            format!("Term $\\sum_{{k=1}}^{{{n}}} \\frac{{a_k + b_k}}{{c_k - d_k}} = {n}$ next.\n\n")
+        })
+        .collect();
+    let fill = |source: &str| {
+        let context = egui::Context::default();
+        crate::ui::theme::apply(&context);
+        egui_extras::install_image_loaders(&context);
+        render(&context, source, 900.);
+        let output = render(&context, source, 900.);
+        (context.fonts(|fonts| fonts.font_atlas_fill_ratio()), output)
+    };
+    let (with_formulas, output) = fill(&source);
+    let (plain, _) = fill(&source.replace('$', ""));
+    // Each formula used to make a font as large as it is wide, whose replacement glyph
+    // went into the atlas: 39 of them filled a quarter of it.
+    assert!(with_formulas <= plain * 1.5, "{with_formulas} vs {plain}");
+    // The formula sits in its slot, with " next." after it and no overlap.
+    let row = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text.starts_with("Term") => Some(text),
+            _ => None,
+        })
+        .unwrap();
+    let formula = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
+            _ => None,
+        })
+        .unwrap();
+    let glyphs = &row.galley.rows[0].glyphs;
+    let next = glyphs.iter().find(|glyph| glyph.chr == 'n').unwrap();
+    assert!(formula.width() > 60.);
+    assert!(formula.right() <= row.pos.x + next.pos.x - 2.);
+    assert!(formula.right() >= row.pos.x + next.pos.x - 12.);
+}
