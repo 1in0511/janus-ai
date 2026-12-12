@@ -609,3 +609,44 @@ fn a_long_tool_result_goes_out_again_clipped_as_it_was_sent() {
     assert!(replay.results[0].len() < RESULT_BYTES + 100);
     assert!(replay.results[0].contains("bytes left out"));
 }
+
+#[test]
+fn a_reply_the_app_closed_under_is_stopped_and_offered_to_continue() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    let mut chat = Chat::new(1);
+    chat.begin("Refactor the parser".into());
+    chat.start_trace(1);
+    chat.update_step(
+        1,
+        Step::new("tool:1:0".into(), StepKind::Tool, "运行命令".into()),
+    );
+    chat.messages[1].content = "Running the tests first.".into();
+    chat.recover_after_close();
+    assert_eq!(chat.traces[0].steps[0].status, StepStatus::Stopped);
+    assert_eq!(chat.messages[1].content, "Running the tests first.");
+    assert!(
+        chat.error
+            .as_deref()
+            .is_some_and(|error| error.contains("interrupted=closed")),
+        "{:?}",
+        chat.error
+    );
+
+    // A chat that had finished, or failed on its own, is left as it was.
+    let mut finished = Chat::new(2);
+    finished.begin("Hello".into());
+    finished.messages[1].content = "Hi.".into();
+    finished.finish(None);
+    finished.recover_after_close();
+    assert!(finished.error.is_none());
+    let mut failed = Chat::new(3);
+    failed.begin("Hello".into());
+    failed.start_trace(2);
+    failed.update_step(
+        2,
+        Step::new("model:2".into(), StepKind::Model, "Model".into()),
+    );
+    failed.error = Some("HTTP 500".into());
+    failed.recover_after_close();
+    assert_eq!(failed.error.as_deref(), Some("HTTP 500"));
+}

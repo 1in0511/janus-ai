@@ -1,10 +1,6 @@
 use super::Page;
 use super::{BackgroundRequest, ConnectionStatus, JanusApp};
-use crate::{
-    domain::{Role, SavedState},
-    storage::Store,
-    ui::theme,
-};
+use crate::{domain::SavedState, storage::Store, ui::theme};
 use std::{
     collections::HashMap,
     sync::{Arc, mpsc},
@@ -36,24 +32,7 @@ impl JanusApp {
             state.settings.chat_model = state.settings.model.clone();
         }
         for chat in &mut state.chats {
-            chat.finish_steps(
-                crate::domain::execution::StepStatus::Stopped,
-                t!(
-                    "上次执行因应用关闭而中断",
-                    "Interrupted when the app was closed"
-                ),
-            );
-            if chat
-                .messages
-                .last()
-                .is_some_and(|m| m.role == Role::Assistant && m.content.is_empty())
-                && !chat.traces.iter().any(|trace| {
-                    trace.message == chat.messages.len() - 1 && !trace.steps.is_empty()
-                })
-            {
-                chat.messages.pop();
-                chat.touch();
-            }
+            chat.recover_after_close();
         }
         let next_chat = state.chats.iter().map(|c| c.id).max().unwrap_or(0) + 1;
         let next_request = state

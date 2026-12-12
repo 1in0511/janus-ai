@@ -428,11 +428,45 @@ impl Chat {
         }
     }
 
+    /// Closes what a reply left running when the app closed or crashed under it, and
+    /// says so where Continue can pick the work up.
+    pub(crate) fn recover_after_close(&mut self) {
+        let interrupted = self.finish_steps(
+            crate::domain::execution::StepStatus::Stopped,
+            t!(
+                "上次执行因应用关闭而中断",
+                "Interrupted when the app was closed"
+            ),
+        );
+        if self
+            .messages
+            .last()
+            .is_some_and(|m| m.role == Role::Assistant && m.content.is_empty())
+            && !self
+                .traces
+                .iter()
+                .any(|trace| trace.message == self.messages.len() - 1 && !trace.steps.is_empty())
+        {
+            self.messages.pop();
+            self.touch();
+        }
+        if interrupted && self.error.is_none() {
+            self.error = Some(
+                t!(
+                    "上次回复因应用关闭而中断（interrupted=closed），任务可能未完成；点“继续”可以接着做",
+                    "The last reply was cut off when the app closed (interrupted=closed), and the task may not be finished; Continue picks it up from here"
+                )
+                .into(),
+            );
+        }
+    }
+
+    /// Ends every step still running with `status`, and says whether there was one.
     pub(crate) fn finish_steps(
         &mut self,
         status: crate::domain::execution::StepStatus,
         detail: &str,
-    ) {
+    ) -> bool {
         let mut changed = false;
         for (position, trace) in self.traces.iter_mut().enumerate() {
             for (index, step) in trace.steps.iter_mut().enumerate() {
@@ -446,6 +480,7 @@ impl Chat {
         if changed {
             self.touch();
         }
+        changed
     }
 
     /// A new chat `id` holding this one up to and including the message at `position`,
