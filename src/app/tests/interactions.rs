@@ -822,7 +822,7 @@ fn the_welcome_page_says_what_a_workspace_adds_until_one_is_chosen() {
     let hint = |texts: &[String]| {
         texts
             .iter()
-            .any(|text| text.starts_with("选择一个工作区后"))
+            .any(|text| text.starts_with("选择一个工作区（或把文件夹拖进窗口）后"))
     };
     let shown = texts(&mut app);
     assert!(hint(&shown), "{shown:?}");
@@ -1369,4 +1369,41 @@ fn a_long_history_draws_only_the_chats_in_view() {
     for label in ["今天", "最近一周", "最近 30 天"] {
         assert!(texts.iter().any(|text| text == label), "{label}: {texts:?}");
     }
+}
+
+#[test]
+fn a_folder_dropped_on_a_chat_becomes_its_workspace() {
+    let mut app = app();
+    let root = crate::workspace::fixture();
+    let note = root.join("note.txt");
+    std::fs::write(&note, "hi").unwrap();
+    let context = egui::Context::default();
+    let drop = |app: &mut JanusApp, paths: &[&std::path::Path]| {
+        let dropped_files = paths
+            .iter()
+            .map(|path| egui::DroppedFile {
+                path: Some(path.to_path_buf()),
+                ..Default::default()
+            })
+            .collect();
+        let _ = context.run(
+            egui::RawInput {
+                dropped_files,
+                ..Default::default()
+            },
+            |context| app.dropped_attachments(context),
+        );
+    };
+    let opened = crate::workspace::Workspace::open(&root).unwrap().root;
+    drop(&mut app, &[&root]);
+    assert_eq!(app.state.chats[0].workspace.as_ref(), Some(&opened));
+
+    // With a file beside it, the folder is not attached and nothing else changes.
+    app.state.chats[0].set_workspace(None);
+    app.toast = None;
+    drop(&mut app, &[&root, &note]);
+    assert!(app.state.chats[0].workspace.is_none());
+    let toast = app.toast.as_ref().expect("a hint about the folder");
+    assert!(toast.message.contains("文件夹"), "{}", toast.message);
+    std::fs::remove_dir_all(root).unwrap();
 }

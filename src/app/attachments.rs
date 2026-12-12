@@ -38,6 +38,27 @@ impl JanusApp {
             return;
         }
         let dropped = context.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
+        // A folder dropped on its own becomes the chat's workspace; with other files it
+        // cannot go along as an attachment.
+        let (folders, dropped): (Vec<_>, Vec<_>) = dropped
+            .into_iter()
+            .partition(|file| file.path.as_ref().is_some_and(|path| path.is_dir()));
+        if let [folder] = folders.as_slice()
+            && dropped.is_empty()
+            && let Some(path) = &folder.path
+        {
+            self.change_workspace(Some(path));
+            return;
+        }
+        if !folders.is_empty() {
+            self.show_toast(
+                t!(
+                    "文件夹不能作为附件：单独拖入一个文件夹，可以把它设为这个对话的工作区",
+                    "Folders cannot be attached: drop one folder on its own to make it this chat's workspace"
+                ),
+                true,
+            );
+        }
         let inputs = dropped
             .into_iter()
             .filter_map(|file| {

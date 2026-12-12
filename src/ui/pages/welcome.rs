@@ -96,8 +96,8 @@ pub(crate) fn show(
         ui.vertical_centered(|ui| {
             ui.label(
                 RichText::new(t!(
-                    "选择一个工作区后，Janus 可以读写其中的文件、运行命令，并使用 MCP 工具。",
-                    "Choose a workspace and Janus can read and change its files, run commands and use MCP tools."
+                    "选择一个工作区（或把文件夹拖进窗口）后，Janus 可以读写其中的文件、运行命令，并使用 MCP 工具。",
+                    "Choose a workspace, or drop a folder on the window, and Janus can read and change its files, run commands and use MCP tools."
                 ))
                 .weak(),
             );

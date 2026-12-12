@@ -33,6 +33,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Optional approval before commands, MCP tools or file changes run; MCP tools their server marks read-only (`readOnlyHint`) run without asking.
 - Undo for the file changes a reply made with the file tools, and, when Git is installed, for the text files its shell commands changed or deleted; a command's step shows the files it changed, and lists the files it created, which undo keeps.
 - Find in the open chat with Cmd+F (Ctrl+F), with matches marked in replies, code and your own messages; chat search from the sidebar with Cmd+K (Ctrl+K), opening the chat on the match; it also finds chats by the name of their workspace folder.
+- Drop a folder on the window to make it the chat's workspace; a folder dropped with files is not attached, and says how.
 - Copy or export a chat as Markdown from the sidebar.
 - Pin chats to the top of the sidebar from their right-click menu.
 - In a workspace chat, `@` and part of a file name in the message field lists the workspace's files that match; Enter, Tab or a click writes the file's path into the message.
