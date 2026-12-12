@@ -14,6 +14,31 @@ fn shown(path: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// A matching line as shown: whole, or when it is long (minified code, data on one
+/// line) the part around the match, so one line cannot crowd out the rest.
+fn around(line: &str, start: usize, end: usize) -> std::borrow::Cow<'_, str> {
+    const LONG: usize = 400;
+    const CONTEXT: usize = 150;
+    if line.len() <= LONG {
+        return line.into();
+    }
+    let mut from = start.saturating_sub(CONTEXT);
+    while !line.is_char_boundary(from) {
+        from -= 1;
+    }
+    let mut to = end.max(start + 1).saturating_add(CONTEXT).min(line.len());
+    while !line.is_char_boundary(to) {
+        to += 1;
+    }
+    format!(
+        "{}{}{}",
+        if from > 0 { "…" } else { "" },
+        &line[from..to],
+        if to < line.len() { "…" } else { "" }
+    )
+    .into()
+}
+
 pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result<Value, String> {
     let dir = workspace.dir()?;
     let root = workspace.locate(
@@ -62,6 +87,12 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     } else {
         root.parent().unwrap_or(Path::new("")).to_path_buf()
     };
+    let everything = flag(args, "include_hidden");
+    let ignored = if everything {
+        super::ignore::Ignored::default()
+    } else {
+        super::ignore::Ignored::load(&dir)
+    };
     let mut stack: Vec<(PathBuf, usize)> = vec![(root, 0)];
     let mut matches = Vec::new();
     let mut visited = 0;
@@ -99,13 +130,22 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                     entry.map_err(|_| t!("无法读取目录项", "Cannot read a directory entry"))?;
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                if !flag(args, "include_hidden")
+                if !everything
                     && (name.starts_with('.')
                         || ["node_modules", "target"].contains(&name.as_ref()))
                 {
                     continue;
                 }
-                entries.push(path.join(entry.file_name()));
+                let path = path.join(entry.file_name());
+                if !everything
+                    && ignored.ignores(
+                        &shown(&path),
+                        entry.file_type().is_ok_and(|kind| kind.is_dir()),
+                    )
+                {
+                    continue;
+                }
+                entries.push(path);
             }
             entries.sort();
             stack.extend(entries.into_iter().rev().map(|p| (p, depth + 1)));
@@ -148,9 +188,11 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                 }
             };
             for (index, line) in text.lines().enumerate() {
-                if !matcher.is_match(line) {
+                let Some(found) = matcher.find(line) else {
                     continue;
-                }
+                };
+                let line = around(line, found.start(), found.end());
+                let line = line.as_ref();
                 if matches.len() >= limit || bytes + line.len() + relative.len() > MAX_OUTPUT_BYTES
                 {
                     truncated = true;

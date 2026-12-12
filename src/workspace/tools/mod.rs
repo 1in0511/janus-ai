@@ -1,6 +1,7 @@
 mod authoring;
 mod directories;
 mod files;
+mod ignore;
 mod image;
 mod patch;
 mod search;

@@ -61,6 +61,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Messages about an unreachable service say whether the connection was refused, the host was not found or its certificate was rejected.
 - Regenerating or editing an earlier message, deleting a chat and removing a service ask for confirmation first.
 - `edit_file` and `apply_patch` no longer fail over spaces at the ends of lines or line numbers copied from `read_file`; when the text is in the file with other indentation, or only its first line is, the error shows how those lines really read, so the model can try again without reading the file.
+- `search_files` and `glob_files` skip what the workspace's `.gitignore` lists (build output, dependencies, logs), and a very long matching line, such as minified code, comes back as the part around the match instead of ending the search; `read_file` cuts a line over 48 KiB short, so a file of such lines can still be read.
 - Pages and searches a model asks for together in one round (`fetch_url`, `web_search`) are read at the same time, so five pages take about as long as the slowest.
 - A command's long output keeps its first 16 KiB beside its end, with a note of how much was left out between them, so the first error of a long build is not lost.
 

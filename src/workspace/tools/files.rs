@@ -318,6 +318,10 @@ fn without_line_numbers(text: &str) -> Option<String> {
     expected.map(|_| lines.join("\n"))
 }
 
+/// The most of one line `read_file` shows: less than a page, so a file whose lines are
+/// all longer (minified code, data on one line) can still be read a line at a time.
+const MAX_LINE_BYTES: usize = 48 * 1024;
+
 /// Text shown back to the model from the file: at most this many bytes.
 const SHOWN_BYTES: usize = 4096;
 
@@ -545,12 +549,29 @@ pub(super) fn execute(
             .unwrap_or(200)
             .clamp(1, 400);
         let lines: Vec<_> = text.lines().collect();
+        let mut clipped = false;
         let content: Vec<_> = lines
             .iter()
             .enumerate()
             .skip((start - 1).min(usize::MAX as u64) as usize)
             .take(count as usize)
-            .map(|(i, line)| format!("{}: {line}", i + 1))
+            .map(|(i, line)| {
+                // A line of minified code or data would fill the page on its own.
+                if line.len() <= MAX_LINE_BYTES {
+                    return format!("{}: {line}", i + 1);
+                }
+                clipped = true;
+                let mut end = MAX_LINE_BYTES;
+                while !line.is_char_boundary(end) {
+                    end -= 1;
+                }
+                format!(
+                    "{}: {} …[{} more bytes on this line]",
+                    i + 1,
+                    &line[..end],
+                    line.len() - end
+                )
+            })
             .collect();
         if content.iter().map(String::len).sum::<usize>() > MAX_OUTPUT_BYTES {
             return Err(t!(
@@ -561,6 +582,11 @@ pub(super) fn execute(
         }
         let mut page =
             json!({"content":content.join("\n"),"total_lines":lines.len(),"start_line":start});
+        if clipped {
+            page["long_lines"] = json!(
+                "Lines longer than 48 KiB are cut short here. search_files with a regex shows the part of a long line around a match."
+            );
+        }
         if let Some(encoding) = encoding {
             page["encoding"] = json!(encoding);
             page["note"] = json!(format!(

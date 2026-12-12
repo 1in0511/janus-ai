@@ -809,7 +809,7 @@
   },
   {
     "name": "read_file",
-    "description": "Read text with line numbers (UTF-8; GBK and UTF-16 files are decoded and say so). Defaults to 200 lines, at most 400 lines/64 KiB per call and 1 MiB per file. PDF, Word, Excel and PowerPoint files (up to 50 MiB) are read as their text: PDFs with [Page n] lines between pages, workbooks as comma-separated rows numbered as in Excel.",
+    "description": "Read text with line numbers (UTF-8; GBK and UTF-16 files are decoded and say so). Defaults to 200 lines, at most 400 lines/64 KiB per call and 1 MiB per file; a line over 48 KiB is cut short. PDF, Word, Excel and PowerPoint files (up to 50 MiB) are read as their text: PDFs with [Page n] lines between pages, workbooks as comma-separated rows numbered as in Excel.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -882,7 +882,7 @@
   },
   {
     "name": "glob_files",
-    "description": "Find workspace files with a glob, e.g. '**/*.cpp'. Patterns are relative to path (default '.'); returned paths are relative to the workspace. Skips symlinks, hidden directories, node_modules, and target by default. truncated=true means there are more results; narrow the pattern.",
+    "description": "Find workspace files with a glob, e.g. '**/*.cpp'. Patterns are relative to path (default '.'); returned paths are relative to the workspace. Skips symlinks, hidden directories, node_modules, target, and what the workspace's .gitignore lists unless include_hidden is set. truncated=true means there are more results; narrow the pattern.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -931,7 +931,7 @@
   },
   {
     "name": "search_files",
-    "description": "Search UTF-8 file contents. Literal matching by default; set regex for a regular expression. Returns paths, line numbers, and matching lines. Skips symlinks and large/binary files.",
+    "description": "Search UTF-8 file contents. Literal matching by default; set regex for a regular expression. Returns paths, line numbers, and matching lines; a very long line comes back as the part around the match. Skips symlinks, large/binary files, hidden directories, node_modules, target, and what the workspace's .gitignore lists unless include_hidden is set.",
     "parameters": {
       "additionalProperties": false,
       "required": [

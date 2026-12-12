@@ -51,3 +51,69 @@ fn search_and_globs_are_bounded_skip_binary_and_do_not_follow_symlinks() {
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(outside).unwrap();
 }
+
+#[test]
+fn searches_skip_what_gitignore_lists_and_clip_long_lines() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    fs::create_dir_all(root.join("dist")).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join(".gitignore"), "dist/\n*.log\n!keep.log\n").unwrap();
+    fs::write(root.join("src/app.js"), "const needle = 1;\n").unwrap();
+    let minified = format!("{}needle{}", "a".repeat(5000), "b".repeat(5000));
+    fs::write(root.join("dist/app.min.js"), &minified).unwrap();
+    fs::write(root.join("debug.log"), "needle\n").unwrap();
+    fs::write(root.join("keep.log"), "needle\n").unwrap();
+    let get = |name, args: serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(&workspace.execute(name, &args.to_string()).output).unwrap()
+    };
+    let paths = |result: &serde_json::Value| -> Vec<String> {
+        result["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["path"].as_str().or(m.as_str()).unwrap().to_owned())
+            .collect()
+    };
+    let found = get("search_files", json!({"pattern":"needle"}));
+    assert_eq!(paths(&found), ["keep.log", "src/app.js"]);
+    let globbed = get("glob_files", json!({"pattern":"**/*.js"}));
+    assert_eq!(paths(&globbed), ["src/app.js"]);
+    // Asked for by name, or with include_hidden, what is ignored is still searched;
+    // a long line comes back as the part around the match.
+    let inside = get("search_files", json!({"path":"dist","pattern":"needle"}));
+    let line = inside["matches"][0]["text"].as_str().unwrap();
+    assert!(
+        line.len() < 400 && line.starts_with('…') && line.ends_with('…'),
+        "{line}"
+    );
+    assert!(line.contains("aneedleb"));
+    let everything = get(
+        "search_files",
+        json!({"pattern":"needle","include_hidden":true}),
+    );
+    assert_eq!(paths(&everything).len(), 4);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_file_with_very_long_lines_can_still_be_read() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let long = "x".repeat(200_000);
+    fs::write(root.join("app.min.js"), format!("// header\n{long}\nend\n")).unwrap();
+    let read: serde_json::Value = serde_json::from_str(
+        &workspace
+            .execute("read_file", &json!({"path":"app.min.js"}).to_string())
+            .output,
+    )
+    .unwrap();
+    let content = read["content"].as_str().unwrap();
+    assert!(content.starts_with("1: // header\n2: xxx"), "{read}");
+    assert!(content.contains(&format!(
+        " …[{} more bytes on this line]\n3: end",
+        200_000 - 48 * 1024
+    )));
+    assert!(read["long_lines"].is_string());
+    fs::remove_dir_all(root).unwrap();
+}
