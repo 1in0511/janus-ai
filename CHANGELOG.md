@@ -91,6 +91,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A model that makes the same tool call and gets the same result three rounds in a row is told that running it again will not change it, instead of spending the request's rounds on it; a fix-and-retest cycle, whose result changes, is not affected.
+- Pasting a large picture no longer holds up the window while it is turned into pixels: the pasteboard is read with the rest of the attachment work.
 - A large tool result after a long request no longer ends the task with "exceeds the model's context limit" after the tool already ran: each round's results now share what the request, recent exchanges and index leave of the window, not half of all of it, and when even that does not fit the latest results are clipped harder, the rest one `recall` away. A model whose window is not detected (32K assumed) hit this with a 400-line read after a long message.
 - When the service itself refuses a round as too long, Janus counts a quarter more from then on and sends the round once more with every earlier round folded, instead of ending the task. Claude's wording ("input length and `max_tokens` exceed context limit") is recognised.
 - Claude models that think adaptively are sent `max_tokens` 32,000, and that much of the window is now kept for the answer, so the request no longer goes over the window by the difference.

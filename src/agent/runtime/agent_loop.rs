@@ -489,6 +489,37 @@ fn fold_all(rounds: &[Round]) -> Folding {
     }
 }
 
+/// Told to a model that makes the same call, and gets the same result, round after round.
+const REPEATED: &str = "This exact call returned exactly this in each of the last rounds as \
+    well; running it again will not change it. Use the result, or try something different.";
+
+/// `output`, with a note when the last two rounds each made this exact call and got
+/// exactly this back. A model stuck in such a loop would otherwise spend every round
+/// of the request on it; the ordinary fix-and-retest cycle, whose result changes or
+/// which edits between runs, is left alone.
+fn repeat_note(rounds: &[Round], call: &ToolCall, output: String) -> String {
+    let noted = |output: &str| match serde_json::from_str::<Value>(output) {
+        Ok(Value::Object(mut fields)) => {
+            fields.insert("repeated".into(), json!(REPEATED));
+            Value::Object(fields).to_string()
+        }
+        _ => format!("{output}\n[{REPEATED}]"),
+    };
+    let with_note = noted(&output);
+    let same = rounds
+        .iter()
+        .rev()
+        .take_while(|round| {
+            round.exchanges.iter().any(|exchange| {
+                exchange.call.name == call.name
+                    && exchange.call.arguments == call.arguments
+                    && (exchange.output == output || exchange.output == with_note)
+            })
+        })
+        .count();
+    if same >= 2 { with_note } else { output }
+}
+
 /// The messages for the next model call, rebuilt from scratch.
 /// The index of earlier requests, oldest first, within `budget`. When not all fit, the
 /// first requests keep up to a quarter of it, since a conversation's rules and setup
@@ -1198,7 +1229,7 @@ pub(super) async fn run(
                 }))
                 .await;
                 for (call, result) in group.into_iter().zip(results) {
-                    let output = result.output.clone();
+                    let output = repeat_note(&rounds, &call, result.output.clone());
                     reporter.tool_completed(&call, result);
                     exchanges.push(Exchange::new(calls + exchanges.len(), call, output, share));
                 }
@@ -1225,6 +1256,10 @@ pub(super) async fn run(
                 let text = result.output.clone();
                 reporter.tool_completed(&call, result);
                 text
+            };
+            let output = match call.name.as_str() {
+                "recall" => output,
+                _ => repeat_note(&rounds, &call, output),
             };
             exchanges.push(
                 Exchange::new(calls + exchanges.len(), call, output, share).with_image(image),

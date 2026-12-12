@@ -12,6 +12,16 @@ pub(super) enum Input {
     File(PathBuf),
     Bytes(String, Vec<u8>),
     Clipboard(arboard::ImageData<'static>),
+    /// The picture on the pasteboard, read by the worker: turning a large one into
+    /// pixels takes a while.
+    Pasteboard,
+}
+
+/// The picture on the pasteboard, if there is one.
+fn pasted_picture() -> Option<arboard::ImageData<'static>> {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.get_image())
+        .ok()
 }
 
 impl JanusApp {
@@ -24,13 +34,18 @@ impl JanusApp {
     }
 
     pub(super) fn paste_image(&mut self) {
-        // Capture the pasteboard now; the worker may run after it changes.
-        let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        let Some(id) = self.state.selected else {
             return;
         };
-        if let Ok(image) = clipboard.get_image() {
-            self.add_attachments(vec![Input::Clipboard(image)]);
+        // While other files are read, the picture waits its turn, so it is taken now:
+        // the pasteboard may change before then.
+        if self.attachments_loading.contains(&id) {
+            if let Some(image) = pasted_picture() {
+                self.add_attachments(vec![Input::Clipboard(image)]);
+            }
+            return;
         }
+        self.add_attachments(vec![Input::Pasteboard]);
     }
 
     pub(super) fn dropped_attachments(&mut self, context: &egui::Context) {
@@ -98,6 +113,13 @@ impl JanusApp {
             .unwrap_or_else(crate::storage::Store::default_path);
         let emit = self.emit.clone();
         std::thread::spawn(move || {
+            let inputs: Vec<Input> = inputs
+                .into_iter()
+                .filter_map(|input| match input {
+                    Input::Pasteboard => pasted_picture().map(Input::Clipboard),
+                    input => Some(input),
+                })
+                .collect();
             let repository = Repository::new(&database);
             let mut added = Vec::new();
             let result = (|| {
@@ -112,6 +134,8 @@ impl JanusApp {
                     let attachment = match input {
                         Input::File(path) => repository.add_file(&path)?,
                         Input::Bytes(name, bytes) => repository.add_bytes(&name, &bytes)?,
+                        // Read above.
+                        Input::Pasteboard => continue,
                         Input::Clipboard(image) => {
                             if image.width.saturating_mul(image.height) > 40_000_000 {
                                 return Err(t!(

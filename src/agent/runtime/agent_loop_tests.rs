@@ -1110,3 +1110,29 @@ fn pages_fetched_in_one_round_are_read_at_the_same_time() {
         "{elapsed:?}"
     );
 }
+
+#[test]
+fn a_call_repeated_with_the_same_result_round_after_round_is_pointed_out() {
+    let same = || call("read_file", json!({"path":"a.txt"}));
+    let script = vec![same(), same(), same(), same(), answer("done")];
+    let (result, sent) = drive(
+        script,
+        vec![Message::text(Role::User, "read a.txt")],
+        &[("a.txt", "alpha\n")],
+    );
+    assert_eq!(result.unwrap(), "done");
+    let latest = |n: usize| tool_results(&sent[n]).pop().unwrap();
+    // The first two reads are plain; from the third the model is told.
+    assert!(!latest(1).contains("repeated") && !latest(2).contains("repeated"));
+    for n in [3, 4] {
+        let result: Value = serde_json::from_str(&latest(n)).unwrap();
+        assert!(
+            result["repeated"]
+                .as_str()
+                .unwrap()
+                .contains("will not change"),
+            "{result}"
+        );
+        assert!(result["content"].as_str().unwrap().contains("alpha"));
+    }
+}
