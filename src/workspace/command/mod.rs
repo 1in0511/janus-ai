@@ -1,5 +1,7 @@
 #[cfg(unix)]
 mod guard;
+#[cfg(target_os = "macos")]
+mod marked;
 mod process;
 mod sandbox;
 

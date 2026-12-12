@@ -273,22 +273,20 @@ fn timeout_and_cancellation_kill_background_children() {
 fn a_command_returns_when_it_ends_though_a_detached_child_holds_its_output() {
     let root = fixture();
     let workspace = Workspace::open(&root).unwrap();
+    // Daemons that leave the command's process group, by `setsid` or by forking twice,
+    // end with it.
     let started = std::time::Instant::now();
     let result = command(
         &workspace,
-        json!({"command":"perl -e 'use POSIX; setsid(); sleep 4' & sleep 0.5; printf done","timeout_ms":20000}),
+        json!({"command":"perl -e 'use POSIX; setsid(); sleep 1; open F, \">detached\"' & perl -e 'fork and exit; setsid(); fork and exit; sleep 1; open F, \">daemon\"' & sleep 0.5; printf done","timeout_ms":20000}),
     );
     assert!(started.elapsed() < Duration::from_secs(3), "{result}");
     assert_eq!(result["exit_code"], 0, "{result}");
     assert_eq!(result["timed_out"], false, "{result}");
     assert_eq!(result["stdout"], "done", "{result}");
-    // Where the sandbox ends every process with the command, nothing is left to wait for.
-    if cfg!(target_os = "macos") || result.get("note").is_some() {
-        assert!(
-            result["note"].as_str().unwrap().contains("start_process"),
-            "{result}"
-        );
-    }
+    assert!(result.get("note").is_none(), "{result}");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!root.join("detached").exists() && !root.join("daemon").exists());
     // Bubblewrap reports its child's signal as an exit code of 128 and the signal.
     let killed = command(&workspace, json!({"command":"kill -9 $$"}));
     let expected = match cfg!(target_os = "macos") {

@@ -142,6 +142,8 @@ fn watch(mut input: impl Read, directory: &Path) -> io::Result<()> {
         }
     }
     terminate(pid as u32);
+    #[cfg(target_os = "macos")]
+    super::marked::terminate(directory);
     let _ = fs::remove_dir_all(directory);
     Ok(())
 }

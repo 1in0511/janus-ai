@@ -113,6 +113,10 @@ impl Prepared {
             ))?,
             #[cfg(target_os = "windows")]
             job,
+            #[cfg(target_os = "macos")]
+            directory: self._sandbox.directory().to_path_buf(),
+            #[cfg(target_os = "macos")]
+            swept: std::sync::atomic::AtomicBool::new(false),
         };
         Ok((child, group))
     }
@@ -123,13 +127,25 @@ pub(super) struct ProcessGroup {
     pub pid: u32,
     #[cfg(target_os = "windows")]
     job: sandbox::Job,
+    /// The command's private directory, which only its sandbox may write, and whether
+    /// the processes that left its group have been ended.
+    #[cfg(target_os = "macos")]
+    directory: std::path::PathBuf,
+    #[cfg(target_os = "macos")]
+    swept: std::sync::atomic::AtomicBool,
 }
 impl ProcessGroup {
+    /// Ends the command's processes, those that left its group with `setsid` included.
     pub(super) fn terminate(&self) {
         #[cfg(unix)]
         terminate(self.pid);
         #[cfg(target_os = "windows")]
         self.job.terminate();
+        // Once the group is gone none is left to start another, so one sweep will do.
+        #[cfg(target_os = "macos")]
+        if !self.swept.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            super::marked::terminate(&self.directory);
+        }
     }
 }
 impl Drop for ProcessGroup {
