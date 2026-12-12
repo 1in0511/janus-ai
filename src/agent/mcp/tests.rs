@@ -710,10 +710,11 @@ fn a_server_without_tools_is_ready_and_one_can_start_elsewhere() {
 #[test]
 fn placeholders_are_filled_in_as_other_clients_write_them() {
     let root = PathBuf::from("/work/site");
-    let home = std::env::var("HOME").unwrap_or_default();
+    // PATH is set everywhere, Windows included.
+    let path = std::env::var("PATH").unwrap();
     assert_eq!(
-        expand("Bearer ${env:HOME}/${HOME}", &root, "s").unwrap(),
-        format!("Bearer {home}/{home}")
+        expand("Bearer ${env:PATH}/${PATH}", &root, "s").unwrap(),
+        format!("Bearer {path}/{path}")
     );
     assert_eq!(
         expand(

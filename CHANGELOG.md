@@ -89,6 +89,11 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- `glob_files` and the `glob` of `search_files` take `{a,b}` alternatives, such as `**/*.{ts,tsx}`, a leading `./`, and folder names in brackets, such as Next.js's `app/[id]/`; before, these matched nothing and said nothing, so a rename could miss its other uses.
+- Searches leave out hidden files as well as folders, as before, but now say how many when nothing is found, and look in them when the glob names them, as `**/.eslintrc*` or `.github/**` do; `.git` is never searched.
+- `move_path` can change only the case of a name, as `button.tsx` to `Button.tsx`, on macOS and Windows, where the new name used to count as an existing file.
+- `apply_patch` no longer places an edit by `read_file` line numbers that an earlier edit in the same batch has moved; it asks for more context instead. If a file cannot be written, the files already written are put back, so a batch is all or nothing. One file named in two spellings of its case is edited once.
+- `read_file` stops a page of long lines at 64 KiB and goes on from there, instead of refusing it; it says `line_endings: "crlf"` for files with Windows line endings, and `write_file` takes `line_endings: "lf"` to change them, where it used to keep CRLF whatever was written.
 - A remote MCP server that forgets its session, after a restart or a redeploy or when it ends idle sessions, gets a new one and the call is sent again, whether it answers with 404, as the protocol says, or with 400, as servers built on the official SDKs do; before, every call failed until Janus restarted. Notifications are sent in order, so a server no longer refuses the tool list for arriving before Janus said it was ready.
 - An MCP server that stops during a request, such as a program that crashed or a connection a proxy closed while idle, is started again by its next call instead of failing the rest of the request.
 - Turning an MCP server off, removing it or changing its configuration stops its program at once, even while another chat still holds its tools; before, a browser server could keep running beside its replacement.

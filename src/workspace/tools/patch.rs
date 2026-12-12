@@ -25,8 +25,10 @@ pub(super) fn execute(
         let relative = string(edit, "path")?;
         let path = workspace.locate(&dir, relative, false)?;
         writable(&path)?;
-        if let Some((_, change)) = plan.iter_mut().find(|(p, _)| *p == path) {
-            change.after = files::edited(&change.after, edit)?;
+        // The same file named twice, perhaps in another case on a file system that
+        // ignores it, is edited once, each edit on what the earlier ones left.
+        if let Some((_, change)) = plan.iter_mut().find(|(p, _)| same_file(&dir, p, &path)) {
+            change.after = files::edited_by(&change.after, edit, false)?;
         } else {
             let before = files::read_text(&dir, &path)?;
             let after = files::edited(&before, edit)?;
@@ -49,9 +51,31 @@ pub(super) fn execute(
             .into());
         }
     }
-    for (path, change) in plan {
-        files::replace(&dir, &path, &change.after)?;
-        changes.push(change);
+    // A write that fails puts back the files already written, so the batch is all or none.
+    for (index, (path, change)) in plan.iter().enumerate() {
+        if let Err(error) = files::replace(&dir, path, &change.after) {
+            for (path, change) in &plan[..index] {
+                let _ = files::replace(&dir, path, change.before.as_deref().unwrap_or(""));
+            }
+            return Err(error);
+        }
     }
-    Ok(json!({"patched_files":changes.len(),"edits":edits.len()}))
+    let patched = plan.len();
+    changes.extend(plan.into_iter().map(|(_, change)| change));
+    Ok(json!({"patched_files":patched,"edits":edits.len()}))
+}
+
+/// Whether `a` and `b` are one file: the same path, or, on a file system that ignores
+/// case, paths that differ only in case and lead to one file.
+fn same_file(dir: &cap_std::fs::Dir, a: &std::path::Path, b: &std::path::Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.to_string_lossy().to_lowercase() != b.to_string_lossy().to_lowercase() {
+        return false;
+    }
+    match (dir.metadata(a), dir.metadata(b)) {
+        (Ok(a), Ok(b)) => super::transfer::same_entry(&a, &b),
+        _ => false,
+    }
 }

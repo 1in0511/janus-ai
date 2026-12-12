@@ -28,7 +28,16 @@ pub(super) fn execute(
     if name == "move_path" {
         writable(&from)?;
     }
-    if dir.symlink_metadata(&to).is_ok() {
+    // On a file system that ignores case, `button.tsx` to `Button.tsx` finds the source
+    // itself at the destination: a rename that changes only the case goes ahead.
+    let case_only = name == "move_path"
+        && from != to
+        && from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase()
+        && match (dir.symlink_metadata(&from), dir.symlink_metadata(&to)) {
+            (Ok(a), Ok(b)) => same_entry(&a, &b),
+            _ => false,
+        };
+    if dir.symlink_metadata(&to).is_ok() && !case_only {
         return Err(t!(
             "目标已存在，不会覆盖",
             "The destination already exists and will not be overwritten"
@@ -58,6 +67,10 @@ pub(super) fn execute(
         .flatten();
     if name == "move_path" {
         rename_exclusive(&dir, &from, &to)
+            .or_else(|error| match case_only {
+                true => dir.rename(&from, &dir, &to),
+                false => Err(error),
+            })
             .map_err(|error| tf!("移动失败：{error}", "Move failed: {error}"))?;
         if let Some(text) = before {
             changes.push(FileChange {
@@ -130,6 +143,20 @@ pub(super) fn execute(
         });
     }
     Ok(json!({"source":source,"destination":destination,"copied_bytes":copied}))
+}
+
+/// Whether two entries are one, as two spellings of a path on a file system that
+/// ignores case are.
+#[cfg(unix)]
+pub(super) fn same_entry(a: &cap_std::fs::Metadata, b: &cap_std::fs::Metadata) -> bool {
+    use cap_std::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+/// Windows ignores case in names: two that differ only in case are one entry.
+#[cfg(not(unix))]
+pub(super) fn same_entry(_: &cap_std::fs::Metadata, _: &cap_std::fs::Metadata) -> bool {
+    true
 }
 
 /// Rename `from` to `to` inside the workspace, failing if `to` already exists. Each

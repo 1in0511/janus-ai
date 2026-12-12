@@ -41,6 +41,79 @@ fn around(line: &str, start: usize, end: usize) -> std::borrow::Cow<'_, str> {
     .into()
 }
 
+/// The glob as several patterns: `{a,b}` alternatives spelled out, a leading `./`
+/// dropped, and, where it has brackets, also a reading that takes them as they are, as
+/// folders like Next.js's `[id]` need.
+fn globs(source: &str) -> Result<Vec<Pattern>, String> {
+    let mut patterns = Vec::new();
+    let mut error = None;
+    for source in alternatives(source) {
+        let mut source = source.as_str();
+        while let Some(rest) = source.strip_prefix("./") {
+            source = rest;
+        }
+        let literal: String = source
+            .chars()
+            .map(|c| match c {
+                '[' => "[[]".to_owned(),
+                ']' => "[]]".to_owned(),
+                c => c.to_string(),
+            })
+            .collect();
+        for source in [source.to_owned(), literal] {
+            match Pattern::new(&source) {
+                Ok(pattern) if !patterns.contains(&pattern) => patterns.push(pattern),
+                Ok(_) => {}
+                Err(e) => error = Some(tf!("无效的 glob：{e}", "Invalid glob: {e}")),
+            }
+        }
+    }
+    match (patterns.is_empty(), error) {
+        (true, Some(error)) => Err(error),
+        _ => Ok(patterns),
+    }
+}
+
+/// `a/{b,c}/*.{ts,tsx}` as each of the paths it stands for, at most 64.
+fn alternatives(source: &str) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let Some(open) = source.find('{') else {
+        return vec![source.to_owned()];
+    };
+    let (mut depth, mut close, mut commas) = (0, None, Vec::new());
+    for (index, &byte) in bytes.iter().enumerate().skip(open) {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(index);
+                    break;
+                }
+            }
+            b',' if depth == 1 => commas.push(index),
+            _ => {}
+        }
+    }
+    let Some(close) = close.filter(|_| !commas.is_empty()) else {
+        return vec![source.to_owned()];
+    };
+    let mut bounds = vec![open];
+    bounds.extend(commas);
+    bounds.push(close);
+    let mut out = Vec::new();
+    for pair in bounds.windows(2) {
+        let choice = &source[pair[0] + 1..pair[1]];
+        let spelled = format!("{}{choice}{}", &source[..open], &source[close + 1..]);
+        for expanded in alternatives(&spelled) {
+            if out.len() < 64 {
+                out.push(expanded);
+            }
+        }
+    }
+    out
+}
+
 pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result<Value, String> {
     let dir = workspace.dir()?;
     let root = workspace.locate(
@@ -70,8 +143,14 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     } else {
         args.get("glob").and_then(Value::as_str).unwrap_or("**/*")
     };
-    let glob =
-        Pattern::new(glob_source).map_err(|e| tf!("无效的 glob：{e}", "Invalid glob: {e}"))?;
+    let globs = globs(glob_source)?;
+    // Hidden files and folders are left out, unless the glob names one, as
+    // `.github/**/*.yml` or `**/.env*` do.
+    let names_hidden = globs.iter().any(|glob| {
+        glob.as_str()
+            .split('/')
+            .any(|part| part.starts_with('.') && part != "." && part != "..")
+    });
     let matcher = if name == "search_files" {
         let pattern = string(args, "pattern")?;
         let pattern = if flag(args, "regex") {
@@ -106,6 +185,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     let mut bytes = 0;
     let mut skipped = 0;
     let mut gitignored = 0;
+    let mut hidden = 0;
     let mut truncated = false;
     'walk: while let Some((path, depth)) = stack.pop() {
         visited += 1;
@@ -138,10 +218,11 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                     entry.map_err(|_| t!("无法读取目录项", "Cannot read a directory entry"))?;
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                if !everything
-                    && (name.starts_with('.')
-                        || ["node_modules", "target"].contains(&name.as_ref()))
-                {
+                if !everything && ["node_modules", "target", ".git"].contains(&name.as_ref()) {
+                    continue;
+                }
+                if !everything && !names_hidden && name.starts_with('.') {
+                    hidden += 1;
                     continue;
                 }
                 let path = path.join(entry.file_name());
@@ -173,15 +254,11 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
             path.strip_prefix(&search_root)
                 .map_err(|_| t!("搜索路径超出范围", "The search path is out of range"))?,
         );
-        if !glob.matches_with(&search_relative, options)
-            && !glob.matches_with(
-                path.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .as_ref(),
-                options,
-            )
-        {
+        let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+        if !globs.iter().any(|glob| {
+            glob.matches_with(&search_relative, options)
+                || glob.matches_with(file_name.as_ref(), options)
+        }) {
             continue;
         }
         if let Some(matcher) = &matcher {
@@ -252,13 +329,20 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     let found_none = matches.is_empty();
     let mut result = json!({"matches":matches,"truncated":truncated,"skipped_files":skipped});
     // What .gitignore lists may be just what was asked for, such as logs: say it is there.
+    let mut notes = Vec::new();
     if gitignored > 0 {
         result["gitignored_entries"] = json!(gitignored);
-        if found_none {
-            result["note"] = json!(format!(
-                "{gitignored} files or folders listed in the workspace's .gitignore were not looked in; set include_hidden to search them too."
-            ));
-        }
+        notes.push(format!(
+            "{gitignored} files or folders listed in the workspace's .gitignore were not looked in; set include_hidden to search them too."
+        ));
+    }
+    if hidden > 0 {
+        notes.push(format!(
+            "{hidden} hidden files or folders (names starting with '.') were not looked in; name them in the glob, as '**/.eslintrc*' or '.github/**', or set include_hidden."
+        ));
+    }
+    if found_none && !notes.is_empty() {
+        result["note"] = json!(notes.join(" "));
     }
     Ok(result)
 }

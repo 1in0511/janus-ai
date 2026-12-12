@@ -239,6 +239,13 @@ fn matching_line_endings(before: Option<&str>, content: &str) -> String {
 }
 
 pub(super) fn edited(before: &str, args: &Value) -> Result<String, String> {
+    edited_by(before, args, true)
+}
+
+/// `edited`; with `by_number` false, `read_file` line numbers in `old_text` do not pick
+/// the place, as in a batch where earlier edits to the file have moved its lines since
+/// they were read.
+pub(super) fn edited_by(before: &str, args: &Value, by_number: bool) -> Result<String, String> {
     let old = string(args, "old_text")?;
     let new = string(args, "new_text")?;
     if old.is_empty() {
@@ -248,7 +255,7 @@ pub(super) fn edited(before: &str, args: &Value) -> Result<String, String> {
         )
         .into());
     }
-    let after = edit_text(before, old, new, flag(args, "replace_all"))?;
+    let after = edit_text(before, old, new, flag(args, "replace_all"), by_number)?;
     if after.len() > MAX_FILE_BYTES {
         return Err(t!("修改后的文件超过 1 MiB", "The modified file exceeds 1 MiB").into());
     }
@@ -259,7 +266,13 @@ pub(super) fn edited(before: &str, args: &Value) -> Result<String, String> {
 /// endings, which `read_file` does not show; else whole lines with the spaces at their
 /// ends left out; else, when `old` was copied with `read_file`'s line numbers, the lines
 /// those numbers name.
-fn edit_text(before: &str, old: &str, new: &str, all: bool) -> Result<String, String> {
+fn edit_text(
+    before: &str,
+    old: &str,
+    new: &str,
+    all: bool,
+    by_number: bool,
+) -> Result<String, String> {
     let crlf_new = if uses_crlf(before) {
         to_crlf(new)
     } else {
@@ -300,7 +313,10 @@ fn edit_text(before: &str, old: &str, new: &str, all: bool) -> Result<String, St
         None => new,
     };
     // The numbers say which lines are meant, unless every match is.
-    if !all && let Some(after) = edit_at_line(before, first, &plain_old, &plain_new) {
+    if !all
+        && by_number
+        && let Some(after) = edit_at_line(before, first, &plain_old, &plain_new)
+    {
         return Ok(after);
     }
     // The numbers are from an earlier read and the lines may have moved since; numbered
@@ -687,6 +703,8 @@ pub(super) fn execute(
             .clamp(1, 400);
         let lines: Vec<_> = text.lines().collect();
         let mut clipped = false;
+        // A page of long lines stops at 64 KiB; the next page goes on from there.
+        let mut size = 0;
         let content: Vec<_> = lines
             .iter()
             .enumerate()
@@ -709,16 +727,20 @@ pub(super) fn execute(
                     line.len() - end
                 )
             })
+            .take_while(|line| {
+                size += line.len() + 1;
+                size <= MAX_OUTPUT_BYTES || size == line.len() + 1
+            })
             .collect();
-        if content.iter().map(String::len).sum::<usize>() > MAX_OUTPUT_BYTES {
-            return Err(t!(
-                "选取的文本超过 64 KiB，请减少 line_count",
-                "The selected text exceeds 64 KiB; reduce line_count"
-            )
-            .into());
-        }
         let mut page =
             json!({"content":content.join("\n"),"total_lines":lines.len(),"start_line":start});
+        if content.len() < count as usize && start - 1 + (content.len() as u64) < lines.len() as u64
+        {
+            page["page_cut"] = json!("This page stopped at 64 KiB; next_page_arguments goes on.");
+        }
+        if uses_crlf(&text) {
+            page["line_endings"] = json!("crlf");
+        }
         if clipped {
             page["long_lines"] = json!(
                 "Lines longer than 48 KiB are cut short here. search_files with a regex shows the part of a long line around a match."
@@ -747,10 +769,12 @@ pub(super) fn execute(
             args,
         )?
     } else {
-        matching_line_endings(
-            before.as_ref().and_then(|x| x.as_deref()),
-            string(args, "content")?,
-        )
+        let content = string(args, "content")?;
+        match args.get("line_endings").and_then(Value::as_str) {
+            Some("lf") => content.replace("\r\n", "\n"),
+            Some("crlf") => to_crlf(content),
+            _ => matching_line_endings(before.as_ref().and_then(|x| x.as_deref()), content),
+        }
     };
     let parent = path.parent().unwrap_or(Path::new("."));
     if !dir.is_dir(crate::workspace::paths::here(parent)) {
@@ -773,5 +797,9 @@ pub(super) fn execute(
             after: after.clone(),
         });
     }
-    Ok(json!({"path":relative,"written_bytes":after.len()}))
+    let mut written = json!({"path":relative,"written_bytes":after.len()});
+    if uses_crlf(&after) {
+        written["line_endings"] = json!("crlf");
+    }
+    Ok(written)
 }

@@ -199,3 +199,72 @@ fn the_files_at_offers_skip_what_searches_skip() {
     assert_eq!(workspace.files(2).len(), 2);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn globs_take_braces_brackets_a_leading_dot_slash_and_named_hidden_files() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    for (path, text) in [
+        ("web/app.ts", "oldName()"),
+        ("web/view.tsx", "oldName()"),
+        ("web/legacy.js", "oldName()"),
+        ("app/[id]/page.tsx", "oldName()"),
+        (".eslintrc.json", "{\"no-console\": 1}"),
+        (".env.example", "KEY="),
+        (".github/workflows/ci.yml", "on: push"),
+        (".git/config", "[core]"),
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), text).unwrap();
+    }
+    let get = |name, args: serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(&workspace.execute(name, &args.to_string()).output).unwrap()
+    };
+    let found = |value: serde_json::Value| -> Vec<String> {
+        value["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m.get("path").unwrap_or(m).as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        found(get("glob_files", json!({"pattern":"**/*.{ts,tsx}"}))),
+        ["app/[id]/page.tsx", "web/app.ts", "web/view.tsx"]
+    );
+    assert_eq!(
+        found(get(
+            "search_files",
+            json!({"pattern":"oldName","glob":"./web/*.{js,ts}"})
+        )),
+        ["web/app.ts", "web/legacy.js"]
+    );
+    assert_eq!(
+        found(get("glob_files", json!({"pattern":"app/[id]/*.tsx"}))),
+        ["app/[id]/page.tsx"]
+    );
+    // Hidden files are left out, and said to be, unless the glob names them.
+    let missed = get("search_files", json!({"pattern":"no-console"}));
+    assert!(found(missed.clone()).is_empty());
+    assert!(
+        missed["note"].as_str().unwrap().contains("hidden"),
+        "{missed}"
+    );
+    assert_eq!(
+        found(get(
+            "search_files",
+            json!({"pattern":"no-console","glob":"**/.eslintrc*"})
+        )),
+        [".eslintrc.json"]
+    );
+    assert_eq!(
+        found(get("glob_files", json!({"pattern":".env*"}))),
+        [".env.example"]
+    );
+    assert_eq!(
+        found(get("glob_files", json!({"pattern":".github/**/*.yml"}))),
+        [".github/workflows/ci.yml"]
+    );
+    assert!(found(get("glob_files", json!({"pattern":".git/*"}))).is_empty());
+    fs::remove_dir_all(root).unwrap();
+}

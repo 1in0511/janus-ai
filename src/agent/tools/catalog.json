@@ -135,7 +135,7 @@
   },
   {
     "name": "write_file",
-    "description": "Create or replace a UTF-8 file (at most 1 MiB). Read existing files first. Missing parent directories are created.",
+    "description": "Create or replace a UTF-8 file (at most 1 MiB). Read existing files first. Missing parent directories are created. A file with CRLF line endings keeps them unless line_endings is 'lf'.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -146,6 +146,13 @@
       "properties": {
         "content": {
           "type": "string"
+        },
+        "line_endings": {
+          "type": "string",
+          "enum": [
+            "lf",
+            "crlf"
+          ]
         },
         "path": {
           "type": "string"
@@ -809,7 +816,7 @@
   },
   {
     "name": "read_file",
-    "description": "Read text with line numbers (UTF-8; GBK and UTF-16 files are decoded and say so). Defaults to 200 lines, at most 400 lines/64 KiB per call and 1 MiB per file; a line over 48 KiB is cut short. PDF, Word, Excel and PowerPoint files (up to 50 MiB) are read as their text: PDFs with [Page n] lines between pages, workbooks as comma-separated rows numbered as in Excel.",
+    "description": "Read text with line numbers (UTF-8; GBK and UTF-16 files are decoded and say so). Defaults to 200 lines, at most 400 lines/64 KiB per call and 1 MiB per file; a line over 48 KiB is cut short. line_endings: 'crlf' marks Windows line endings, which the lines are shown without. PDF, Word, Excel and PowerPoint files (up to 50 MiB) are read as their text: PDFs with [Page n] lines between pages, workbooks as comma-separated rows numbered as in Excel.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -882,7 +889,7 @@
   },
   {
     "name": "glob_files",
-    "description": "Find workspace files with a glob, e.g. '**/*.cpp'. Patterns are relative to path (default '.'); returned paths are relative to the workspace. Skips symlinks, hidden directories, node_modules, target, and what the workspace's .gitignore lists unless include_hidden is set. truncated=true means there are more results; narrow the pattern.",
+    "description": "Find workspace files with a glob, e.g. '**/*.cpp' or 'src/**/*.{ts,tsx}'. Patterns are relative to path (default '.'); returned paths are relative to the workspace. Skips symlinks, hidden files and directories (unless the glob names them, e.g. '.github/**' or '**/.env*'), node_modules, target, and what the workspace's .gitignore lists unless include_hidden is set. truncated=true means there are more results; narrow the pattern.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -931,7 +938,7 @@
   },
   {
     "name": "search_files",
-    "description": "Search UTF-8 file contents. Literal matching by default; set regex for a regular expression. Returns paths, line numbers, and matching lines; a very long line comes back as the part around the match. context_lines adds up to that many lines before and after each match as `before` and `after`; lines already shown with the previous match are not repeated. Skips symlinks, large/binary files, hidden directories, node_modules, target, and what the workspace's .gitignore lists unless include_hidden is set.",
+    "description": "Search UTF-8 file contents. Literal matching by default; set regex for a regular expression. Returns paths, line numbers, and matching lines; a very long line comes back as the part around the match. context_lines adds up to that many lines before and after each match as `before` and `after`; lines already shown with the previous match are not repeated. glob narrows the files, e.g. 'src/**/*.{js,jsx}'. Skips symlinks, large/binary files, hidden files and directories (unless glob names them), node_modules, target, and what the workspace's .gitignore lists unless include_hidden is set.",
     "parameters": {
       "additionalProperties": false,
       "required": [

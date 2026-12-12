@@ -696,3 +696,100 @@ fn line_numbers_in_old_text_never_reach_the_file_or_the_wrong_lines() {
     assert!(!error.is_empty());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_rename_may_change_only_the_case() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    fs::create_dir_all(root.join("components")).unwrap();
+    fs::write(root.join("components/button.tsx"), "export {}\n").unwrap();
+    ok(
+        &workspace,
+        "move_path",
+        json!({"source":"components/button.tsx","destination":"components/Button.tsx"}),
+    );
+    let names: Vec<String> = fs::read_dir(root.join("components"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["Button.tsx"]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_patch_batch_never_reaches_lines_its_own_edits_moved() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let original = "fn a() {\n    one();\n}\n\nfn b() {\n}\n";
+    fs::write(root.join("lib.rs"), original).unwrap();
+    // Line 6 of the file as read is b()'s brace; after the first edit, a()'s is there.
+    let result = workspace.execute(
+        "apply_patch",
+        &json!({"edits":[
+            {"path":"lib.rs","old_text":"    one();","new_text":"    one();\n    two();\n    three();\n    four();"},
+            {"path":"lib.rs","old_text":"6: }","new_text":"    five();\n}"},
+        ]})
+        .to_string(),
+    );
+    assert!(result.output.contains("error"), "{}", result.output);
+    assert_eq!(fs::read_to_string(root.join("lib.rs")).unwrap(), original);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_patch_batch_that_cannot_write_every_file_writes_none() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    fs::create_dir_all(root.join("locked")).unwrap();
+    fs::write(root.join("a.txt"), "alpha\n").unwrap();
+    fs::write(root.join("locked/b.txt"), "beta\n").unwrap();
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o555)).unwrap();
+    let result = workspace.execute(
+        "apply_patch",
+        &json!({"edits":[
+            {"path":"a.txt","old_text":"alpha","new_text":"ALPHA"},
+            {"path":"locked/b.txt","old_text":"beta","new_text":"BETA"},
+        ]})
+        .to_string(),
+    );
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(result.output.contains("error"), "{}", result.output);
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "alpha\n");
+    assert!(result.change.is_none() && result.additional_changes.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn long_lines_page_by_size_and_line_endings_are_shown_and_can_be_changed() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let wide: String = (0..200)
+        .map(|n| format!("{n},{}\n", "x".repeat(400)))
+        .collect();
+    fs::write(root.join("wide.csv"), &wide).unwrap();
+    let page: serde_json::Value =
+        serde_json::from_str(&ok(&workspace, "read_file", json!({"path":"wide.csv"})).output)
+            .unwrap();
+    let shown = page["content"].as_str().unwrap().lines().count();
+    assert!(shown > 100 && shown < 200, "{shown}");
+    assert_eq!(page["next_page_arguments"]["start_line"], shown + 1);
+    assert!(page["page_cut"].is_string());
+
+    fs::write(root.join("deploy.sh"), "#!/bin/sh\r\necho hi\r\n").unwrap();
+    let read: serde_json::Value =
+        serde_json::from_str(&ok(&workspace, "read_file", json!({"path":"deploy.sh"})).output)
+            .unwrap();
+    assert_eq!(read["line_endings"], "crlf");
+    ok(
+        &workspace,
+        "write_file",
+        json!({"path":"deploy.sh","content":"#!/bin/sh\necho hi\n","line_endings":"lf"}),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("deploy.sh")).unwrap(),
+        "#!/bin/sh\necho hi\n"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
