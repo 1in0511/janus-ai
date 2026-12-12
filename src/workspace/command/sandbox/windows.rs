@@ -37,10 +37,11 @@ impl Runtime {
         source: &str,
         cwd: &Path,
         env: &Environment,
+        interactive: bool,
     ) -> Result<tokio::process::Command, String> {
         match self {
             Self::Wsl(wsl) => wsl.command(source, cwd, env),
-            Self::Native(native) => native.command(source, cwd, env),
+            Self::Native(native) => native.command(source, cwd, env, interactive),
         }
     }
 }
@@ -60,8 +61,10 @@ pub(crate) struct Native {
 /// prompts for a password, which would wait on a console nobody sees.
 ///
 /// The command is turned into a script block rather than run as a script file, so that
-/// an error in it is reported in UTF-8 with its own line numbers, `param` and `using`
-/// work at its top, and a policy that allows only signed scripts does not stop it.
+/// an error in it is reported in UTF-8 with its own line numbers, and `param` and
+/// `using` work at its top. Passed as an encoded command, the launcher is no script
+/// file either, so a policy that allows only signed scripts does not stop it; a process
+/// that reads input starts it from a file instead.
 const LAUNCHER: &str = concat!(
     "$janusUtf8 = New-Object System.Text.UTF8Encoding $false\r\n",
     "try { [Console]::OutputEncoding = $janusUtf8 } catch {}\r\n",
@@ -132,11 +135,15 @@ impl Native {
         })
     }
 
+    /// The command as PowerShell starts it. One that reads input is started from a file:
+    /// with an encoded command, Windows PowerShell takes piped input for itself and the
+    /// command never sees it.
     fn command(
         &self,
         source: &str,
         cwd: &Path,
         env: &Environment,
+        interactive: bool,
     ) -> Result<tokio::process::Command, String> {
         use base64::Engine;
         let script = plain_path(&self.directory.path().join("command.ps1"));
@@ -151,20 +158,33 @@ impl Native {
             "The temporary folder's path is not valid Unicode"
         ))?;
         let launcher = LAUNCHER.replace("{script}", &script.replace('\'', "''"));
-        let utf16: Vec<u8> = launcher.encode_utf16().flat_map(u16::to_le_bytes).collect();
         let mut command = tokio::process::Command::new(&self.executable);
+        command.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            // For the scripts the command runs itself, such as npm's npm.ps1, which the
+            // default policy on Windows would refuse.
+            "-ExecutionPolicy",
+            "Bypass",
+        ]);
+        if interactive {
+            let file = plain_path(&self.directory.path().join("launcher.ps1"));
+            // With its byte order mark, Windows PowerShell reads the file as UTF-8.
+            fs::write(&file, format!("\u{feff}{launcher}")).map_err(|_| {
+                t!(
+                    "无法准备工作区命令",
+                    "Could not prepare the workspace command"
+                )
+            })?;
+            command.arg("-File").arg(file);
+        } else {
+            let utf16: Vec<u8> = launcher.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            command
+                .arg("-EncodedCommand")
+                .arg(base64::engine::general_purpose::STANDARD.encode(utf16));
+        }
         command
-            .args([
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                // For the scripts the command runs itself, such as npm's npm.ps1, which
-                // the default policy on Windows would refuse.
-                "-ExecutionPolicy",
-                "Bypass",
-                "-EncodedCommand",
-            ])
-            .arg(base64::engine::general_purpose::STANDARD.encode(utf16))
             .current_dir(plain_path(cwd))
             .envs(env)
             .creation_flags(0x0800_0000); // CREATE_NO_WINDOW

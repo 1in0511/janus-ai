@@ -47,6 +47,11 @@ pub(super) fn prepare(
     let sandbox = sandbox::Runtime::new(workspace)?;
     let environment: sandbox::Environment =
         workspace.network.tool_environment()?.into_iter().collect();
+    // Windows PowerShell started with an encoded command takes over piped input itself,
+    // so a process that reads input is started from a file instead.
+    #[cfg(target_os = "windows")]
+    let mut command = sandbox.command(source, &cwd, &environment, interactive)?;
+    #[cfg(not(target_os = "windows"))]
     let mut command = sandbox.command(source, &cwd, &environment)?;
     command
         .stdin(if interactive {
