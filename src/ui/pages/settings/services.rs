@@ -165,7 +165,7 @@ pub(super) fn show(
                 (ProxyMode::Custom, t!("自定义", "Custom")),
             ],
         );
-        ui.label(RichText::new(t!("自动读取代理环境变量。本地模型地址始终直连。", "Reads proxy environment variables automatically. Local model URLs always connect directly.")).weak());
+        ui.label(RichText::new(t!("自动读取代理环境变量；没有时，命令使用登录 shell 或系统设置里的代理。本地模型地址始终直连。", "Reads proxy environment variables automatically; without them, commands use the proxy your login shell or system settings set. Local model URLs always connect directly.")).weak());
         action.edited |= controls::choice(
             ui,
             t!("作用范围", "Applies to"),
@@ -222,7 +222,7 @@ pub(super) fn show(
                 Err(error) => ui.colored_label(theme::palette(ui.ctx()).error_text(), error),
             };
         }
-        ui.label(RichText::new(t!("公司网络会检查 HTTPS 流量，或自建网关使用自己的证书机构时填写。模型请求、网页工具、MCP 服务器和更新检查都会信任这些证书。", "For a company network that inspects HTTPS, or a gateway with its own certificate authority. Model requests, web tools, MCP servers and update checks all trust these certificates.")).weak());
+        ui.label(RichText::new(t!("公司网络会检查 HTTPS 流量，或自建网关使用自己的证书机构时填写。模型请求、网页工具、工作区命令、MCP 服务器和更新检查都会信任这些证书。", "For a company network that inspects HTTPS, or a gateway with its own certificate authority. Model requests, web tools, workspace commands, MCP servers and update checks all trust these certificates.")).weak());
     });
     egui::CollapsingHeader::new(t!("高级连接", "Advanced connection")).show(ui, |ui| {
         action.edited |= ui.checkbox(&mut draft.enabled, t!("启用此服务", "Enable this service")).changed();

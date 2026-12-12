@@ -114,12 +114,19 @@ pub(super) async fn run(
     let mut dirty = false;
     let mut updates = tokio::time::interval(Duration::from_millis(80));
     updates.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // A background process the command left behind (`server &`) may hold its output open
+    // long after it ended; what it prints within a moment of the end is still read.
+    let drain = tokio::time::sleep(Duration::from_millis(timeout));
+    tokio::pin!(drain);
+    let mut left_open = false;
     while out_open || err_open || status.is_none() {
         tokio::select! {
             _=&mut deadline=>{timed_out=true;break;}
+            _=&mut drain,if status.is_some()=>{left_open=true;break;}
             result=child.wait(),if status.is_none()=>{
                 status=Some(result.map_err(|e|tf!("无法等待命令结束：{e}", "Could not wait for the command to end: {e}"))?);
                 group.terminate();
+                drain.as_mut().reset(tokio::time::Instant::now() + DRAIN);
             }
             result=stdout.read(&mut ob),if out_open=>{let n=result.map_err(|_|t!("读取命令输出失败", "Failed to read command output"))?;out_open=n>0;out.push(&ob[..n]);dirty|=n>0;}
             result=stderr.read(&mut eb),if err_open=>{let n=result.map_err(|_|t!("读取命令错误输出失败", "Failed to read command error output"))?;err_open=n>0;err.push(&eb[..n]);dirty|=n>0;}
@@ -146,12 +153,34 @@ pub(super) async fn run(
             "Command ran longer than {timeout} ms and its process group was stopped"
         ));
     } else if !status.success() {
-        result["error"] = json!(match status.code() {
-            Some(c) => tf!("命令退出码：{c}", "Command exit code: {c}"),
-            None => t!("命令被信号终止", "Command was terminated by a signal").into(),
+        result["error"] = json!(match (status.code(), signal(&status)) {
+            (Some(c), _) => tf!("命令退出码：{c}", "Command exit code: {c}"),
+            (None, Some(s)) => tf!(
+                "命令被信号 {s} 终止",
+                "Command was terminated by signal {s}"
+            ),
+            (None, None) => t!("命令被信号终止", "Command was terminated by a signal").into(),
         });
     }
+    if left_open {
+        result["note"] = json!(
+            "The command ended but a process it started in the background still holds its output, so later output is not shown. Use start_process for servers and watchers."
+        );
+    }
     Ok(result)
+}
+
+/// How long output is still read after a command ended.
+const DRAIN: Duration = Duration::from_millis(500);
+
+#[cfg(unix)]
+fn signal(status: &std::process::ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(status)
+}
+
+#[cfg(not(unix))]
+fn signal(_: &std::process::ExitStatus) -> Option<i32> {
+    None
 }
 
 /// The start of a long output kept beside its end: the first error of a build is often

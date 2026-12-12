@@ -22,6 +22,9 @@ pub(super) use windows::Job;
 #[cfg(target_os = "windows")]
 pub(super) use windows::Runtime;
 
+#[cfg(unix)]
+mod user;
+
 pub(super) type Environment = BTreeMap<OsString, OsString>;
 
 /// The home and cache directories `workspace` keeps from one command to the next, so

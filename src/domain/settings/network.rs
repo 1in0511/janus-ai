@@ -178,24 +178,27 @@ impl NetworkSettings {
                 ])
             }
             ProxyMode::Auto => {
-                let mut vars: Vec<_> = [
-                    "HTTP_PROXY",
-                    "http_proxy",
-                    "HTTPS_PROXY",
-                    "https_proxy",
-                    "ALL_PROXY",
-                    "all_proxy",
-                ]
-                .into_iter()
-                .filter_map(|key| std::env::var_os(key).map(|value| (key.into(), value)))
-                .collect();
+                // Janus's own environment, else the one the login shell exports (an app
+                // opened from the Finder has none), else the system's proxy settings.
+                let mut found = proxies_in(&|key| std::env::var(key).ok());
+                if found.0.is_empty() {
+                    found =
+                        proxies_in(&|key| crate::platform::login::environment().get(key).cloned());
+                }
+                if found.0.is_empty() {
+                    found = system_proxy();
+                }
+                let (proxies, bypass) = found;
+                let mut vars: Vec<(OsString, OsString)> = proxies
+                    .into_iter()
+                    .map(|(key, value)| (key.into(), value.into()))
+                    .collect();
                 if vars.is_empty() {
                     return Ok(vars);
                 }
-                let bypass = std::env::var("NO_PROXY")
-                    .or_else(|_| std::env::var("no_proxy"))
-                    .unwrap_or_default();
-                let bypass: OsString = format!("{bypass},localhost,127.0.0.1,::1,[::1]").into();
+                let bypass: OsString = format!("{bypass},localhost,127.0.0.1,::1,[::1]")
+                    .trim_start_matches(',')
+                    .into();
                 vars.extend([
                     ("NO_PROXY".into(), bypass.clone()),
                     ("no_proxy".into(), bypass),
@@ -204,4 +207,116 @@ impl NetworkSettings {
             }
         }
     }
+}
+
+/// Each proxy variable in both cases: curl reads only `http_proxy`, other tools only
+/// `HTTP_PROXY`.
+const PROXY_VARIABLES: [[&str; 2]; 3] = [
+    ["http_proxy", "HTTP_PROXY"],
+    ["https_proxy", "HTTPS_PROXY"],
+    ["all_proxy", "ALL_PROXY"],
+];
+
+/// Proxy variables and the bypass list that goes with them.
+type Proxies = (Vec<(String, String)>, String);
+
+fn proxies_in(lookup: &dyn Fn(&str) -> Option<String>) -> Proxies {
+    let proxies = PROXY_VARIABLES
+        .into_iter()
+        .filter_map(|names| {
+            let value = names
+                .iter()
+                .filter_map(|name| lookup(name))
+                .find(|value| !value.trim().is_empty())?;
+            Some(names.map(|name| (name.to_owned(), value.clone())))
+        })
+        .flatten()
+        .collect();
+    let bypass = lookup("NO_PROXY")
+        .or_else(|| lookup("no_proxy"))
+        .unwrap_or_default();
+    (proxies, bypass)
+}
+
+/// The HTTP and HTTPS proxies set in the system's network settings, as variables.
+#[cfg(target_os = "macos")]
+fn system_proxy() -> Proxies {
+    let Ok(output) = std::process::Command::new("/usr/sbin/scutil")
+        .arg("--proxy")
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return Default::default();
+    };
+    system_proxy_from(&String::from_utf8_lossy(&output.stdout))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_proxy() -> Proxies {
+    Default::default()
+}
+
+/// The variables `scutil --proxy` describes. SOCKS proxies are left out: Python's pip
+/// fails outright on a SOCKS proxy without an extra package.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) fn system_proxy_from(text: &str) -> Proxies {
+    let mut values = std::collections::HashMap::new();
+    let mut exceptions = Vec::new();
+    for line in text.lines().map(str::trim) {
+        let Some((key, value)) = line.split_once(" : ") else {
+            continue;
+        };
+        if key.parse::<usize>().is_ok() {
+            exceptions.push(value.trim().to_owned());
+        } else {
+            values.insert(key.trim().to_owned(), value.trim().to_owned());
+        }
+    }
+    let proxy = |kind: &str| {
+        let enabled = values
+            .get(&format!("{kind}Enable"))
+            .is_some_and(|v| v == "1");
+        let host = values.get(&format!("{kind}Proxy"))?;
+        let port = values.get(&format!("{kind}Port"))?;
+        (enabled && !host.is_empty()).then(|| format!("http://{host}:{port}"))
+    };
+    let mut proxies = Vec::new();
+    for (kind, names) in [
+        ("HTTP", ["HTTP_PROXY", "http_proxy"]),
+        ("HTTPS", ["HTTPS_PROXY", "https_proxy"]),
+    ] {
+        if let Some(url) = proxy(kind) {
+            proxies.extend(names.map(|name| (name.to_owned(), url.clone())));
+        }
+    }
+    let bypass = exceptions
+        .iter()
+        .filter_map(|exception| bypass_entry(exception))
+        .collect::<Vec<_>>()
+        .join(",");
+    (proxies, bypass)
+}
+
+/// A macOS proxy exception as a `NO_PROXY` entry: `*.local` and `*example.com` name a
+/// domain, `10.*` and `192.168.*` a network; other wildcards cannot be written there.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn bypass_entry(exception: &str) -> Option<String> {
+    let name = exception.trim().trim_start_matches('*');
+    if name.is_empty() {
+        return None;
+    }
+    if !name.contains('*') {
+        return Some(name.to_owned());
+    }
+    let octets = name.strip_suffix(".*")?;
+    let parts: Vec<_> = octets.split('.').collect();
+    let valid = parts.len() < 4 && parts.iter().all(|part| part.parse::<u8>().is_ok());
+    valid.then(|| {
+        let bits = parts.len() * 8;
+        let mut address = parts.clone();
+        address.resize(4, "0");
+        format!("{}/{bits}", address.join("."))
+    })
 }

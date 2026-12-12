@@ -15,6 +15,7 @@ pub struct Runtime {
     path: OsString,
     rustup: Option<PathBuf>,
     developer: Option<PathBuf>,
+    variables: Vec<(OsString, OsString)>,
 }
 impl Runtime {
     pub fn new(workspace: &Workspace) -> Result<Self, String> {
@@ -63,10 +64,10 @@ impl Runtime {
             home,
             cache,
             profile: String::new(),
-            path: std::env::var_os("PATH")
-                .unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+            path: OsString::new(),
             rustup: None,
             developer: None,
+            variables: Vec::new(),
         };
         for child in ["home", "tmp", "cache"] {
             fs::create_dir(runtime.directory.join(child)).map_err(|_| {
@@ -89,13 +90,16 @@ impl Runtime {
             PathBuf::from("/private/var/db/dyld"),
             PathBuf::from("/private/var/db/xcode_select_link"),
             PathBuf::from("/opt/homebrew"),
+            PathBuf::from("/Library/Java"),
+            PathBuf::from("/Library/TeX"),
         ];
         if let Some(active) = active_developer_directory() {
             // xcrun invokes tools that load frameworks next to Contents/Developer.
             read.push(developer_read_root(&active).to_owned());
             runtime.developer = Some(active);
         }
-        if let Some(home) = janus::paths::home_directory() {
+        let user = janus::paths::home_directory();
+        if let Some(home) = &user {
             for part in [
                 ".rustup",
                 ".cargo/bin",
@@ -105,6 +109,9 @@ impl Runtime {
                 ".pyenv/versions",
                 ".volta/tools/image",
                 ".local/share/mise/installs",
+                ".local/share/uv",
+                ".local/share/pipx",
+                ".local/pipx",
                 "Library/Python",
             ] {
                 if let Ok(path) = home.join(part).canonicalize() {
@@ -112,18 +119,27 @@ impl Runtime {
                 }
             }
             runtime.rustup = home.join(".rustup").canonicalize().ok();
-            let mut paths: Vec<_> = std::env::split_paths(&runtime.path).collect();
-            for path in [
-                home.join(".cargo/bin"),
-                PathBuf::from("/opt/homebrew/bin"),
-                PathBuf::from("/usr/local/bin"),
-            ] {
-                if path.is_dir() && !paths.contains(&path) {
-                    paths.push(path);
-                }
-            }
-            runtime.path = std::env::join_paths(paths)
-                .map_err(|_| t!("PATH 包含无效路径", "PATH contains an invalid path"))?;
+        }
+        // What the command installs comes first, then the user's own tools.
+        let tools = super::user::tools(
+            user.as_deref(),
+            &crate::platform::login::path_entries(),
+            &read,
+        );
+        let mut paths = vec![
+            runtime.home.join(".cargo/bin"),
+            runtime.home.join(".local/bin"),
+        ];
+        paths.extend(tools.path);
+        runtime.path = std::env::join_paths(paths)
+            .map_err(|_| t!("PATH 包含无效路径", "PATH contains an invalid path"))?;
+        read.extend(tools.read);
+        runtime.variables = tools.variables;
+        super::user::furnish(&runtime.home, user.as_deref());
+        if let Some(file) = super::user::certificates(&workspace.network, &runtime.directory) {
+            runtime
+                .variables
+                .extend(super::user::certificate_variables(&file));
         }
         let mut write = vec![workspace.root.clone(), runtime.directory.clone()];
         write.extend(kept.into_iter().flatten());
@@ -218,6 +234,7 @@ impl Runtime {
         if let Some(rustup) = &self.rustup {
             vars.push(("RUSTUP_HOME".into(), rustup.clone().into_os_string()));
         }
+        vars.extend(self.variables.iter().cloned());
         if let Some(developer) = &self.developer {
             vars.push(("DEVELOPER_DIR".into(), developer.clone().into_os_string()));
             vars.push((

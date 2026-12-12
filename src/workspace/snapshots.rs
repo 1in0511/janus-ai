@@ -23,6 +23,9 @@ const MAX_FILES: usize = 20_000;
 const MAX_CHANGES: usize = 200;
 const MAX_TEXT: usize = 8 * 1_048_576;
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// A snapshot after the first that takes this long is not taken again in the workspace
+/// for a while.
+const SLOW: Duration = Duration::from_secs(10);
 /// The repository starts over after a day, so contents from old commands go with it.
 const LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// Folders of installed packages and caches, which a workspace without a `.gitignore`
@@ -126,23 +129,32 @@ impl Snapshots {
     /// is too large or Git failed.
     pub(crate) fn take(&self) -> Option<String> {
         let _lock = lock();
-        match self.take_once() {
-            Taken::Tree(tree) => Some(tree),
-            Taken::TooLarge => {
-                too_large().insert(self.root.clone(), Instant::now());
-                None
-            }
+        // The first snapshot reads every file; later ones only what changed.
+        let limit = match self.store.join("index").is_file() {
+            true => SLOW,
+            false => TIMEOUT,
+        };
+        let started = Instant::now();
+        let taken = match self.take_once() {
             // Git's index can be left where a later update cannot go on from it: a lock
             // from a Git that was stopped, or a file that became a folder. Starting it
-            // over only costs reading the files in again.
-            Taken::Failed => {
+            // over only costs reading the files in again, unless reading them is what
+            // took too long.
+            Taken::Failed if started.elapsed() < limit => {
                 let _ = std::fs::remove_file(self.store.join("index.lock"));
                 let _ = std::fs::remove_file(self.store.join("index"));
-                match self.take_once() {
-                    Taken::Tree(tree) => Some(tree),
-                    _ => None,
-                }
+                self.take_once()
             }
+            taken => taken,
+        };
+        // Every command waits for two snapshots, so a workspace that is slow to take in
+        // goes without them for a while, as one with too many files does.
+        if matches!(taken, Taken::TooLarge) || started.elapsed() >= limit {
+            too_large().insert(self.root.clone(), Instant::now());
+        }
+        match taken {
+            Taken::Tree(tree) => Some(tree),
+            _ => None,
         }
     }
 

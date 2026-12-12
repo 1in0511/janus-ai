@@ -89,6 +89,13 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Workspace commands find the programs on your login shell's `PATH`, such as those of Homebrew, nvm, pyenv, Bun, Conda or `~/.local/bin`, not only the system's and Cargo's; the folders those programs live in become readable to commands, never the home folder itself or folders of secrets such as `.ssh`. What a command installs with `cargo install` or `pipx` is found by the next one.
+- Commits that commands make carry the name and email from your git config instead of a name git made up from the computer's.
+- In the Auto proxy mode, commands use the proxy your login shell exports or, on macOS, the one set in System Settings, with its exceptions, when Janus itself was opened without one; each proxy is passed in both cases, as curl reads only `http_proxy`. Extra trusted root certificates from the network settings reach commands too.
+- Stopping a reply, or sending while it is written, no longer stops the development servers that earlier replies started; only the processes the stopped reply started end.
+- A command that leaves a background process holding its output returns as soon as it ends, with what was printed so far and a note, instead of waiting until the timeout.
+- A command ended by a signal says which one.
+- A workspace that is slow to snapshot is no longer snapshotted before and after every command for an hour, so commands there stop waiting up to 40 seconds each.
 - Going back to an earlier reply in the middle of a chat, then going on or editing a later question, no longer saves the wrong tool steps: the newest reply's steps and model could be lost after a restart, and the middle reply showed the steps of the version left. Traces moved in the list are now saved again in their new places.
 - A workspace folder whose name is not UTF-8, as folders unpacked from archives made on Chinese Windows can be on Linux, is refused when chosen; one already saved no longer makes every save fail.
 - Saving keeps going on a drive that takes no permissions (FAT, exFAT) and leaves a folder named by `JANUS_DATA_DIR` that Janus did not make with its own permissions; the database file is still kept to you where the drive allows it.

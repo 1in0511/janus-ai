@@ -51,7 +51,8 @@ fn sending_during_generation_cancels_the_old_reply_and_immediately_submits_the_d
         chat_frame(&mut app, &context, events);
         assert!(cancelled.try_recv().is_ok());
         assert_eq!(app.active[&1].request, 10);
-        assert_ne!(app.tool_sessions[&1].id(), old_tools.id());
+        // The tool session stays, so processes earlier requests started keep running.
+        assert_eq!(app.tool_sessions[&1].id(), old_tools.id());
         assert!(app.state.chats[0].draft.is_empty());
         assert_eq!(app.state.chats[0].messages[1].content, "Partial answer");
         assert_eq!(

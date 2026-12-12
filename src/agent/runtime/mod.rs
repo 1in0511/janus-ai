@@ -56,6 +56,7 @@ impl Session<'_> {
         crate::trace::event(
             || serde_json::json!({"event":"runtime_start","workspace_granted":self.workspace.is_some(),"connectors":connectors.is_some()}),
         );
+        let running_before = tools.map(|tools| tools.terminals().ids());
         let work = async {
             if let Some(tools) = tools.filter(|_| self.workspace.is_some()) {
                 return agent_loop::run(
@@ -122,7 +123,9 @@ impl Session<'_> {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
-                if let Some(tools) = tools { tools.terminals().stop_all(); }
+                if let (Some(tools), Some(before)) = (tools, &running_before) {
+                    tools.terminals().stop_since(before);
+                }
                 Ok(())
             }
             result = work => {

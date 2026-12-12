@@ -33,6 +33,9 @@ const USER_TOOLS: &[&str] = &[
     ".pyenv/versions",
     ".volta/tools/image",
     ".local/share/mise/installs",
+    ".local/share/uv",
+    ".local/share/pipx",
+    ".local/pipx",
 ];
 
 pub struct Runtime {
@@ -43,6 +46,8 @@ pub struct Runtime {
     disable_userns: bool,
     kept: Option<[PathBuf; 2]>,
     home: Option<PathBuf>,
+    tools: super::user::Tools,
+    certificates: bool,
 }
 
 /// Whether the installed Bubblewrap takes `--disable-userns`, kept once it has been seen
@@ -118,14 +123,39 @@ impl Runtime {
                 )
             })?;
         }
+        let kept = super::kept_directories(workspace)?;
+        let home = janus::paths::home_directory();
+        let guest = directory.path().join("guest");
+        let mut covered: Vec<PathBuf> = SYSTEM.iter().map(PathBuf::from).collect();
+        if let Some(home) = &home {
+            covered.extend(USER_TOOLS.iter().filter_map(|tool| {
+                home.join(tool)
+                    .canonicalize()
+                    .ok()
+                    .filter(|path| path.starts_with(home))
+            }));
+        }
+        let tools = super::user::tools(
+            home.as_deref(),
+            &crate::platform::login::path_entries(),
+            &covered,
+        );
+        let private_home = match &kept {
+            Some([home, _]) => home.clone(),
+            None => guest.join("home"),
+        };
+        super::user::furnish(&private_home, home.as_deref());
+        let certificates = super::user::certificates(&workspace.network, &guest).is_some();
         Ok(Self {
             directory,
             workspace: workspace.root.clone(),
             offline: workspace.network.offline_commands,
             executable,
             disable_userns,
-            kept: super::kept_directories(workspace)?,
-            home: janus::paths::home_directory(),
+            kept,
+            home,
+            tools,
+            certificates,
         })
     }
 
@@ -159,11 +189,9 @@ impl Runtime {
                     "The command directory is outside the workspace"
                 )
             })?);
-        let mut path = vec![
-            PathBuf::from("/usr/local/bin"),
-            PathBuf::from("/usr/bin"),
-            PathBuf::from("/bin"),
-        ];
+        // What the command installs comes first, then the user's own tools.
+        let mut path = vec![guest.join("home/.cargo/bin"), guest.join("home/.local/bin")];
+        path.extend(self.tools.path.iter().cloned());
         let mut variables: Environment = [
             ("HOME", guest.join("home")),
             ("TMPDIR", guest.join("tmp")),
@@ -194,7 +222,15 @@ impl Runtime {
             if home.join(".rustup").is_dir() {
                 variables.insert("RUSTUP_HOME".into(), home.join(".rustup").into_os_string());
             }
-            path.insert(0, home.join(".cargo/bin"));
+        }
+        for directory in &self.tools.read {
+            command.arg("--ro-bind").arg(directory).arg(directory);
+        }
+        variables.extend(self.tools.variables.iter().cloned());
+        if self.certificates {
+            variables.extend(super::user::certificate_variables(
+                &guest.join("certificates.pem"),
+            ));
         }
         let path = std::env::join_paths(path).map_err(|_| {
             t!(

@@ -17,7 +17,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
-        Arc, LazyLock, Mutex, OnceLock,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -481,7 +481,7 @@ fn expand(text: &str, root: &Path, server: &str) -> Result<String, String> {
         let name = name.strip_prefix("env:").unwrap_or(name);
         let value = std::env::var(name)
             .ok()
-            .or_else(|| login_environment().get(name).cloned())
+            .or_else(|| crate::platform::login::environment().get(name).cloned())
             .filter(|value| !value.is_empty());
         match (value, default) {
             (Some(value), _) => out.push_str(&value),
@@ -1089,7 +1089,7 @@ pub(crate) fn output(
 /// Programs are found in the login shell's PATH: an app opened from the Finder or a
 /// desktop launcher gets a shorter one, without Homebrew, nvm or Cargo.
 fn command(config: &McpServer, root: &Path) -> tokio::process::Command {
-    let path = search_path();
+    let path = crate::platform::login::search_path();
     let mut command = tokio::process::Command::new(program(&config.command, &path));
     let base = match root.as_os_str().is_empty() {
         true => unrooted_directory(),
@@ -1139,90 +1139,6 @@ fn program(command: &str, path: &OsString) -> PathBuf {
         }
     }
     candidate
-}
-
-fn search_path() -> OsString {
-    static PATH: OnceLock<OsString> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
-            .map(|path| std::env::split_paths(&path).collect())
-            .unwrap_or_default();
-        let mut extra: Vec<PathBuf> = login_environment()
-            .get("PATH")
-            .map(|path| std::env::split_paths(path).collect())
-            .unwrap_or_default();
-        if let Some(home) = janus::paths::home_directory() {
-            extra.extend([home.join(".cargo/bin"), home.join(".local/bin")]);
-        }
-        if cfg!(unix) {
-            extra.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-        }
-        for path in extra {
-            if path.is_dir() && !paths.contains(&path) {
-                paths.push(path);
-            }
-        }
-        std::env::join_paths(paths).unwrap_or_default()
-    })
-    .clone()
-}
-
-/// The environment the user's login shell sets up, read once: an app opened from the
-/// Finder or a desktop launcher does not get it.
-fn login_environment() -> &'static HashMap<String, String> {
-    static ENVIRONMENT: OnceLock<HashMap<String, String>> = OnceLock::new();
-    ENVIRONMENT.get_or_init(read_login_environment)
-}
-
-#[cfg(unix)]
-fn read_login_environment() -> HashMap<String, String> {
-    use std::io::Read;
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let marker = "__JANUS_ENV__";
-    let print = format!("printf '{marker}'; env -0; printf '{marker}'");
-    let Ok(mut child) = std::process::Command::new(&shell)
-        .args(["-i", "-l", "-c", &print])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    else {
-        return HashMap::new();
-    };
-    let Some(mut stdout) = child.stdout.take() else {
-        return HashMap::new();
-    };
-    let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
-        text
-    });
-    // A shell whose start-up files wait for input is given up on.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match child.try_wait() {
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            Ok(Some(_)) => break,
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-        }
-    }
-    let text = reader.join().unwrap_or_default();
-    text.split(marker)
-        .nth(1)
-        .unwrap_or_default()
-        .split('\0')
-        .filter_map(|pair| pair.split_once('='))
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect()
-}
-
-#[cfg(not(unix))]
-fn read_login_environment() -> HashMap<String, String> {
-    HashMap::new()
 }
 
 mod http;

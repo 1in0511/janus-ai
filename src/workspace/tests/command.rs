@@ -269,6 +269,32 @@ fn timeout_and_cancellation_kill_background_children() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_command_returns_when_it_ends_though_a_detached_child_holds_its_output() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let started = std::time::Instant::now();
+    let result = command(
+        &workspace,
+        json!({"command":"perl -e 'use POSIX; setsid(); sleep 4' & sleep 0.5; printf done","timeout_ms":20000}),
+    );
+    assert!(started.elapsed() < Duration::from_secs(3), "{result}");
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert_eq!(result["timed_out"], false, "{result}");
+    assert_eq!(result["stdout"], "done", "{result}");
+    // Where the sandbox ends every process with the command, nothing is left to wait for.
+    if cfg!(target_os = "macos") || result.get("note").is_some() {
+        assert!(
+            result["note"].as_str().unwrap().contains("start_process"),
+            "{result}"
+        );
+    }
+    let killed = command(&workspace, json!({"command":"kill -9 $$"}));
+    assert_eq!(killed["error"], "命令被信号 9 终止", "{killed}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn captures_bounded_output_without_blocking_and_validates_arguments() {
     let root = fixture();
     let workspace = Workspace::open(&root).unwrap();

@@ -97,9 +97,18 @@ impl TerminalManager {
         Ok(())
     }
 
-    pub(crate) fn stop_all(&self) {
-        for session in self.0.sessions.lock().unwrap().values() {
-            session.stop();
+    /// The processes running now, to tell apart those a request goes on to start.
+    pub(crate) fn ids(&self) -> std::collections::BTreeSet<String> {
+        self.0.sessions.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// Stops the processes started since `before`: a stopped request takes its own
+    /// along, and leaves those of earlier ones, such as a dev server, running.
+    pub(crate) fn stop_since(&self, before: &std::collections::BTreeSet<String>) {
+        for (id, session) in self.0.sessions.lock().unwrap().iter() {
+            if !before.contains(id) {
+                session.stop();
+            }
         }
     }
 

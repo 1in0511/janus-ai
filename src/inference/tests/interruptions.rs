@@ -205,6 +205,91 @@ fn stop_ends_the_persistent_terminals_the_request_started() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS command sandbox")]
+fn stop_leaves_the_processes_of_earlier_requests_running() {
+    let root = crate::workspace::fixture();
+    let workspace = crate::workspace::Workspace::open(&root).unwrap();
+    let tools = SessionTools::new(workspace.clone());
+    let start = |file: &str| {
+        tool_turn(
+            false,
+            &[(
+                "start_process",
+                json!({"command": format!("while true; do printf x >> {file}; sleep 0.05; done")}),
+            )],
+        )
+    };
+    // The first request starts a server and finishes.
+    let (settings, _count, served) = holding_server(vec![
+        Some(json_reply("200 OK", "", &start("server"))),
+        Some(json_reply(
+            "200 OK",
+            "",
+            &super::agent_tools::text_turn(false, "running"),
+        )),
+    ]);
+    let (emit, receiver) = events();
+    let _first = spawn_chat_with_tools(
+        settings,
+        user("start the server"),
+        Some(workspace.clone()),
+        1,
+        1,
+        emit,
+        Some(tools.clone()),
+    );
+    served.recv_timeout(Duration::from_secs(10)).unwrap();
+    let (error, _) = finished(&receiver, Duration::from_secs(20));
+    assert!(error.is_none(), "{error:?}");
+    // The next one starts a watcher and is stopped.
+    let (settings, _count, served) = holding_server(vec![
+        Some(json_reply("200 OK", "", &start("watcher"))),
+        None,
+    ]);
+    let (emit, receiver) = events();
+    let cancel = spawn_chat_with_tools(
+        settings,
+        user("start a watcher"),
+        Some(workspace),
+        1,
+        2,
+        emit,
+        Some(tools.clone()),
+    );
+    served.recv_timeout(Duration::from_secs(10)).unwrap();
+    served.recv_timeout(Duration::from_secs(20)).unwrap();
+    cancel.send(()).unwrap();
+    let (error, _) = finished(&receiver, Duration::from_secs(10));
+    assert!(error.is_none(), "{error:?}");
+    let active = || {
+        tools
+            .terminals()
+            .snapshots()
+            .iter()
+            .filter(|s| s.status.active())
+            .count()
+    };
+    for _ in 0..100 {
+        if active() == 1 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(active(), 1, "only the stopped request's process ends");
+    let size = |path: &std::path::Path| fs::metadata(path).map_or(0, |m| m.len());
+    let (server, watcher) = (size(&root.join("server")), size(&root.join("watcher")));
+    thread::sleep(Duration::from_millis(400));
+    assert!(size(&root.join("server")) > server, "the server stopped");
+    assert_eq!(
+        size(&root.join("watcher")),
+        watcher,
+        "the watcher still runs"
+    );
+    tools.shutdown();
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Collect step snapshots until `Finished`.
 fn steps_until_finished(
     receiver: &mpsc::Receiver<Event>,

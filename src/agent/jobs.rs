@@ -114,9 +114,10 @@ pub(crate) fn spawn_request(
                 tokio::pin!(generate);
                 tokio::select! {
                     biased;
+                    // The run stops the processes this request started; those of
+                    // earlier requests keep running.
                     _ = &mut cancelled => {
                         cancellation.cancel();
-                        if let Some(tools) = &tools { tools.terminals().stop_all(); }
                         generate.await
                     },
                     result = &mut generate => result,

@@ -293,10 +293,9 @@ impl JanusApp {
         self.questions.remove(&id);
         // A stopped reply sends nothing after it; the message stays in the field.
         self.send_after.remove(&id);
-        // Retire the old session before a new request can start using terminals.
-        if let Some(tools) = self.tool_sessions.remove(&id) {
-            tools.shutdown();
-        }
+        // The request's calls end with it, and so do the processes it started; the tool
+        // session stays, so a dev server an earlier request started keeps running for
+        // the next one.
         if let Some(job) = self.active.remove(&id) {
             let _ = job.cancel.send(());
             if let Some(chat) = self.state.chats.iter_mut().find(|c| c.id == id) {

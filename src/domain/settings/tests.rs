@@ -256,3 +256,46 @@ fn choosing_another_provider_drops_what_belonged_to_the_old_one() {
     service.provider_changed(Provider::OpenAi);
     assert_eq!(service.name, "Work");
 }
+
+#[test]
+fn the_system_proxy_reaches_commands_with_its_exceptions() {
+    let text = "<dictionary> {
+  ExceptionsList : <array> {
+    0 : *zhihu.com
+    1 : *.local
+    2 : localhost
+    3 : 127.*
+    4 : 192.168.*
+    5 : 172.2*
+    6 : 10.0.0.*
+  }
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7891
+  HTTPSProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 7892
+  SOCKSProxy : 127.0.0.1
+}";
+    let (proxies, bypass) = super::network::system_proxy_from(text);
+    let proxies: Vec<_> = proxies.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    assert_eq!(
+        proxies,
+        [
+            "HTTP_PROXY=http://127.0.0.1:7890",
+            "http_proxy=http://127.0.0.1:7890",
+            "HTTPS_PROXY=http://127.0.0.1:7891",
+            "https_proxy=http://127.0.0.1:7891",
+        ]
+    );
+    assert_eq!(
+        bypass,
+        "zhihu.com,.local,localhost,127.0.0.0/8,192.168.0.0/16,10.0.0.0/24"
+    );
+    let off = text.replace("HTTPEnable : 1", "HTTPEnable : 0");
+    let (proxies, _) = super::network::system_proxy_from(&off);
+    assert_eq!(proxies.len(), 2, "{proxies:?}");
+    assert!(super::network::system_proxy_from("").0.is_empty());
+}

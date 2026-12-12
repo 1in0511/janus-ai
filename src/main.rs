@@ -34,6 +34,9 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     };
     let smoke = std::env::args_os().skip(1).any(|arg| arg == "--smoke-ui");
+    if !smoke {
+        platform::login::warm();
+    }
     #[cfg(target_os = "linux")]
     if !smoke {
         platform::shortcut::on_installed_launch();
