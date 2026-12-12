@@ -152,13 +152,37 @@ fn services_that_cannot_read_pdfs_get_their_text() {
         let note = messages[0].attachments[0].text().unwrap();
         assert!(note.starts_with("(Janus could not send this PDF"), "{note}");
     }
-    let settings = Settings::default();
-    let mut messages = vec![message()];
-    crate::inference::prepare_attachments(&settings, &mut messages).unwrap();
+    let official = |provider: Provider, base_url: &str| Settings {
+        connection: crate::domain::settings::ModelService {
+            provider,
+            base_url: base_url.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let reads = |settings: &Settings| {
+        let mut messages = vec![message()];
+        crate::inference::prepare_attachments(settings, &mut messages).unwrap();
+        messages[0].attachments[0].is_pdf()
+    };
     assert!(
-        messages[0].attachments[0].is_pdf(),
+        reads(&official(Provider::OpenAi, "https://api.openai.com/v1")),
         "OpenAI reads the PDF itself"
     );
+    assert!(reads(&official(
+        Provider::Anthropic,
+        "https://api.anthropic.com"
+    )));
+    // LM Studio and gateways set up with the OpenAI preset get the text, as does
+    // MiniMax, which speaks Anthropic's protocol.
+    assert!(!reads(&official(
+        Provider::OpenAi,
+        "http://localhost:1234/v1"
+    )));
+    assert!(!reads(&official(
+        Provider::MiniMax,
+        "https://api.minimaxi.com/anthropic"
+    )));
 }
 
 #[test]
@@ -197,4 +221,74 @@ fn an_attachment_gone_from_an_earlier_message_goes_as_a_note() {
     // The message being sent needs its own.
     let mut messages = vec![message("look", vec![gone])];
     assert!(crate::inference::prepare_attachments(&settings, &mut messages).is_err());
+}
+
+#[test]
+fn a_pdf_too_long_for_the_service_goes_as_its_text() {
+    // 120 pages, each saying the same line.
+    let pages = 120;
+    let content = "BT /F1 12 Tf 72 700 Td (Chapter text.) Tj ET";
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {pages} >>",
+            (0..pages)
+                .map(|i| format!("{} 0 R", i + 4))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+    ];
+    for _ in 0..pages {
+        objects.push(
+            "<< /Type /Page /Parent 2 0 R /Contents 3 0 R /Resources << /Font << /F1 \
+             << /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>"
+                .into(),
+        );
+    }
+    let mut pdf = String::from("%PDF-1.4\n");
+    for (number, body) in (1..).zip(&objects) {
+        pdf.push_str(&format!("{number} 0 obj {body} endobj\n"));
+    }
+    pdf.push_str("trailer << /Root 1 0 R >>\n%%EOF");
+    let settings = Settings {
+        connection: crate::domain::settings::ModelService {
+            provider: Provider::OpenAi,
+            base_url: "https://api.openai.com/v1".into(),
+            context_window_tokens: 1_000_000,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let send = |pdf: &[u8]| {
+        let mut messages = vec![Message {
+            replay: None,
+            role: Role::User,
+            content: "summarize".into(),
+            reasoning_content: None,
+            attachments: vec![attachment("book.pdf", "application/pdf", pdf)],
+        }];
+        crate::inference::prepare_attachments(&settings, &mut messages).unwrap();
+        messages.remove(0).attachments.remove(0)
+    };
+    let file = send(pdf.as_bytes());
+    assert_eq!(file.media_type, "text/plain");
+    assert!(file.text().unwrap().contains("Chapter text."));
+    // A short one still goes as it is.
+    let short = pdf.replace(&format!("/Count {pages}"), "/Count 1");
+    let short = short.replacen(
+        &format!(
+            "[{}]",
+            (0..pages)
+                .map(|i| format!("{} 0 R", i + 4))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        "[4 0 R]",
+        1,
+    );
+    assert!(send(short.as_bytes()).is_pdf());
 }

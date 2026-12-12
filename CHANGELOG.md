@@ -217,6 +217,10 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - "Regenerate with" another model chooses that model only once the confirmation is accepted; cancelled, the model stays as it was.
 - A new chat holding only attachments or a saved prompt stays in the list and is not reused for the next new chat.
 - A request that runs into an internal error ends with a message pointing to the crash report, instead of leaving the chat waiting until Stop.
+- PDFs go as their text to LM Studio, llama.cpp and other services set up with the OpenAI preset, and to MiniMax, which refuse PDF files; only OpenAI's own address, OpenRouter, Claude and Gemini get the file itself.
+- A PDF of more than 100 pages, or one whose pages would take most of the model's window, goes as its text, which fits where the file would be refused.
+- In workspace chats, files attached to earlier requests are named beside them, so the model still knows they were sent.
+- A PDF with a stray line or byte order mark before its header can be attached.
 
 ### Release
 

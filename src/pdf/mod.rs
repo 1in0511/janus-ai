@@ -23,13 +23,40 @@ pub(crate) enum Problem {
 
 /// How many pages the PDF has, if it can be read.
 pub(crate) fn page_count(data: &[u8]) -> Option<usize> {
+    use std::{
+        collections::HashMap,
+        hash::{Hash, Hasher},
+        sync::{Mutex, OnceLock},
+    };
+    static PAGES: OnceLock<Mutex<HashMap<u64, Option<usize>>>> = OnceLock::new();
     let head = &data[..data.len().min(1024)];
     if !head.windows(5).any(|window| window == b"%PDF-") {
         return None;
     }
-    let pages = document::Document::parse(data).pages().len();
-    (pages > 0).then_some(pages)
+    // A chat sends its PDFs with every request: each is counted once, told from the
+    // others by its length and three samples.
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    data.len().hash(&mut hasher);
+    for at in [0, data.len() / 2, data.len().saturating_sub(4096)] {
+        data[at..(at + 4096).min(data.len())].hash(&mut hasher);
+    }
+    let key = hasher.finish();
+    let cache = PAGES.get_or_init(Default::default);
+    if let Some(pages) = cache.lock().unwrap().get(&key) {
+        return *pages;
+    }
+    let pages = Some(document::Document::parse(data).pages().len()).filter(|&pages| pages > 0);
+    let mut cache = cache.lock().unwrap();
+    if cache.len() >= 256 {
+        cache.clear();
+    }
+    cache.insert(key, pages);
+    pages
 }
+
+/// What a model is taken to read on each page of a PDF sent as it is: services send it
+/// the page's text and a picture of it, which comes to 1,500 to 3,000 tokens.
+pub(crate) const PAGE_TOKENS: usize = 2_500;
 
 /// The text of each page in order, marked `[Page n]` when there are several. Text past
 /// `limit` bytes is left out, with a note saying where it stops.

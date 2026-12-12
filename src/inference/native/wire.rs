@@ -554,9 +554,18 @@ fn mark_cache_tail(messages: &mut Value) {
 }
 
 /// Whether the service takes PDFs as they are; for the others Janus sends their text.
+/// Only OpenAI's own address and OpenRouter are counted on for OpenAI's protocols: LM
+/// Studio, llama.cpp and the gateways set up with the OpenAI preset refuse file parts;
+/// and on Anthropic's, only Claude, not MiniMax or others that speak it.
 pub(crate) fn reads_pdf(service: &ModelService, api: Api) -> bool {
-    !(api == Api::Ollama
-        || api == Api::Chat && !matches!(service.provider, Provider::OpenAi | Provider::OpenRouter))
+    match api {
+        Api::Ollama => false,
+        Api::Chat | Api::Responses => {
+            service.official_openai() || service.provider == Provider::OpenRouter
+        }
+        Api::Anthropic => service.provider == Provider::Anthropic,
+        Api::Gemini => true,
+    }
 }
 
 pub(crate) fn validate(service: &ModelService, api: Api, has_pdf: bool) -> Result<(), String> {

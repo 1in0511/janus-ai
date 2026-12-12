@@ -4,16 +4,20 @@ use crate::{
     storage::{Store, archive},
 };
 
+/// A store of its own: tests run at once can read the same time, to the microsecond on
+/// macOS, so a counter tells them apart.
 fn store() -> Store {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     Store::new(
         std::env::temp_dir()
             .join(format!(
-                "janus-attachments-{}-{}",
+                "janus-attachments-{}-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
-                    .as_nanos()
+                    .as_nanos(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ))
             .join("state.sqlite3"),
     )
@@ -85,6 +89,17 @@ fn inputs_are_bounded_validated_and_never_trust_serialized_paths() {
     let repository = Repository::new(&store.path);
     assert!(repository.add_bytes("binary.bin", &[0, 1, 2]).is_err());
     assert!(repository.add_bytes("bad.pdf", b"not a PDF").is_err());
+    // A stray line before the header is fine in a file named as a PDF, and only there.
+    let late = b"\r\n%PDF-1.4\n%%EOF\n";
+    assert_eq!(
+        repository.add_bytes("late.pdf", late).unwrap().media_type,
+        "application/pdf"
+    );
+    assert!(
+        repository
+            .add_bytes("notes.txt", b"about %PDF-1.4 headers")
+            .is_ok_and(|file| file.media_type != "application/pdf")
+    );
     assert!(
         repository
             .add_bytes("large.txt", &vec![b'x'; MAX_TEXT_BYTES + 1])

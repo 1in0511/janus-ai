@@ -125,10 +125,6 @@ fn binary_size(value: &Value, key: Option<&str>) -> (usize, usize) {
     }
 }
 
-/// What a model is taken to read on each page of a PDF: services send it the page's
-/// text and a picture of it, which comes to 1,500 to 3,000 tokens.
-const PDF_PAGE_TOKENS: usize = 2_500;
-
 /// What a PDF sent as base64, with or without a `data:` prefix, is taken to cost: by
 /// its pages where they can be counted, by its size where they cannot. Counting reads
 /// the file, so each is counted once.
@@ -176,7 +172,7 @@ fn pdf_tokens(encoded: &str) -> usize {
         }
     };
     match pages {
-        Some(pages) => pages * PDF_PAGE_TOKENS,
+        Some(pages) => pages * crate::pdf::PAGE_TOKENS,
         None => (encoded.len() / 1024).max(IMAGE_TOKENS),
     }
 }

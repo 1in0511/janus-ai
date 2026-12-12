@@ -154,13 +154,20 @@ impl Chat {
                 if let Some(command) = self.commands.get(&index) {
                     message.content = command.expand(&message.content);
                 }
-                if sent_files && message.content.trim().is_empty() && Some(index) != last {
+                // Only the current request's files go along; earlier ones are named, so
+                // the model still knows they were sent.
+                if sent_files && Some(index) != last {
                     let names: Vec<&str> = self.messages[index]
                         .attachments
                         .iter()
                         .map(|attachment| attachment.name.as_str())
                         .collect();
-                    message.content = format!("[Sent files: {}]", names.join(", "));
+                    let note = format!("[Sent files: {}]", names.join(", "));
+                    if message.content.trim().is_empty() {
+                        message.content = note;
+                    } else {
+                        message.content = format!("{}\n\n{note}", message.content);
+                    }
                 }
                 // A reply that was interrupted or failed keeps what it said, the progress
                 // notes beside its tool calls included, marked so the model does not take

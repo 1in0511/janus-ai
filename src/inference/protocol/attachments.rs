@@ -50,7 +50,7 @@ fn prepare_groups<'a>(
                 }
                 Err(error) => return Err(error),
             }
-            if file.is_pdf() && !reads_pdf {
+            if file.is_pdf() && !(reads_pdf && fits_as_pdf(file, settings)) {
                 *file = match pdf_as_text(file, limit) {
                     Ok(text) => text,
                     // A PDF sent before goes as a note, so it does not stop the chat.
@@ -66,6 +66,14 @@ fn prepare_groups<'a>(
         }
     }
     codec.validate_attachments(has_pdf)
+}
+
+/// Whether a PDF can go as it is to a service that reads PDFs: OpenAI and Anthropic take
+/// at most 100 pages, and each page costs as much of the window as a picture of it, so a
+/// long one goes as its text, which takes far less.
+fn fits_as_pdf(file: &Attachment, settings: &Settings) -> bool {
+    let pages = crate::pdf::page_count(file.data.as_deref().unwrap_or_default()).unwrap_or(0);
+    pages <= 100 && pages * crate::pdf::PAGE_TOKENS <= settings.context_window() as usize * 3 / 4
 }
 
 /// A PDF's text, as a text attachment of the same name, for services that cannot read

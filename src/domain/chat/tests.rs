@@ -267,6 +267,15 @@ fn workspace_context_keeps_files_only_requests_and_what_unfinished_replies_said(
     chat.begin(String::new());
     chat.append_answer("The spec asks for two endpoints.");
     // A request whose last model call failed after it had shown its progress.
+    chat.draft_attachments
+        .push(crate::domain::attachment::Attachment {
+            id: "b".into(),
+            name: "notes.txt".into(),
+            media_type: "text/plain".into(),
+            byte_len: 1,
+            path: None,
+            data: None,
+        });
     chat.begin("build them".into());
     chat.start_trace(2);
     chat.append_answer("Created the first endpoint.");
@@ -285,7 +294,7 @@ fn workspace_context_keeps_files_only_requests_and_what_unfinished_replies_said(
         [
             "[Sent files: spec.pdf]",
             "The spec asks for two endpoints.",
-            "build them",
+            "build them\n\n[Sent files: notes.txt]",
             "Created the first endpoint.\n\n[This request ended with an error before it finished.]",
             "continue",
         ]

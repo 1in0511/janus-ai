@@ -253,10 +253,18 @@ pub(crate) fn validate(name: &str, bytes: &[u8]) -> Result<&'static str, String>
         }
         return Ok(media_type);
     }
-    if bytes.starts_with(b"%PDF-") {
+    // Readers take a PDF whose header comes after a few stray bytes, such as a byte
+    // order mark or a blank line some web apps put first, as long as it is named one.
+    let named_pdf = name.to_ascii_lowercase().ends_with(".pdf");
+    if bytes.starts_with(b"%PDF-")
+        || named_pdf
+            && bytes[..bytes.len().min(1024)]
+                .windows(5)
+                .any(|w| w == b"%PDF-")
+    {
         return Ok("application/pdf");
     }
-    if name.to_ascii_lowercase().ends_with(".pdf") {
+    if named_pdf {
         return Err(t!("PDF 文件无效", "The PDF file is invalid").into());
     }
     if crate::office::legacy(name) {
