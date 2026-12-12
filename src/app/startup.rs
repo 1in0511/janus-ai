@@ -85,6 +85,7 @@ impl JanusApp {
             attachments_loading: Default::default(),
             waiting_inputs: Default::default(),
             links_reading: Default::default(),
+            recent_folders: None,
             links_read: Default::default(),
             send_after: Default::default(),
             models_loading: false,

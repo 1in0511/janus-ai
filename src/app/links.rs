@@ -191,31 +191,37 @@ impl JanusApp {
             chat.touch();
             self.dirty = true;
         }
-        let draft = chat.draft.clone();
-        if let Some(error) = refused {
-            self.show_toast(error, true);
-        }
+        let sending = pending.as_deref() == Some(chat.draft.as_str());
+        let mut notes: Vec<String> = refused.iter().cloned().collect();
         if !failed.is_empty() {
-            self.show_toast(
-                tf!(
-                    "有内容没能读取，消息照常发送。{}",
-                    "Some of it could not be read; the message is sent without it. {}",
-                    failed.join("; ")
+            let failed = failed.join("; ");
+            notes.push(match sending {
+                true => tf!(
+                    "有内容没能读取，消息照常发送。{failed}",
+                    "Some of it could not be read; the message is sent without it. {failed}"
                 ),
-                false,
-            );
+                false => tf!(
+                    "有内容没能读取。{failed}",
+                    "Some of it could not be read. {failed}"
+                ),
+            });
         }
-        if pending.as_deref() == Some(draft.as_str()) {
+        if !notes.is_empty() {
+            self.show_toast(notes.join(" "), refused.is_some());
+        }
+        // Files dropped or pasted while the pages were read go with the message: it
+        // waits for them as it does for a reply.
+        self.add_waiting_attachments(id);
+        if sending {
             // A reply started meanwhile, such as one regenerated, is not cut off: the
             // message goes after it, and in a chat out of view only if it can.
             self.send_after.insert(id);
             self.send_waiting(id);
         }
-        self.add_waiting_attachments(id);
     }
 }
 
-fn discard(added: &[Attachment]) {
+pub(super) fn discard(added: &[Attachment]) {
     for attachment in added {
         if let Some(path) = &attachment.path {
             let _ = std::fs::remove_file(path.as_ref());

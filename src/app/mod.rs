@@ -101,6 +101,9 @@ pub(crate) struct JanusApp {
     links_reading: HashMap<u64, String>,
     /// The links already read for each chat's next message.
     links_read: HashMap<u64, Vec<String>>,
+    /// The folders other chats used that the workspace button offers, with a hash of
+    /// the list they were found in.
+    recent_folders: Option<(u64, Vec<std::path::PathBuf>)>,
     /// Chats whose draft is sent as soon as the reply being written finishes.
     send_after: std::collections::HashSet<u64>,
     models_loading: bool,

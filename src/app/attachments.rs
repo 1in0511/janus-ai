@@ -181,17 +181,21 @@ impl JanusApp {
                 if added.is_empty() {
                     return;
                 }
-                if let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) {
-                    if let Err(error) = attachments::check_count(&chat.draft_attachments, &added) {
-                        self.show_toast(error, true);
-                        return;
-                    }
-                    chat.draft_attachments.extend(added);
-                    chat.touch();
-                    self.dirty = true;
-                    if self.state.selected == Some(id) {
-                        self.focus_current_input();
-                    }
+                let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) else {
+                    // The chat was deleted while they were read.
+                    super::links::discard(&added);
+                    return;
+                };
+                if let Err(error) = attachments::check_count(&chat.draft_attachments, &added) {
+                    super::links::discard(&added);
+                    self.show_toast(error, true);
+                    return;
+                }
+                chat.draft_attachments.extend(added);
+                chat.touch();
+                self.dirty = true;
+                if self.state.selected == Some(id) {
+                    self.focus_current_input();
                 }
             }
             Err(error) => self.show_toast(error, true),

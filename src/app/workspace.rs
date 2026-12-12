@@ -7,6 +7,13 @@ impl JanusApp {
             return;
         };
         if self.active.contains_key(&self.state.chats[index].id) {
+            self.show_toast(
+                t!(
+                    "回复进行中，结束后才能更换工作区",
+                    "A reply is being written; the workspace can change once it ends"
+                ),
+                true,
+            );
             return;
         }
         match path.map(Workspace::open).transpose() {

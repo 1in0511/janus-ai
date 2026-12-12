@@ -91,6 +91,12 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Interrupt and send now interrupts when the message links a page or web search is on: the reply used to go on while the pages were read, the message waited for it, and was dropped if it ended in an error.
+- Files dropped or pasted while a message's pages are read go with that message, as they do with a message waiting for a reply; they used to arrive in the empty field after it went.
+- The message field no longer looks up the folders other chats used in every frame: a folder on a network share that is gone could hold up the window in every chat.
+- A link read for a draft that was then cleared is read again when sent later, and a toast about pages that could not be read says the message is sent only when it is, in one toast with any refused attachments.
+- Deleting a chat while its pages are read lets go of the files dropped meanwhile, and attachments that arrive for a deleted chat, or are refused, are removed from disk.
+- A folder dropped on a chat writing a reply says the workspace can change once the reply ends, instead of nothing happening.
 - A long code block with few blank lines streams more smoothly: its highlighting is cut into parts of at most 128 lines, not 256, so each new piece of text colours less of it again.
 - Undoing a reply that renamed a file only in case, as `button.tsx` to `Button.tsx`, gives it its old name back on macOS and Windows: it used to leave it renamed and report both names as changed since.
 - The model chats use no longer changes by itself when Settings shows, adds or removes another service before a model was ever picked by hand, as on the first day after setup: it used to follow the service on screen, or become the first model of every service in alphabetical order.

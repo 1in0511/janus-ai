@@ -332,6 +332,8 @@ impl JanusApp {
                 && chat.draft_command.is_none()
             {
                 self.send_after.remove(&id);
+                // Pages read for it go too: the same link sent later is read again.
+                self.links_read.remove(&id);
             }
         }
         self.dirty |= action.draft_changed;
@@ -450,7 +452,7 @@ impl JanusApp {
 
     /// The folders the other chats work in, most recently used first, at most six; the
     /// chat at `index` has its own folder left out.
-    pub(super) fn recent_workspaces(&self, index: usize) -> Vec<std::path::PathBuf> {
+    pub(super) fn recent_workspaces(&mut self, index: usize) -> Vec<std::path::PathBuf> {
         let current = self.state.chats[index].workspace.as_ref();
         let mut used: Vec<(u64, &std::path::PathBuf)> = Vec::new();
         for chat in &self.state.chats {
@@ -463,13 +465,32 @@ impl JanusApp {
             }
         }
         used.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-        // Stopped at six, so only a few folders are looked up per frame.
-        used.into_iter()
-            .map(|(_, path)| path)
-            .filter(|path| path.is_dir())
-            .take(6)
-            .cloned()
-            .collect()
+        let used: Vec<&std::path::PathBuf> = used.into_iter().map(|(_, path)| path).collect();
+        // Looking a folder up can take seconds on a network share that is gone, so the
+        // folders are looked up when the list changes, not in every frame.
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            used.hash(&mut hasher);
+            hasher.finish()
+        };
+        if self
+            .recent_folders
+            .as_ref()
+            .is_none_or(|(at, _)| *at != key)
+        {
+            let found = used
+                .into_iter()
+                .filter(|path| path.is_dir())
+                .take(6)
+                .cloned()
+                .collect();
+            self.recent_folders = Some((key, found));
+        }
+        self.recent_folders
+            .as_ref()
+            .map(|(_, found)| found.clone())
+            .unwrap_or_default()
     }
 
     /// Makes `model` the one new requests use, as picking it in the message field does.

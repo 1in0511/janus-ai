@@ -83,11 +83,16 @@ impl JanusApp {
         {
             return;
         }
-        if !self.ready_for(Some(index)) || self.read_links(index, &text) {
+        if !self.ready_for(Some(index)) {
             return;
         }
+        // A message sent while a reply is written cuts it off, also when it first waits
+        // for the pages it links to.
         if self.active.contains_key(&id) {
             self.stop(id);
+        }
+        if self.read_links(index, &text) {
+            return;
         }
         self.send_after.remove(&id);
         self.links_read.remove(&id);

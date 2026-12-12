@@ -743,3 +743,108 @@ fn files_dropped_while_pages_are_read_are_added_after() {
     assert!(app.waiting_inputs.is_empty());
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn interrupting_a_reply_with_a_message_that_links_a_page_stops_the_reply_first() {
+    let page = "<html><head><title>Release notes</title></head>\
+        <body><main><p>Cargo learned a new trick.</p></main></body></html>";
+    let reply = r#"{"choices":[{"message":{"content":"Summarised"},"finish_reason":"stop"}]}"#;
+    let (settings, server) = crate::inference::tests::support::scripted_service(vec![
+        ("200 OK", "text/html; charset=utf-8", page),
+        ("200 OK", "application/json", reply),
+    ]);
+    let mut app = app();
+    let mut cancelled = running(&mut app);
+    let app = send_in(app, &settings, "总结一下 http://example.com/notes。");
+    server.join().unwrap();
+    assert_eq!(cancelled.try_recv(), Ok(()), "the old reply is stopped");
+    let chat = &app.state.chats[0];
+    let sent = &chat.messages[chat.messages.len() - 2];
+    assert_eq!(sent.content, "总结一下 http://example.com/notes。");
+    assert_eq!(sent.attachments[0].name, "Release notes.md");
+    assert_eq!(chat.messages.last().unwrap().content, "Summarised");
+}
+
+#[test]
+fn files_dropped_while_pages_are_read_go_with_the_message_waiting_for_them() {
+    let (settings, _server) = service(
+        "200 OK",
+        r#"{"choices":[{"message":{"content":"Read both"},"finish_reason":"stop"}]}"#,
+        1,
+    );
+    let mut app = app();
+    app.state.settings.base_url = settings.base_url.clone();
+    let directory = attach_store(&mut app);
+    std::fs::create_dir_all(&directory).unwrap();
+    let note = directory.join("note.txt");
+    std::fs::write(&note, "hello").unwrap();
+    let draft = "what does https://example.com/a say?";
+    app.state.chats[0].draft = draft.into();
+    app.links_reading.insert(1, draft.into());
+    app.attachments_loading.insert(1);
+    let context = egui::Context::default();
+    let _ = context.run(
+        egui::RawInput {
+            dropped_files: vec![egui::DroppedFile {
+                path: Some(note),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        |context| app.dropped_attachments(context),
+    );
+    app.links_read(
+        1,
+        vec!["https://example.com/a".into()],
+        Vec::new(),
+        Vec::new(),
+    );
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while (app.state.chats[0].messages.len() < 2 || !app.active.is_empty())
+        && std::time::Instant::now() < until
+    {
+        app.events();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let chat = &app.state.chats[0];
+    assert_eq!(chat.messages[0].content, draft);
+    let names: Vec<_> = chat.messages[0]
+        .attachments
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect();
+    assert_eq!(names, ["note.txt"]);
+    assert!(chat.draft_attachments.is_empty() && app.waiting_inputs.is_empty());
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn deleting_a_chat_forgets_the_files_and_pages_waiting_for_it() {
+    let mut app = app();
+    app.attachments_loading.insert(1);
+    app.links_reading
+        .insert(1, "see https://example.com".into());
+    app.links_read.insert(1, vec!["https://example.com".into()]);
+    app.waiting_inputs.insert(
+        1,
+        vec![super::super::attachments::Input::Bytes(
+            "a.txt".into(),
+            b"a".to_vec(),
+        )],
+    );
+    app.delete_chat(1);
+    assert!(app.waiting_inputs.is_empty());
+    assert!(app.links_reading.is_empty() && app.links_read.is_empty());
+}
+
+#[test]
+fn a_folder_dropped_on_a_chat_writing_a_reply_says_why_it_stays() {
+    let mut app = app();
+    let _cancelled = running(&mut app);
+    let folder = crate::workspace::fixture();
+    app.change_workspace(Some(&folder));
+    assert!(app.state.chats[0].workspace.is_none());
+    let toast = app.toast.as_ref().expect("the user is told");
+    assert!(toast.message.contains("工作区"), "{}", toast.message);
+    app.stop(1);
+}

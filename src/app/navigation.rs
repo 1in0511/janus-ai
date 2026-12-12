@@ -79,6 +79,11 @@ impl JanusApp {
         if let Some(tools) = self.tool_sessions.remove(&id) {
             tools.shutdown();
         }
+        // Files dropped while it was reading, such as a large pasted picture, would stay
+        // in memory until quitting.
+        self.waiting_inputs.remove(&id);
+        self.links_reading.remove(&id);
+        self.links_read.remove(&id);
         self.state.chats.remove(index);
         if self.state.selected == Some(id) {
             self.state.selected = None;
