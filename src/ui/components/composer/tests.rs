@@ -54,6 +54,7 @@ fn frame_in(
                         attachments: &[],
                         attaching: None,
                         web_search: None,
+                        read_only: None,
                         workspace: files.map(|_| std::path::Path::new("/workspace")),
                         instructions: "",
                         prompts: &settings.prompts,

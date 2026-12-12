@@ -35,10 +35,15 @@ impl JanusApp {
         let settings = &self.state.settings;
         let chat = self.state.chats.iter().find(|item| item.id == chat);
         let instructions = chat.map_or("", |chat| chat.instructions.as_str());
+        let read_only =
+            settings.preferences.read_only && chat.is_some_and(|chat| chat.workspace.is_some());
         if let Some(usage) = chat.and_then(|chat| chat.context_usage.as_ref()) {
             for service in settings.model_services(settings.selected_model()) {
                 let mut routed = settings.routed_to(service, settings.selected_model());
                 routed.add_chat_instructions(instructions);
+                if read_only {
+                    routed.make_read_only();
+                }
                 if usage.matches(&routed) {
                     return routed;
                 }
@@ -50,6 +55,9 @@ impl JanusApp {
             settings
         });
         settings.add_chat_instructions(instructions);
+        if read_only {
+            settings.make_read_only();
+        }
         settings
     }
 

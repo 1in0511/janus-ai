@@ -220,6 +220,29 @@ impl Settings {
             format!("{general}\n\nFor this chat:\n{chat}")
         };
     }
+    /// Leave a workspace request only the tools that read and look things up, and tell
+    /// the model so.
+    pub(crate) fn make_read_only(&mut self) {
+        for group in [
+            "file-editor",
+            "file-organizer",
+            "file-delete",
+            "terminal",
+            "authoring",
+            "mcp",
+        ] {
+            self.disabled_tool_groups.insert(group.into());
+        }
+        let note = "This chat is in read-only mode: the tools that change files, run \
+                    commands or call MCP servers are off. Read, search and look things up, \
+                    then describe the changes you would make instead of making them.";
+        let general = self.instructions.trim_end();
+        self.instructions = if general.trim().is_empty() {
+            note.to_owned()
+        } else {
+            format!("{general}\n\n{note}")
+        };
+    }
     pub(crate) fn services(&self) -> impl Iterator<Item = &ModelService> {
         std::iter::once(&self.connection).chain(&self.other_services)
     }

@@ -437,3 +437,60 @@ fn the_web_search_button_shows_without_a_workspace_and_turns_search_on_and_off()
         "workspace chats search with a tool instead"
     );
 }
+
+#[test]
+fn the_read_only_button_shows_in_workspace_chats_and_turns_read_only_on_and_off() {
+    let mut app = app();
+    app.state.chats[0].workspace = Some(crate::workspace::fixture());
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    theme::apply(&context);
+    egui_extras::install_image_loaders(&context);
+    let label = "只读：模型只能读取、搜索文件和网页，不能修改文件、运行命令或使用 MCP 工具";
+    let find = |output: &egui::FullOutput| {
+        output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label().is_some_and(|l| l == label || l == "只读"))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+    };
+    let click = |app: &mut JanusApp| {
+        chat_frame(app, &context, vec![]);
+        let output = chat_frame(app, &context, vec![]);
+        let bounds = find(&output).expect("the button in a workspace chat");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.) as f32,
+            ((bounds.y0 + bounds.y1) / 2.) as f32,
+        );
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        chat_frame(
+            app,
+            &context,
+            vec![egui::Event::PointerMoved(pos), press(true), press(false)],
+        );
+    };
+    click(&mut app);
+    assert!(app.state.settings.preferences.read_only);
+    assert!(app.settings_draft.preferences.read_only && app.dirty);
+    click(&mut app);
+    assert!(!app.state.settings.preferences.read_only);
+    app.state.chats[0].workspace = None;
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, vec![]);
+    assert!(
+        find(&output).is_none(),
+        "chats without a workspace change nothing"
+    );
+}

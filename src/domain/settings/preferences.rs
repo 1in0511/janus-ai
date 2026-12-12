@@ -59,6 +59,9 @@ pub(crate) struct Preferences {
     /// Search the web for each message in a chat without a workspace, and send the
     /// results along.
     pub search_web: bool,
+    /// Workspace chats only read: the tools that change files, run commands or call
+    /// MCP servers are left out of their requests.
+    pub read_only: bool,
     /// Ask GitHub for the latest release when Janus starts, and point out a newer one.
     pub check_updates: bool,
     /// The release the user chose not to be told about again: major, minor, patch.
@@ -80,6 +83,7 @@ impl Default for Preferences {
             attention: true,
             read_links: true,
             search_web: false,
+            read_only: false,
             check_updates: true,
             skipped_update: [0; 3],
         }

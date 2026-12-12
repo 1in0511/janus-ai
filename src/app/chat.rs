@@ -94,6 +94,9 @@ impl JanusApp {
             return;
         };
         settings.add_chat_instructions(&chat.instructions);
+        if chat.workspace.is_some() && self.state.settings.preferences.read_only {
+            settings.make_read_only();
+        }
         let workspace = match Workspace::restore(chat.workspace.as_deref()) {
             Ok(workspace) => workspace,
             Err(error) => {

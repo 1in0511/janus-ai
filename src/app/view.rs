@@ -284,6 +284,10 @@ impl JanusApp {
                             .workspace
                             .is_none()
                             .then_some(self.state.settings.preferences.search_web),
+                        read_only: chat
+                            .workspace
+                            .is_some()
+                            .then_some(self.state.settings.preferences.read_only),
                         instructions: &chat.instructions,
                         prompts: &self.state.settings.prompts,
                         command: chat
@@ -401,6 +405,12 @@ impl JanusApp {
             let on = !self.state.settings.preferences.search_web;
             self.state.settings.preferences.search_web = on;
             self.settings_draft.preferences.search_web = on;
+            self.dirty = true;
+        }
+        if action.toggle_read_only {
+            let on = !self.state.settings.preferences.read_only;
+            self.state.settings.preferences.read_only = on;
+            self.settings_draft.preferences.read_only = on;
             self.dirty = true;
         }
         if action.send {

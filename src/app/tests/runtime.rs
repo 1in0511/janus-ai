@@ -265,3 +265,67 @@ fn retired_analysis_command_and_profiles_cannot_select_a_second_runtime() {
     // There is no second runtime to select: no structured-output contract is sent.
     assert!(body.get("response_format").is_none(), "{body}");
 }
+
+#[test]
+fn a_read_only_workspace_chat_offers_only_the_tools_that_read() {
+    use crate::inference::{
+        Api,
+        tests::support::{service, set_protocol},
+    };
+    use std::time::{Duration, Instant};
+    let tools_of = |read_only: bool| {
+        let root = tempfile::tempdir().unwrap();
+        let (endpoint, server) = service(
+            "200 OK",
+            r#"{"choices":[{"message":{"content":"looked"},"finish_reason":"stop"}]}"#,
+            1,
+        );
+        let mut app = app();
+        app.state.settings.base_url = endpoint.base_url.clone();
+        set_protocol(&mut app.state.settings, Api::Chat);
+        app.state.settings.preferences.read_only = read_only;
+        app.state.chats[0].set_workspace(Some(root.path().canonicalize().unwrap()));
+        app.start("how does this work?".into());
+        let until = Instant::now() + Duration::from_secs(5);
+        while !app.active.is_empty() && Instant::now() < until {
+            app.events();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let packets = server.join().unwrap();
+        let body: Value =
+            serde_json::from_str(packets[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+        let names: Vec<String> = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
+            .collect();
+        (
+            names,
+            body["messages"][0]["content"].as_str().unwrap().to_owned(),
+        )
+    };
+    let (names, system) = tools_of(true);
+    for reading in ["read_file", "search_files", "list_directory", "recall"] {
+        assert!(
+            names.iter().any(|name| name == reading),
+            "{reading}: {names:?}"
+        );
+    }
+    for changing in [
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "delete_file",
+        "move_path",
+        "run_command",
+        "start_process",
+        "create_skill",
+    ] {
+        assert!(!names.iter().any(|name| name == changing), "{changing}");
+    }
+    assert!(system.contains("read-only mode"), "{system}");
+    let (names, system) = tools_of(false);
+    assert!(names.iter().any(|name| name == "write_file"));
+    assert!(!system.contains("read-only mode"));
+}
