@@ -21,6 +21,16 @@ pub(crate) enum Problem {
     NoText,
 }
 
+/// How many pages the PDF has, if it can be read.
+pub(crate) fn page_count(data: &[u8]) -> Option<usize> {
+    let head = &data[..data.len().min(1024)];
+    if !head.windows(5).any(|window| window == b"%PDF-") {
+        return None;
+    }
+    let pages = document::Document::parse(data).pages().len();
+    (pages > 0).then_some(pages)
+}
+
 /// The text of each page in order, marked `[Page n]` when there are several. Text past
 /// `limit` bytes is left out, with a note saying where it stops.
 pub(crate) fn text(data: &[u8], limit: usize) -> Result<String, Problem> {

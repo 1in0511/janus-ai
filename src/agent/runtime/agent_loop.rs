@@ -958,10 +958,11 @@ pub(super) async fn run(
     let mut rounds: Vec<Round> = Vec::new();
     let mut folding = Folding::default();
     let mut calls = 0;
-    // Estimated over actual input tokens, from the last reported usage. The estimate is a
-    // byte heuristic; where the provider counts more (code, JSON, some tokenizers) the
-    // budget shrinks to match, so the frame still fits. It never grows past the estimate.
-    let mut scale = 1.0_f64;
+    // Estimated over actual input tokens, from the last reported usage of this model. The
+    // estimate is a byte heuristic; where the provider counts more (code, JSON, some
+    // tokenizers) the budget shrinks to match, so the frame still fits, and where it
+    // counts fewer (Chinese for DeepSeek or Qwen) it grows.
+    let mut scale = super::super::context::calibration(settings);
     for round in 1..=MAX_ROUNDS {
         let last = round == MAX_ROUNDS;
         let body_for = |folding: Folding| {
@@ -980,15 +981,8 @@ pub(super) async fn run(
             }
             (body, messages.len())
         };
-        let fits = |body: &Value| {
-            let estimate = super::super::context::validate_packet(settings, body)?;
-            if (estimate as f64 / scale) as usize > input_limit(settings) {
-                return Err(
-                    t!("本次请求超出模型的上下文上限，请减少材料或选择更大上下文的模型。", "This request exceeds the model's context limit. Reduce the material or choose a model with a larger context.").to_owned(),
-                );
-            }
-            Ok(estimate)
-        };
+        // The check uses the same calibration as `scale`.
+        let fits = |body: &Value| super::super::context::validate_packet(settings, body);
         folding = fold(fixed, &rounds, folding, (budget as f64 * scale) as usize);
         let (mut body, mut count) = body_for(folding);
         let estimate = match fits(&body) {
@@ -1010,7 +1004,8 @@ pub(super) async fn run(
         let result = stream_round(settings, &body, reporter, reply).await;
         let mut turn = result?;
         if let Some(actual) = turn.usage.input_tokens().filter(|&n| n > 0) {
-            scale = (estimate as f64 / actual as f64).clamp(0.5, 1.0);
+            super::super::context::calibrate(settings, estimate, actual as usize);
+            scale = super::super::context::calibration(settings);
         }
         crate::trace::event(|| {
             json!({"event":"loop_usage","round":round,

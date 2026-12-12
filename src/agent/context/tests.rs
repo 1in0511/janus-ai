@@ -15,6 +15,34 @@ fn binary_attachments_are_not_estimated_as_base64_text_tokens() {
 }
 
 #[test]
+fn a_pdf_is_estimated_by_its_pages_not_its_size() {
+    use base64::Engine;
+    let pdf = |pages: usize| {
+        let mut file = String::from("%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+        let kids: Vec<String> = (0..pages).map(|n| format!("{} 0 R", n + 3)).collect();
+        file.push_str(&format!(
+            "2 0 obj << /Type /Pages /Kids [{}] /Count {pages} >> endobj\n",
+            kids.join(" ")
+        ));
+        for n in 0..pages {
+            file.push_str(&format!(
+                "{} 0 obj << /Type /Page /Parent 2 0 R >> endobj\n",
+                n + 3
+            ));
+        }
+        file.push_str("trailer << /Root 1 0 R >>\n%%EOF\n");
+        base64::engine::general_purpose::STANDARD.encode(file)
+    };
+    let tokens = |encoded: String| {
+        budget::request_size(&json!({"messages":[{"content":[{"type":"file","file":{"file_data":format!("data:application/pdf;base64,{encoded}")}}]}]})).tokens
+    };
+    let short = tokens(pdf(2));
+    let long = tokens(pdf(80));
+    assert!((4_000..6_000).contains(&short), "{short}");
+    assert!(long >= 190_000, "80 pages are a book's worth: {long}");
+}
+
+#[test]
 fn the_workspace_frame_carries_no_redundant_framing_and_no_empty_headings() {
     use crate::domain::{Message, Role, Settings};
     let root = tempfile::tempdir().unwrap();
@@ -169,4 +197,47 @@ fn the_room_kept_for_results_gives_way_before_the_request_fails() {
     let mut body = inference::request_body(&settings, &fitted);
     body["tools"] = tools;
     assert!(validate_packet(&settings, &body).is_ok());
+}
+
+#[test]
+fn a_model_that_counts_fewer_tokens_than_estimated_gets_more_of_its_window() {
+    use crate::domain::{Message, Role, Settings};
+    let settings = Settings {
+        connection: crate::domain::settings::ModelService {
+            base_url: "https://calibration.test/v1".into(),
+            model: "counts-chinese-cheaply".into(),
+            context_window_tokens: 16_384,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut other = settings.clone();
+    other.connection.model = "another".into();
+    let filler = "这是一段用来占位的中文。".repeat(40);
+    let mut messages = vec![Message::text(Role::System, "be brief")];
+    for i in 0..30 {
+        messages.push(Message::text(Role::User, format!("问题 {i} {filler}")));
+        messages.push(Message::text(Role::Assistant, format!("回答 {i} {filler}")));
+    }
+    messages.push(Message::text(Role::User, "CURRENT"));
+    let before = fit(&settings, messages.clone(), None).len();
+    assert!(before < messages.len());
+    let (_, estimate) = frame(&settings, &fit(&settings, messages.clone(), None)).unwrap();
+
+    // Small requests say nothing; a model counting half the estimate gets nearly twice
+    // the room, a tenth less than seen.
+    budget::calibrate(&settings, 500, 100);
+    assert_eq!(calibration(&settings), 1.0);
+    budget::calibrate(&settings, estimate, estimate / 2);
+    assert!((calibration(&settings) - 1.8).abs() < 0.01);
+    let after = fit(&settings, messages.clone(), None);
+    assert!(after.len() > before, "{} > {before}", after.len());
+    assert!(frame(&settings, &after).is_ok());
+    // Another model on the same service is untouched.
+    assert_eq!(calibration(&other), 1.0);
+
+    // One counting more than estimated shrinks it, at most to half.
+    budget::calibrate(&settings, estimate, estimate * 5);
+    assert_eq!(calibration(&settings), 0.5);
+    assert!(fit(&settings, messages.clone(), None).len() < before);
 }

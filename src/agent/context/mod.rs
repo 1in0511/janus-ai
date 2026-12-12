@@ -40,13 +40,15 @@ pub(in crate::agent) fn body_tokens(body: &Value) -> usize {
     request_size(body).tokens
 }
 
-pub(in crate::agent) use budget::IMAGE_TOKENS;
+pub(in crate::agent) use budget::{IMAGE_TOKENS, calibrate, calibration};
 
 /// Reject a request body the model could not accept, and return its estimated
 /// input tokens.
 pub(super) fn validate_packet(settings: &Settings, body: &Value) -> Result<usize, String> {
     let size = request_size(body);
-    if size.bytes > MAX_REQUEST_BYTES || size.tokens > input_limit(settings) {
+    if size.bytes > MAX_REQUEST_BYTES
+        || budget::counted(settings, size.tokens) > input_limit(settings)
+    {
         return Err(t!("本次请求超出模型的上下文上限，请减少材料或选择更大上下文的模型。", "This request exceeds the model's context limit. Reduce the material or choose a model with a larger context.").into());
     }
     Ok(size.tokens)
@@ -99,7 +101,7 @@ fn fit_within(
             body["tools"] = tools.clone();
         }
         let size = request_size(&body);
-        size.bytes <= MAX_REQUEST_BYTES && size.tokens + reserve <= limit
+        size.bytes <= MAX_REQUEST_BYTES && budget::counted(settings, size.tokens) + reserve <= limit
     };
     if fits_in(&messages) {
         return Ok(messages);
@@ -260,6 +262,7 @@ impl<'a> Context<'a> {
                 self.completed_usage(settings, &turn, estimated_input);
                 if let Some(tokens) = turn.usage.input_tokens() {
                     self.observed = Some((estimate, tokens as usize));
+                    budget::calibrate(settings, estimate, tokens as usize);
                 }
                 Ok(turn)
             }

@@ -203,6 +203,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - MCP servers are told when a tool call is stopped or times out.
 - The window size is remembered on Wayland, under keyboard zoom and after minimizing.
 - Two crashes in the same millisecond keep both reports.
+- A PDF attachment counts against the model's window by its pages, about 2,500 tokens each, as the providers that read PDFs count them, instead of by its file size, so a small scanned PDF no longer passes as tiny and a large one with few pages no longer crowds out the history.
+- Token estimates follow what each model reports it used: where a model counts Chinese text well under the estimate, as DeepSeek and Qwen do, chats keep more of their history and requests are no longer refused as too large; where it counts more, the history is cut sooner, so the request still fits.
 
 ### Release
 

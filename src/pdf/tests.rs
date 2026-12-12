@@ -212,6 +212,8 @@ fn pages_are_marked_and_text_past_the_limit_is_left_out() {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ));
     let file = pdf(&objects);
+    assert_eq!(super::page_count(&file), Some(3));
+    assert_eq!(super::page_count(b"not a pdf"), None);
     assert_eq!(
         text_of(&file),
         "[Page 1]\nFirst page\n\n[Page 2]\n(no text on this page)\n\n[Page 3]\nThird"
