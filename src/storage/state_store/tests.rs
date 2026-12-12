@@ -106,6 +106,30 @@ fn json_files_are_not_imported_or_modified() {
 }
 
 #[test]
+fn a_file_a_first_save_left_empty_is_no_history_and_saves_again() {
+    for written in [false, true] {
+        let store = store();
+        let directory = store.path.parent().unwrap();
+        fs::create_dir_all(directory).unwrap();
+        if written {
+            // A database with no tables and no version, as a first save rolled back.
+            Connection::open(&store.path)
+                .unwrap()
+                .execute_batch("CREATE TABLE t(x); DROP TABLE t;")
+                .unwrap();
+        } else {
+            fs::write(&store.path, b"").unwrap();
+        }
+        let loaded = store.load().expect("an empty file is read as no history");
+        assert!(loaded.chats.is_empty());
+        let state = fixture();
+        store.save(&state).unwrap();
+        assert_state(&store.load().unwrap(), &state);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
 fn invalid_or_unsupported_databases_are_not_overwritten() {
     for version in [None, Some(1), Some(2), Some(3), Some(99)] {
         let store = store();

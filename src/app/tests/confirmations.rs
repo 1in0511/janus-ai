@@ -538,6 +538,18 @@ fn closing_the_window_with_changes_that_cannot_be_saved_asks_first() {
     };
     assert!(error.starts_with("保存失败"), "{error}");
     assert!(app.dirty, "the changes are still there to save");
+
+    // A save still running in the background, failing as it goes, is waited for too.
+    app.confirm = None;
+    app.dirty = true;
+    assert!(app.store.as_ref().unwrap().save_background(&app.state));
+    app.dirty = false;
+    app.close_requested(&context);
+    assert!(
+        matches!(&app.confirm, Some(Pending::Quit { unsaved: Some(_) })),
+        "the failed save is asked about"
+    );
+    assert!(app.dirty);
     std::fs::remove_dir_all(directory).unwrap();
 }
 

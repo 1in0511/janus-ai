@@ -80,7 +80,9 @@ impl eframe::App for JanusApp {
             let _ = job.cancel.send(());
         }
         self.dirty = true;
-        let _ = self.save_state();
+        if let Err(error) = self.save_state() {
+            eprintln!("janus: {error}");
+        }
     }
 }
 

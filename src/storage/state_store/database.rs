@@ -224,10 +224,37 @@ pub(super) fn save(path: &Path, batch: &Batch) -> io::Result<()> {
 
 /// Remove attachment files that no saved chat refers to any more.
 pub(super) fn sweep_attachments(path: &Path) -> io::Result<usize> {
+    if blank(path)? {
+        return Ok(0);
+    }
     attachments::sweep(&open(path, false)?, path)
 }
 
+/// Whether the file holds no data at all: a first save that failed or was cut short
+/// leaves the file it created empty, which is no saved state rather than an unreadable
+/// one. Opening rolls back what such a save left half-written.
+fn blank(path: &Path) -> io::Result<bool> {
+    if fs::metadata(path)?.len() == 0 {
+        return Ok(true);
+    }
+    let connection =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(error)?;
+    connection
+        .busy_timeout(Duration::from_secs(2))
+        .map_err(error)?;
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(error)?;
+    let tables: i64 = connection
+        .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
+        .map_err(error)?;
+    Ok(version == 0 && tables == 0)
+}
+
 pub(super) fn load(path: &Path) -> io::Result<SavedState> {
+    if blank(path)? {
+        return Ok(SavedState::default());
+    }
     let mut connection = open(path, false)?;
     let transaction = connection.transaction().map_err(error)?;
     let (settings, selected, sidebar_open): (String, Option<u64>, bool) = transaction

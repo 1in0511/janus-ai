@@ -246,16 +246,15 @@ impl JanusApp {
             chat.touch();
             self.state.chats.push(chat);
         }
+        // Saved in the background like any change: thousands of chats written on the
+        // window's own thread would freeze it, and a failed save says so then.
         if count > 0 {
             self.dirty = true;
         }
-        match self.save_state() {
-            Ok(()) => self.show_toast(
-                tf!("已导入 {count} 个对话", "Imported {count} chats"),
-                false,
-            ),
-            Err(error) => self.show_toast(error, true),
-        }
+        self.show_toast(
+            tf!("已导入 {count} 个对话", "Imported {count} chats"),
+            false,
+        );
     }
 }
 

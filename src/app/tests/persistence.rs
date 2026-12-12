@@ -63,6 +63,9 @@ fn imported_conversations_receive_new_ids_and_stop_running_traces_without_replac
         app.state.chats[1].traces[0].steps[0].status,
         crate::domain::execution::StepStatus::Stopped
     );
+    // Saved by the next save, in the background, not on the window's thread.
+    assert!(app.dirty);
+    app.save_state().unwrap();
     assert_eq!(app.store.as_ref().unwrap().load().unwrap().chats.len(), 2);
     std::fs::remove_dir_all(directory).unwrap();
 }

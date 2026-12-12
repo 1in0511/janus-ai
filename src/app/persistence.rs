@@ -70,8 +70,10 @@ impl JanusApp {
         }
     }
 
+    /// Saves now what is not saved yet. A save still running in the background counts:
+    /// its result is not known, and closing on a failure no one heard of loses it.
     pub(super) fn save_state(&mut self) -> Result<(), String> {
-        if self.dirty {
+        if self.dirty || self.store.as_ref().is_some_and(|store| store.is_saving()) {
             self.last_save = Instant::now();
             let Some(store) = &self.store else {
                 self.dirty = false;
@@ -81,10 +83,12 @@ impl JanusApp {
                 )
                 .into());
             };
-            store
-                .save(&self.state)
-                .map_err(|error| tf!("保存失败：{error}", "Could not save: {error}"))?;
+            if let Err(error) = store.save(&self.state) {
+                self.dirty = true;
+                return Err(tf!("保存失败：{error}", "Could not save: {error}"));
+            }
             self.dirty = false;
+            self.save_failures = 0;
         }
         Ok(())
     }

@@ -102,6 +102,9 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - The undo question says what undo leaves: changes it could not record (new, binary or large files, including ones the file tools moved, copied or overwrote, moved folders, or every change of a command run where the workspace could not be snapshotted), and that a command's changes include whatever you or other programs changed while it ran. A command's step says when its changes could not be recorded.
 - Undo waits while another chat is writing a reply in the same workspace, whose changes would be tangled with the files it puts back.
 - Git hooks and settings that a background process adds after its tool call returned are disabled within seconds while it runs, not only at the next command or request, since you may run git in between; the next command's result tells the model about them.
+- Closing the window while a save runs in the background waits for it, and asks before closing if it failed; before, a failure in that second was lost without a word, with everything since the last save.
+- A data file left empty by a first save that failed or was cut short, as on a full disk or a crash in the first second, is read as no history instead of an unreadable file that paused saving on every start.
+- Importing chats saves them in the background, so a large export no longer freezes the window.
 - MCP servers whose answers carry `"error": null` beside the result, as some JSON-RPC libraries write them, connect and work instead of failing with "null".
 - A remote MCP call that was stopped or timed out no longer keeps its connection open for as long as the server runs.
 - MCP tool results over 1 MiB keep their start and end with a note of what was left out, so a page snapshot or table on every call no longer makes the chat hundreds of megabytes.
