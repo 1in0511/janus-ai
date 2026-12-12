@@ -73,6 +73,23 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
     ui.add_space(24.);
     controls::section(
         ui,
+        t!("设置迁移", "Settings transfer"),
+        t!(
+            "导出模型服务（含 API 密钥和请求头）、MCP 服务器、常用提示词和其他设置，用来在另一台电脑上设置 Janus；文件请妥善保管。导入会替换当前的全部设置，不影响对话。",
+            "Export model services (with their API keys and request headers), MCP servers, saved prompts and other settings, to set up Janus on another computer; keep the file safe. Import replaces all current settings and leaves chats alone."
+        ),
+    );
+    ui.horizontal(|ui| {
+        if ui.button(t!("导出设置…", "Export settings…")).clicked() {
+            action = Some(DataAction::ExportSettings);
+        }
+        if ui.button(t!("导入设置…", "Import settings…")).clicked() {
+            action = Some(DataAction::ImportSettings);
+        }
+    });
+    ui.add_space(24.);
+    controls::section(
+        ui,
         t!("图片缓存", "Image cache"),
         t!(
             "缓存在内存中，清理后按需重新加载。",

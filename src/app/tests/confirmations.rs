@@ -532,3 +532,56 @@ fn closing_the_window_while_a_reply_is_written_waits_for_confirmation() {
     let commands = close(&mut app, &context, vec![]);
     assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
 }
+
+#[test]
+fn imported_settings_replace_the_current_ones_once_confirmed() {
+    let folder = std::env::temp_dir().join(format!(
+        "janus-settings-import-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Janus-settings.json");
+    let mut source = app();
+    // Nothing listens there, so listing its models fails at once.
+    source.state.settings.connection.base_url = "http://127.0.0.1:9/v1".into();
+    source.state.settings.connection.api_key = "other-key".into();
+    source.state.settings.prompts = vec![crate::domain::settings::SavedPrompt {
+        name: "review".into(),
+        prompt: "Review this".into(),
+    }];
+    // An edit still waiting to be saved goes with the export.
+    source.settings_draft = source.state.settings.clone();
+    source.settings_draft.instructions = "Edited before export".into();
+    source.settings_changed_at = Some(std::time::Instant::now());
+    source.export_settings_to(&path);
+    assert!(source.toast.as_ref().is_some_and(|toast| !toast.error));
+
+    let mut app = app();
+    app.import_settings_from(&path);
+    assert!(matches!(app.confirm, Some(Pending::ImportSettings(_))));
+    // Nothing changes until the user confirms.
+    assert!(app.state.settings.instructions.is_empty());
+    app.confirm_pending();
+    assert_eq!(app.state.settings.instructions, "Edited before export");
+    assert_eq!(app.state.settings.api_key, "other-key");
+    assert_eq!(app.state.settings.prompts.len(), 1);
+    assert!(app.settings_draft == app.state.settings);
+    assert_eq!(app.state.chats[0].draft, "保留的对话草稿");
+    // This app has no database, so it says the settings apply to this session only.
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|toast| toast.message.contains("本地存储不可用"))
+    );
+
+    // A file that is not Janus's settings says so and asks nothing.
+    std::fs::write(&path, r#"{"chats":[]}"#).unwrap();
+    app.import_settings_from(&path);
+    assert!(app.confirm.is_none());
+    assert!(app.toast.as_ref().is_some_and(|toast| toast.error));
+    std::fs::remove_dir_all(folder).unwrap();
+}

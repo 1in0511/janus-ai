@@ -59,8 +59,12 @@ pub(crate) fn export(path: &Path, mut chats: Vec<Chat>) -> Result<(), String> {
     if data.len() as u64 > MAX_BYTES {
         return Err(t!("导出内容超过 64 MiB", "The export exceeds 64 MiB").into());
     }
-    // Stage beside the destination before replacing it, preserving an existing
-    // export if serialization or writing fails.
+    write_private(path, &data)
+}
+
+/// Writes `data` to `path`, readable only by the user, staged beside it so an existing
+/// file is kept if writing fails.
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     let temporary = path.with_file_name(format!(
         ".janus-export-{}-{}.tmp",
         std::process::id(),
@@ -80,7 +84,7 @@ pub(crate) fn export(path: &Path, mut chats: Vec<Chat>) -> Result<(), String> {
         .open(&temporary)
         .map_err(|_| t!("无法写入导出位置", "Could not write to the export location"))?;
     let result = (|| {
-        file.write_all(&data)
+        file.write_all(data)
             .map_err(|_| t!("导出写入失败", "Could not write the export"))?;
         file.sync_all()
             .map_err(|_| t!("导出同步失败", "Could not sync the export"))?;

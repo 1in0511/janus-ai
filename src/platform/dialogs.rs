@@ -1,6 +1,6 @@
 #[cfg(target_os = "macos")]
 pub use super::macos::{
-    choose_attachments, choose_directory, choose_export, choose_import, choose_save,
+    choose_attachments, choose_directory, choose_export, choose_import, choose_open, choose_save,
 };
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -44,9 +44,19 @@ mod desktop {
     }
 
     pub(crate) fn choose_import() -> Result<Option<PathBuf>, String> {
+        choose_open(
+            t!("导入对话", "Import chats"),
+            (t!("对话文件", "Chat files"), &["json", "zip"]),
+        )
+    }
+
+    pub(crate) fn choose_open(
+        title: &str,
+        (kind, extensions): (&str, &[&str]),
+    ) -> Result<Option<PathBuf>, String> {
         Ok(FileDialog::new()
-            .set_title(t!("导入对话", "Import chats"))
-            .add_filter(t!("对话文件", "Chat files"), &["json", "zip"])
+            .set_title(title)
+            .add_filter(kind, extensions)
             .pick_file())
     }
 }

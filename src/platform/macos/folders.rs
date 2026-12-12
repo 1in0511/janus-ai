@@ -76,6 +76,10 @@ pub fn choose_save(
 }
 
 pub fn choose_import() -> Result<Option<PathBuf>, String> {
+    choose_open(t!("导入对话", "Import chats"), ("JSON", &["json", "zip"]))
+}
+
+pub fn choose_open(title: &str, _filter: (&str, &[&str])) -> Result<Option<PathBuf>, String> {
     let main = MainThreadMarker::new().ok_or(t!(
         "文件选择需要在主线程运行",
         "The file picker must run on the main thread"
@@ -86,7 +90,7 @@ pub fn choose_import() -> Result<Option<PathBuf>, String> {
         panel.setCanChooseFiles(true);
         panel.setCanChooseDirectories(false);
         panel.setAllowsMultipleSelection(false);
-        panel.setTitle(Some(&*NSString::from_str(t!("导入对话", "Import chats"))));
+        panel.setTitle(Some(&*NSString::from_str(title)));
         if panel.runModal() != NSModalResponseOK {
             return Ok(None);
         }

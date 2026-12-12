@@ -108,7 +108,7 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 - Windows：`%LOCALAPPDATA%\Janus`
 - Linux：`$XDG_DATA_HOME/janus`
 
-“设置 → 数据”可以把全部对话导出成一个文件，再导入回来（新增，不覆盖现有记录）。也可以导入 ChatGPT 或 Claude 导出的数据（.zip 文件或其中的 conversations.json）：每段对话按最后显示的分支导入为没有工作区的对话，保留文字以及 Claude 已提取文字的附件。
+“设置 → 数据”可以把全部对话导出成一个文件，再导入回来（新增，不覆盖现有记录）。也可以导入 ChatGPT 或 Claude 导出的数据（.zip 文件或其中的 conversations.json）：每段对话按最后显示的分支导入为没有工作区的对话，保留文字以及 Claude 已提取文字的附件。这里的“导出设置”会把模型服务（含 API 密钥和请求头）、MCP 服务器、常用提示词和其他设置写进一个只有你能读的文件；在另一台电脑上用“导入设置”读入，确认后替换那里的设置，对话不受影响。
 
 命令的主目录和缓存单独保存在 `~/Library/Caches/Janus`、`%LOCALAPPDATA%\Janus` 或 `$XDG_CACHE_HOME/janus` 下的 `sandbox/` 中，可以随时删除。
 

@@ -108,7 +108,7 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 - Windows：`%LOCALAPPDATA%\Janus`
 - Linux：`$XDG_DATA_HOME/janus`
 
-「Settings → Data」では、すべての会話を 1 つのファイルに書き出し、あとで読み込めます（既存の記録は上書きせず追加します）。ChatGPT や Claude のデータエクスポート（.zip ファイル、またはその中の conversations.json）も読み込めます。各会話は最後に表示されていた分岐のまま、ワークスペースのないチャットとして、テキストと Claude が抽出した添付ファイルとともに取り込まれます。
+「Settings → Data」では、すべての会話を 1 つのファイルに書き出し、あとで読み込めます（既存の記録は上書きせず追加します）。ChatGPT や Claude のデータエクスポート（.zip ファイル、またはその中の conversations.json）も読み込めます。各会話は最後に表示されていた分岐のまま、ワークスペースのないチャットとして、テキストと Claude が抽出した添付ファイルとともに取り込まれます。同じ画面の「Export settings」は、モデルサービス（API キーとリクエストヘッダーを含む）、MCP サーバー、保存したプロンプトなどの設定を、本人だけが読めるファイルに書き出します。別のコンピューターで「Import settings」から読み込むと、確認のあとそこの設定を置き換えます。会話はそのままです。
 
 コマンドのホームとキャッシュは別に、`~/Library/Caches/Janus`、`%LOCALAPPDATA%\Janus` または `$XDG_CACHE_HOME/janus` の `sandbox/` に保存され、いつでも削除できます。
 

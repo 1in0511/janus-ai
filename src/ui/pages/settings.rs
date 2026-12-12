@@ -49,6 +49,8 @@ pub(crate) enum DataAction {
     OpenDirectory,
     Export,
     Import,
+    ExportSettings,
+    ImportSettings,
     ClearImages,
 }
 

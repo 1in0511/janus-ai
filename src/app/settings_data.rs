@@ -117,6 +117,29 @@ impl JanusApp {
             }
             return;
         }
+        if matches!(action, DataAction::ExportSettings) {
+            match crate::platform::dialogs::choose_save(
+                t!("导出设置", "Export settings"),
+                "Janus-settings.json",
+                ("JSON", "json"),
+            ) {
+                Ok(Some(path)) => self.export_settings_to(&path),
+                Ok(None) => {}
+                Err(error) => self.show_toast(error, true),
+            }
+            return;
+        }
+        if matches!(action, DataAction::ImportSettings) {
+            match crate::platform::dialogs::choose_open(
+                t!("导入设置", "Import settings"),
+                ("JSON", &["json"]),
+            ) {
+                Ok(Some(path)) => self.import_settings_from(&path),
+                Ok(None) => {}
+                Err(error) => self.show_toast(error, true),
+            }
+            return;
+        }
         if self.data_busy {
             return;
         }
@@ -158,6 +181,47 @@ impl JanusApp {
                 });
             }
             _ => unreachable!(),
+        }
+    }
+
+    /// Writes the settings, edits still waiting to be saved included, to `path`.
+    pub(super) fn export_settings_to(&mut self, path: &std::path::Path) {
+        self.save_settings();
+        match crate::storage::settings_file::export(path, &self.state.settings) {
+            Ok(()) => self.show_toast(
+                t!(
+                    "设置已导出；文件里有 API 密钥，请妥善保管",
+                    "Settings exported. The file holds your API keys: keep it safe"
+                ),
+                false,
+            ),
+            Err(error) => self.show_toast(error, true),
+        }
+    }
+
+    /// Reads settings exported from Janus; they replace the current ones once the user
+    /// confirms.
+    pub(super) fn import_settings_from(&mut self, path: &std::path::Path) {
+        match crate::storage::settings_file::import(path) {
+            Ok(settings) => {
+                self.confirm = Some(super::confirm::Pending::ImportSettings(Box::new(settings)))
+            }
+            Err(error) => self.show_toast(error, true),
+        }
+    }
+
+    /// Puts `settings` in place of the current ones, as if they had been edited and saved
+    /// in the settings page: servers restart and models are listed again as needed.
+    pub(super) fn replace_settings(&mut self, settings: crate::domain::Settings) {
+        self.state
+            .settings
+            .chat_model
+            .clone_from(&settings.chat_model);
+        self.settings_draft = settings;
+        self.settings_changed_at = Some(std::time::Instant::now());
+        self.save_settings();
+        if !self.toast.as_ref().is_some_and(|toast| toast.error) {
+            self.show_toast(t!("设置已导入", "Settings imported"), false);
         }
     }
 

@@ -23,6 +23,8 @@ pub(super) enum Pending {
     },
     /// Close the window, stopping the replies being written.
     Quit,
+    /// Replace every setting with those read from a file.
+    ImportSettings(Box<crate::domain::Settings>),
 }
 
 impl JanusApp {
@@ -203,6 +205,15 @@ impl JanusApp {
                 },
                 t!("退出", "Quit"),
             ),
+            Pending::ImportSettings(_) => (
+                t!("导入设置？", "Import settings?").to_owned(),
+                t!(
+                    "当前的模型服务、MCP 服务器、常用提示词和其他设置都会换成文件里的设置。对话不受影响。",
+                    "The current model services, MCP servers, saved prompts and other settings are all replaced by those in the file. Chats are left alone."
+                )
+                .to_owned(),
+                t!("导入并替换", "Import and replace"),
+            ),
         };
         match confirm_dialog::show(context, &title, &body, confirm, alternative) {
             confirm_dialog::Action::Confirm => {
@@ -233,6 +244,7 @@ impl JanusApp {
             }
             Pending::Undo { chat, position, .. } => self.undo_changes(chat, position),
             Pending::Quit => self.quit_confirmed = true,
+            Pending::ImportSettings(settings) => self.replace_settings(*settings),
         }
     }
 
