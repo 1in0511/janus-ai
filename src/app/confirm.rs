@@ -363,8 +363,8 @@ pub(super) fn undo_body(files: &[String], reach: &crate::domain::UndoReach) -> S
     }
     if reach.left > 0 {
         notes.push(tf!(
-            "另有 {} 个文件的改动没有记录（新建、二进制或过大的文件），会保留现状。",
-            "{} other changed files were not recorded (new, binary or too large) and stay as they are.",
+            "另有 {} 个文件的改动没有记录（新建、二进制或过大的文件，或移动的文件夹），会保留现状。",
+            "{} other changed files were not recorded (new, binary or large files, or moved folders) and stay as they are.",
             reach.left
         ));
     }

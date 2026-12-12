@@ -72,6 +72,7 @@ pub(super) fn execute(
                 false => Err(error),
             })
             .map_err(|error| tf!("移动失败：{error}", "Move failed: {error}"))?;
+        let mut output = json!({"source":source,"destination":destination,"moved":true});
         if let Some(text) = before {
             changes.push(FileChange {
                 path: source.into(),
@@ -83,8 +84,17 @@ pub(super) fn execute(
                 before: None,
                 after: text,
             });
+        } else if !is_entry_link(&metadata) {
+            // A folder, or a binary or large file, stays where it went on undo.
+            let left = match metadata.is_dir() {
+                true => super::directories::count_files(&dir, &to),
+                false => 1,
+            };
+            if left > 0 {
+                output["not_undoable"] = json!(left);
+            }
         }
-        return Ok(json!({"source":source,"destination":destination,"moved":true}));
+        return Ok(output);
     }
     if !metadata.is_file() || is_entry_link(&metadata) {
         return Err(t!(

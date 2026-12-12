@@ -166,3 +166,27 @@ fn kept_files(dir: &Dir, path: &Path, relative: &str) -> (Vec<(PathBuf, FileChan
     }
     (kept, left)
 }
+
+/// How many files the folder at `path` holds, at any depth, up to a limit; links are
+/// not followed.
+pub(super) fn count_files(dir: &Dir, path: &Path) -> usize {
+    const LIMIT: usize = 100_000;
+    let mut count = 0;
+    let mut folders = vec![path.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = dir.read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(folder.join(entry.file_name())),
+                Ok(kind) if kind.is_file() => count += 1,
+                _ => {}
+            }
+            if count >= LIMIT {
+                return count;
+            }
+        }
+    }
+    count
+}

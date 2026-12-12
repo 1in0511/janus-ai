@@ -255,3 +255,31 @@ fn a_folder_deleted_whole_comes_back_with_its_text_files() {
         "Start here\n"
     );
 }
+
+#[test]
+fn a_moved_folder_or_binary_file_is_reported_as_not_undoable() {
+    let root = fixture();
+    fs::create_dir_all(root.join("assets/icons")).unwrap();
+    fs::write(root.join("assets/readme.md"), "icons\n").unwrap();
+    fs::write(root.join("assets/icons/a.png"), [0x89, b'P', 0]).unwrap();
+    fs::write(root.join("logo.bin"), [0u8, 1]).unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let moved = workspace.execute(
+        "move_path",
+        &json!({"source":"assets","destination":"static"}).to_string(),
+    );
+    assert!(
+        moved.output.contains("\"not_undoable\":2") && moved.change.is_none(),
+        "{}",
+        moved.output
+    );
+    let moved = workspace.execute(
+        "move_path",
+        &json!({"source":"logo.bin","destination":"static/logo.bin"}).to_string(),
+    );
+    assert!(
+        moved.output.contains("\"not_undoable\":1"),
+        "{}",
+        moved.output
+    );
+}
