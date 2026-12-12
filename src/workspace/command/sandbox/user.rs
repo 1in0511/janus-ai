@@ -41,7 +41,15 @@ const TOOL_FOLDERS: &[&str] = &[
     ".juliaup",
     ".elan",
     ".ghcup",
+    ".goenv",
+    ".jenv",
+    ".tfenv",
+    ".rvm",
+    ".rye",
+    "flutter",
+    "google-cloud-sdk",
 ];
+const NIX_STORE: &str = "/nix/store";
 /// Version managers whose shims find versions through a folder of their own, which the
 /// command's private HOME does not have.
 const MANAGERS: &[(&str, &str)] = &[
@@ -138,9 +146,13 @@ pub(super) fn tools(
                 {
                     continue;
                 }
-                // Without a home to keep out, or around one (`/Volumes/Data/bin`), or
-                // beside it (`/Users/Shared/bin`), only the entry is read.
-                if let (Some(home), Some(parent)) = (&home, parent)
+                // A Nix profile's programs link from one store path into others, and
+                // anyone on the computer may read the store. Elsewhere, without a home to
+                // keep out, or around one (`/Volumes/Data/bin`), or beside it
+                // (`/Users/Shared/bin`), only the entry is read.
+                if real.starts_with(NIX_STORE) {
+                    readable = PathBuf::from(NIX_STORE);
+                } else if let (Some(home), Some(parent)) = (&home, parent)
                     && parent.components().count() > 2
                     && !home.starts_with(&parent)
                     && parent.parent() != home.parent()
