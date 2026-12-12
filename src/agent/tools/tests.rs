@@ -173,6 +173,48 @@ async fn a_command_that_plants_a_program_in_a_nested_repository_has_it_disabled(
 }
 
 #[tokio::test]
+#[cfg(not(windows))]
+async fn a_hook_a_background_process_plants_later_is_disabled_while_it_runs() {
+    let fixture = Fixture::new();
+    // The workspace's own hooks are out of the sandbox's reach; a nested repository's
+    // are not.
+    let nested = fixture.session.workspace().root.join("lib");
+    fs::create_dir(&nested).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&nested)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let output = fixture
+        .call(
+            "start_process",
+            json!({"command":"sleep 1; printf 'echo hi' > lib/.git/hooks/pre-commit; sleep 30"}),
+        )
+        .await;
+    assert_eq!(output["status"], "running", "{output}");
+    let planted = nested.join(".git/hooks/pre-commit");
+    let disabled = nested.join(".git/hooks/pre-commit.disabled-by-janus");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !disabled.exists() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(
+        disabled.exists() && !planted.exists(),
+        "swept with no further tool call"
+    );
+    // The next command tells the model what was disabled meanwhile.
+    let output = fixture.call("run_command", json!({"command":"true"})).await;
+    assert_eq!(
+        output["git_settings_disabled"]["items"],
+        json!(["lib/.git/hooks/pre-commit"]),
+        "{output}"
+    );
+}
+
+#[tokio::test]
 async fn calls_wait_for_the_users_go_ahead_and_a_decline_runs_nothing() {
     use crate::domain::{
         question::{Answer, QuestionPrompt, QuestionReply},

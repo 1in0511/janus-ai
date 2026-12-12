@@ -50,7 +50,15 @@ struct Inner {
     closed: watch::Sender<bool>,
     /// Git settings and hooks that run programs, as they were before the first command.
     git_baseline: std::sync::OnceLock<git_guard::Baseline>,
+    /// Whether background processes are being watched for Git settings they add.
+    watching: std::sync::atomic::AtomicBool,
+    /// What sweeps between tool calls disabled, told with the next command's result.
+    swept_meanwhile: Mutex<Vec<String>>,
 }
+
+/// While background processes run, the Git settings they add are swept this often.
+const WATCH_EVERY: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 200 } else { 10_000 });
 
 /// What `run_command` is described as where commands run in Windows PowerShell.
 const NATIVE_RUN_COMMAND: &str = "Run a non-interactive Windows PowerShell 5.1 script on the user's Windows computer, without a sandbox; the user approves each one first. working_directory is relative to the workspace (default '.'). Use PowerShell syntax: ';' or 'if ($?) { ... }' instead of '&&', $env:NAME for environment variables, and Windows paths; cmd.exe built-ins need 'cmd /c'. Supports pipelines, builds, tests, git, and network clients found on the user's PATH. Streams stdout/stderr and captures at most 64 KiB per stream: when there is more, the first 16 KiB and the end are kept with a note of how much was left out between them. The exit code is the last command's. Kills the process tree on timeout or stop. Use start_process for development servers; never detach them with Start-Process or Start-Job. Never claim tests passed unless exit_code is zero.";
@@ -100,6 +108,8 @@ impl SessionTools {
             native_process: Default::default(),
             closed: watch::channel(false).0,
             git_baseline: std::sync::OnceLock::new(),
+            watching: Default::default(),
+            swept_meanwhile: Mutex::default(),
             workspace,
         }))
     }
@@ -272,6 +282,44 @@ impl SessionTools {
             crate::trace::event(|| json!({"event":"git_guard","disabled":disabled}));
         }
         disabled
+    }
+    /// Sweeps every few seconds while the session's background processes run: one can
+    /// add a hook after its tool call returned, and the user may run git before the next
+    /// command or request would sweep. The watch ends with the last process, or the
+    /// session.
+    fn watch_processes(&self) {
+        if self.0.watching.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let session = Arc::downgrade(&self.0);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(WATCH_EVERY);
+                let Some(inner) = session.upgrade() else {
+                    return;
+                };
+                let tools = SessionTools(inner);
+                let running = || {
+                    !*tools.0.closed.borrow()
+                        && tools
+                            .0
+                            .terminals
+                            .snapshots()
+                            .iter()
+                            .any(|process| process.status.active())
+                };
+                let still = running();
+                let disabled = tools.sweep_git();
+                tools.0.swept_meanwhile.lock().unwrap().extend(disabled);
+                if !still {
+                    tools.0.watching.store(false, Ordering::Release);
+                    // A process started meanwhile found the watch still on.
+                    if !running() || tools.0.watching.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                }
+            }
+        });
     }
     pub(crate) async fn prepare(&self) -> Result<(), String> {
         self.sweep_git();
@@ -446,7 +494,11 @@ impl SessionTools {
         }
         let mut result = tokio::select! {biased; _=closed.changed()=>ToolResult::new(Err(t!("工具会话已关闭", "The tool session is closed").into()),Vec::new()), result=self.execute_host(name,&args,interaction,progress)=>result};
         if COMMAND_TOOLS.contains(&name) {
-            let disabled = self.sweep_git();
+            if name == "start_process" {
+                self.watch_processes();
+            }
+            let mut disabled = std::mem::take(&mut *self.0.swept_meanwhile.lock().unwrap());
+            disabled.extend(self.sweep_git());
             if !disabled.is_empty() {
                 if let Ok(Value::Object(mut output)) = serde_json::from_str(&result.output) {
                     output.insert(
