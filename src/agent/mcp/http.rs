@@ -25,6 +25,17 @@ struct Endpoint {
     shared: Arc<Shared>,
     session: Mutex<Option<String>>,
     version: Mutex<Option<String>>,
+    /// What Janus introduced itself with, to do so again when the server forgets the session.
+    introduction: Mutex<Option<Value>>,
+    /// Held while a new session is opened, so calls that found the old one gone open one.
+    reopening: tokio::sync::Mutex<()>,
+}
+
+/// Why a message was not taken.
+struct Refused {
+    error: String,
+    /// The session it carried, when the server no longer knows it.
+    gone: Option<String>,
 }
 
 /// What requests to a remote server carry: the configured headers and, unless they bring
@@ -159,11 +170,11 @@ pub(super) async fn serve(
                             let _ = reply.send(endpoint.call(message).await);
                         });
                     }
+                    // Sent in order, before what follows: a server may refuse a request
+                    // that reaches it before `notifications/initialized`.
                     Outgoing::Notification { method, params } => {
                         let message = json!({"jsonrpc": "2.0", "method": method, "params": params});
-                        tokio::spawn(async move {
-                            let _ = endpoint.post(&message).await;
-                        });
+                        let _ = endpoint.post(&message).await;
                     }
                 }
             }
@@ -188,23 +199,86 @@ impl Endpoint {
             shared,
             session: Mutex::default(),
             version: Mutex::default(),
+            introduction: Mutex::default(),
+            reopening: tokio::sync::Mutex::new(()),
         })
     }
 
     async fn call(self: Arc<Self>, message: Value) -> Result<Value, String> {
-        let response = self.post(&message).await?;
-        let result = self.read(response, &message["id"]).await;
-        if message["method"] == "initialize" {
-            if let Ok(result) = &result {
-                *self.version.lock().unwrap() =
-                    result["protocolVersion"].as_str().map(str::to_owned);
-            }
+        let initialize = message["method"] == "initialize";
+        if initialize {
+            *self.introduction.lock().unwrap() = Some(message["params"].clone());
         }
-        result
+        let session = self.session.lock().unwrap().clone();
+        let response = match self.send(&message, session).await {
+            Ok(response) => response,
+            // A server restarted or redeployed, or one that ends idle sessions, forgets
+            // the session; a new one is opened and the message sent once more.
+            Err(Refused {
+                gone: Some(gone), ..
+            }) if !initialize => {
+                self.reopen(&gone).await?;
+                let session = self.session.lock().unwrap().clone();
+                self.send(&message, session)
+                    .await
+                    .map_err(|refused| refused.error)?
+            }
+            Err(refused) => return Err(refused.error),
+        };
+        self.read(response, &message["id"])
+            .await
+            .inspect(|result| self.introduced(&message, result))
+    }
+
+    fn introduced(&self, message: &Value, result: &Value) {
+        if message["method"] == "initialize" {
+            *self.version.lock().unwrap() = result["protocolVersion"].as_str().map(str::to_owned);
+        }
+    }
+
+    /// Opens a new session in place of `gone`, unless another call already has.
+    async fn reopen(self: &Arc<Self>, gone: &str) -> Result<(), String> {
+        let _reopening = self.reopening.lock().await;
+        if self.session.lock().unwrap().as_deref() != Some(gone) {
+            return Ok(());
+        }
+        let params = self.introduction.lock().unwrap().clone();
+        let introduce = json!({
+            "jsonrpc": "2.0",
+            "id": "janus-reopen",
+            "method": "initialize",
+            "params": params.unwrap_or_default(),
+        });
+        let reopened = async {
+            let response = self
+                .send(&introduce, None)
+                .await
+                .map_err(|refused| refused.error)?;
+            let result = self.read(response, &introduce["id"]).await?;
+            self.introduced(&introduce, &result);
+            let ready =
+                json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}});
+            self.post(&ready).await.map(drop)
+        };
+        reopened.await.inspect_err(|error| {
+            // The next request starts the server again.
+            self.shared.fail(error.clone());
+        })
     }
 
     async fn post(&self, message: &Value) -> Result<reqwest::Response, String> {
         let session = self.session.lock().unwrap().clone();
+        self.send(message, session)
+            .await
+            .map_err(|refused| refused.error)
+    }
+
+    /// Sends `message` in `session`, or in none.
+    async fn send(
+        &self,
+        message: &Value,
+        session: Option<String>,
+    ) -> Result<reqwest::Response, Refused> {
         let version = self.version.lock().unwrap().clone();
         let body = message.to_string();
         let response = self
@@ -226,12 +300,16 @@ impl Endpoint {
                 }
                 request
             })
-            .await?;
-        self.answer(response).await
+            .await
+            .map_err(|error| Refused { error, gone: None })?;
+        self.answer(response, session).await
     }
 
-    async fn answer(&self, response: reqwest::Response) -> Result<reqwest::Response, String> {
-        let session = self.session.lock().unwrap().clone();
+    async fn answer(
+        &self,
+        response: reqwest::Response,
+        session: Option<String>,
+    ) -> Result<reqwest::Response, Refused> {
         if let Some(id) = response
             .headers()
             .get(SESSION)
@@ -254,11 +332,14 @@ impl Endpoint {
             _ if body.is_empty() => format!("HTTP {}", status.as_u16()),
             _ => format!("HTTP {}: {body}", status.as_u16()),
         };
-        // A session the server no longer knows cannot be resumed; the next request starts over.
-        if status == StatusCode::NOT_FOUND && session.is_some() {
-            self.shared.fail(error.clone());
-        }
-        Err(error)
+        // The protocol answers a session the server no longer knows with 404; servers
+        // built on the official SDKs answer one they never knew with 400.
+        let forgotten = status == StatusCode::NOT_FOUND
+            || (status == StatusCode::BAD_REQUEST && body.to_ascii_lowercase().contains("session"));
+        Err(Refused {
+            error,
+            gone: session.filter(|_| forgotten),
+        })
     }
 
     /// The answer to the request with `id`, from a JSON body or an event stream.

@@ -99,6 +99,8 @@ fn drive_responses(
             &Cancellation::default(),
         ),
     );
+    // Only this test's server: the others run in parallel.
+    mcp::tests::stop_named(server);
     let bodies = service
         .join()
         .unwrap()
@@ -136,7 +138,6 @@ fn a_chat_without_a_workspace_calls_its_mcp_servers_tools() {
     // reaches only what it was set up with.
     assert!(results[1].contains(r#""roots":[]"#), "{}", results[1]);
     assert!(results[1].contains("mcp-no-workspace"), "{}", results[1]);
-    mcp::tests::retain_for(std::path::Path::new(""), &[]);
 }
 
 #[test]
@@ -168,7 +169,6 @@ fn pictures_a_tool_returns_reach_a_model_that_takes_them() {
         .matches("data:image/png;base64,")
         .count();
     assert_eq!(pictures, 2);
-    mcp::tests::retain_for(std::path::Path::new(""), &[]);
 }
 
 #[test]
@@ -227,7 +227,6 @@ fn a_long_chat_leaves_room_for_the_tool_list_and_results_give_way() {
     let system = bodies[0]["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains(crate::domain::WITH_TOOLS), "{system}");
     assert!(!system.contains(crate::domain::NO_TOOLS));
-    mcp::tests::retain_for(std::path::Path::new(""), &[]);
 }
 
 #[test]
@@ -247,7 +246,6 @@ fn the_newest_result_is_cut_shorter_never_left_out() {
         results[0].len()
     );
     assert!(results[0].contains(":t0k"), "the tail is kept");
-    mcp::tests::retain_for(std::path::Path::new(""), &[]);
 }
 
 #[test]
@@ -269,7 +267,6 @@ fn a_model_that_takes_no_tools_is_answered_without_them() {
     assert_eq!(out.unwrap(), "plain answer");
     assert!(!tool_names(&bodies[0]).is_empty());
     assert!(bodies[1].get("tools").is_none(), "{}", bodies[1]);
-    mcp::tests::retain_for(std::path::Path::new(""), &[]);
 }
 
 #[test]

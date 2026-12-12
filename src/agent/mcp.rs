@@ -80,12 +80,18 @@ struct Shared {
     tools: Mutex<Vec<Value>>,
     /// Set when the server says its tools changed; they are listed again before the next request.
     stale: AtomicBool,
+    /// Set when the server leaves the settings, or they change: its connection ends then,
+    /// even while a chat still holds it, and it is not started again for that chat.
+    closed: watch::Sender<bool>,
 }
 
 impl Shared {
     fn fail(&self, reason: String) {
         *self.failed_at.lock().unwrap() = Some(Instant::now());
         self.state.send_replace(State::Failed(reason));
+    }
+    fn closed(&self) -> bool {
+        *self.closed.borrow()
     }
 }
 
@@ -100,7 +106,10 @@ pub(crate) struct Server {
 /// A server's tool as the model sees it.
 pub(crate) struct RemoteTool {
     pub definition: Value,
-    server: Arc<Server>,
+    /// The server, or the one started in its place after it stopped during the request.
+    server: Mutex<Arc<Server>>,
+    root: PathBuf,
+    network: NetworkSettings,
     tool: String,
     /// The server says the tool changes nothing (`readOnlyHint`).
     read_only: bool,
@@ -147,7 +156,9 @@ pub(crate) async fn connect(
             }
             tools.push(RemoteTool {
                 definition: definition(&exposed, &server.config.name, &tool),
-                server: server.clone(),
+                server: Mutex::new(server.clone()),
+                root: root.to_path_buf(),
+                network: network.clone(),
                 tool: name.into(),
                 read_only: tool["annotations"]["readOnlyHint"].as_bool() == Some(true),
             });
@@ -163,6 +174,25 @@ impl RemoteTool {
     pub(crate) fn read_only(&self) -> bool {
         self.read_only
     }
+    fn live(&self) -> Arc<Server> {
+        self.server.lock().unwrap().clone()
+    }
+    /// The server to call: one that stopped since the request began, as a program that
+    /// crashed or a connection a proxy closed while idle, is started again rather than
+    /// failing every later call of the request. One taken out of the settings is not.
+    async fn running(&self) -> Result<Arc<Server>, String> {
+        let current = self.live();
+        let failed = matches!(*current.shared.state.borrow(), State::Failed(_));
+        if !failed || current.shared.closed() {
+            return Ok(current);
+        }
+        let fresh = server(&self.root, &current.config, &self.network);
+        fresh
+            .ready(tokio::time::Instant::now() + START_TIMEOUT)
+            .await?;
+        *self.server.lock().unwrap() = fresh.clone();
+        Ok(fresh)
+    }
     /// The tool's result; with `images`, the first picture it returned, for the model to
     /// look at after the round.
     pub(crate) async fn call(
@@ -170,14 +200,15 @@ impl RemoteTool {
         arguments: Value,
         images: bool,
     ) -> Result<(Value, Option<Attachment>), String> {
+        let server = self.running().await?;
         let result = request(
-            &self.server.outgoing,
+            &server.outgoing,
             "tools/call",
             json!({"name": self.tool, "arguments": arguments}),
             CALL_TIMEOUT,
         )
         .await
-        .map_err(|error| self.server.reason(error))?;
+        .map_err(|error| server.reason(error))?;
         // The first picture that reads goes along; a failed call sends none.
         let mut picture = None;
         let mut sizes: HashMap<usize, Result<Value, String>> = HashMap::new();
@@ -187,7 +218,7 @@ impl RemoteTool {
             if !images || failed || picture.is_some() || item["type"] != "image" {
                 continue;
             }
-            let name = format!("{} {}", self.server.config.name, self.tool);
+            let name = format!("{} {}", server.config.name, self.tool);
             // Decoding and scaling a large screenshot takes a while; the request goes on
             // being answered meanwhile.
             let read = tokio::task::spawn_blocking(move || read_picture(&item, name))
@@ -266,11 +297,15 @@ pub(crate) fn shutdown() {
 }
 
 fn stop(matches: impl Fn(&Path, &McpServer) -> bool) {
-    // Dropping a server closes its channel; its thread then ends and the program is killed.
-    SERVERS
-        .lock()
-        .unwrap()
-        .retain(|(root, config), _| !matches(root, config));
+    // Its connection ends now, though a chat may still hold the server until its next
+    // request; its thread then ends, and the program is killed.
+    SERVERS.lock().unwrap().retain(|(root, config), server| {
+        let stopping = matches(root, config);
+        if stopping {
+            server.shared.closed.send_replace(true);
+        }
+        !stopping
+    });
 }
 
 /// The latest state of each server by name, across workspaces.
@@ -341,9 +376,23 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
         }
     }
     let rooted = !root.as_os_str().is_empty();
-    let (config, root) = (config.clone(), root.to_path_buf());
+    let launched = config.clone();
+    let root = root.to_path_buf();
+    // `${VAR}` and the like are filled in as the server starts, so a secret can stay in
+    // the environment rather than the settings; one that cannot be is why it failed.
+    let config = match resolved(config, &root) {
+        Ok(config) => config,
+        Err(error) => {
+            let server = launch(
+                launched,
+                rooted,
+                Box::new(|_, _, _| Box::pin(async { error })),
+            );
+            servers.insert(key, server.clone());
+            return server;
+        }
+    };
     let serve: Serve = if config.url.is_empty() {
-        let config = config.clone();
         let proxy = network.tool_environment().unwrap_or_default();
         Box::new(move |receiver, sender, shared| {
             let directory = root.clone();
@@ -365,22 +414,88 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
             Box::pin(async move { serve(connect, root, receiver, sender, &shared).await })
         })
     } else if config.sse {
-        let (config, network) = (config.clone(), network.clone());
+        let network = network.clone();
         Box::new(move |receiver, sender, shared| {
             let connect = move || sse::connect(&config, &network);
             Box::pin(async move { serve(connect, root, receiver, sender, &shared).await })
         })
     } else {
-        let (config, network) = (config.clone(), network.clone());
+        let network = network.clone();
         Box::new(move |receiver, sender, shared| {
             Box::pin(async move {
                 http::serve(&config, &network, &root, receiver, sender, shared).await
             })
         })
     };
-    let server = launch(config, rooted, serve);
+    let server = launch(launched, rooted, serve);
     servers.insert(key, server.clone());
     server
+}
+
+/// The configuration with its placeholders filled in, as other clients write them:
+/// `${VAR}` or `${env:VAR}` from the environment (the login shell's, too, for an app
+/// opened from the Finder), `${VAR:-default}`, and `${workspaceFolder}`.
+fn resolved(config: &McpServer, root: &Path) -> Result<McpServer, String> {
+    let fill = |text: &str| expand(text, root, &config.name);
+    let mut config = config.clone();
+    config.command = fill(&config.command)?;
+    config.cwd = fill(&config.cwd)?;
+    config.url = fill(&config.url)?;
+    for arg in &mut config.args {
+        *arg = fill(arg)?;
+    }
+    for value in config.env.values_mut().chain(config.headers.values_mut()) {
+        *value = fill(value)?;
+    }
+    Ok(config)
+}
+
+fn expand(text: &str, root: &Path, server: &str) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        let Some(length) = rest[start + 2..].find('}') else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let inner = &rest[start + 2..start + 2 + length];
+        rest = &rest[start + 3 + length..];
+        let (name, default) = match inner.split_once(":-") {
+            Some((name, default)) => (name, Some(default)),
+            None => (inner, None),
+        };
+        if name == "workspaceFolder" {
+            let folder = match root.as_os_str().is_empty() {
+                true => unrooted_directory(),
+                false => plain(root),
+            };
+            out.push_str(&folder.to_string_lossy());
+            continue;
+        }
+        if name.starts_with("input:") {
+            return Err(tf!(
+                "“{server}”里的 ${{{inner}}} 需要换成实际的值，例如访问令牌",
+                "Replace ${{{inner}}} in \"{server}\" with the actual value, such as an access token"
+            ));
+        }
+        let name = name.strip_prefix("env:").unwrap_or(name);
+        let value = std::env::var(name)
+            .ok()
+            .or_else(|| login_environment().get(name).cloned())
+            .filter(|value| !value.is_empty());
+        match (value, default) {
+            (Some(value), _) => out.push_str(&value),
+            (None, Some(default)) => out.push_str(default),
+            (None, None) => {
+                return Err(tf!(
+                    "“{server}”用到的环境变量 {name} 没有设置",
+                    "The environment variable {name} that \"{server}\" uses is not set"
+                ));
+            }
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 
 fn spawn_error(command: &str, error: &std::io::Error) -> String {
@@ -425,6 +540,7 @@ fn launch(config: McpServer, rooted: bool, serve: Serve) -> Arc<Server> {
         failed_at: Mutex::default(),
         tools: Mutex::default(),
         stale: AtomicBool::new(false),
+        closed: watch::channel(false).0,
     });
     let server = Arc::new(Server {
         config: config.clone(),
@@ -532,12 +648,19 @@ async fn connected(
     shared: &Shared,
 ) -> String {
     tokio::pin!(transport);
+    let mut closed = shared.closed.subscribe();
+    let running = async {
+        tokio::select! {
+            result = start(handshake, shared) => match result {
+                Ok(()) => transport.await,
+                Err(error) => error,
+            },
+            reason = &mut transport => reason,
+        }
+    };
     tokio::select! {
-        result = start(handshake, shared) => match result {
-            Ok(()) => transport.await,
-            Err(error) => error,
-        },
-        reason = &mut transport => reason,
+        reason = running => reason,
+        _ = closed.wait_for(|closed| *closed) => stopped(),
     }
 }
 
@@ -559,16 +682,22 @@ async fn start(handshake: mpsc::UnboundedSender<Outgoing>, shared: &Shared) -> R
         START_TIMEOUT,
     )
     .await?;
-    if info["capabilities"].get("tools").is_none() {
-        crate::trace::event(|| json!({"event":"mcp_without_tools","server":info["serverInfo"]}));
-    }
     handshake
         .send(Outgoing::Notification {
             method: "notifications/initialized",
             params: json!({}),
         })
         .map_err(|_| stopped())?;
-    let tools = list_tools(&handshake).await?;
+    // A server of prompts or resources alone has no tools to list, and may refuse to.
+    let tools = match list_tools(&handshake).await {
+        Err(_) if info["capabilities"].get("tools").is_none() => {
+            crate::trace::event(
+                || json!({"event":"mcp_without_tools","server":info["serverInfo"]}),
+            );
+            Vec::new()
+        }
+        tools => tools?,
+    };
     let count = tools.len();
     *shared.tools.lock().unwrap() = tools;
     shared.worked.store(true, Ordering::Relaxed);
@@ -585,7 +714,11 @@ async fn pump(
     shared: &Shared,
     remote: bool,
 ) -> String {
-    let mut lines = BufReader::new(reader).lines();
+    let mut reader = BufReader::new(reader);
+    // A line is gathered here across reads; one that is not UTF-8, such as a log line in
+    // the system's code page on Windows, is read as well as it can be rather than ending
+    // the connection.
+    let mut line: Vec<u8> = Vec::new();
     let mut pending: HashMap<u64, Reply> = HashMap::new();
     let reason = loop {
         let message = tokio::select! {
@@ -611,10 +744,14 @@ async fn pump(
                 }
                 continue;
             }
-            line = lines.next_line() => match line {
-                Ok(Some(line)) => line,
-                Ok(None) if remote => break t!("与服务器的连接已断开", "The connection to the server was closed").to_owned(),
-                Ok(None) => break t!("服务器程序已退出", "The server program exited").to_owned(),
+            read = reader.read_until(b'\n', &mut line) => match read {
+                Ok(0) if remote => break t!("与服务器的连接已断开", "The connection to the server was closed").to_owned(),
+                Ok(0) => break t!("服务器程序已退出", "The server program exited").to_owned(),
+                Ok(_) => {
+                    let text = String::from_utf8_lossy(&line).into_owned();
+                    line.clear();
+                    text
+                }
                 Err(error) => break error.to_string(),
             },
         };
@@ -813,7 +950,10 @@ impl Server {
             }
         }
         if self.shared.stale.swap(false, Ordering::Relaxed) {
-            let tools = list_tools(&self.outgoing).await?;
+            let tools = list_tools(&self.outgoing).await.inspect_err(|_| {
+                // Listed again next time; the change is not forgotten.
+                self.shared.stale.store(true, Ordering::Relaxed);
+            })?;
             let count = tools.len();
             *self.shared.tools.lock().unwrap() = tools;
             self.shared
@@ -951,9 +1091,13 @@ pub(crate) fn output(
 fn command(config: &McpServer, root: &Path) -> tokio::process::Command {
     let path = search_path();
     let mut command = tokio::process::Command::new(program(&config.command, &path));
-    let directory = match root.as_os_str().is_empty() {
+    let base = match root.as_os_str().is_empty() {
         true => unrooted_directory(),
         false => plain(root),
+    };
+    let directory = match config.cwd.trim() {
+        "" => base,
+        cwd => base.join(cwd),
     };
     command
         .args(&config.args)
@@ -1003,7 +1147,10 @@ fn search_path() -> OsString {
         let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
             .map(|path| std::env::split_paths(&path).collect())
             .unwrap_or_default();
-        let mut extra = login_path();
+        let mut extra: Vec<PathBuf> = login_environment()
+            .get("PATH")
+            .map(|path| std::env::split_paths(path).collect())
+            .unwrap_or_default();
         if let Some(home) = janus::paths::home_directory() {
             extra.extend([home.join(".cargo/bin"), home.join(".local/bin")]);
         }
@@ -1020,16 +1167,19 @@ fn search_path() -> OsString {
     .clone()
 }
 
+/// The environment the user's login shell sets up, read once: an app opened from the
+/// Finder or a desktop launcher does not get it.
+fn login_environment() -> &'static HashMap<String, String> {
+    static ENVIRONMENT: OnceLock<HashMap<String, String>> = OnceLock::new();
+    ENVIRONMENT.get_or_init(read_login_environment)
+}
+
 #[cfg(unix)]
-fn login_path() -> Vec<PathBuf> {
+fn read_login_environment() -> HashMap<String, String> {
     use std::io::Read;
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let marker = "__JANUS_PATH__";
-    let print = if shell.ends_with("fish") {
-        format!("printf '{marker}%s{marker}' (string join : $PATH)")
-    } else {
-        format!("printf '{marker}%s{marker}' \"$PATH\"")
-    };
+    let marker = "__JANUS_ENV__";
+    let print = format!("printf '{marker}'; env -0; printf '{marker}'");
     let Ok(mut child) = std::process::Command::new(&shell)
         .args(["-i", "-l", "-c", &print])
         .stdin(std::process::Stdio::null())
@@ -1037,10 +1187,10 @@ fn login_path() -> Vec<PathBuf> {
         .stderr(std::process::Stdio::null())
         .spawn()
     else {
-        return Vec::new();
+        return HashMap::new();
     };
     let Some(mut stdout) = child.stdout.take() else {
-        return Vec::new();
+        return HashMap::new();
     };
     let reader = std::thread::spawn(move || {
         let mut text = String::new();
@@ -1063,13 +1213,16 @@ fn login_path() -> Vec<PathBuf> {
     let text = reader.join().unwrap_or_default();
     text.split(marker)
         .nth(1)
-        .map(|path| std::env::split_paths(path).collect())
         .unwrap_or_default()
+        .split('\0')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
 }
 
 #[cfg(not(unix))]
-fn login_path() -> Vec<PathBuf> {
-    Vec::new()
+fn read_login_environment() -> HashMap<String, String> {
+    HashMap::new()
 }
 
 mod http;

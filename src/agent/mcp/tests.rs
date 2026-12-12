@@ -16,8 +16,16 @@ fn fake_server() {
         writeln!(stdout, "{message}").unwrap();
         stdout.flush().unwrap();
     };
-    // Logs on standard output are not JSON-RPC and must be skipped.
+    // Logs on standard output are not JSON-RPC and must be skipped, even in another
+    // code page than UTF-8.
     write(json!("fake server starting"));
+    {
+        let mut raw = std::io::stdout();
+        raw.write_all(b"\xd5\xfd\xd4\xda\xc6\xf4\xb6\xaf\n")
+            .unwrap();
+        raw.flush().unwrap();
+    }
+    let bare = std::env::var_os("FAKE_NO_TOOLS").is_some();
     eprintln!("fake server log line");
     let mut roots = Value::Null;
     let mut cancelled = Vec::new();
@@ -30,9 +38,12 @@ fn fake_server() {
         match message["method"].as_str() {
             Some("initialize") => write(reply(json!({
                 "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {"tools": {"listChanged": true}},
+                "capabilities": if bare { json!({"prompts": {}}) } else { json!({"tools": {"listChanged": true}}) },
                 "serverInfo": {"name": "fake", "version": "1"},
             }))),
+            Some("tools/list") if bare => write(
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}),
+            ),
             Some("notifications/initialized") => {
                 write(json!({"jsonrpc":"2.0","id":"roots-1","method":"roots/list"}))
             }
@@ -197,7 +208,7 @@ fn a_server_program_lists_its_tools_page_by_page_and_runs_them() {
         Ok::<_, String>(connect(&root, &[fake("fake")], &Default::default()).await)
     })
     .unwrap();
-    assert!(Arc::ptr_eq(&again[0].server, &tools[0].server));
+    assert!(Arc::ptr_eq(&again[0].live(), &tools[0].live()));
 
     // A tool switched off is no longer offered, and the server keeps running.
     let mut fewer = fake("fake");
@@ -209,7 +220,7 @@ fn a_server_program_lists_its_tools_page_by_page_and_runs_them() {
     .unwrap();
     let names: Vec<&str> = offered.iter().map(RemoteTool::name).collect();
     assert_eq!(names, ["mcp__fake__echo", "mcp__fake__where_am_i"]);
-    assert!(Arc::ptr_eq(&offered[0].server, &tools[0].server));
+    assert!(Arc::ptr_eq(&offered[0].live(), &tools[0].live()));
     // The settings page still lists every tool, to switch it back on.
     let listed = super::tools("fake");
     assert_eq!(listed.len(), 3);
@@ -257,7 +268,7 @@ fn a_server_that_cannot_start_or_stops_says_why() {
         Ok::<_, String>(connect(&root, std::slice::from_ref(&config), &Default::default()).await)
     })
     .unwrap();
-    let first = tools[0].server.clone();
+    let first = tools[0].live();
     first
         .outgoing
         .send(Outgoing::Notification {
@@ -265,22 +276,50 @@ fn a_server_that_cannot_start_or_stops_says_why() {
             params: json!({}),
         })
         .unwrap();
-    let error = run_request(tools[0].run(json!({"text": "x"}))).unwrap_err();
-    assert!(!error.is_empty());
+    let mut state = first.shared.state.subscribe();
+    run_request(async move {
+        state
+            .wait_for(|state| matches!(state, State::Failed(_)))
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    })
+    .unwrap();
+    // Its next call, in the same request, starts it again.
+    assert_eq!(
+        run_request(tools[0].run(json!({"text": "back"}))).unwrap()["result"],
+        "back:t0k\n[image image/png: not shown]"
+    );
+    assert!(!Arc::ptr_eq(&tools[0].live(), &first));
     let again = run_request(async {
         Ok::<_, String>(connect(&root, std::slice::from_ref(&config), &Default::default()).await)
     })
     .unwrap();
-    assert!(!Arc::ptr_eq(&again[0].server, &first));
-    assert_eq!(
-        run_request(again[0].run(json!({"text": "back"}))).unwrap()["result"],
-        "back:t0k\n[image image/png: not shown]"
-    );
+    assert!(Arc::ptr_eq(&again[0].live(), &tools[0].live()));
 
-    // Leaving the settings stops it.
+    // Leaving the settings stops it, though a chat still holds its tools, and it is not
+    // started again for them.
+    let held = tools[0].live();
     retain_for(&root, &[]);
     assert!(SERVERS.lock().unwrap().keys().all(|(r, _)| r != &root));
+    let mut state = held.shared.state.subscribe();
+    run_request(async move {
+        state
+            .wait_for(|state| matches!(state, State::Failed(_)))
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    })
+    .unwrap();
+    assert!(run_request(tools[0].run(json!({"text": "x"}))).is_err());
+    assert!(Arc::ptr_eq(&tools[0].live(), &held));
+    assert!(SERVERS.lock().unwrap().keys().all(|(r, _)| r != &root));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Stops the servers named `name`, so parallel tests keep theirs.
+pub(crate) fn stop_named(name: &str) {
+    stop(|_, config| config.name == name);
 }
 
 /// `retain`, kept to one workspace so parallel tests keep their servers.
@@ -393,6 +432,10 @@ fn fake_http() -> (String, Seen, Arc<AtomicBool>) {
     let done = Arc::new(AtomicBool::new(false));
     let (record, finished) = (seen.clone(), done.clone());
     std::thread::spawn(move || {
+        // The session the server knows, and how it turns away one it does not.
+        let mut sessions = 0;
+        let mut known = String::new();
+        let mut refusal = "404 Not Found";
         while !finished.load(Ordering::Relaxed) {
             let mut stream = match listener.accept() {
                 Ok((stream, _)) => stream,
@@ -448,16 +491,31 @@ fn fake_http() -> (String, Seen, Arc<AtomicBool>) {
             let id = message["id"].clone();
             let result =
                 |result: Value| json!({"jsonrpc":"2.0","id":id,"result":result}).to_string();
+            let session = headers.get("mcp-session-id").cloned().unwrap_or_default();
+            let introduction = message["method"] == "initialize";
+            let session_line;
             let (status, kind, extra, body) = match (verb.as_str(), message["method"].as_str()) {
                 ("DELETE", _) => ("200 OK", "text/plain", "", String::new()),
-                (_, Some("initialize")) => (
-                    "200 OK",
-                    "application/json",
-                    "Mcp-Session-Id: s-1\r\n",
-                    result(
-                        json!({"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}}, "serverInfo": {"name": "remote"}}),
-                    ),
-                ),
+                _ if !introduction && session != known => {
+                    let said = match refusal {
+                        "404 Not Found" => "unknown session",
+                        _ => "Bad Request: No valid session ID provided",
+                    };
+                    (refusal, "text/plain", "", said.to_owned())
+                }
+                (_, Some("initialize")) => {
+                    sessions += 1;
+                    known = format!("s-{sessions}");
+                    session_line = format!("Mcp-Session-Id: {known}\r\n");
+                    (
+                        "200 OK",
+                        "application/json",
+                        session_line.as_str(),
+                        result(
+                            json!({"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}}, "serverInfo": {"name": "remote"}}),
+                        ),
+                    )
+                }
                 (_, Some("tools/list")) => (
                     "200 OK",
                     "text/event-stream",
@@ -479,8 +537,18 @@ fn fake_http() -> (String, Seen, Arc<AtomicBool>) {
                         headers.get("mcp-session-id").cloned().unwrap_or_default(),
                     )}]})),
                 ),
+                // The server restarts, forgetting every session.
                 (_, Some("tools/call")) => {
-                    ("404 Not Found", "text/plain", "", "unknown session".into())
+                    known.clear();
+                    if message["params"]["arguments"]["status"] == 400 {
+                        refusal = "400 Bad Request";
+                    }
+                    (
+                        "200 OK",
+                        "application/json",
+                        "",
+                        result(json!({"content": []})),
+                    )
                 }
                 _ => ("202 Accepted", "text/plain", "", String::new()),
             };
@@ -532,12 +600,31 @@ fn a_remote_server_answers_over_http_with_json_or_events_and_keeps_its_session()
             "the server's ping was answered"
         );
     }
-    // A session the server forgot fails the call, and the next request starts a new one.
-    let error = run_request(tools[1].run(json!({}))).unwrap_err();
-    assert!(error.contains("404"), "{error}");
-    assert!(matches!(states()["remote"], State::Failed(_)));
+    {
+        let seen = seen.lock().unwrap();
+        let at = |method: &str| seen.iter().position(|(_, m, _)| m["method"] == method);
+        assert!(
+            at("notifications/initialized") < at("tools/list"),
+            "the server heard Janus was ready before being asked for its tools"
+        );
+    }
+    // A session the server forgot, after a restart, is opened again and the call sent
+    // once more; servers that answer it with 400 instead of 404 are understood too.
+    for (status, session) in [(404, "s-2"), (400, "s-3")] {
+        run_request(tools[1].run(json!({"status": status}))).unwrap();
+        let who = run_request(tools[0].run(json!({}))).unwrap();
+        assert_eq!(
+            who["result"],
+            format!("Bearer secret {PROTOCOL_VERSION} {session}")
+        );
+    }
+    assert!(matches!(states()["remote"], State::Ready { .. }));
+    assert!(seen.lock().unwrap().iter().any(|(_, message, headers)| {
+        message["method"] == "notifications/initialized"
+            && headers.get("mcp-session-id").map(String::as_str) == Some("s-3")
+    }));
     let again = connect_once();
-    assert!(!Arc::ptr_eq(&again[0].server, &tools[0].server));
+    assert!(Arc::ptr_eq(&again[0].live(), &tools[0].live()));
     drop((tools, again));
     stop(|r, _| r == root);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -588,4 +675,87 @@ fn a_server_that_never_started_is_tried_again_only_after_a_while() {
     assert!(!Arc::ptr_eq(&first, &server()));
     retain_for(&root, &[]);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_server_without_tools_is_ready_and_one_can_start_elsewhere() {
+    let root = workspace_root();
+    std::fs::create_dir_all(root.join("tools/bin")).unwrap();
+    let mut bare = fake("bare");
+    bare.env.insert("FAKE_NO_TOOLS".into(), "1".into());
+    let placed = McpServer {
+        cwd: "tools/bin".into(),
+        ..fake("placed")
+    };
+    let tools = run_request(async {
+        Ok::<_, String>(connect(&root, &[bare, placed], &Default::default()).await)
+    })
+    .unwrap();
+    assert_eq!(states()["bare"], State::Ready { tools: 0 });
+    let place = tools
+        .iter()
+        .find(|t| t.name() == "mcp__placed__where_am_i")
+        .unwrap();
+    let place = run_request(place.run(json!({}))).unwrap();
+    assert_eq!(
+        PathBuf::from(place["result"]["cwd"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        root.join("tools/bin")
+    );
+    stop(|r, _| r == root);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn placeholders_are_filled_in_as_other_clients_write_them() {
+    let root = PathBuf::from("/work/site");
+    let home = std::env::var("HOME").unwrap_or_default();
+    assert_eq!(
+        expand("Bearer ${env:HOME}/${HOME}", &root, "s").unwrap(),
+        format!("Bearer {home}/{home}")
+    );
+    assert_eq!(
+        expand(
+            "${JANUS_SURELY_UNSET_VALUE:-fallback} ${workspaceFolder}",
+            &root,
+            "s"
+        )
+        .unwrap(),
+        "fallback /work/site"
+    );
+    assert_eq!(
+        expand("no ${ placeholder", &root, "s").unwrap(),
+        "no ${ placeholder"
+    );
+    let error = expand("Bearer ${input:github_mcp_pat}", &root, "github").unwrap_err();
+    assert!(
+        error.contains("${input:github_mcp_pat}") && error.contains("github"),
+        "{error}"
+    );
+    let error = expand("${JANUS_SURELY_UNSET_VALUE}", &root, "s").unwrap_err();
+    assert!(error.contains("JANUS_SURELY_UNSET_VALUE"), "{error}");
+    // A server whose placeholder cannot be filled in fails with that reason.
+    let config = McpServer {
+        name: "unfilled".into(),
+        url: "https://example.com/mcp".into(),
+        headers: [(
+            "Authorization".into(),
+            "Bearer ${JANUS_SURELY_UNSET_VALUE}".into(),
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let workspace = workspace_root();
+    let tools = run_request(async {
+        Ok::<_, String>(connect(&workspace, &[config], &Default::default()).await)
+    })
+    .unwrap();
+    assert!(tools.is_empty());
+    let State::Failed(reason) = &states()["unfilled"] else {
+        panic!("{:?}", states()["unfilled"]);
+    };
+    assert!(reason.contains("JANUS_SURELY_UNSET_VALUE"), "{reason}");
+    stop(|r, _| r == workspace);
+    let _ = std::fs::remove_dir_all(&workspace);
 }

@@ -89,6 +89,12 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A remote MCP server that forgets its session, after a restart or a redeploy or when it ends idle sessions, gets a new one and the call is sent again, whether it answers with 404, as the protocol says, or with 400, as servers built on the official SDKs do; before, every call failed until Janus restarted. Notifications are sent in order, so a server no longer refuses the tool list for arriving before Janus said it was ready.
+- An MCP server that stops during a request, such as a program that crashed or a connection a proxy closed while idle, is started again by its next call instead of failing the rest of the request.
+- Turning an MCP server off, removing it or changing its configuration stops its program at once, even while another chat still holds its tools; before, a browser server could keep running beside its replacement.
+- An MCP server program that prints a log line in another code page than UTF-8, as Python does on Chinese Windows, no longer loses its connection.
+- An MCP server that offers prompts or resources but no tools is ready with none, rather than failing and being retried every minute.
+- MCP configurations pasted from other clients keep `"cwd"`, where a local program starts, and fill in `${VAR}`, `${env:VAR}`, `${VAR:-default}` and `${workspaceFolder}` as the server starts, from the environment the login shell sets up too, so a token can stay out of the settings; a VS Code `${input:…}` placeholder says to put in the actual value.
 - Claude calling a tool that takes no parameters, such as `list_processes` or many MCP tools, no longer fails the turn as an incomplete tool call: Claude streams no arguments for it, which now count as `{}`.
 - Claude models that think adaptively (Opus 4.6 and later, Sonnet 5, Haiku 5.5) get up to 32,000 output tokens when no limit is set, as thinking counts toward it; a long think no longer cuts off the reply and its tool calls at 8,192.
 - A round that only called tools, replayed to Claude or Gemini without their own blocks, as after switching models or services, no longer sends an empty text block, which they refuse.

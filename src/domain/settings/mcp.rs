@@ -13,6 +13,9 @@ pub(crate) struct McpServer {
     pub command: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// Where a local program starts, if not in the workspace; relative to the workspace.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cwd: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub url: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -167,6 +170,7 @@ fn server(name: &str, entry: &Value) -> Result<McpServer, String> {
         command,
         args: strings("args")?,
         env: pairs("env")?,
+        cwd: text("cwd"),
         url,
         headers,
         sse,
@@ -206,6 +210,9 @@ pub(crate) fn render(servers: &[McpServer]) -> String {
         }
         if !server.env.is_empty() {
             entry.insert("env".into(), json!(server.env));
+        }
+        if !server.cwd.is_empty() {
+            entry.insert("cwd".into(), json!(server.cwd));
         }
         if server.disabled {
             entry.insert("disabled".into(), json!(true));
@@ -262,6 +269,11 @@ mod tests {
         .unwrap();
         assert!(older[0].sse && older[1].sse && !older[2].sse);
         assert_eq!(parse(&render(&older)).unwrap(), older);
+        // Where the program starts is kept with it.
+        let placed =
+            parse(r#"{"a":{"command":"node","args":["build/index.js"],"cwd":"/srv/x"}}"#).unwrap();
+        assert_eq!(placed[0].cwd, "/srv/x");
+        assert_eq!(parse(&render(&placed)).unwrap(), placed);
         // The wrapper may be left out, and nothing at all means no servers.
         assert_eq!(parse(r#"{"a":{"command":"x"}}"#).unwrap()[0].command, "x");
         assert!(parse("  ").unwrap().is_empty());
