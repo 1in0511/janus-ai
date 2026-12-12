@@ -93,6 +93,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 - Regenerating, or editing and resending, a workspace reply that changed files asks first: Restore the files and regenerate, or Keep the changes and regenerate. It used to drop the reply's undo for good and leave the new reply to start from files it did not know were changed. Restarting further back says when the turns it deletes changed files.
 - A regeneration stopped, failed or cut off by closing the app before it said or did anything puts the reply it replaced back, instead of leaving the question unanswered and the earlier replies out of reach.
+- Regenerating or editing a message no longer stops a dev server an earlier turn started and the chat goes on naming; only the processes of the replies it drops are stopped, and the chat's MCP connections and tool state stay.
 - Switching to another version of a reply no longer lets a late result of a stopped request land in it, and no longer leaves the newest version's error and Continue under it.
 - Continuing or regenerating in one chat no longer closes a message edit open in another.
 - A model that makes the same tool call and gets the same result three rounds in a row is told that running it again will not change it, instead of spending the request's rounds on it; a fix-and-retest cycle, whose result changes, is not affected.

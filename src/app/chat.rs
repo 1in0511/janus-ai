@@ -299,15 +299,36 @@ impl JanusApp {
         let chat = &self.state.chats[index];
         let id = chat.id;
         self.stop(id);
-        if let Some(tools) = self.tool_sessions.remove(&id) {
-            tools.shutdown();
-        }
         self.state.chats[index].restart_from(position, content)?;
+        self.stop_unnamed_processes(id);
         if self.editing.as_ref().is_some_and(|edit| edit.chat == id) {
             self.editing = None;
         }
         self.dirty = true;
         Some(id)
+    }
+
+    /// Stops the processes the chat no longer names: those the replies a restart
+    /// dropped started go with them, while a dev server a kept turn started, which the
+    /// next reply may go on using, keeps running.
+    fn stop_unnamed_processes(&self, id: u64) {
+        let (Some(tools), Some(chat)) = (
+            self.tool_sessions.get(&id),
+            self.state.chats.iter().find(|chat| chat.id == id),
+        ) else {
+            return;
+        };
+        for process in tools.terminals().ids() {
+            let quoted = format!("\"{process}\"");
+            let named = chat
+                .traces
+                .iter()
+                .flat_map(|trace| &trace.steps)
+                .any(|step| step.output.contains(&quoted) || step.arguments.contains(&quoted));
+            if !named {
+                let _ = tools.terminals().stop(&process);
+            }
+        }
     }
 
     pub(super) fn restart_message(&mut self, position: usize, content: &str) {

@@ -900,3 +900,58 @@ fn continuing_in_one_chat_keeps_an_edit_open_in_another() {
     assert!(app.editing.as_ref().is_some_and(|edit| edit.chat == 2));
     app.stop(1);
 }
+
+#[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS command sandbox")]
+fn regenerating_keeps_the_processes_of_kept_turns_and_stops_those_it_drops() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    let mut app = app();
+    let root = crate::workspace::fixture();
+    app.state.chats[0].set_workspace(Some(root.clone()));
+    let tools = SessionTools::new(Workspace::open(&root).unwrap());
+    app.tool_sessions.insert(1, tools.clone());
+    let command = serde_json::json!({"command": "while true; do sleep 0.1; done"});
+    for (request, question) in [(1, "start the server"), (2, "start a watcher")] {
+        let started = crate::agent::run_request(tools.terminals().execute(
+            "start_process",
+            &command,
+            std::sync::Arc::new(|| {}),
+        ))
+        .unwrap();
+        let chat = &mut app.state.chats[0];
+        chat.begin(question.into());
+        chat.start_trace(request);
+        let mut step = Step::new(format!("tool:{request}:0"), StepKind::Tool, "启动".into());
+        step.arguments = command.to_string();
+        step.output = started.to_string();
+        step.finish(StepStatus::Completed, "完成");
+        chat.update_step(request, step);
+        chat.messages.last_mut().unwrap().content = "Started.".into();
+        chat.finish(None);
+    }
+    let running = |app: &JanusApp| -> Vec<bool> {
+        app.tool_sessions[&1]
+            .terminals()
+            .snapshots()
+            .iter()
+            .map(|process| process.status.active())
+            .collect()
+    };
+    assert_eq!(running(&app), [true, true]);
+    app.next_request = 2;
+    // Nothing listens here: the redone request fails at once.
+    app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
+    app.restart_message(2, "start a watcher again");
+    assert_eq!(app.tool_sessions[&1].id(), tools.id(), "the session stays");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while running(&app) != [true, false] && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        running(&app),
+        [true, false],
+        "only the dropped turn's process stops"
+    );
+    app.stop(1);
+    tools.shutdown();
+}
