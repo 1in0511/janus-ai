@@ -453,9 +453,12 @@ impl JanusApp {
             }
         }
         used.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        // Stopped at six, so only a few folders are looked up per frame.
         used.into_iter()
+            .map(|(_, path)| path)
+            .filter(|path| path.is_dir())
             .take(6)
-            .map(|(_, path)| path.clone())
+            .cloned()
             .collect()
     }
 

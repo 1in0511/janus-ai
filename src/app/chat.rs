@@ -10,6 +10,45 @@ impl JanusApp {
         }
     }
 
+    /// Sends the message waiting in chat `id` for its reply, once the reply is over
+    /// and the attachments being added are in.
+    pub(super) fn send_waiting(&mut self, id: u64) {
+        if self.active.contains_key(&id)
+            || self.attachments_loading.contains(&id)
+            || !self.send_after.remove(&id)
+        {
+            return;
+        }
+        let Some(draft) = self
+            .state
+            .chats
+            .iter()
+            .find(|chat| chat.id == id)
+            .map(|chat| chat.draft.clone())
+        else {
+            return;
+        };
+        // In a chat out of view, a missing service or model is only reported: the
+        // settings or the model menu would open over another chat.
+        let settings = &self.state.settings;
+        if self.state.selected != Some(id)
+            && (!settings
+                .services()
+                .any(|service| settings.service_available(service))
+                || settings.selected_model().trim().is_empty())
+        {
+            self.show_toast(
+                t!(
+                    "排队的消息没有发出：没有可用的模型服务或模型，消息留在输入框里",
+                    "The waiting message was not sent: no model service or model is available, so it stays in the message field"
+                ),
+                true,
+            );
+            return;
+        }
+        self.start_in(id, draft);
+    }
+
     /// Sends `text`, with the draft's attachments and saved prompt, in chat `id`, which
     /// need not be the one in view.
     pub(super) fn start_in(&mut self, id: u64, text: String) {

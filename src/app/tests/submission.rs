@@ -224,6 +224,38 @@ fn a_message_can_wait_for_the_reply_and_goes_out_when_it_finishes() {
 }
 
 #[test]
+fn a_waiting_message_goes_once_the_attachments_added_meanwhile_are_in() {
+    let (settings, server) = service(
+        "200 OK",
+        r#"{"choices":[{"message":{"content":"Done"},"finish_reason":"stop"}]}"#,
+        1,
+    );
+    let mut app = app();
+    app.state.settings.base_url = settings.base_url.clone();
+    running(&mut app);
+    app.state.chats[0].draft = "Summarize the report".into();
+    app.send_after.insert(1);
+    app.attachments_loading.insert(1);
+    (app.emit)(Event::Finished {
+        chat: 1,
+        request: 9,
+        error: None,
+    });
+    app.events();
+    assert!(!app.active.contains_key(&1));
+    assert!(app.send_after.contains(&1));
+    app.attachments_added(1, Ok(Vec::new()));
+    assert!(app.send_after.is_empty());
+    assert_eq!(app.active[&1].request, 10);
+    assert_eq!(
+        app.state.chats[0].messages.last().unwrap().role,
+        Role::Assistant
+    );
+    server.join().unwrap();
+    app.stop(1);
+}
+
+#[test]
 fn a_waiting_message_stays_in_the_field_when_the_reply_fails_stops_or_is_taken_back() {
     let context = egui::Context::default();
     context.enable_accesskit();

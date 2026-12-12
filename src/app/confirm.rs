@@ -39,7 +39,10 @@ impl JanusApp {
             return;
         }
         context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        self.confirm = Some(Pending::Quit);
+        // A question already open is answered first; it is not dropped for this one.
+        if self.confirm.is_none() {
+            self.confirm = Some(Pending::Quit);
+        }
     }
 
     pub(super) fn request_delete(&mut self, id: u64) {

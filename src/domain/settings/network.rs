@@ -47,7 +47,7 @@ impl NetworkSettings {
         builder: reqwest::ClientBuilder,
     ) -> Result<reqwest::ClientBuilder, String> {
         Ok(self
-            .certificates()?
+            .parsed()?
             .into_iter()
             .fold(builder, |builder, certificate| {
                 builder.add_root_certificate(certificate)
@@ -57,6 +57,32 @@ impl NetworkSettings {
     /// The certificates in the `ca_certificates` file, PEM (one or many) or DER; none
     /// when no file is set.
     pub(crate) fn certificates(&self) -> Result<Vec<reqwest::Certificate>, String> {
+        let certificates = self.parsed()?;
+        // rustls checks a certificate only when a client takes it.
+        let usable = certificates.is_empty()
+            || certificates
+                .iter()
+                .fold(reqwest::Client::builder(), |builder, certificate| {
+                    builder.add_root_certificate(certificate.clone())
+                })
+                .build()
+                .is_ok();
+        if !usable {
+            return Err(self.unusable());
+        }
+        Ok(certificates)
+    }
+
+    fn unusable(&self) -> String {
+        tf!(
+            "无法读取 CA 证书文件 {}：里面没有可用的证书（需要 PEM 或 DER 格式）",
+            "Could not read the CA certificate file {}: it holds no usable certificate (PEM or DER expected)",
+            self.ca_certificates.trim()
+        )
+    }
+
+    /// The certificates the file holds as read, without asking rustls about them.
+    fn parsed(&self) -> Result<Vec<reqwest::Certificate>, String> {
         let path = self.ca_certificates.trim();
         if path.is_empty() {
             return Ok(Vec::new());
@@ -82,19 +108,8 @@ impl NetworkSettings {
                 .map(|certificate| vec![certificate])
                 .unwrap_or_default()
         };
-        // rustls checks a certificate only when a client takes it.
-        let usable = !certificates.is_empty()
-            && certificates
-                .iter()
-                .try_fold(reqwest::Client::builder(), |builder, certificate| {
-                    Some(builder.add_root_certificate(certificate.clone()))
-                })
-                .is_some_and(|builder| builder.build().is_ok());
-        if !usable {
-            return Err(unreadable(&t!(
-                "里面没有可用的证书（需要 PEM 或 DER 格式）",
-                "it holds no usable certificate (PEM or DER expected)"
-            )));
+        if certificates.is_empty() {
+            return Err(self.unusable());
         }
         Ok(certificates)
     }

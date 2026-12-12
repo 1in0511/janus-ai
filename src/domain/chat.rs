@@ -431,7 +431,15 @@ impl Chat {
     /// Closes what a reply left running when the app closed or crashed under it, and
     /// says so where Continue can pick the work up.
     pub(crate) fn recover_after_close(&mut self) {
-        let interrupted = self.finish_steps(
+        // Only the latest request can have been running; a step left open further back
+        // says nothing about how the chat ended.
+        let interrupted = self.traces.last().is_some_and(|trace| {
+            trace
+                .steps
+                .iter()
+                .any(|step| step.status == crate::domain::execution::StepStatus::Running)
+        });
+        self.finish_steps(
             crate::domain::execution::StepStatus::Stopped,
             t!(
                 "上次执行因应用关闭而中断",

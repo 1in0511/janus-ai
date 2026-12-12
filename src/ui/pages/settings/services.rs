@@ -208,11 +208,16 @@ pub(super) fn show(
             false,
         );
         if !draft.network.ca_certificates.trim().is_empty() {
-            // Read again only when the path changes, not on every frame.
+            // Read again only when the path or the file changes, not on every frame.
             let id = ui.id().with("ca-certificates");
-            let path = draft.network.ca_certificates.clone();
+            let modified = std::fs::metadata(draft.network.ca_certificates.trim())
+                .and_then(|metadata| metadata.modified())
+                .ok();
+            let path = (draft.network.ca_certificates.clone(), modified);
             let checked = ui
-                .data(|data| data.get_temp::<(String, Result<usize, String>)>(id))
+                .data(|data| {
+                    data.get_temp::<((String, Option<std::time::SystemTime>), Result<usize, String>)>(id)
+                })
                 .filter(|(checked, _)| *checked == path)
                 .map(|(_, result)| result)
                 .unwrap_or_else(|| {

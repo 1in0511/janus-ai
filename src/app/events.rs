@@ -149,7 +149,9 @@ impl JanusApp {
                             });
                     self.questions.remove(&chat);
                     // A failed reply sends nothing after it; the message stays in the field.
-                    let send_next = self.send_after.remove(&chat) && error.is_none();
+                    if error.is_some() {
+                        self.send_after.remove(&chat);
+                    }
                     let mut exchange = None;
                     if let Some(chat) = self.state.chats.iter_mut().find(|c| c.id == chat) {
                         chat.finish(error);
@@ -169,17 +171,7 @@ impl JanusApp {
                     // Cleared at once when the chat is the one in view.
                     self.unseen.insert(chat);
                     self.call_attention(eframe::egui::UserAttentionType::Informational);
-                    if send_next {
-                        if let Some(draft) = self
-                            .state
-                            .chats
-                            .iter()
-                            .find(|c| c.id == chat)
-                            .map(|chat| chat.draft.clone())
-                        {
-                            self.start_in(chat, draft);
-                        }
-                    }
+                    self.send_waiting(chat);
                 }
                 Event::Titled {
                     chat,

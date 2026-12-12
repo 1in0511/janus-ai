@@ -216,7 +216,12 @@ fn extra_root_certificates_are_read_as_pem_or_der_and_a_bad_file_is_named() {
             error.contains(name) && error.contains("没有可用的证书"),
             "{error}"
         );
-        assert!(network.trust(reqwest::Client::builder()).is_err());
+        // Requests then fail to start rather than go without the certificate.
+        assert!(
+            network
+                .trust(reqwest::Client::builder())
+                .map_or(true, |builder| builder.build().is_err())
+        );
     }
     network.ca_certificates = dir.path().join("missing.pem").display().to_string();
     assert!(network.certificates().unwrap_err().contains("missing.pem"));

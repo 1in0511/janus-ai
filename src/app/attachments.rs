@@ -154,6 +154,12 @@ impl JanusApp {
 
     pub(super) fn attachments_added(&mut self, id: u64, result: Result<Vec<Attachment>, String>) {
         self.attachments_loading.remove(&id);
+        self.add_loaded(id, result);
+        // A message waiting for the reply that finished meanwhile goes now.
+        self.send_waiting(id);
+    }
+
+    fn add_loaded(&mut self, id: u64, result: Result<Vec<Attachment>, String>) {
         match result {
             Ok(added) => {
                 if added.is_empty() {
