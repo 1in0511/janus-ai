@@ -31,7 +31,7 @@
 
 - **Rebuilt, not appended**: in a workspace chat the model never sees an ever-growing transcript. Before every call it gets a freshly assembled, bounded frame: the current request, the last two exchanges, an index of earlier requests, and this request's tool rounds.
 - **No compaction, nothing dropped**: earlier requests, replies and tool results are kept verbatim on your machine. When the frame would overflow, only the oldest rounds fold into one-line labels; no summary ever replaces the original.
-- **One `recall` reaches everything**: fetch the original by reference (`tool:N`, `request:N`, `request:N/tool:M`), or search the whole history line by line.
+- **One `recall` reaches everything**: fetch the original by reference (`tool:N`, `request:N`, `request:N/tool:M`), or search the whole history line by line and read on from any match, such as the error in a long build log.
 - **Rules stated once stay in force**: earlier requests remain in the index nearly verbatim, and when it fills up the first requests, where rules are usually given, are kept alongside the newest.
 - **Cache-friendly**: within a request the fold point only moves forward, keeping the prefix stable; with a per-conversation cache key, consecutive rounds hit the provider's prompt cache.
 - **Live progress**: what the model says streams as it arrives, between the tool steps it leads to, and stays if a request fails. The input box shows how much of the model's window the last call used.
