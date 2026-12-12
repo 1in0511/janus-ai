@@ -1,13 +1,14 @@
 //! The find bar over a conversation: Cmd+F (Ctrl+F) opens it, Enter steps to the
 //! next earlier message that holds the text, Shift+Enter to the next later one.
 use crate::{
-    domain::{Chat, Role},
+    domain::{Chat, Message, Role},
     ui::{
         atoms::{self, Icon},
         content, theme,
     },
 };
 use eframe::egui::{self, Key, Modifiers};
+use std::sync::Arc;
 
 pub(crate) struct Find {
     pub chat: u64,
@@ -21,6 +22,9 @@ pub(crate) struct Find {
     /// Per message, whether it holds the query and the revision and length it was
     /// checked at, so a streaming reply does not rescan the whole chat every frame.
     checked: Vec<(Option<u64>, usize, bool)>,
+    /// Per message, the text it shows and the revision and length it was taken at, so
+    /// typing in the bar does not read every reply's Markdown again at each key.
+    shown: Vec<(Option<u64>, usize, Arc<str>)>,
     focus: bool,
     scroll: bool,
 }
@@ -34,6 +38,7 @@ impl Find {
             matches: Vec::new(),
             counted: None,
             checked: Vec::new(),
+            shown: Vec::new(),
             focus: true,
             scroll: false,
         }
@@ -69,6 +74,7 @@ impl Find {
         }
         if !query.is_empty() {
             self.checked.truncate(chat.messages.len());
+            self.shown.truncate(chat.messages.len());
             for (position, message) in chat.messages.iter().enumerate() {
                 let revision = chat.revisions.messages.get(&position).copied();
                 let length = message.content.len();
@@ -77,11 +83,7 @@ impl Find {
                 {
                     continue;
                 }
-                // A reply is looked for in the text it shows, not in its Markdown.
-                let shown = match message.role {
-                    Role::Assistant => content::shown_text(&message.content),
-                    _ => message.content.as_str().into(),
-                };
+                let shown = shown_text(&mut self.shown, position, revision, message);
                 let holds = content::find::occurrences(&shown, query).next().is_some();
                 let entry = (revision, length, holds);
                 match self.checked.get_mut(position) {
@@ -226,6 +228,31 @@ pub(super) fn show(
     })
 }
 
+/// The text the message at `position` shows, a reply's without its Markdown, kept in
+/// `shown` for the revision and length it was taken at.
+fn shown_text(
+    shown: &mut Vec<(Option<u64>, usize, Arc<str>)>,
+    position: usize,
+    revision: Option<u64>,
+    message: &Message,
+) -> Arc<str> {
+    let length = message.content.len();
+    if let Some((r, l, text)) = shown.get(position)
+        && (*r, *l) == (revision, length)
+    {
+        return text.clone();
+    }
+    let text: Arc<str> = match message.role {
+        Role::Assistant => content::shown_text(&message.content).into(),
+        _ => message.content.as_str().into(),
+    };
+    if shown.len() <= position {
+        shown.resize(position + 1, (None, usize::MAX, Arc::from("")));
+    }
+    shown[position] = (revision, length, text.clone());
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +277,22 @@ mod tests {
         find.query.clear();
         find.count(&chat);
         assert!(find.matches.is_empty());
+    }
+
+    #[test]
+    fn replies_are_searched_in_the_text_they_show() {
+        let mut chat = Chat::new(1);
+        chat.begin("see **this** at https://example.com".into());
+        chat.append_answer("**Bold** text with [a link](https://example.com/page).");
+        let mut find = Find::searching(1, "bold text");
+        find.count(&chat);
+        assert_eq!(find.matches, [1]);
+        // A link's address is not shown in a reply, but a message is shown as written.
+        find.query = "example.com".into();
+        find.count(&chat);
+        assert_eq!(find.matches, [0]);
+        find.query = "**this**".into();
+        find.count(&chat);
+        assert_eq!(find.matches, [0]);
     }
 }
