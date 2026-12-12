@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::{
     fs,
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
 mod foreign;
+mod zip_file;
 
 const VERSION: u32 = 2;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -95,22 +96,32 @@ pub(crate) fn export(path: &Path, mut chats: Vec<Chat>) -> Result<(), String> {
 }
 
 pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, String> {
-    let file =
+    let mut file =
         fs::File::open(path).map_err(|_| t!("无法打开对话文件", "Could not open the chat file"))?;
-    let mut bytes = Vec::new();
-    file.take(MAX_FOREIGN_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| t!("无法读取对话文件", "Could not read the chat file"))?;
-    if bytes.len() as u64 > MAX_FOREIGN_BYTES {
-        return Err(t!(
-            "对话文件不能超过 256 MiB；ChatGPT 的导出较大时，可以解压后只导入其中的 conversations.json",
-            "The chat file can't exceed 256 MiB; for a large ChatGPT export, unzip it and import its conversations.json"
-        )
-        .into());
-    }
-    if bytes.starts_with(b"PK\x03\x04") {
-        bytes = foreign::conversations_in_zip(&bytes, MAX_FOREIGN_BYTES)?;
-    }
+    let mut start = [0; 4];
+    let zipped = file.read_exact(&mut start).is_ok() && start == *b"PK\x03\x04";
+    // An export's ZIP file holds every picture of the account; only its
+    // conversations.json is read.
+    let bytes = if zipped {
+        foreign::conversations_in_zip(&mut file, MAX_FOREIGN_BYTES)?
+    } else {
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(0))
+            .and_then(|_| {
+                Read::by_ref(&mut file)
+                    .take(MAX_FOREIGN_BYTES + 1)
+                    .read_to_end(&mut bytes)
+            })
+            .map_err(|_| t!("无法读取对话文件", "Could not read the chat file"))?;
+        if bytes.len() as u64 > MAX_FOREIGN_BYTES {
+            return Err(t!(
+                "对话文件不能超过 256 MiB",
+                "The chat file can't exceed 256 MiB"
+            )
+            .into());
+        }
+        bytes
+    };
     let repository = crate::storage::attachments::Repository::new(database);
     let parsed = (bytes.len() as u64 <= MAX_BYTES)
         .then(|| serde_json::from_slice::<Archive>(&bytes).ok())

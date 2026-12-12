@@ -184,14 +184,23 @@ fn save(mime: &str, data: &str) -> Result<String, &'static str> {
     let path = directory.join(format!("{name}.{extension}"));
     let failed = t!("无法保存模型画的图片", "Could not save the model's picture");
     if !path.is_file() {
-        std::fs::create_dir_all(&directory).map_err(|_| failed)?;
-        let partial = directory.join(format!(".{name}.{}.partial", std::process::id()));
-        std::fs::write(&partial, &bytes)
-            .and_then(|()| std::fs::rename(&partial, &path))
-            .map_err(|_| {
-                let _ = std::fs::remove_file(&partial);
-                failed
-            })?;
+        // Written beside it under a name of its own, so the same picture arriving twice
+        // at once (a retried request) never leaves a half-written file.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let partial = directory.join(format!(
+            ".{name}.{}.{}.partial",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let written = std::fs::create_dir_all(&directory)
+            .and_then(|()| std::fs::write(&partial, &bytes))
+            .and_then(|()| std::fs::rename(&partial, &path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&partial);
+            if !path.is_file() {
+                return Err(failed);
+            }
+        }
     }
     reqwest::Url::from_file_path(&path)
         .map(String::from)

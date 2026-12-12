@@ -10,21 +10,19 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 /// The `conversations.json` in an export's ZIP file.
-pub(super) fn conversations_in_zip(bytes: &[u8], limit: u64) -> Result<Vec<u8>, String> {
-    let archive = crate::office::zip::Archive::open(bytes)
-        .ok_or(t!("ZIP 文件无法读取", "The ZIP file cannot be read"))?;
-    let name = archive
-        .names()
-        .filter(|name| name.rsplit('/').next() == Some("conversations.json"))
-        .min_by_key(|name| name.len())
-        .map(String::from)
-        .ok_or(t!(
-            "ZIP 文件里没有 conversations.json，不是 ChatGPT 或 Claude 的导出",
-            "The ZIP file has no conversations.json: it is not a ChatGPT or Claude export"
-        ))?;
-    let bytes = archive.read_up_to(&name, limit).ok_or(t!(
-        "无法读取 ZIP 文件里的 conversations.json",
-        "Could not read conversations.json in the ZIP file"
+pub(super) fn conversations_in_zip(
+    file: &mut std::fs::File,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
+    let bytes = super::zip_file::read(
+        file,
+        |name| name.rsplit('/').next() == Some("conversations.json"),
+        limit,
+    )
+    .map_err(|()| t!("ZIP 文件无法读取", "The ZIP file cannot be read"))?
+    .ok_or(t!(
+        "ZIP 文件里没有 conversations.json，不是 ChatGPT 或 Claude 的导出",
+        "The ZIP file has no conversations.json: it is not a ChatGPT or Claude export"
     ))?;
     // Reading stops at the limit, so a file that reaches it was cut short.
     if bytes.len() as u64 >= limit {
