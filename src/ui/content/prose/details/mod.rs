@@ -6,6 +6,8 @@ use super::{
 };
 use crate::ui::atoms;
 use eframe::egui::{self, Frame, Margin};
+#[cfg(test)]
+pub(super) use parser::latex_delimiters;
 pub(super) use parser::parse;
 
 pub(super) struct Details {

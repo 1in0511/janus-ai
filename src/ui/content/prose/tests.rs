@@ -295,3 +295,33 @@ fn a_single_line_break_starts_a_new_line_without_a_gap() {
     );
     assert!(texts.contains(&"第一行\n第二行".to_owned()), "{texts:?}");
 }
+
+#[test]
+fn latex_delimiters_become_dollars_in_place_outside_code_only() {
+    let convert = details::latex_delimiters;
+    // Every byte keeps its place, so offsets into the reply stay right.
+    for source in [
+        "a \\[x^2\\] b",
+        "see \\( a_1 \\) here",
+        "`\\(x\\)` and \\\\[x^2\\]",
+        "```\n\\[x^2\\]\n```",
+        "\\[1\\] and \\(\\)",
+        "open \\[x^2 with no end",
+        "\\[a\n\nb^2\\]",
+    ] {
+        assert_eq!(convert(source).len(), source.len(), "{source}");
+    }
+    assert_eq!(convert("a \\[x^2\\] b"), "a $$x^2$$ b");
+    assert_eq!(convert("see \\( a_1 \\) here"), "see   $a_1$   here");
+    // Code, escaped backslashes, citations, empty or unclosed brackets and brackets
+    // across paragraphs are left alone.
+    for source in [
+        "`\\(x\\)` and \\\\[x^2\\]",
+        "```\n\\[x^2\\]\n```",
+        "\\[1\\] and \\(\\)",
+        "open \\[x^2 with no end",
+        "\\[a\n\nb^2\\]",
+    ] {
+        assert_eq!(convert(source), source);
+    }
+}
