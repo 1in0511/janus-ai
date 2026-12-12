@@ -72,6 +72,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Changed
 
+- A command that fails because the sandbox refused a path tells the model so, with what commands may write, so it does not spend rounds on `sudo`, `chmod` or the same command again.
 - The sidebar groups chats older than a month by month this year and by year before that, and draws only the chats in view, so a long or imported history stays quick.
 - Workspace replies stream as they arrive and are kept when a request fails.
 - Plain chats keep within the model's window: the first exchange and the newest ones are sent, and the model is told how many messages were left out.

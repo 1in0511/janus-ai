@@ -164,12 +164,29 @@ pub(super) async fn run(
             (None, None) => t!("命令被信号终止", "Command was terminated by a signal").into(),
         });
     }
+    let mut notes = Vec::new();
     if left_open {
-        result["note"] = json!(
-            "The command ended but a process it started in the background still holds its output, so later output is not shown. Use start_process for servers and watchers."
+        notes.push(
+            "The command ended but a process it started in the background still holds its output, so later output is not shown. Use start_process for servers and watchers.",
         );
     }
+    if !status.success() && (refused(&out.text()) || refused(&err.text())) {
+        notes.push(SANDBOX_REFUSED);
+    }
+    if !notes.is_empty() {
+        result["note"] = json!(notes.join(" "));
+    }
     Ok(result)
+}
+
+/// Told when a command was refused something the way the sandbox refuses it, so the
+/// model does not spend rounds on `sudo`, `chmod` or the same command again.
+const SANDBOX_REFUSED: &str = "If a path was refused (\"Operation not permitted\" or \"Read-only file system\"), that is the sandbox: commands write only in the workspace, $HOME, $TMPDIR and $XDG_CACHE_HOME, read only system folders and the user's tools, and .git/config and .git/hooks stay read-only (use git -c name=value). sudo, chmod or trying again will not get past it; work inside the workspace, or tell the user what needs doing outside it.";
+
+/// Whether output reads like the sandbox refused a file: Seatbelt answers EPERM, and
+/// Bubblewrap's read-only mounts EROFS.
+fn refused(output: &str) -> bool {
+    output.contains("Operation not permitted") || output.contains("Read-only file system")
 }
 
 /// How long output is still read after a command ended.

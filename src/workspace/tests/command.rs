@@ -133,6 +133,17 @@ fn sandbox_denies_outside_reads_writes_and_symlink_escapes() {
         "fixture-private"
     );
     assert!(!outside.join("created.txt").exists());
+    // A system folder refused says why, so no rounds go to sudo or chmod.
+    let system = command(&workspace, json!({"command":"touch /usr/janus-test"}));
+    assert!(
+        system["note"]
+            .as_str()
+            .unwrap()
+            .contains("that is the sandbox"),
+        "{system}"
+    );
+    let failed = command(&workspace, json!({"command":"exit 3"}));
+    assert!(failed.get("note").is_none(), "{failed}");
     let env = command(
         &workspace,
         json!({"command":"printf '%s\\n' \"$HOME\" \"$TMPDIR\"; env | cut -d= -f1"}),
