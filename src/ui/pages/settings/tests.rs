@@ -540,3 +540,25 @@ fn common_servers_are_added_with_one_click_once_edits_are_applied() {
     assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
         egui::Shape::Text(text) if text.galley.job.text.contains("@playwright/mcp"))));
 }
+
+#[test]
+fn a_long_tool_list_is_filtered_by_name_or_description() {
+    let listed: Vec<(String, String)> = [
+        ("create_issue", "Open an issue"),
+        ("list_pull_requests", "Pull requests of a repository"),
+        ("search_code", "Search code across GitHub"),
+    ]
+    .map(|(name, about)| (name.to_owned(), about.to_owned()))
+    .into();
+    let names = |filter: &str| -> Vec<String> {
+        workspace::matching(&listed, filter)
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
+    };
+    assert_eq!(names("  ").len(), 3);
+    assert_eq!(names("ISSUE"), ["create_issue"]);
+    assert_eq!(names("pull"), ["list_pull_requests"]);
+    assert_eq!(names("github"), ["search_code"]);
+    assert!(names("nothing").is_empty());
+}

@@ -386,13 +386,39 @@ fn tool_switches(
     egui::CollapsingHeader::new(tf!("工具（{}）", "Tools ({})", listed.len()))
         .id_salt(("settings-mcp-tools", &server.name))
         .show(ui, |ui| {
+            // A server with many tools gets a filter; the buttons act on what it shows.
+            let filter_id = egui::Id::new(("settings-mcp-tools-filter", &server.name));
+            let mut filter = ui
+                .data(|data| data.get_temp::<String>(filter_id))
+                .unwrap_or_default();
+            if listed.len() > FILTERED_FROM {
+                ui.add(
+                    egui::TextEdit::singleline(&mut filter)
+                        .hint_text(t!("筛选工具", "Filter tools"))
+                        .desired_width(240.),
+                );
+                ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
+            }
+            let shown = matching(listed, &filter);
             ui.horizontal(|ui| {
-                if ui.small_button(t!("全部开启", "Turn all on")).clicked() {
-                    changed |= !server.disabled_tools.is_empty();
-                    server.disabled_tools.clear();
+                let (on, off) = if filter.trim().is_empty() {
+                    (
+                        t!("全部开启", "Turn all on"),
+                        t!("全部关闭", "Turn all off"),
+                    )
+                } else {
+                    (
+                        t!("开启这些", "Turn these on"),
+                        t!("关闭这些", "Turn these off"),
+                    )
+                };
+                if ui.small_button(on).clicked() {
+                    for (name, _) in &shown {
+                        changed |= server.disabled_tools.remove(name);
+                    }
                 }
-                if ui.small_button(t!("全部关闭", "Turn all off")).clicked() {
-                    for (name, _) in listed {
+                if ui.small_button(off).clicked() {
+                    for (name, _) in &shown {
                         changed |= server.disabled_tools.insert(name.clone());
                     }
                 }
@@ -401,7 +427,7 @@ fn tool_switches(
                 .id_salt(("settings-mcp-tools-list", &server.name))
                 .max_height(260.)
                 .show(ui, |ui| {
-                    for (name, description) in listed {
+                    for (name, description) in shown {
                         let mut on = !server.disabled_tools.contains(name);
                         let mut response = ui.checkbox(&mut on, name);
                         if !description.is_empty() {
@@ -419,6 +445,25 @@ fn tool_switches(
                 });
         });
     changed
+}
+
+/// Servers with more tools than this get a filter above their list.
+const FILTERED_FROM: usize = 10;
+
+/// The tools whose name or description holds `filter`, ignoring case; all for none.
+pub(super) fn matching<'a>(
+    listed: &'a [(String, String)],
+    filter: &str,
+) -> Vec<&'a (String, String)> {
+    let needle = filter.trim().to_lowercase();
+    listed
+        .iter()
+        .filter(|(name, description)| {
+            needle.is_empty()
+                || name.to_lowercase().contains(&needle)
+                || description.to_lowercase().contains(&needle)
+        })
+        .collect()
 }
 
 /// Signing in to a remote server that asks for it, and out again; whether it is under way.
