@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -105,6 +106,17 @@ def package_windows(stage, binary_dir, version, output):
         "-nologo", "-ext", "WixUIExtension", "-cultures:en-us", "-spdb",
         "-out", str(output), str(obj),
     ], check=True)
+    package_windows_portable(payload, output.with_name(output.name.removesuffix(".msi") + ".zip"))
+
+
+def package_windows_portable(payload, output):
+    """A zip to run without installing: the program and its licenses in one folder. It
+    keeps its data where the installed app does, in %LOCALAPPDATA%\\Janus."""
+    name = output.name.removesuffix(".zip")
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(payload.rglob("*")):
+            if path.is_file() and path.name != "LICENSE.rtf":
+                archive.write(path, f"{name}/{path.relative_to(payload).as_posix()}")
 
 
 def write_license_rtf(destination):
