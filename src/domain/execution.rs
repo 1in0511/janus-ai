@@ -103,7 +103,7 @@ impl StepUpdate {
 
 /// Tokens a model call used. `input` includes the `cached` part read from the
 /// provider's prompt cache; `output` includes thinking.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub(crate) struct Usage {
     pub input: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -111,11 +111,19 @@ pub(crate) struct Usage {
     pub output: u64,
 }
 
+impl Usage {
+    /// Input and output together.
+    pub(crate) fn total(&self) -> u64 {
+        self.input.saturating_add(self.output)
+    }
+}
+
 impl std::ops::AddAssign for Usage {
+    // Counts come from services and backups; a wrong one must not wrap or panic.
     fn add_assign(&mut self, other: Self) {
-        self.input += other.input;
-        self.cached += other.cached;
-        self.output += other.output;
+        self.input = self.input.saturating_add(other.input);
+        self.cached = self.cached.saturating_add(other.cached);
+        self.output = self.output.saturating_add(other.output);
     }
 }
 
@@ -141,7 +149,7 @@ pub(crate) fn spend<'a>(
 }
 
 /// What model calls used in one month.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MonthSpend {
     pub year: i64,
     pub month: i64,
@@ -155,7 +163,7 @@ pub(crate) struct MonthSpend {
     pub models: Vec<ModelSpend>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ModelSpend {
     pub model: String,
     pub calls: usize,
@@ -163,21 +171,25 @@ pub(crate) struct ModelSpend {
     pub cost: Option<f64>,
 }
 
-/// What the model calls among `steps` used, month by month (UTC), newest first.
+/// What the model calls among `steps` used, month by month (UTC), newest first. A call
+/// listed twice, as a chat and its branch both list the calls before the branch, counts
+/// once.
 pub(crate) fn monthly<'a>(
     steps: impl IntoIterator<Item = &'a Step>,
     price: impl Fn(&str) -> Option<crate::domain::model::Price>,
 ) -> Vec<MonthSpend> {
     let mut rates = std::collections::HashMap::new();
+    let mut seen = std::collections::HashSet::new();
     let mut months: std::collections::BTreeMap<(i64, i64), Vec<ModelSpend>> = Default::default();
     for step in steps {
         let Some(used) = step.usage else {
             continue;
         };
         let model = step.model.as_deref().unwrap_or_default();
-        let rate = *rates
-            .entry(model.to_owned())
-            .or_insert_with(|| price(model));
+        if !seen.insert((step.started_at, step.id.as_str(), model, used)) {
+            continue;
+        }
+        let rate = *rates.entry(model).or_insert_with(|| price(model));
         let (year, month, _) = super::date::civil((step.started_at / 1000 / 86_400) as i64);
         let models = months.entry((year, month)).or_default();
         let at = match models.iter().position(|entry| entry.model == model) {
@@ -207,7 +219,7 @@ pub(crate) fn monthly<'a>(
                 b.cost
                     .unwrap_or(0.)
                     .total_cmp(&a.cost.unwrap_or(0.))
-                    .then((b.usage.input + b.usage.output).cmp(&(a.usage.input + a.usage.output)))
+                    .then(b.usage.total().cmp(&a.usage.total()))
             });
             let mut usage = Usage::default();
             for model in &models {
@@ -396,5 +408,15 @@ mod tests {
         assert!(!november.unpriced);
         assert!((november.cost - 1.).abs() < 1e-9);
         assert!(monthly(&[], |_| None).is_empty());
+        // The same call listed twice, as a chat and its branch list it, counts once;
+        // huge counts from a damaged backup stop at the largest number.
+        let mut copy = steps[1].clone();
+        copy.usage = steps[1].usage;
+        let mut huge = step("dear", "2026-12-02", u64::MAX, 0, u64::MAX);
+        huge.id = "other".into();
+        let twice = monthly([&steps[1], &copy, &huge], |_| None);
+        assert_eq!(twice[0].calls, 2);
+        assert_eq!(twice[0].usage.input, u64::MAX);
+        assert_eq!(twice[0].usage.total(), u64::MAX);
     }
 }

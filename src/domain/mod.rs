@@ -15,6 +15,8 @@ pub(crate) mod settings;
 pub(crate) mod terminal;
 pub(crate) mod transcript;
 
+#[cfg(test)]
+pub(crate) use chat::versions::ReplyVersion;
 pub(crate) use chat::{
     Chat, CommandInvocation, Message, Role, tidy_title, versions::ReplyVersions,
 };

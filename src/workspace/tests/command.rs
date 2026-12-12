@@ -277,16 +277,16 @@ fn captures_bounded_output_without_blocking_and_validates_arguments() {
         json!({"command":"head -c 200000 /dev/zero | tr '\\000' x; printf 'installation finished'; head -c 200000 /dev/zero | tr '\\000' y >&2; printf 'last warning' >&2"}),
     );
     assert_eq!(result["exit_code"], 0, "{result}");
-    assert_eq!(result["stdout"].as_str().unwrap().len(), 65_536);
-    assert_eq!(result["stderr"].as_str().unwrap().len(), 65_536);
+    let stdout = result["stdout"].as_str().unwrap();
+    let stderr = result["stderr"].as_str().unwrap();
+    // The start and the end are kept, and what was left out between them is counted.
+    let marker = "\n[… 134485 bytes left out …]\n";
+    assert_eq!(stdout.len(), 65_536 + marker.len());
+    assert!(stdout.starts_with(&"x".repeat(16 * 1024)) && stdout.contains(marker));
+    assert!(stdout.ends_with("installation finished"));
+    assert!(stderr.starts_with('y') && stderr.contains("[… 134476 bytes left out …]"));
+    assert!(stderr.ends_with("last warning"));
     assert_eq!(result["truncated"], true);
-    assert!(
-        result["stdout"]
-            .as_str()
-            .unwrap()
-            .ends_with("installation finished")
-    );
-    assert!(result["stderr"].as_str().unwrap().ends_with("last warning"));
     for args in [
         json!({"command":" "}),
         json!({"command":"true","timeout_ms":0}),

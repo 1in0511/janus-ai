@@ -48,7 +48,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - After a chat's first reply, the model that wrote it suggests a short title for the sidebar, asked once with as little thinking as the model allows; a chat you renamed keeps your title, and editing the first message asks again.
 - The model menu has a search field once it lists more than eight models; Enter picks the first match.
 - Each reply shows how many tokens its model calls used and, when models.dev lists the model's price, about what they cost (or, for OpenRouter and similar gateways, at the prices they list); hovering shows input, cached input and output. The context figure in the message box also gives the whole chat's total.
-- Settings → Data shows usage month by month: calls, tokens and estimated cost across all chats, broken down by model.
+- Settings → Data shows usage month by month: calls, tokens and estimated cost across all chats, broken down by model; a branch's copied calls count once, and earlier versions of a reply count too.
 - A "Get an API key" link beside the key field opens the chosen provider's key page, while the address is still the provider's own.
 
 ### Changed
@@ -61,9 +61,11 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Messages about an unreachable service say whether the connection was refused, the host was not found or its certificate was rejected.
 - Regenerating or editing an earlier message, deleting a chat and removing a service ask for confirmation first.
 - `edit_file` and `apply_patch` no longer fail over spaces at the ends of lines or line numbers copied from `read_file`; when the text is in the file with other indentation, or only its first line is, the error shows how those lines really read, so the model can try again without reading the file.
+- A command's long output keeps its first 16 KiB beside its end, with a note of how much was left out between them, so the first error of a long build is not lost.
 
 ### Fixed
 
+- A picture a model drew that is over 10 MB, or is not the type the service called it, is still shown but no longer goes back with later messages, where it stopped the chat from sending; pictures are named for what their bytes are, and an archive of exactly 65,535 files imports.
 - Reading a PDF, Word, Excel or PowerPoint file stops a little past its text limit, so a small crafted file can no longer fill memory or run for minutes: shared strings repeated in every cell, long runs of `&`, font width and ToUnicode tables, forms that draw themselves, and pages sharing one large stream are all bounded; forms and fonts are read once per document.
 - An object saved again in a later part of a PDF replaces the earlier copy; letters with accents named in a font's encoding (`eacute`, `Udieresis`) come out; Word text boxes are read once, not twice.
 - Restoring a backup with Word, Excel or PowerPoint attachments works again; Claude exports keep the text of attached PDFs and Word files as text files, and text too long for a file stays in the message; ChatGPT voice chats keep what was said; an export's ZIP file imports however large it is, ZIP64 included, since only its conversations.json is read, and a conversations.json over 256 MB says so.

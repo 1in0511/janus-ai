@@ -115,6 +115,7 @@ impl JanusApp {
             chat_instructions: None,
             search: String::new(),
             search_cache: None,
+            usage_cache: None,
             search_focus: None,
             find: None,
             attention: None,

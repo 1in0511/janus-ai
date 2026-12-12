@@ -6,7 +6,7 @@ use crate::{
 use eframe::egui;
 
 impl JanusApp {
-    pub(super) fn data_info(&self, context: &egui::Context) -> DataInfo {
+    pub(super) fn data_info(&mut self, context: &egui::Context) -> DataInfo {
         let path = self
             .store
             .as_ref()
@@ -51,18 +51,50 @@ impl JanusApp {
             conversations: self.state.chats.len(),
             busy: self.data_busy,
             usage: if crate::ui::pages::settings::showing_data(context) {
-                crate::domain::execution::monthly(
-                    self.state
-                        .chats
-                        .iter()
-                        .flat_map(|chat| &chat.traces)
-                        .flat_map(|trace| &trace.steps),
-                    |model| self.state.settings.model_price(model),
-                )
+                self.usage()
             } else {
                 Vec::new()
             },
         }
+    }
+
+    /// What model calls used, month by month: the steps of every chat's replies,
+    /// earlier versions of a reply included, worked out again only when a chat or a
+    /// price has changed.
+    fn usage(&mut self) -> Vec<crate::domain::execution::MonthSpend> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for chat in &self.state.chats {
+            (chat.id, chat.revision()).hash(&mut hasher);
+        }
+        for service in self.state.settings.services() {
+            (
+                service.id,
+                service.model_contexts_updated_at,
+                service.model_contexts.len(),
+            )
+                .hash(&mut hasher);
+        }
+        let signature = hasher.finish();
+        if let Some((cached, months)) = &self.usage_cache
+            && *cached == signature
+        {
+            return months.clone();
+        }
+        let steps = self.state.chats.iter().flat_map(|chat| {
+            let shown = chat.traces.iter().flat_map(|trace| &trace.steps);
+            let earlier = chat
+                .versions
+                .values()
+                .flat_map(|versions| &versions.others)
+                .flat_map(|version| &version.steps);
+            shown.chain(earlier)
+        });
+        let months = crate::domain::execution::monthly(steps, |model| {
+            self.state.settings.model_price(model)
+        });
+        self.usage_cache = Some((signature, months.clone()));
+        months
     }
 
     pub(super) fn data_action(&mut self, context: &egui::Context, action: DataAction) {

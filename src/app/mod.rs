@@ -120,6 +120,8 @@ pub(crate) struct JanusApp {
     /// What the sidebar searches the chats for, and the chats that last matched it.
     search: String,
     search_cache: Option<(u64, std::rc::Rc<[u64]>)>,
+    /// Usage month by month for Settings → Data, and what it was worked out from.
+    usage_cache: Option<(u64, Vec<crate::domain::execution::MonthSpend>)>,
     /// The search field, while it has keyboard focus.
     search_focus: Option<eframe::egui::Id>,
     /// The find bar over the selected conversation, while it is open.

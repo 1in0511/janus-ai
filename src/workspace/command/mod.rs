@@ -70,12 +70,11 @@ pub(super) async fn run(
         .stderr
         .take()
         .ok_or(t!("无法捕获标准错误", "Could not capture standard error"))?;
-    let mut out = Vec::new();
-    let mut err = Vec::new();
+    let mut out = Captured::default();
+    let mut err = Captured::default();
     let mut out_open = true;
     let mut err_open = true;
     let mut status = None;
-    let mut truncated = false;
     let mut timed_out = false;
     let mut ob = [0u8; 4096];
     let mut eb = [0u8; 4096];
@@ -92,10 +91,10 @@ pub(super) async fn run(
                 status=Some(result.map_err(|e|tf!("无法等待命令结束：{e}", "Could not wait for the command to end: {e}"))?);
                 group.terminate();
             }
-            result=stdout.read(&mut ob),if out_open=>{let n=result.map_err(|_|t!("读取命令输出失败", "Failed to read command output"))?;out_open=n>0;append(&mut out,&ob[..n],&mut truncated);dirty|=n>0;}
-            result=stderr.read(&mut eb),if err_open=>{let n=result.map_err(|_|t!("读取命令错误输出失败", "Failed to read command error output"))?;err_open=n>0;append(&mut err,&eb[..n],&mut truncated);dirty|=n>0;}
+            result=stdout.read(&mut ob),if out_open=>{let n=result.map_err(|_|t!("读取命令输出失败", "Failed to read command output"))?;out_open=n>0;out.push(&ob[..n]);dirty|=n>0;}
+            result=stderr.read(&mut eb),if err_open=>{let n=result.map_err(|_|t!("读取命令错误输出失败", "Failed to read command error output"))?;err_open=n>0;err.push(&eb[..n]);dirty|=n>0;}
             _=updates.tick(),if dirty=>{
-                progress(&json!({"stdout":decode_output(&out),"stderr":decode_output(&err),"running":true,"truncated":truncated}).to_string());
+                progress(&json!({"stdout":out.text(),"stderr":err.text(),"running":true,"truncated":out.truncated()||err.truncated()}).to_string());
                 dirty=false;
             }
         }
@@ -110,7 +109,7 @@ pub(super) async fn run(
         );
     }
     let status = status.unwrap();
-    let mut result = json!({"stdout":decode_output(&out),"stderr":decode_output(&err),"exit_code":status.code(),"timed_out":timed_out,"truncated":truncated,"elapsed_ms":started.elapsed().as_millis() as u64});
+    let mut result = json!({"stdout":out.text(),"stderr":err.text(),"exit_code":status.code(),"timed_out":timed_out,"truncated":out.truncated()||err.truncated(),"elapsed_ms":started.elapsed().as_millis() as u64});
     if timed_out {
         result["error"] = json!(tf!(
             "命令执行超过 {timeout} ms，已停止进程组",
@@ -125,19 +124,62 @@ pub(super) async fn run(
     Ok(result)
 }
 
-fn append(target: &mut Vec<u8>, bytes: &[u8], truncated: &mut bool) {
-    let excess = (target.len() + bytes.len()).saturating_sub(MAX_OUTPUT_BYTES);
-    if excess > 0 {
-        *truncated = true;
-        target.drain(..excess.min(target.len()));
+/// The start of a long output kept beside its end: the first error of a build is often
+/// at the start, its summary at the end.
+const HEAD_BYTES: usize = 16 * 1024;
+
+/// What a command printed on one stream, at most `MAX_OUTPUT_BYTES` of it: all of it
+/// while it fits, otherwise its start and its end.
+#[derive(Default)]
+struct Captured {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    left_out: usize,
+}
+
+impl Captured {
+    fn push(&mut self, mut bytes: &[u8]) {
+        if self.tail.is_empty() {
+            let taken = bytes.len().min(HEAD_BYTES - self.head.len());
+            self.head.extend_from_slice(&bytes[..taken]);
+            bytes = &bytes[taken..];
+        }
+        let room = MAX_OUTPUT_BYTES - HEAD_BYTES;
+        let excess = (self.tail.len() + bytes.len()).saturating_sub(room);
+        self.left_out += excess;
+        self.tail.drain(..excess.min(self.tail.len()));
+        self.tail
+            .extend_from_slice(&bytes[bytes.len().saturating_sub(room)..]);
     }
-    target.extend_from_slice(&bytes[bytes.len().saturating_sub(MAX_OUTPUT_BYTES)..]);
-    if excess > 0 {
-        // A retained UTF-8 tail may start inside a multibyte character.
-        let leading = target
+
+    fn truncated(&self) -> bool {
+        self.left_out > 0
+    }
+
+    fn text(&self) -> String {
+        if !self.truncated() {
+            let mut all = self.head.clone();
+            all.extend_from_slice(&self.tail);
+            return decode_output(&all).into_owned();
+        }
+        // Cut at whole UTF-8 characters on both sides of what was left out.
+        let mut head = self.head.as_slice();
+        if let Err(error) = std::str::from_utf8(head)
+            && error.error_len().is_none()
+        {
+            head = &head[..error.valid_up_to()];
+        }
+        let tail = &self.tail[self
+            .tail
             .iter()
             .take_while(|byte| **byte & 0xc0 == 0x80)
-            .count();
-        target.drain(..leading);
+            .count()..];
+        let left_out =
+            self.left_out + (self.head.len() - head.len()) + (self.tail.len() - tail.len());
+        format!(
+            "{}\n[… {left_out} bytes left out …]\n{}",
+            decode_output(head),
+            decode_output(tail)
+        )
     }
 }

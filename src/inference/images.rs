@@ -109,25 +109,46 @@ pub(super) fn carry_drawn(messages: &mut [Message]) {
     else {
         return;
     };
-    let room = crate::domain::attachment::MAX_ATTACHMENTS.saturating_sub(next.attachments.len());
-    // The last ones the reply shows, ahead of what the user attached.
-    let start = pictures.len().saturating_sub(room.min(4));
-    for path in pictures[start..].iter().rev() {
-        let Ok(data) = std::fs::read(path) else {
+    use crate::domain::attachment::{MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_TOTAL_BYTES};
+    let mut room = MAX_ATTACHMENTS
+        .saturating_sub(next.attachments.len())
+        .min(4);
+    let mut bytes_left = MAX_TOTAL_BYTES.saturating_sub(
+        next.attachments
+            .iter()
+            .map(|attachment| attachment.byte_len)
+            .sum(),
+    );
+    // The last ones the reply shows, ahead of what the user attached. A picture that
+    // would not pass as an attachment of its own (too large, or not what it says it is)
+    // is left out rather than stopping the message.
+    for path in pictures.iter().rev() {
+        if room == 0 {
+            break;
+        }
+        let Some(data) = std::fs::metadata(path)
+            .ok()
+            .filter(|metadata| metadata.len() <= (MAX_FILE_BYTES as u64).min(bytes_left))
+            .and_then(|_| std::fs::read(path).ok())
+        else {
             continue;
         };
-        let media_type = match path.extension().and_then(|e| e.to_str()) {
-            Some("jpg") => "image/jpeg",
-            Some("webp") => "image/webp",
-            _ => "image/png",
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let Some(media_type) = crate::storage::attachments::validate(&name, &data)
+            .ok()
+            .filter(|media_type| media_type.starts_with("image/"))
+        else {
+            continue;
         };
+        room -= 1;
+        bytes_left = bytes_left.saturating_sub(data.len() as u64);
         next.attachments.insert(
             0,
             Attachment {
                 id: String::new(),
-                name: path
-                    .file_name()
-                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                name,
                 media_type: media_type.into(),
                 byte_len: data.len() as u64,
                 path: None,
@@ -138,17 +159,13 @@ pub(super) fn carry_drawn(messages: &mut [Message]) {
 }
 
 fn save(mime: &str, data: &str) -> Result<String, &'static str> {
-    let extension = match mime.trim().to_ascii_lowercase().as_str() {
-        "image/png" => "png",
-        "image/jpeg" | "image/jpg" => "jpg",
-        "image/webp" => "webp",
-        _ => {
-            return Err(t!(
-                "模型画了一张 Janus 无法显示的图片",
-                "The model drew a picture in a format Janus cannot show"
-            ));
-        }
-    };
+    let unsupported = t!(
+        "模型画了一张 Janus 无法显示的图片",
+        "The model drew a picture in a format Janus cannot show"
+    );
+    if !mime.trim().to_ascii_lowercase().starts_with("image/") {
+        return Err(unsupported);
+    }
     let too_large = t!(
         "模型画的图片超过 20 MiB，未保存",
         "The model's picture is over 20 MiB and was not kept"
@@ -178,6 +195,13 @@ fn save(mime: &str, data: &str) -> Result<String, &'static str> {
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err(too_large);
     }
+    // Named for what the bytes are, whatever type the service gave them.
+    let extension = match image::guess_format(&bytes) {
+        Ok(image::ImageFormat::Png) => "png",
+        Ok(image::ImageFormat::Jpeg) => "jpg",
+        Ok(image::ImageFormat::WebP) => "webp",
+        _ => return Err(unsupported),
+    };
     let digest = Sha256::digest(&bytes);
     let name: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
     let directory = directory();
@@ -242,7 +266,9 @@ mod tests {
             .join("\n");
         assert_eq!(markdown("image/png", &wrapped), first);
 
-        assert!(markdown("image/gif", PIXEL).contains("无法显示"));
+        // A GIF, and a type that is not a picture at all.
+        assert!(markdown("image/gif", "R0lGODlhAQABAAAAACw=").contains("无法显示"));
+        assert!(markdown("text/plain", PIXEL).contains("无法显示"));
         assert!(markdown("image/png", "not base64!").contains("已损坏"));
         assert!(markdown("image/png", "").contains("已损坏"));
 
@@ -280,6 +306,59 @@ mod tests {
         assert_eq!(messages[2].attachments[0].media_type, "image/png");
         assert!(messages[4].attachments.is_empty());
         assert!(messages[0].attachments.is_empty());
+    }
+
+    #[test]
+    fn pictures_are_named_for_what_they_are_and_bad_ones_are_not_carried() {
+        // A PNG the service calls a JPEG is kept as the PNG it is.
+        let picture = markdown("image/jpeg", PIXEL);
+        assert!(path_in(&picture).extension().unwrap() == "png", "{picture}");
+        assert!(markdown("image/png", "aGVsbG8=").contains("无法显示"));
+        // Pictures that would not pass as attachments are left out, not sent to fail.
+        let directory = directory();
+        std::fs::create_dir_all(&directory).unwrap();
+        let damaged = directory.join("00damaged00.png");
+        std::fs::write(&damaged, b"\x89PNG\r\n\x1a\nnot really").unwrap();
+        let huge = directory.join("00huge00.png");
+        std::fs::write(
+            &huge,
+            vec![0u8; crate::domain::attachment::MAX_FILE_BYTES + 1],
+        )
+        .unwrap();
+        let link = |path: &std::path::Path| {
+            format!("![x](<{}>)", reqwest::Url::from_file_path(path).unwrap())
+        };
+        let mut messages = vec![
+            Message::text(
+                Role::Assistant,
+                format!("{picture}{}{}", link(&damaged), link(&huge)),
+            ),
+            Message::text(Role::User, "Again"),
+        ];
+        carry_drawn(&mut messages);
+        let carried: Vec<_> = messages[1]
+            .attachments
+            .iter()
+            .map(|attachment| attachment.media_type.as_str())
+            .collect();
+        assert_eq!(carried, ["image/png"]);
+        // Nor past what a message may carry in all.
+        let mut messages = vec![
+            Message::text(Role::Assistant, picture),
+            Message::text(Role::User, "Again"),
+        ];
+        messages[1].attachments.push(Attachment {
+            id: "big".into(),
+            name: "big.bin".into(),
+            media_type: "application/pdf".into(),
+            byte_len: crate::domain::attachment::MAX_TOTAL_BYTES,
+            path: None,
+            data: None,
+        });
+        carry_drawn(&mut messages);
+        assert_eq!(messages[1].attachments.len(), 1);
+        std::fs::remove_file(damaged).unwrap();
+        std::fs::remove_file(huge).unwrap();
     }
 
     #[test]

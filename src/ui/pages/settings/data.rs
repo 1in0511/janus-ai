@@ -141,7 +141,7 @@ fn month_line(spend: &MonthSpend) -> String {
         "{} · {} calls · {} tokens",
         month,
         spend.calls,
-        compact_tokens(spend.usage.input + spend.usage.output)
+        compact_tokens(spend.usage.total())
     );
     if spend.models.iter().any(|model| model.cost.is_some()) {
         line += &format!(" · {}", dollars(spend.cost));

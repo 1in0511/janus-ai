@@ -203,7 +203,7 @@ pub(crate) fn hydrate(attachment: &mut Attachment) -> Result<(), String> {
     Ok(())
 }
 
-fn validate(name: &str, bytes: &[u8]) -> Result<&'static str, String> {
+pub(crate) fn validate(name: &str, bytes: &[u8]) -> Result<&'static str, String> {
     if bytes.is_empty() {
         return Err(tf!("{name} 是空文件", "{name} is empty"));
     }

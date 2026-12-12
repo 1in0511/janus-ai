@@ -210,11 +210,14 @@ fn command_output_truncated_inside_a_character_keeps_whole_characters() {
     );
     let stdout = result["stdout"].as_str().unwrap();
     assert_eq!(result["truncated"], true, "{}", result["exit_code"]);
-    assert!(stdout.len() <= 65_536);
+    assert!(stdout.len() <= 65_536 + 64);
     assert!(!stdout.contains('\u{fffd}'));
+    assert!(stdout.starts_with("终端输出测试字符串") && stdout.contains(" bytes left out …]"));
     assert!(stdout.ends_with("测试字符串结束"));
     let whole = "终端输出测试字符串".repeat(6000) + "结束";
-    assert!(whole.ends_with(stdout));
+    let (head, tail) = stdout.split_once("\n[… ").unwrap();
+    let (_, tail) = tail.split_once(" …]\n").unwrap();
+    assert!(whole.starts_with(head) && whole.ends_with(tail));
     fs::remove_dir_all(root).unwrap();
 }
 

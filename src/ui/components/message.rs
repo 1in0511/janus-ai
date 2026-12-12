@@ -38,8 +38,7 @@ pub(crate) struct Spend {
 
 impl Spend {
     fn label(&self) -> String {
-        let tokens =
-            crate::ui::components::composer::compact_tokens(self.usage.input + self.usage.output);
+        let tokens = crate::ui::components::composer::compact_tokens(self.usage.total());
         match self.cost {
             Some(cost) => format!("{tokens} tokens · {}", dollars(cost)),
             None => format!("{tokens} tokens"),
@@ -48,7 +47,7 @@ impl Spend {
 
     /// What a whole chat has used so far, in one line.
     pub(crate) fn chat_total(&self) -> String {
-        let tokens = self.usage.input + self.usage.output;
+        let tokens = self.usage.total();
         match self.cost {
             Some(cost) => tf!(
                 "本对话累计 {} tokens，约 {}。",

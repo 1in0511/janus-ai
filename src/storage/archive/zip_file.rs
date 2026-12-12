@@ -28,8 +28,13 @@ fn u64_at(data: &[u8], at: usize) -> Option<u64> {
 }
 
 fn read_at(file: &mut (impl Read + Seek), offset: u64, length: u64) -> Option<Vec<u8>> {
+    // Only what the file holds is read, and so set aside.
+    let end = file.seek(SeekFrom::End(0)).ok()?;
+    if offset.checked_add(length)? > end {
+        return None;
+    }
     file.seek(SeekFrom::Start(offset)).ok()?;
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(usize::try_from(length).ok()?);
     file.take(length).read_to_end(&mut bytes).ok()?;
     (bytes.len() as u64 == length).then_some(bytes)
 }
@@ -49,32 +54,36 @@ fn directory(file: &mut (impl Read + Seek)) -> Option<(u64, u64, u64)> {
     if count != 0xffff && size != 0xffff_ffff && offset != 0xffff_ffff {
         return Some((offset, size, count));
     }
-    // ZIP64: a locator just before the end record points at the larger record.
-    let locator = end.checked_sub(20)?;
-    if tail[locator..locator + 4] != *b"PK\x06\x07" {
-        return None;
+    // ZIP64: a locator just before the end record points at the larger record. Without
+    // one the values are what they say: an archive of exactly 65,535 files is written
+    // that way.
+    let zip64 = end
+        .checked_sub(20)
+        .filter(|&locator| tail[locator..locator + 4] == *b"PK\x06\x07")
+        .and_then(|locator| read_at(file, u64_at(&tail, locator + 8)?, 56))
+        .filter(|record| record[..4] == *b"PK\x06\x06");
+    match zip64 {
+        Some(record) => Some((
+            u64_at(&record, 48)?,
+            u64_at(&record, 40)?,
+            u64_at(&record, 32)?,
+        )),
+        None => Some((offset, size, count)),
     }
-    let record = read_at(file, u64_at(&tail, locator + 8)?, 56)?;
-    if record[..4] != *b"PK\x06\x06" {
-        return None;
-    }
-    Some((
-        u64_at(&record, 48)?,
-        u64_at(&record, 40)?,
-        u64_at(&record, 32)?,
-    ))
 }
 
-fn entries(file: &mut (impl Read + Seek)) -> Option<Vec<Entry>> {
+/// The entry whose name `wanted` picks, the shortest such name if there are several.
+fn find(file: &mut (impl Read + Seek), wanted: impl Fn(&str) -> bool) -> Option<Option<Entry>> {
     let (offset, size, count) = directory(file)?;
     if size > MAX_DIRECTORY_BYTES {
         return None;
     }
     let data = read_at(file, offset, size)?;
-    let mut entries = Vec::new();
+    let mut found: Option<Entry> = None;
     let mut at = 0;
     for _ in 0..count {
-        if u32_at(&data, at)? != 0x0201_4b50 {
+        // A count of 65,535 may be a lower bound; the records themselves say where they end.
+        if u32_at(&data, at) != Some(0x0201_4b50) {
             break;
         }
         let name_length = usize::from(u16_at(&data, at + 28)?);
@@ -101,15 +110,22 @@ fn entries(file: &mut (impl Read + Seek)) -> Option<Vec<Entry>> {
             }
             field += 4 + usize::from(length);
         }
-        entries.push(Entry {
-            name: String::from_utf8_lossy(name).into_owned(),
-            method: u16_at(&data, at + 10)?,
-            compressed,
-            offset: local,
-        });
+        let name = String::from_utf8_lossy(name);
+        if wanted(&name)
+            && found
+                .as_ref()
+                .is_none_or(|entry| name.len() < entry.name.len())
+        {
+            found = Some(Entry {
+                name: name.into_owned(),
+                method: u16_at(&data, at + 10)?,
+                compressed,
+                offset: local,
+            });
+        }
         at += 46 + name_length + extra_length + comment;
     }
-    Some(entries)
+    Some(found)
 }
 
 /// The file in the archive whose name `wanted` picks, the shortest such name if there
@@ -121,12 +137,7 @@ pub(super) fn read(
     wanted: impl Fn(&str) -> bool,
     limit: u64,
 ) -> Result<Option<Vec<u8>>, ()> {
-    let entries = entries(file).ok_or(())?;
-    let Some(entry) = entries
-        .iter()
-        .filter(|entry| wanted(&entry.name))
-        .min_by_key(|entry| entry.name.len())
-    else {
+    let Some(entry) = find(file, wanted).ok_or(())? else {
         return Ok(None);
     };
     let header = read_at(file, entry.offset, 30).ok_or(())?;
@@ -232,5 +243,13 @@ mod tests {
         for end in 0..large.len() {
             let _ = read(&mut Cursor::new(&large[..end]), wanted, 100);
         }
+        // An archive of exactly 65,535 files gives that count without ZIP64 records.
+        let mut full = crate::office::tests::zip(&[("conversations.json", "[4]")], &[]);
+        let end = full.len() - 22;
+        full[end + 8..end + 12].copy_from_slice(&[0xff; 4]);
+        assert_eq!(
+            read(&mut Cursor::new(full), wanted, 100),
+            Ok(Some(b"[4]".to_vec()))
+        );
     }
 }
