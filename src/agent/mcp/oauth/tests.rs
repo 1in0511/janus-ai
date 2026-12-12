@@ -267,11 +267,13 @@ fn browse(page: String) {
 fn a_server_that_asks_is_signed_in_to_and_its_token_refreshed() {
     let root = crate::workspace::fixture().canonicalize().unwrap();
     let (url, fake) = fake_server();
+    // Written with a placeholder, its sign-in is kept under the address it was reached at.
     let config = McpServer {
         name: "signed".into(),
-        url: url.clone(),
+        url: format!("${{JANUS_TEST_UNSET_ADDRESS:-{url}}}"),
         ..Default::default()
     };
+    assert_eq!(super::super::address(&config), config.url);
     let connect_once = || {
         run_request(async {
             Ok::<_, String>(
@@ -285,6 +287,7 @@ fn a_server_that_asks_is_signed_in_to_and_its_token_refreshed() {
     assert!(
         matches!(&states()["signed"], State::Failed(error) if error.contains("Sign") || error.contains("登录"))
     );
+    assert_eq!(super::super::address(&config), url);
     assert!(asks_sign_in(&url));
     let network = Default::default();
     let tokens = run_request(sign_in(&url, &network, browse)).unwrap();

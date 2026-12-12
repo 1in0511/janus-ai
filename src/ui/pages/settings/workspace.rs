@@ -519,7 +519,8 @@ fn sign_in(
     {
         return false;
     }
-    let url = &server.url;
+    // Sign-ins are kept under the address the server was reached at, `${VAR}` filled in.
+    let url = &crate::agent::mcp::address(server);
     if let Some(page) = oauth::take_page(url) {
         ui.ctx().open_url(egui::OpenUrl::new_tab(page));
     }

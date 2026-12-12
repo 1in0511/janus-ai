@@ -98,6 +98,8 @@ impl Shared {
 /// One running server, shared by the chats of a workspace.
 pub(crate) struct Server {
     config: McpServer,
+    /// Its address with `${VAR}` and the like filled in, which sign-ins are kept under.
+    address: String,
     outgoing: mpsc::UnboundedSender<Outgoing>,
     shared: Arc<Shared>,
     started: Instant,
@@ -288,7 +290,30 @@ fn wanted(configs: &[McpServer], running: &McpServer) -> bool {
 
 /// Stops the servers at `url`, so the next request connects again, after signing in or out.
 pub(crate) fn reconnect(url: &str) {
-    stop(|_, config| config.url == url);
+    let configs: Vec<McpServer> = SERVERS
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|server| server.address == url || server.config.url == url)
+        .map(|server| server.config.clone())
+        .collect();
+    stop(|_, config| configs.contains(config));
+}
+
+/// The address a remote server was reached at, which its sign-in is kept under: with
+/// `${VAR}` and the like filled in as it started, or as written until it has.
+pub(crate) fn address(config: &McpServer) -> String {
+    if !config.url.contains("${") {
+        return config.url.clone();
+    }
+    let servers = SERVERS.lock().unwrap();
+    servers
+        .values()
+        .filter(|server| server.config.name == config.name && server.config.url == config.url)
+        .max_by_key(|server| server.started)
+        .map(|server| server.address.clone())
+        .filter(|address| !address.is_empty())
+        .unwrap_or_else(|| config.url.clone())
 }
 
 /// Stops every server, when Janus quits.
@@ -397,6 +422,7 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
         Err(error) => {
             let server = launch(
                 launched,
+                String::new(),
                 rooted,
                 Box::new(|_, _, _| Box::pin(async { error })),
             );
@@ -404,6 +430,7 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
             return server;
         }
     };
+    let config_address = config.url.clone();
     let serve: Serve = if config.url.is_empty() {
         Box::new(move |receiver, sender, shared| {
             let directory = root.clone();
@@ -438,7 +465,7 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
             })
         })
     };
-    let server = launch(launched, rooted, serve);
+    let server = launch(launched, config_address, rooted, serve);
     servers.insert(key, server.clone());
     server
 }
@@ -542,7 +569,7 @@ type Serve = Box<
 >;
 
 /// Starts a server on a thread of its own, which outlives the requests that use it.
-fn launch(config: McpServer, rooted: bool, serve: Serve) -> Arc<Server> {
+fn launch(config: McpServer, address: String, rooted: bool, serve: Serve) -> Arc<Server> {
     let (outgoing, receiver) = mpsc::unbounded_channel();
     let shared = Arc::new(Shared {
         rooted,
@@ -555,6 +582,7 @@ fn launch(config: McpServer, rooted: bool, serve: Serve) -> Arc<Server> {
     });
     let server = Arc::new(Server {
         config: config.clone(),
+        address,
         outgoing: outgoing.clone(),
         shared: shared.clone(),
         started: Instant::now(),
