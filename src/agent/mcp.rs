@@ -101,6 +101,8 @@ pub(crate) struct RemoteTool {
     pub definition: Value,
     server: Arc<Server>,
     tool: String,
+    /// The server says the tool changes nothing (`readOnlyHint`).
+    read_only: bool,
 }
 
 type Key = (PathBuf, McpServer);
@@ -146,6 +148,7 @@ pub(crate) async fn connect(
                 definition: definition(&exposed, &server.config.name, &tool),
                 server: server.clone(),
                 tool: name.into(),
+                read_only: tool["annotations"]["readOnlyHint"].as_bool() == Some(true),
             });
         }
     }
@@ -155,6 +158,9 @@ pub(crate) async fn connect(
 impl RemoteTool {
     pub(crate) fn name(&self) -> &str {
         self.definition["name"].as_str().unwrap_or_default()
+    }
+    pub(crate) fn read_only(&self) -> bool {
+        self.read_only
     }
     /// The tool's result; with `images`, the first picture it returned, for the model to
     /// look at after the round.

@@ -46,7 +46,7 @@ fn fake_server() {
             }))),
             Some("tools/list") => write(reply(json!({"tools": [
                 {"name": "fail", "inputSchema": {"type": "object"}},
-                {"name": "where.am/i"},
+                {"name": "where.am/i", "annotations": {"readOnlyHint": true}},
             ]}))),
             Some("tools/call") => {
                 let arguments = &message["params"]["arguments"];
@@ -343,6 +343,11 @@ async fn a_workspace_chat_offers_and_runs_server_tools_unless_they_are_turned_of
     )
     .unwrap();
     assert_eq!(failed["error"], "broken");
+    // Asked about first, unless the server says the tool changes nothing.
+    session.set_approval(crate::domain::settings::Approval::Commands);
+    assert!(session.needs_approval("mcp__session__echo", None));
+    assert!(!session.needs_approval("mcp__session__where_am_i", None));
+    session.set_approval(crate::domain::settings::Approval::Never);
     // A picture goes along only for a model that takes pictures.
     let picture = r#"{"text":"picture"}"#;
     let result = session

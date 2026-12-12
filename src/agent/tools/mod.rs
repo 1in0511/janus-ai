@@ -124,8 +124,10 @@ impl SessionTools {
     }
     /// Whether this call waits for the user's go-ahead before it runs.
     pub(crate) fn needs_approval(&self, name: &str, request: Option<u64>) -> bool {
-        let command =
-            matches!(name, "run_command" | "start_process") || super::mcp::is_remote(name);
+        // MCP tools their server marks as changing nothing run without asking.
+        let remote =
+            super::mcp::is_remote(name) && !self.remote(name).is_some_and(|tool| tool.read_only());
+        let command = matches!(name, "run_command" | "start_process") || remote;
         let needed = match *self.0.approval.lock().unwrap() {
             Approval::Never => false,
             Approval::Commands => command,
