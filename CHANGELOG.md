@@ -35,6 +35,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Import from ChatGPT and Claude: Settings → Data takes their data export (the .zip file or its conversations.json) and adds each conversation as a chat, as last shown, keeping its dates, its text and Claude's extracted attachments.
 - Text in GBK (GB18030) or UTF-16, as Excel and Notepad on Windows often save it, is decoded instead of refused: attachments are kept as UTF-8, and `read_file` says which encoding a file was in.
 - Word, Excel and PowerPoint attachments (.docx, .xlsx, .pptx): kept as their text, with headings, lists and tables from Word, each sheet as comma-separated rows numbered as in Excel, and each slide's text, so any model reads them; `read_file` reads them in workspace chats. Files in the old .doc, .xls and .ppt formats say to save them in a newer one.
+- PowerPoint speaker notes are read under each slide, and slides left out of the show are marked; Word footnotes and endnotes are read after the text, numbered where the text refers to them.
 - Pictures a model draws show in its reply: Gemini's drawing models, and the ones OpenRouter serves (asked for pictures when the model's name says it draws), have each picture saved under `images/` in the data folder and shown where the model put it; right-click a picture to save a copy. With a model that takes images, the next message carries the pictures of the latest reply that has any, so asking for a change to a picture works. A stream event may now be up to 48 MiB and a whole response up to 64 MiB, room for a large picture.
 - PDFs work with every model: where a service cannot read PDFs itself (DeepSeek, Ollama and other Chat Completions services), Janus takes out the text, page by page, and sends that instead; a scanned or encrypted PDF says why it cannot be read. In workspace chats, `read_file` reads a PDF as its text, page by page, with any model.
 - Writing the last reply again in a chat without a workspace keeps the earlier replies; arrows beside the reply switch between them (up to ten), and the next message follows the one shown. The data format moves to version 10.
@@ -224,6 +225,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Dates and times in Excel workbooks reach the model as `2024-03-15`, `13:30` or `2024-03-15 13:30`, as their cells show them, instead of serial numbers such as 45366; lengths of time (`[h]:mm`) as hours, and 1904 workbooks too.
 - Chinese, Japanese and Korean PDFs whose fonts use a predefined GBK, GB2312, Big Five, Shift-JIS, EUC-JP or UHC encoding and carry no Unicode map give their text instead of nothing.
 - Text files in Big5, Shift-JIS, EUC-JP or EUC-KR, as Excel in Taiwan, Hong Kong, Japan and Korea saves CSV files, are read in their encoding instead of as GBK or Western text, or refused; each encoding is tried and the one whose characters read most like its language is kept, so text that reads like none of them is refused rather than garbled.
+- PowerPoint slides are read in the order they are shown, which moving slides in PowerPoint changes, instead of the order they were made in.
 
 ### Release
 

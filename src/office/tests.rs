@@ -168,6 +168,92 @@ fn presentations_give_each_slide_in_order() {
 }
 
 #[test]
+fn presentations_follow_their_slide_list_and_keep_speaker_notes() {
+    let slide = |show: &str, text: &str| {
+        format!(
+            r#"<?xml version="1.0"?><p:sld xmlns:a="a" xmlns:p="p"{show}><p:cSld><p:spTree>
+            <p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>
+            </p:spTree></p:cSld></p:sld>"#
+        )
+    };
+    let notes = r#"<p:notes xmlns:a="a" xmlns:p="p"><p:cSld><p:spTree>
+        <p:sp><p:nvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr></p:sp>
+        <p:sp><p:nvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:txBody>
+          <a:p><a:r><a:t>Mention the &amp; budget</a:t></a:r></a:p><a:p><a:r><a:t>Ask for questions</a:t></a:r></a:p></p:txBody></p:sp>
+        <p:sp><p:nvSpPr><p:nvPr><p:ph type="sldNum" idx="5"/></p:nvPr></p:nvSpPr><p:txBody>
+          <a:p><a:fld type="slidenum"><a:t>2</a:t></a:fld></a:p></p:txBody></p:sp>
+        </p:spTree></p:cSld></p:notes>"#;
+    // Slide 3's file was made first and moved to the front; slide 1's is hidden.
+    let presentation = r#"<p:presentation xmlns:p="p" xmlns:r="r"><p:sldIdLst>
+        <p:sldId id="258" r:id="rId4"/><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId3"/>
+        </p:sldIdLst></p:presentation>"#;
+    let relationships = r#"<Relationships>
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>
+        <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+        <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="/ppt/slides/slide2.xml"/>
+        <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide3.xml"/>
+        </Relationships>"#;
+    let slide_relationships = r#"<Relationships>
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+        <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>
+        </Relationships>"#;
+    let (first, second, third) = (
+        slide(r#" show="0""#, "Backup"),
+        slide("", "Plan"),
+        slide("", "Agenda"),
+    );
+    let file = zip(
+        &[
+            ("ppt/presentation.xml", presentation),
+            ("ppt/_rels/presentation.xml.rels", relationships),
+            ("ppt/slides/slide1.xml", &first),
+            ("ppt/slides/slide2.xml", &second),
+            ("ppt/slides/slide3.xml", &third),
+            ("ppt/slides/_rels/slide2.xml.rels", slide_relationships),
+            ("ppt/notesSlides/notesSlide1.xml", notes),
+        ],
+        &[],
+    );
+    assert_eq!(
+        text(Kind::PowerPoint, &file, usize::MAX).unwrap(),
+        "## Slide 1\nAgenda\n\n## Slide 2 (hidden)\nBackup\n\n## Slide 3\nPlan\n\
+         Notes:\nMention the & budget\nAsk for questions"
+    );
+}
+
+#[test]
+fn word_footnotes_and_endnotes_follow_the_text_numbered_where_they_are_referred_to() {
+    let document = format!(
+        r#"<w:document {W}><w:body>
+        <w:p><w:r><w:t>Sales rose</w:t></w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="2"/></w:r>
+          <w:r><w:t xml:space="preserve"> in spring</w:t></w:r><w:r><w:endnoteReference w:id="1"/></w:r><w:r><w:t>.</w:t></w:r></w:p>
+        </w:body></w:document>"#
+    );
+    let footnotes = format!(
+        r#"<w:footnotes {W}>
+        <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
+        <w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> Unaudited figures.</w:t></w:r></w:p>
+          <w:p><w:r><w:t>See the annex.</w:t></w:r></w:p></w:footnote>
+        </w:footnotes>"#
+    );
+    let endnotes = format!(
+        r#"<w:endnotes {W}><w:endnote w:id="1"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t>Source: survey</w:t></w:r></w:p></w:endnote></w:endnotes>"#
+    );
+    let file = zip(
+        &[
+            ("word/document.xml", &document),
+            ("word/footnotes.xml", &footnotes),
+            ("word/endnotes.xml", &endnotes),
+        ],
+        &[],
+    );
+    assert_eq!(
+        text(Kind::Word, &file, usize::MAX).unwrap(),
+        "Sales rose[1] in spring[2].\n\n## Notes\n[1] Unaudited figures. See the annex.\n[2] Source: survey"
+    );
+}
+
+#[test]
 fn files_are_told_apart_and_damaged_ones_refused() {
     assert_eq!(kind("Report.DOCX"), Some(Kind::Word));
     assert_eq!(kind("budget.xlsm"), Some(Kind::Excel));

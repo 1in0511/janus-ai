@@ -2,7 +2,9 @@
 //!
 //! Office files are ZIP archives of XML. Word documents keep their headings, lists
 //! and tables (as Markdown-like lines); workbooks become one block of comma-separated
-//! rows per sheet, numbered as in Excel; presentations give each slide's text.
+//! rows per sheet, numbered as in Excel; presentations give each slide's text and
+//! speaker notes in the order they are shown; Word footnotes and endnotes follow the
+//! document, numbered where they are referred to.
 
 mod dates;
 #[cfg(test)]
@@ -124,13 +126,83 @@ fn heading_styles(archive: &Archive) -> HashMap<String, usize> {
 fn word(archive: &Archive, budget: usize) -> Option<String> {
     let document = archive.text("word/document.xml")?;
     let headings = heading_styles(archive);
+    let mut references = Vec::new();
+    let mut out = paragraphs(tokens(&document), &headings, budget, &mut references);
+    if !references.is_empty() {
+        let notes = notes(archive, &headings, budget.saturating_sub(out.len()));
+        out.push_str("\n\n## Notes\n");
+        for (number, key) in references.iter().enumerate() {
+            if let Some(note) = notes.get(key) {
+                out.push_str(&format!("[{}] {}\n", number + 1, note.trim()));
+            }
+        }
+    }
+    Some(tidy(&out))
+}
+
+/// The footnotes and endnotes of a Word document by part and ID, such as
+/// `("footnote", "2")`.
+fn notes(
+    archive: &Archive,
+    headings: &HashMap<String, usize>,
+    budget: usize,
+) -> HashMap<(&'static str, String), String> {
+    let mut notes = HashMap::new();
+    let mut used = 0;
+    for kind in ["footnote", "endnote"] {
+        let Some(xml) = archive.text(&format!("word/{kind}s.xml")) else {
+            continue;
+        };
+        let mut note: Option<(String, Vec<Token>)> = None;
+        for token in tokens(&xml) {
+            match &token {
+                Token::Open {
+                    name,
+                    attributes,
+                    empty: false,
+                } if local(name) == kind => {
+                    let id = attribute(attributes, "w:id").unwrap_or_default();
+                    note = Some((id.into_owned(), Vec::new()));
+                    continue;
+                }
+                Token::Close(name) if local(name) == kind => {
+                    if let Some((id, inner)) = note.take() {
+                        let text =
+                            paragraphs(inner.into_iter(), headings, budget - used, &mut Vec::new());
+                        used = (used + text.len()).min(budget);
+                        notes.insert(
+                            (kind, id),
+                            text.split_whitespace().collect::<Vec<_>>().join(" "),
+                        );
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            if let Some((_, inner)) = &mut note {
+                inner.push(token);
+            }
+        }
+    }
+    notes
+}
+
+/// The text of Word paragraphs and tables, with Markdown-like headings, lists and
+/// tables; footnote and endnote references become `[1]`, numbered in order through
+/// `references`.
+fn paragraphs<'a>(
+    tokens: impl Iterator<Item = Token<'a>>,
+    headings: &HashMap<String, usize>,
+    budget: usize,
+    references: &mut Vec<(&'static str, String)>,
+) -> String {
     let mut out = String::new();
     let (mut run, mut text) = (false, false);
     let mut cells = 0usize;
     // Word writes each text box twice, as DrawingML and as a VML fallback for old
     // readers; only the first is read.
     let mut fallback = 0usize;
-    for token in tokens(&document) {
+    for token in tokens {
         match &token {
             Token::Open { name, empty, .. } if local(name) == "Fallback" => {
                 fallback += usize::from(!empty);
@@ -164,6 +236,16 @@ fn word(archive: &Archive, budget: usize) -> Option<String> {
                 "numPr" if cells == 0 && !out.ends_with("# ") && !out.ends_with("- ") => {
                     out.push_str("- ");
                 }
+                "footnoteReference" | "endnoteReference" => {
+                    let kind = if local(name) == "footnoteReference" {
+                        "footnote"
+                    } else {
+                        "endnote"
+                    };
+                    let id = attribute(attributes, "w:id").unwrap_or_default();
+                    references.push((kind, id.into_owned()));
+                    out.push_str(&format!("[{}]", references.len()));
+                }
                 "tr" => out.push('|'),
                 "tc" => {
                     cells += 1;
@@ -193,7 +275,7 @@ fn word(archive: &Archive, budget: usize) -> Option<String> {
             Token::Text(_) => {}
         }
     }
-    Some(tidy(&out))
+    out
 }
 
 fn trim_spaces(out: &mut String) {
@@ -261,24 +343,7 @@ fn shared_strings(archive: &Archive, budget: usize) -> Vec<String> {
 
 /// The sheets in workbook order, each with its name and the entry holding it.
 fn sheets(archive: &Archive) -> Vec<(String, String)> {
-    let mut targets = HashMap::new();
-    if let Some(relationships) = archive.text("xl/_rels/workbook.xml.rels") {
-        for token in tokens(&relationships) {
-            if let Token::Open {
-                name, attributes, ..
-            } = token
-                && local(name) == "Relationship"
-                && let (Some(id), Some(target)) =
-                    (attribute(attributes, "Id"), attribute(attributes, "Target"))
-            {
-                let target = match target.strip_prefix('/') {
-                    Some(absolute) => absolute.to_owned(),
-                    None => format!("xl/{target}"),
-                };
-                targets.insert(id.into_owned(), target);
-            }
-        }
-    }
+    let targets = relationships(archive, "xl/workbook.xml");
     let mut sheets = Vec::new();
     if let Some(workbook) = archive.text("xl/workbook.xml") {
         for token in tokens(&workbook) {
@@ -287,7 +352,7 @@ fn sheets(archive: &Archive) -> Vec<(String, String)> {
             } = token
                 && local(name) == "sheet"
                 && let Some(id) = attribute(attributes, "r:id")
-                && let Some(target) = targets.get(id.as_ref())
+                && let Some((_, target)) = targets.get(id.as_ref())
             {
                 let name = attribute(attributes, "name").unwrap_or_default();
                 sheets.push((name.into_owned(), target.clone()));
@@ -477,53 +542,173 @@ fn excel(archive: &Archive, budget: usize) -> Option<String> {
 }
 
 fn slides(archive: &Archive, budget: usize) -> Option<String> {
-    let mut names: Vec<_> = archive
-        .names()
-        .filter(|name| {
-            name.strip_prefix("ppt/slides/slide")
-                .and_then(|rest| rest.strip_suffix(".xml"))
-                .is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()))
-        })
-        .map(String::from)
-        .collect();
+    let names = slide_names(archive);
     if names.is_empty() {
         return None;
     }
-    names.sort_by_key(|name| number_in(name));
     let mut out = String::new();
     for (index, name) in names.iter().enumerate() {
         if out.len() > budget {
             break;
         }
-        out.push_str(&format!("## Slide {}\n", index + 1));
         let Some(xml) = archive.text(name) else {
+            out.push_str(&format!("## Slide {}\n\n", index + 1));
             continue;
         };
-        let mut text = false;
-        let mut slide = String::new();
-        for token in tokens(&xml) {
-            match token {
-                Token::Open { name, empty, .. } => match local(name) {
-                    "t" if !empty => text = true,
-                    "br" => slide.push('\n'),
-                    _ => {}
-                },
-                Token::Close(name) => match local(name) {
-                    "t" => text = false,
-                    "p" => slide.push('\n'),
-                    _ => {}
-                },
-                Token::Text(content) if text => {
-                    slide.push_str(&unescape(content));
-                    if out.len() + slide.len() > budget {
-                        break;
-                    }
-                }
-                Token::Text(_) => {}
+        // A slide left out of the slide show says so.
+        let hidden = tokens(&xml).find_map(|token| match token {
+            Token::Open {
+                name, attributes, ..
+            } if local(name) == "sld" => {
+                Some(attribute(attributes, "show").as_deref() == Some("0"))
             }
+            _ => None,
+        });
+        out.push_str(&format!("## Slide {}", index + 1));
+        out.push_str(if hidden == Some(true) {
+            " (hidden)\n"
+        } else {
+            "\n"
+        });
+        let slide = tidy(&drawing_text(&xml, false, budget.saturating_sub(out.len())));
+        if !slide.trim().is_empty() {
+            out.push_str(slide.trim_end());
+            out.push('\n');
         }
-        out.push_str(&tidy(&slide));
+        let notes = relationships(archive, name)
+            .into_values()
+            .find(|(kind, _)| kind.ends_with("/notesSlide"))
+            .and_then(|(_, notes)| archive.text(&notes))
+            .map(|xml| tidy(&drawing_text(&xml, true, budget.saturating_sub(out.len()))))
+            .filter(|notes| !notes.trim().is_empty());
+        if let Some(notes) = notes {
+            out.push_str("Notes:\n");
+            out.push_str(notes.trim_end());
+            out.push('\n');
+        }
         out.push('\n');
     }
     Some(out)
+}
+
+/// The slides of a presentation in the order they are shown, as entry names: by the
+/// presentation's own list, or by the numbers in their names where it has none.
+fn slide_names(archive: &Archive) -> Vec<String> {
+    let targets = relationships(archive, "ppt/presentation.xml");
+    let mut names: Vec<String> = Vec::new();
+    if let Some(presentation) = archive.text("ppt/presentation.xml") {
+        for token in tokens(&presentation) {
+            if let Token::Open {
+                name, attributes, ..
+            } = token
+                && local(name) == "sldId"
+                && let Some(id) = attribute(attributes, "r:id")
+                && let Some((_, target)) = targets.get(id.as_ref())
+                && archive.names().any(|name| name == target)
+            {
+                names.push(target.clone());
+            }
+        }
+    }
+    if names.is_empty() {
+        names = archive
+            .names()
+            .filter(|name| {
+                name.strip_prefix("ppt/slides/slide")
+                    .and_then(|rest| rest.strip_suffix(".xml"))
+                    .is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .map(String::from)
+            .collect();
+        names.sort_by_key(|name| number_in(name));
+    }
+    names
+}
+
+/// The text of a slide's shapes, a paragraph to a line; with `notes`, only that of the
+/// notes placeholder, leaving out the slide number and header and footer fields.
+fn drawing_text(xml: &str, notes: bool, budget: usize) -> String {
+    let mut out = String::new();
+    let mut shape = String::new();
+    let (mut text, mut body) = (false, !notes);
+    for token in tokens(xml) {
+        match token {
+            Token::Open {
+                name,
+                attributes,
+                empty,
+            } => match local(name) {
+                "t" if !empty => text = true,
+                "br" => shape.push('\n'),
+                "ph" if notes => {
+                    body = attribute(attributes, "type").as_deref() == Some("body");
+                }
+                _ => {}
+            },
+            Token::Close(name) => match local(name) {
+                "t" => text = false,
+                "p" => shape.push('\n'),
+                "sp" => {
+                    if body {
+                        out.push_str(&shape);
+                    }
+                    shape.clear();
+                    body = !notes;
+                }
+                _ => {}
+            },
+            Token::Text(content) if text => {
+                shape.push_str(&unescape(content));
+                if out.len() + shape.len() > budget {
+                    break;
+                }
+            }
+            Token::Text(_) => {}
+        }
+    }
+    if body {
+        out.push_str(&shape);
+    }
+    out
+}
+
+/// The relationships of the part `part`, by ID: each one's type and the entry it
+/// points to.
+fn relationships(archive: &Archive, part: &str) -> HashMap<String, (String, String)> {
+    let (folder, file) = part.rsplit_once('/').unwrap_or(("", part));
+    let mut targets = HashMap::new();
+    let Some(xml) = archive.text(&format!("{folder}/_rels/{file}.rels")) else {
+        return targets;
+    };
+    for token in tokens(&xml) {
+        if let Token::Open {
+            name, attributes, ..
+        } = token
+            && local(name) == "Relationship"
+            && let (Some(id), Some(target)) =
+                (attribute(attributes, "Id"), attribute(attributes, "Target"))
+        {
+            let kind = attribute(attributes, "Type").unwrap_or_default();
+            targets.insert(id.into_owned(), (kind.into_owned(), entry(folder, &target)));
+        }
+    }
+    targets
+}
+
+/// The entry a relationship's target names, from the folder of the part it is in.
+fn entry(folder: &str, target: &str) -> String {
+    let mut parts: Vec<&str> = match target.strip_prefix('/') {
+        Some(_) => Vec::new(),
+        None => folder.split('/').filter(|part| !part.is_empty()).collect(),
+    };
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
