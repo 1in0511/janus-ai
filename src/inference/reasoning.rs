@@ -63,6 +63,13 @@ impl Reasoning {
             }
         }
     }
+    /// Thinking the model wrote inside its reply; it shows like any other, but is not
+    /// sent back as `reasoning_content`. Returns its length.
+    pub(super) fn append_inline(&mut self, text: &str) -> usize {
+        self.chat.append(text);
+        self.bytes += text.len();
+        text.len()
+    }
     pub(super) fn capture_event(&mut self, value: &Value) -> usize {
         let previous = self.bytes;
         let delta = &value["choices"][0]["delta"];

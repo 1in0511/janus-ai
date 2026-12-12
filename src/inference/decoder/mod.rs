@@ -3,6 +3,7 @@
 use super::protocol::Api;
 mod canonical;
 mod framing;
+mod inline;
 mod text;
 
 pub(super) use text::response_text;
@@ -26,6 +27,7 @@ pub(super) struct Decoder {
     pub(super) error_transient: bool,
     pub(super) tool_calls: BTreeMap<u64, ToolCall>,
     reasoning: Reasoning,
+    inline: inline::Inline,
     usage: TokenUsage,
     pub(super) generated_bytes: usize,
     pub(super) reasoning_bytes: usize,
@@ -52,6 +54,7 @@ impl Decoder {
             error_transient: false,
             tool_calls: Default::default(),
             reasoning: Default::default(),
+            inline: Default::default(),
             usage: Default::default(),
             generated_bytes: 0,
             reasoning_bytes: 0,
@@ -126,7 +129,30 @@ impl Decoder {
                 break;
             }
         }
+        if self.done {
+            let split = self.inline.finish();
+            self.take_split(split, &mut output);
+        }
         Ok(output)
+    }
+
+    /// A whole reply's text, with thinking written at its start taken out.
+    pub(super) fn split_complete(&mut self, text: String) -> String {
+        let mut output = Vec::new();
+        let split = self.inline.push(&text);
+        self.take_split(split, &mut output);
+        let split = self.inline.finish();
+        self.take_split(split, &mut output);
+        output.concat()
+    }
+
+    /// Sends the reply's part of `split` out and keeps its thinking.
+    fn take_split(&mut self, split: inline::Split, output: &mut Vec<String>) {
+        self.reasoning_bytes += self.reasoning.append_inline(&split.thinking);
+        self.reasoning_finished |= split.closed;
+        if !split.reply.is_empty() {
+            output.push(split.reply);
+        }
     }
     pub(super) fn finish_stream(&mut self) -> Result<Vec<String>> {
         if self.done {
@@ -139,6 +165,10 @@ impl Decoder {
         }
         self.done = event.done;
         self.reasoning_finished |= event.reasoning_finished;
+        if self.done {
+            let split = self.inline.finish();
+            self.take_split(split, &mut output);
+        }
         Ok(output)
     }
 }

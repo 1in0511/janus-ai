@@ -288,7 +288,7 @@ async fn attempt_turn(
             })??;
         let mut decoder = Decoder::with_codec(codec);
         let value = decoder.convert_complete(value)?;
-        let text = response_text(&value);
+        let text = decoder.split_complete(response_text(&value));
         let has_text = !text.trim().is_empty();
         if has_text {
             delta(text.clone());

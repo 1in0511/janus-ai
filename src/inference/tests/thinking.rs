@@ -280,3 +280,36 @@ fn late_reasoning_snapshots_preserve_the_finished_phase_and_next_round_starts_fr
         assert!(next_round.thinking_active());
     }
 }
+
+#[test]
+fn thinking_written_at_the_start_of_the_reply_is_shown_as_thinking() {
+    let content = "<think>\n先检查输入。\n</think>\n\n结果为 42。";
+    for streaming in [false, true] {
+        let mut decoder = Decoder::default();
+        let answer = if streaming {
+            let (head, tail) = content.split_at(5);
+            let source = format!(
+                "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"delta":{"content":head}}]}),
+                json!({"choices":[{"delta":{"content":tail},"finish_reason":"stop"}]})
+            );
+            let mut answer = String::new();
+            for byte in source.bytes() {
+                answer.extend(decoder.feed(&[byte]).unwrap());
+            }
+            assert!(decoder.reasoning_finished);
+            answer
+        } else {
+            let response =
+                json!({"choices":[{"message":{"content":content},"finish_reason":"stop"}]});
+            let response = decoder.convert_complete(response).unwrap();
+            decoder.capture_complete(&response);
+            decoder.split_complete(response_text(&response))
+        };
+        assert_eq!(answer, "结果为 42。");
+        let turn = decoder.into_turn(answer);
+        assert_eq!(turn.thinking.trim(), "先检查输入。");
+        // It is not sent back as the service's own reasoning field.
+        assert_eq!(turn.reasoning_content, None);
+    }
+}

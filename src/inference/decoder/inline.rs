@@ -1,0 +1,185 @@
+//! Some services send a reasoning model's thinking inside its reply, between `<think>`
+//! and `</think>` at the start (MiniMax, and Qwen, DeepSeek-R1 or GLM served without a
+//! reasoning parser). It is taken out and shown as thinking, as when it comes apart,
+//! and does not go back to the model as part of the reply.
+
+const OPEN: &str = "<think>";
+const CLOSE: &str = "</think>";
+
+#[derive(Default)]
+pub(super) struct Inline {
+    state: State,
+    /// What may still turn out to be part of a tag.
+    held: String,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum State {
+    /// Nothing but blanks seen yet, so the reply may still open with the tag.
+    #[default]
+    Start,
+    /// Just after the opening tag, where the blank lines before the thinking are left out.
+    Opened,
+    Thinking,
+    /// Just after the closing tag, where the blank lines before the reply are left out.
+    Closed,
+    Reply,
+}
+
+#[derive(Default, Debug, PartialEq)]
+pub(super) struct Split {
+    pub reply: String,
+    pub thinking: String,
+    /// The thinking ended in this piece.
+    pub closed: bool,
+}
+
+impl Inline {
+    /// The next piece of the reply, split into what is reply and what is thinking.
+    pub(super) fn push(&mut self, text: &str) -> Split {
+        let mut split = Split::default();
+        if self.state == State::Reply {
+            split.reply.push_str(text);
+            return split;
+        }
+        self.held.push_str(text);
+        loop {
+            match self.state {
+                State::Start => {
+                    let start = self.held.trim_start();
+                    if let Some(rest) = start.strip_prefix(OPEN) {
+                        self.held = rest.to_owned();
+                        self.state = State::Opened;
+                    } else if OPEN.starts_with(start) {
+                        break;
+                    } else {
+                        self.state = State::Reply;
+                    }
+                }
+                State::Thinking => {
+                    if let Some(end) = self.held.find(CLOSE) {
+                        split.thinking.push_str(&self.held[..end]);
+                        self.held.drain(..end + CLOSE.len());
+                        split.closed = true;
+                        self.state = State::Closed;
+                        continue;
+                    }
+                    // Keep back what may be the start of the closing tag; the tag is
+                    // ASCII, so what is kept starts on a character boundary.
+                    let keep = (1..CLOSE.len())
+                        .rev()
+                        .find(|&length| self.held.ends_with(&CLOSE[..length]))
+                        .unwrap_or(0);
+                    let at = self.held.len() - keep;
+                    split.thinking.push_str(&self.held[..at]);
+                    self.held.drain(..at);
+                    break;
+                }
+                State::Opened | State::Closed => {
+                    let rest = self.held.trim_start();
+                    if rest.is_empty() {
+                        self.held.clear();
+                        break;
+                    }
+                    self.held = rest.to_owned();
+                    self.state = if self.state == State::Opened {
+                        State::Thinking
+                    } else {
+                        State::Reply
+                    };
+                }
+                State::Reply => {
+                    split.reply.push_str(&std::mem::take(&mut self.held));
+                    break;
+                }
+            }
+        }
+        split
+    }
+
+    /// What is still held when the reply ends: thinking that was never closed stays
+    /// thinking, and anything else is reply.
+    pub(super) fn finish(&mut self) -> Split {
+        let held = std::mem::take(&mut self.held);
+        match std::mem::replace(&mut self.state, State::Reply) {
+            State::Thinking => Split {
+                thinking: held,
+                ..Split::default()
+            },
+            State::Opened | State::Closed => Split::default(),
+            State::Start | State::Reply => Split {
+                reply: held,
+                ..Split::default()
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn split_all(pieces: &[&str]) -> (String, String, usize) {
+        let mut inline = Inline::default();
+        let (mut reply, mut thinking, mut closed) = (String::new(), String::new(), 0);
+        let mut splits: Vec<Split> = pieces.iter().map(|piece| inline.push(piece)).collect();
+        splits.push(inline.finish());
+        for split in splits {
+            reply.push_str(&split.reply);
+            thinking.push_str(&split.thinking);
+            closed += usize::from(split.closed);
+        }
+        (reply, thinking, closed)
+    }
+
+    #[test]
+    fn thinking_at_the_start_of_a_reply_is_taken_out_however_the_pieces_fall() {
+        let text = "\n<think>\n先看看文件，再回答。</think>\n\n答案是 42。";
+        let expected = (
+            "答案是 42。".to_owned(),
+            "先看看文件，再回答。".to_owned(),
+            1,
+        );
+        assert_eq!(split_all(&[text]), expected);
+        // Every way of cutting it in two, and one character at a time.
+        let cuts: Vec<usize> = (1..text.len())
+            .filter(|&at| text.is_char_boundary(at))
+            .collect();
+        for at in cuts {
+            assert_eq!(split_all(&[&text[..at], &text[at..]]), expected, "{at}");
+        }
+        let characters: Vec<String> = text.chars().map(String::from).collect();
+        let characters: Vec<&str> = characters.iter().map(String::as_str).collect();
+        assert_eq!(split_all(&characters), expected);
+    }
+
+    #[test]
+    fn a_reply_without_the_tag_at_its_start_is_left_as_it_is() {
+        for text in [
+            "答案是 42。",
+            "  indented",
+            "<thinking>not the tag</thinking>",
+            "<b>bold</b>",
+            "Use <think> tags like this: <think>…</think>",
+            "<",
+            "<thi",
+        ] {
+            assert_eq!(split_all(&[text]), (text.to_owned(), String::new(), 0));
+        }
+        // A tag later in the reply is the model's text.
+        let text = "Answer.\n<think>later</think>";
+        assert_eq!(split_all(&[text]), (text.to_owned(), String::new(), 0));
+    }
+
+    #[test]
+    fn thinking_that_is_never_closed_stays_thinking() {
+        assert_eq!(
+            split_all(&["<think>still going", " and </thi"]),
+            (String::new(), "still going and </thi".to_owned(), 0)
+        );
+        assert_eq!(
+            split_all(&["<think>done</think>\n\n"]),
+            (String::new(), "done".to_owned(), 1)
+        );
+    }
+}

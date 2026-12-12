@@ -71,22 +71,27 @@ impl Decoder {
                 }
             }
         }
-        let mut output = Vec::new();
+        let mut texts = Vec::new();
         if let Some(text) = delta["content"]
             .as_str()
             .or_else(|| delta["refusal"].as_str())
             .filter(|s| !s.is_empty())
         {
-            output.push(text.to_owned());
+            texts.push(text);
         }
         if let Some(parts) = delta["content"].as_array() {
             for part in parts.iter().filter(|p| p["type"] == "text") {
                 if let Some(text) = part["text"].as_str().filter(|s| !s.is_empty()) {
-                    output.push(text.into());
+                    texts.push(text);
                 }
             }
         }
-        self.generated_bytes += output.iter().map(String::len).sum::<usize>();
+        let mut output = Vec::new();
+        for text in texts {
+            self.generated_bytes += text.len();
+            let split = self.inline.push(text);
+            self.take_split(split, &mut output);
+        }
         Ok(output)
     }
 }
