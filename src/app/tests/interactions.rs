@@ -837,6 +837,11 @@ fn the_welcome_page_says_what_a_workspace_adds_until_one_is_chosen() {
         shown.iter().any(|text| text.starts_with("开始前先添加")),
         "{shown:?}"
     );
+    // A new computer can take the settings of another one.
+    assert!(
+        shown.iter().any(|text| text == "从另一台电脑导入设置…"),
+        "{shown:?}"
+    );
 }
 
 #[test]

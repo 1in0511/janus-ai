@@ -5,6 +5,8 @@ use eframe::egui::{self, Align, RichText};
 pub(crate) enum Action {
     AddService,
     UseLocalServer(crate::domain::settings::LocalServer),
+    /// Read settings exported from Janus on another computer.
+    ImportSettings,
 }
 
 /// The empty chat: a greeting above the composer and, until a model service can be
@@ -90,6 +92,16 @@ pub(crate) fn show(
                 if ui.button(t!("添加模型服务", "Add model service")).clicked() {
                     action = Some(Action::AddService);
                 }
+            }
+            ui.add_space(6.);
+            if ui
+                .link(t!(
+                    "从另一台电脑导入设置…",
+                    "Import settings from another computer…"
+                ))
+                .clicked()
+            {
+                action = Some(Action::ImportSettings);
             }
         });
     } else if !has_workspace {

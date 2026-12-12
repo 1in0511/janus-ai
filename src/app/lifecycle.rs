@@ -278,6 +278,10 @@ impl JanusApp {
                             Some(welcome::Action::UseLocalServer(server)) => {
                                 self.use_local_server(server)
                             }
+                            Some(welcome::Action::ImportSettings) => self.data_action(
+                                ui.ctx(),
+                                crate::ui::pages::settings::DataAction::ImportSettings,
+                            ),
                             None => {}
                         }
                     } else {
