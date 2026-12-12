@@ -119,15 +119,36 @@ impl JanusApp {
         });
         self.next_request += 1;
         let demand = chat.context();
-        let tools = workspace.as_ref().map(|workspace| {
-            let tools = self
-                .tool_sessions
-                .entry(id)
-                .or_insert_with(|| agent::SessionTools::new(workspace.clone()))
-                .clone();
+        // A chat without a workspace still gets the MCP servers' tools.
+        let connectors = self.state.settings.mcp_servers.iter().any(|s| !s.disabled)
+            && !self.state.settings.disabled_tool_groups.contains("mcp");
+        if self
+            .tool_sessions
+            .get(&id)
+            .is_some_and(|tools| tools.connectors_only() != workspace.is_none())
+        {
+            if let Some(tools) = self.tool_sessions.remove(&id) {
+                tools.shutdown();
+            }
+        }
+        let tools = match &workspace {
+            Some(workspace) => Some(
+                self.tool_sessions
+                    .entry(id)
+                    .or_insert_with(|| agent::SessionTools::new(workspace.clone()))
+                    .clone(),
+            ),
+            None if connectors => match self.tool_sessions.get(&id) {
+                Some(tools) => Some(tools.clone()),
+                None => agent::SessionTools::connectors().ok().inspect(|tools| {
+                    self.tool_sessions.insert(id, tools.clone());
+                }),
+            },
+            None => None,
+        };
+        if let Some(tools) = &tools {
             tools.set_network(&self.state.settings.network);
-            tools
-        });
+        }
         let request = self.next_request;
         self.state
             .chats

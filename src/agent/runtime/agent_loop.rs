@@ -1001,46 +1001,7 @@ pub(super) async fn run(
                    "budget":budget,"scale":scale,"frame_bytes":body.to_string().len()})
         });
         reporter.model_started(round);
-        // Text is shown as it arrives. A round asked again after its stream broke takes
-        // back what the abandoned attempt said first, so nothing is shown twice.
-        let streamed = std::cell::RefCell::new(String::new());
-        let shown = std::cell::RefCell::new(&mut *reply);
-        let mut result = inference::request_round(
-            settings,
-            || body.clone(),
-            |text| {
-                streamed.borrow_mut().push_str(&text);
-                (shown.borrow_mut())(Reply::Text(text));
-            },
-            |progress| {
-                if matches!(progress, inference::TurnProgress::Restarting { .. }) {
-                    let abandoned = std::mem::take(&mut *streamed.borrow_mut());
-                    if !abandoned.is_empty() {
-                        (shown.borrow_mut())(Reply::Retract(abandoned.len()));
-                    }
-                }
-                reporter.progress(progress)
-            },
-        )
-        .await;
-        let streamed = streamed.into_inner();
-        if let Ok(turn) = &mut result {
-            // Some providers report the text only at the end, or differently from what
-            // they streamed; what is shown becomes exactly the round's text.
-            if turn.text.is_empty() {
-                turn.text.clone_from(&streamed);
-            } else if let Some(rest) = turn.text.strip_prefix(streamed.as_str()) {
-                if !rest.is_empty() {
-                    reply(Reply::Text(rest.to_owned()));
-                }
-            } else {
-                if !streamed.is_empty() {
-                    reply(Reply::Retract(streamed.len()));
-                }
-                reply(Reply::Text(turn.text.clone()));
-            }
-        }
-        reporter.model_finished(result.as_ref().map_err(String::as_str));
+        let result = stream_round(settings, &body, reporter, reply).await;
         let mut turn = result?;
         if let Some(actual) = turn.usage.input_tokens().filter(|&n| n > 0) {
             scale = (estimate as f64 / actual as f64).clamp(0.5, 1.0);
@@ -1166,6 +1127,56 @@ pub(super) async fn run(
         "已达到单次请求的 {MAX_ROUNDS} 轮模型调用上限，任务未完成",
         "Reached the limit of {MAX_ROUNDS} model rounds for one request; the task is not finished"
     ))
+}
+
+/// Asks the model for one round of a tool loop, its text shown as it arrives. A round
+/// asked again after its stream broke takes back what the abandoned attempt said first,
+/// so nothing is shown twice, and what is shown ends up exactly the round's text.
+pub(super) async fn stream_round(
+    settings: &Settings,
+    body: &Value,
+    reporter: &mut Reporter<impl FnMut(StepUpdate)>,
+    reply: &mut impl FnMut(Reply),
+) -> Result<inference::Turn, String> {
+    let streamed = std::cell::RefCell::new(String::new());
+    let shown = std::cell::RefCell::new(&mut *reply);
+    let mut result = inference::request_round(
+        settings,
+        || body.clone(),
+        |text| {
+            streamed.borrow_mut().push_str(&text);
+            (shown.borrow_mut())(Reply::Text(text));
+        },
+        |progress| {
+            if matches!(progress, inference::TurnProgress::Restarting { .. }) {
+                let abandoned = std::mem::take(&mut *streamed.borrow_mut());
+                if !abandoned.is_empty() {
+                    (shown.borrow_mut())(Reply::Retract(abandoned.len()));
+                }
+            }
+            reporter.progress(progress)
+        },
+    )
+    .await;
+    let streamed = streamed.into_inner();
+    if let Ok(turn) = &mut result {
+        // Some providers report the text only at the end, or differently from what
+        // they streamed; what is shown becomes exactly the round's text.
+        if turn.text.is_empty() {
+            turn.text.clone_from(&streamed);
+        } else if let Some(rest) = turn.text.strip_prefix(streamed.as_str()) {
+            if !rest.is_empty() {
+                reply(Reply::Text(rest.to_owned()));
+            }
+        } else {
+            if !streamed.is_empty() {
+                reply(Reply::Retract(streamed.len()));
+            }
+            reply(Reply::Text(turn.text.clone()));
+        }
+    }
+    reporter.model_finished(result.as_ref().map_err(String::as_str));
+    result
 }
 
 #[cfg(test)]

@@ -82,7 +82,7 @@ fn fake_server() {
     }
 }
 
-fn fake(name: &str) -> McpServer {
+pub(crate) fn fake(name: &str) -> McpServer {
     McpServer {
         name: name.into(),
         command: std::env::current_exe().unwrap().display().to_string(),
@@ -239,7 +239,7 @@ fn a_server_that_cannot_start_or_stops_says_why() {
 }
 
 /// `retain`, kept to one workspace so parallel tests keep their servers.
-fn retain_for(root: &Path, configs: &[McpServer]) {
+pub(crate) fn retain_for(root: &Path, configs: &[McpServer]) {
     stop(|r, config| r == root && (config.disabled || !configs.contains(config)));
 }
 
@@ -493,5 +493,38 @@ fn a_remote_server_answers_over_http_with_json_or_events_and_keeps_its_session()
         std::thread::sleep(Duration::from_millis(10));
     }
     done.store(true, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_server_that_never_started_is_tried_again_only_after_a_while() {
+    let root = workspace_root();
+    let missing = McpServer {
+        name: "never".into(),
+        command: "janus-no-such-mcp-server".into(),
+        ..Default::default()
+    };
+    let connect_once = || {
+        run_request(async {
+            Ok::<_, String>(
+                connect(&root, std::slice::from_ref(&missing), &Default::default()).await,
+            )
+        })
+        .unwrap()
+    };
+    let server = || SERVERS.lock().unwrap()[&(root.clone(), missing.clone())].clone();
+    assert!(connect_once().is_empty());
+    let first = server();
+    assert!(matches!(*first.shared.state.borrow(), State::Failed(_)));
+    // Asked again at once, it is not started again: the request goes on without it.
+    let started = Instant::now();
+    assert!(connect_once().is_empty());
+    assert!(Arc::ptr_eq(&first, &server()));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // A change in the settings starts it afresh.
+    retain_for(&root, &[]);
+    assert!(connect_once().is_empty());
+    assert!(!Arc::ptr_eq(&first, &server()));
+    retain_for(&root, &[]);
     let _ = std::fs::remove_dir_all(&root);
 }

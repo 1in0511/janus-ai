@@ -33,6 +33,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long a request waits for servers still starting; they go on starting, and their
 /// tools join the next request.
 const REQUEST_WAIT: Duration = Duration::from_secs(30);
+/// How soon a server that never got going is started again, so a broken one does not
+/// hold up every request. One that stopped after working starts again at once.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 /// What one tool's description may add to every request.
 const DESCRIPTION_CHARS: usize = 2000;
 /// What a failed server's standard error adds to its reason.
@@ -64,7 +67,12 @@ pub(crate) enum State {
 }
 
 struct Shared {
+    /// Whether the server works for a workspace, offered as its root; a server for chats
+    /// without one is told of no root, so it keeps to the folders it was set up with.
+    rooted: bool,
     state: watch::Sender<State>,
+    /// Whether it has ever been ready.
+    worked: AtomicBool,
     tools: Mutex<Vec<Value>>,
     /// Set when the server says its tools changed; they are listed again before the next request.
     stale: AtomicBool,
@@ -205,10 +213,13 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
     let mut servers = SERVERS.lock().unwrap();
     let key = (root.to_path_buf(), config.clone());
     if let Some(server) = servers.get(&key) {
-        if !matches!(*server.shared.state.borrow(), State::Failed(_)) {
+        let failed = matches!(*server.shared.state.borrow(), State::Failed(_));
+        let worked = server.shared.worked.load(Ordering::Relaxed);
+        if !failed || (!worked && server.started.elapsed() < RETRY_AFTER) {
             return server.clone();
         }
     }
+    let rooted = !root.as_os_str().is_empty();
     let (config, root) = (config.clone(), root.to_path_buf());
     let serve: Serve = if config.url.is_empty() {
         let config = config.clone();
@@ -246,7 +257,7 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
             })
         })
     };
-    let server = launch(config, serve);
+    let server = launch(config, rooted, serve);
     servers.insert(key, server.clone());
     server
 }
@@ -284,10 +295,12 @@ type Serve = Box<
 >;
 
 /// Starts a server on a thread of its own, which outlives the requests that use it.
-fn launch(config: McpServer, serve: Serve) -> Arc<Server> {
+fn launch(config: McpServer, rooted: bool, serve: Serve) -> Arc<Server> {
     let (outgoing, receiver) = mpsc::unbounded_channel();
     let shared = Arc::new(Shared {
+        rooted,
         state: watch::channel(State::Starting).0,
+        worked: AtomicBool::new(false),
         tools: Mutex::default(),
         stale: AtomicBool::new(false),
     });
@@ -413,7 +426,11 @@ async fn start(handshake: mpsc::UnboundedSender<Outgoing>, shared: &Shared) -> R
         "initialize",
         json!({
             "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {"roots": {"listChanged": false}},
+            "capabilities": if shared.rooted {
+                json!({"roots": {"listChanged": false}})
+            } else {
+                json!({})
+            },
             "clientInfo": {"name": "Janus", "version": env!("CARGO_PKG_VERSION")},
         }),
         START_TIMEOUT,
@@ -431,6 +448,7 @@ async fn start(handshake: mpsc::UnboundedSender<Outgoing>, shared: &Shared) -> R
     let tools = list_tools(&handshake).await?;
     let count = tools.len();
     *shared.tools.lock().unwrap() = tools;
+    shared.worked.store(true, Ordering::Relaxed);
     shared.state.send_replace(State::Ready { tools: count });
     Ok(())
 }
@@ -519,6 +537,9 @@ fn outcome(message: &Value) -> Result<Value, String> {
 fn answer(id: &Value, method: &str, root: &Path) -> Value {
     match method {
         "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+        "roots/list" if root.as_os_str().is_empty() => {
+            json!({"jsonrpc": "2.0", "id": id, "result": {"roots": []}})
+        }
         "roots/list" => json!({"jsonrpc": "2.0", "id": id, "result": {"roots": [{
             "uri": file_uri(root),
             "name": root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -778,9 +799,14 @@ pub(crate) fn output(result: &Value) -> Result<Value, String> {
 fn command(config: &McpServer, root: &Path) -> tokio::process::Command {
     let path = search_path();
     let mut command = tokio::process::Command::new(program(&config.command, &path));
+    // A server for chats without a workspace starts in the home folder.
+    let directory = match root.as_os_str().is_empty() {
+        true => janus::paths::home_directory().unwrap_or_else(std::env::temp_dir),
+        false => plain(root),
+    };
     command
         .args(&config.args)
-        .current_dir(plain(root))
+        .current_dir(directory)
         .env("PATH", &path)
         .envs(&config.env)
         .stdin(std::process::Stdio::piped())
@@ -889,4 +915,4 @@ mod http;
 pub(crate) mod oauth;
 mod sse;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

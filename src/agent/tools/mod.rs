@@ -25,6 +25,9 @@ pub(crate) struct Interaction {
 
 struct Inner {
     id: u64,
+    /// For a chat without a workspace: only the MCP servers' tools are offered, and the
+    /// servers get no workspace for a root.
+    connectors_only: bool,
     workspace: Workspace,
     terminals: TerminalManager,
     shell_health: tokio::sync::OnceCell<Result<(), String>>,
@@ -57,9 +60,21 @@ pub(crate) struct SessionTools(Arc<Inner>);
 
 impl SessionTools {
     pub(crate) fn new(workspace: Workspace) -> Self {
+        Self::with(workspace, false)
+    }
+    /// The tools of a chat without a workspace: those of the MCP servers alone.
+    pub(crate) fn connectors() -> Result<Self, String> {
+        // Never used for files or commands; a session needs some folder all the same.
+        Ok(Self::with(Workspace::open(&std::env::temp_dir())?, true))
+    }
+    pub(crate) fn connectors_only(&self) -> bool {
+        self.0.connectors_only
+    }
+    fn with(workspace: Workspace, connectors_only: bool) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self(Arc::new(Inner {
             id: NEXT.fetch_add(1, Ordering::Relaxed) + 1,
+            connectors_only,
             terminals: TerminalManager::new(workspace.clone()),
             shell_health: Default::default(),
             network: Mutex::new(workspace.network.clone()),
@@ -192,6 +207,9 @@ impl SessionTools {
         }
     }
     fn allowed(&self, name: &str) -> bool {
+        if self.0.connectors_only && !super::mcp::is_remote(name) {
+            return false;
+        }
         if matches!(name, "start_process" | "run_command")
             && self.0.shell_health.get().is_some_and(Result::is_err)
         {
@@ -218,7 +236,11 @@ impl SessionTools {
             Vec::new()
         } else {
             let network = self.0.network.lock().unwrap().clone();
-            super::mcp::connect(&self.0.workspace.root, &servers, &network).await
+            let root = match self.0.connectors_only {
+                true => std::path::PathBuf::new(),
+                false => self.0.workspace.root.clone(),
+            };
+            super::mcp::connect(&root, &servers, &network).await
         };
         *self.0.remote.lock().unwrap() = remote.into_iter().map(Arc::new).collect();
         let workspace = self.0.workspace.clone();

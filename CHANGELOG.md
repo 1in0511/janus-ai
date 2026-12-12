@@ -9,6 +9,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - English interface, following the system language, alongside Simplified Chinese.
 - Dark appearance that follows the system, or can be fixed to light or dark.
 - MCP tools in workspace chats, from local servers or remote ones over Streamable HTTP, set up with the usual `mcpServers` JSON.
+- MCP tools in chats without a workspace too: their servers start in the home folder and are given no workspace as a root; the history and attachments go out as in any such chat.
 - Remote MCP servers on the older HTTP+SSE transport, picked by an address ending in `/sse` or by `"type": "sse"`.
 - Sign in to remote MCP servers that ask for it (OAuth with PKCE and client registration, as Notion, Linear or Sentry use): a Sign in button under Settings → Workspace and tools opens the server's page in the browser; tokens are kept in `mcp-auth.json` in the data folder, readable only by you, and refreshed when they expire.
 - `fetch_url` tool: workspace chats can read a web page as text.
