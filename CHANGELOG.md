@@ -143,6 +143,11 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - A login shell profile that could not be read at start-up is read again later without making commands wait, and MCP servers then find the tools it puts on the PATH; tcsh, csh, PowerShell and Nushell login shells are read too.
   - MCP servers get the variables the login shell exports, such as `JAVA_HOME`, also when Janus is opened from the Finder or a launcher.
   - If the window cannot open, Janus says why and saves a report, and opening it again on Linux or Windows while it runs says it is already running, instead of doing nothing.
+- PDF, Word, Excel and PowerPoint:
+  - A small PDF whose object stream names one place many times, or whose fonts share one map naming every code, no longer takes gigabytes of memory; nor does one with a code space of millions of ranges take minutes.
+  - A PDF encrypted with AES whose dictionary gives a short key no longer crashes Janus, and AES and RC4 files that give their key length only in the crypt filter open without a password.
+  - Excel sheets keep columns past IV, up to Excel's own XFD, and an empty shared string no longer shifts every later text cell to the wrong string.
+  - Word documents with very many footnote or comment references, headers with many lines and presentations listing a slide many times no longer take minutes to read.
 - A request the service finds too long for the model is folded and sent again also when it says so inside its answer, as OpenAI's Responses API and Claude's context-window stop do, and in the words Kimi, Qwen, GLM and Grok use; what the round began to say is taken back first.
 - An empty answer, as Gemini sometimes gives after tool results, Gemini's malformed function calls and tool calls whose arguments are not JSON are asked for once more; DeepSeek's "server busy" stop is tried again. Out of credit (OpenAI's `insufficient_quota`) or a day's Gemini quota is said at once instead of after half a minute of retries, and the wait Gemini asks for after a per-minute limit is kept.
 - Large requests, as messages with big attachments, have time to be sent on a slow connection before the wait for an answer runs out, instead of timing out and being sent again.

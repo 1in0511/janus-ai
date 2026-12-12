@@ -363,6 +363,73 @@ fn small_files_that_ask_for_a_lot_of_work_stop_early() {
 }
 
 #[test]
+fn an_object_stream_naming_one_place_many_times_reads_it_once() {
+    let started = std::time::Instant::now();
+    let header: String = (10..310).map(|number| format!("{number} 0 ")).collect();
+    let packed = format!("{header}[{}]", "0 ".repeat(100_000));
+    let file = pdf(&[
+        object("<< /Type /Catalog /Pages 2 0 R >>"),
+        object("<< /Type /Pages /Kids [] /Count 0 >>"),
+        compressed(
+            &format!("/Type /ObjStm /N 300 /First {}", header.len()),
+            packed.as_bytes(),
+        ),
+    ]);
+    let _ = text(&file, ALL);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn fonts_sharing_one_huge_map_share_one_budget() {
+    // Twelve fonts whose shared map names every two-byte code four times over; each
+    // shows "A" once.
+    let ranges = "<0000> <FFFF> <0000>\n".repeat(4);
+    let cmap = format!("begincmap 4 beginbfrange\n{ranges}endbfrange endcmap");
+    let fonts: String = (0..12).map(|index| format!("/G{index} 5 0 R ")).collect();
+    let content: String = (0..12)
+        .map(|index| {
+            format!(
+                "BT /G{index} 10 Tf 72 {} Td <0041> Tj ET\n",
+                700 - 20 * index
+            )
+        })
+        .collect();
+    let file = page(
+        content.as_bytes(),
+        &fonts,
+        &[
+            object(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H \
+                 /ToUnicode 6 0 R /DescendantFonts [<< /Subtype /CIDFontType2 >>] >>",
+            ),
+            compressed("", cmap.as_bytes()),
+        ],
+    );
+    // One font object, read once.
+    assert_eq!(text(&file, ALL).unwrap().matches('A').count(), 12);
+    // As many font objects: past what the document may hold, the rest go without.
+    let separate: String = (0..12)
+        .map(|index| format!("/G{index} {} 0 R ", 7 + index))
+        .collect();
+    let mut extra = vec![
+        object("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+        compressed("", cmap.as_bytes()),
+    ];
+    extra.extend((0..12).map(|_| {
+        object(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H \
+             /ToUnicode 6 0 R /DescendantFonts [<< /Subtype /CIDFontType2 >>] >>",
+        )
+    }));
+    let file = page(content.as_bytes(), &separate, &extra);
+    assert_eq!(text(&file, ALL).unwrap().matches('A').count(), 4);
+}
+
+#[test]
 fn an_object_saved_again_in_a_later_object_stream_replaces_the_first() {
     let resources = "/Resources << /Font << /F1 << /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
     let newer = "<< /Type /Pages /Kids [5 0 R] /Count 1 >>";

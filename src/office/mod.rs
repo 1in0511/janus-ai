@@ -171,6 +171,7 @@ fn margins(archive: &Archive, headings: &HashMap<String, usize>, budget: usize) 
     parts.sort_by_key(|part| (part.contains("footer"), part.len(), part.clone()));
     parts.dedup();
     let mut lines: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut used = 0;
     for part in parts {
         let Some(xml) = archive.text(&part) else {
@@ -178,7 +179,7 @@ fn margins(archive: &Archive, headings: &HashMap<String, usize>, budget: usize) 
         };
         let text = paragraphs(tokens(&xml), headings, budget, &mut Vec::new());
         for line in text.lines().map(str::trim) {
-            if line.is_empty() || PAGE.is_match(line) || lines.iter().any(|seen| seen == line) {
+            if line.is_empty() || PAGE.is_match(line) || !seen.insert(line.to_owned()) {
                 continue;
             }
             used += line.len() + 1;
@@ -252,6 +253,12 @@ fn paragraphs<'a>(
     let mut out = String::new();
     let (mut run, mut text) = (false, false);
     let mut cells = 0usize;
+    // Notes and comments are numbered on from those earlier parts referred to.
+    let mut comments = references
+        .iter()
+        .filter(|(kind, _)| *kind == "comment")
+        .count();
+    let mut notes = references.len() - comments;
     // Word writes each text box twice, as DrawingML and as a VML fallback for old
     // readers; only the first is read.
     let mut fallback = 0usize;
@@ -297,14 +304,14 @@ fn paragraphs<'a>(
                     };
                     let id = attribute(attributes, "w:id").unwrap_or_default();
                     references.push((kind, id.into_owned()));
-                    let number = references.iter().filter(|(kind, _)| *kind != "comment");
-                    out.push_str(&format!("[{}]", number.count()));
+                    notes += 1;
+                    out.push_str(&format!("[{notes}]"));
                 }
                 "commentReference" => {
                     let id = attribute(attributes, "w:id").unwrap_or_default();
                     references.push(("comment", id.into_owned()));
-                    let number = references.iter().filter(|(kind, _)| *kind == "comment");
-                    out.push_str(&format!("[C{}]", number.count()));
+                    comments += 1;
+                    out.push_str(&format!("[C{comments}]"));
                 }
                 "tr" => out.push('|'),
                 "tc" => {
@@ -375,7 +382,19 @@ fn shared_strings(archive: &Archive, budget: usize) -> Vec<String> {
     for token in tokens(&xml) {
         match token {
             Token::Open { name, empty, .. } => match local(name) {
-                "si" => current.clear(),
+                // An empty item still holds its place: later cells name strings by it.
+                // Each item counts as a few bytes, so a file of empty ones ends too.
+                "si" if empty => {
+                    held += 8;
+                    strings.push(String::new());
+                    if held > budget {
+                        break;
+                    }
+                }
+                "si" => {
+                    held += 8;
+                    current.clear();
+                }
                 "t" if !empty => text = true,
                 "rPh" => phonetic = !empty,
                 _ => {}
@@ -476,9 +495,9 @@ fn csv(value: &str) -> String {
     }
 }
 
-/// Columns a sheet shows at most, so a stray cell far to the right cannot blow up
-/// every row.
-const MAX_COLUMNS: usize = 256;
+/// Columns a sheet has at most, as in Excel (A to XFD); the empty cells a row is
+/// padded with count against the budget like the text.
+const MAX_COLUMNS: usize = 16_384;
 
 fn excel(archive: &Archive, budget: usize) -> Option<String> {
     let strings = shared_strings(archive, budget);
@@ -553,6 +572,9 @@ fn excel(archive: &Archive, budget: usize) -> Option<String> {
                         held += shown.len() + 1;
                         if place < MAX_COLUMNS {
                             if row.1.len() <= place {
+                                // The empty cells before it are written out too, a
+                                // comma each.
+                                held += place - row.1.len();
                                 row.1.resize(place + 1, String::new());
                             }
                             row.1[place] = shown;
@@ -656,6 +678,7 @@ fn slides(archive: &Archive, budget: usize) -> Option<String> {
 fn slide_names(archive: &Archive) -> Vec<String> {
     let targets = relationships(archive, "ppt/presentation.xml");
     let mut names: Vec<String> = Vec::new();
+    let mut listed = std::collections::HashSet::new();
     if let Some(presentation) = archive.text("ppt/presentation.xml") {
         for token in tokens(&presentation) {
             if let Token::Open {
@@ -664,7 +687,8 @@ fn slide_names(archive: &Archive) -> Vec<String> {
                 && local(name) == "sldId"
                 && let Some(id) = attribute(attributes, "r:id")
                 && let Some((_, target)) = targets.get(id.as_ref())
-                && archive.names().any(|name| name == target)
+                && archive.contains(target)
+                && listed.insert(target.clone())
             {
                 names.push(target.clone());
             }

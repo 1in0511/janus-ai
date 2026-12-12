@@ -1,6 +1,6 @@
 //! Reading entries out of a ZIP archive, as Office files are.
 
-use std::{cell::Cell, io::Read};
+use std::{cell::Cell, collections::HashMap, io::Read};
 
 /// Most bytes one entry, and all entries together, may inflate to.
 const ENTRY_BYTES: u64 = 64 * 1024 * 1024;
@@ -9,6 +9,8 @@ const TOTAL_BYTES: usize = 256 * 1024 * 1024;
 pub(crate) struct Archive<'a> {
     data: &'a [u8],
     entries: Vec<Entry>,
+    /// Each name's first entry, so finding one does not walk tens of thousands.
+    index: HashMap<String, usize>,
     inflated: Cell<usize>,
 }
 
@@ -58,15 +60,24 @@ impl<'a> Archive<'a> {
             });
             at += 46 + name_length + extra + comment;
         }
+        let mut index = HashMap::with_capacity(entries.len());
+        for (at, entry) in entries.iter().enumerate() {
+            index.entry(entry.name.clone()).or_insert(at);
+        }
         Some(Self {
             data,
             entries,
+            index,
             inflated: Cell::new(0),
         })
     }
 
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|entry| entry.name.as_str())
+    }
+
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.index.contains_key(name)
     }
 
     /// An entry's bytes, stored or deflated; `None` if it is missing or unreadable.
@@ -76,7 +87,7 @@ impl<'a> Archive<'a> {
 
     /// An entry's bytes, at most `limit` of them.
     pub(crate) fn read_up_to(&self, name: &str, limit: u64) -> Option<Vec<u8>> {
-        let entry = self.entries.iter().find(|entry| entry.name == name)?;
+        let entry = &self.entries[*self.index.get(name)?];
         let header = entry.offset;
         if u32_at(self.data, header)? != 0x0403_4b50 {
             return None;

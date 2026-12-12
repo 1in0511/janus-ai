@@ -154,18 +154,29 @@ impl Document {
         let version = number(b"V").unwrap_or(0.0) as u32;
         // Version 4 and later name a crypt filter for streams, whose method says how
         // they are encrypted; earlier ones use RC4.
+        // Their key length is the crypt filter's, in bytes or bits, often left out of the
+        // dictionary itself; 128 bits when neither says.
+        let mut length = number(b"Length");
         let streams = if version >= 4 {
             let filter = self.get(encryption, b"StmF").name().unwrap_or(b"Identity");
-            let method = self
+            let crypt = self
                 .get(encryption, b"CF")
                 .dict()
                 .map(|filters| self.get(filters, filter))
-                .and_then(Object::dict)
-                .and_then(|filter| self.get(filter, b"CFM").name());
+                .and_then(Object::dict);
+            let method = crypt.and_then(|crypt| self.get(crypt, b"CFM").name());
+            let bits = crypt
+                .and_then(|crypt| self.number(crypt, b"Length"))
+                .map(|length| if length < 40.0 { length * 8.0 } else { length });
+            length = bits.or(length).or(Some(128.0));
             match (filter, method) {
                 (b"Identity", _) | (_, Some(b"None")) => Method::Identity,
                 (_, Some(b"V2")) => Method::Rc4,
-                (_, Some(b"AESV2")) => Method::Aes128,
+                (_, Some(b"AESV2")) => {
+                    // AES-128 takes a 16-byte key, whatever the dictionary says.
+                    length = Some(128.0);
+                    Method::Aes128
+                }
                 (_, Some(b"AESV3")) => Method::Aes256,
                 _ => return None,
             }
@@ -175,7 +186,7 @@ impl Document {
         Decryptor::open(&Standard {
             version,
             revision: number(b"R").unwrap_or(0.0) as u32,
-            length: number(b"Length").unwrap_or(40.0) as usize,
+            length: length.unwrap_or(40.0) as usize,
             owner: string(b"O"),
             user: string(b"U"),
             user_key: string(b"UE"),
@@ -218,11 +229,27 @@ impl Document {
                     _ => break,
                 }
             }
-            for (number, offset) in entries {
+            // Each object is read up to where the next begins, and each place once:
+            // offsets that repeat would have the same bytes parsed and kept over and over,
+            // as many times as the header names, from a stream of a few kilobytes.
+            entries.sort_by_key(|&(_, offset)| offset);
+            entries.dedup_by_key(|(_, offset)| *offset);
+            let starts: Vec<usize> = entries
+                .iter()
+                .map(|&(_, offset)| first.saturating_add(offset))
+                .collect();
+            for (index, &(number, _)) in entries.iter().enumerate() {
                 if self.offsets.get(&number).is_some_and(|&at| at > container) {
                     continue;
                 }
-                let mut parser = Parser::new(&data, first.saturating_add(offset));
+                let start = starts[index];
+                let end = starts
+                    .get(index + 1)
+                    .map_or(data.len(), |&next| next.min(data.len()));
+                if start >= end {
+                    continue;
+                }
+                let mut parser = Parser::new(&data[..end], start);
                 if let Some(object) = parser.object() {
                     self.objects.insert(number, object);
                     self.offsets.insert(number, container);

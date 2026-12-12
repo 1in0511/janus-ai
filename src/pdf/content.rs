@@ -69,6 +69,8 @@ enum FontKey {
 pub(super) struct Reader<'d> {
     document: &'d Document,
     fonts: HashMap<FontKey, Rc<Font>>,
+    /// Codes the fonts' maps may still name in this document.
+    map_entries: usize,
     /// Forms decoded once however often pages draw them.
     forms: HashMap<u32, Rc<Vec<u8>>>,
     /// Objects still to be read in this document.
@@ -84,6 +86,7 @@ impl<'d> Reader<'d> {
         Self {
             document,
             fonts: HashMap::new(),
+            map_entries: super::fonts::MAX_DOCUMENT_MAP_ENTRIES,
             forms: HashMap::new(),
             work: MAX_OBJECTS,
             calls: MAX_FORM_CALLS,
@@ -256,7 +259,7 @@ impl<'d> Reader<'d> {
         Some(
             self.fonts
                 .entry(key)
-                .or_insert_with(|| Rc::new(Font::load(document, dict)))
+                .or_insert_with(|| Rc::new(Font::load(document, dict, &mut self.map_entries)))
                 .clone(),
         )
     }

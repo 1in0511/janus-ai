@@ -166,7 +166,9 @@ fn hash_2b(revision: u32, password: &[u8], salt: &[u8], user: &[u8]) -> [u8; 32]
 /// AES in CBC mode with the IV in the first block and PKCS #7 padding, as PDF
 /// streams are.
 fn aes_cbc(key: &[u8], data: &[u8]) -> Vec<u8> {
-    let Some((iv, rest)) = data.split_first_chunk::<16>() else {
+    // A key too short for AES-128, as a damaged or crafted dictionary can give, decrypts
+    // nothing.
+    let Some((iv, rest)) = data.split_first_chunk::<16>().filter(|_| key.len() >= 16) else {
         return Vec::new();
     };
     let cipher = Aes::new(key);
@@ -445,5 +447,12 @@ mod tests {
             assert_eq!(aes.encrypt(plain).to_vec(), hex(cipher));
             assert_eq!(aes.decrypt(hex(cipher).try_into().unwrap()), plain);
         }
+    }
+
+    #[test]
+    fn a_key_too_short_for_aes_decrypts_nothing_instead_of_panicking() {
+        let data = [7u8; 48];
+        assert!(super::aes_cbc(&[1; 10], &data).is_empty());
+        assert_eq!(super::aes_cbc(&[1; 16], &data).len() % 16, 0);
     }
 }

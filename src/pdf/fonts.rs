@@ -8,6 +8,9 @@ use std::{cell::RefCell, collections::HashMap};
 
 /// Codes a font's maps may name in all, many times what any real font uses.
 const MAX_MAP_ENTRIES: usize = 1 << 18;
+/// Codes all the fonts of a document may name: thousands of fonts that share one map
+/// naming every code would otherwise each hold a copy of it.
+pub(super) const MAX_DOCUMENT_MAP_ENTRIES: usize = 1 << 20;
 
 pub(super) struct Font {
     /// Byte lengths of codes, from a CMap's code space: (length, first, last).
@@ -30,7 +33,9 @@ pub(super) struct Font {
 }
 
 impl Font {
-    pub(super) fn load(document: &Document, dict: &Dict) -> Self {
+    /// The font `dict`, its maps naming at most `budget` codes, which is reduced by
+    /// what they name.
+    pub(super) fn load(document: &Document, dict: &Dict, budget: &mut usize) -> Self {
         let composite = document.get(dict, b"Subtype").name() == Some(b"Type0");
         let mut font = Self {
             ranges: Vec::new(),
@@ -44,19 +49,19 @@ impl Font {
             default_width: if composite { 1.0 } else { 0.5 },
         };
         if composite {
-            font.composite(document, dict);
+            font.composite(document, dict, budget);
         } else {
             font.simple(document, dict);
         }
         if let Object::Stream(stream, raw) = document.get(dict, b"ToUnicode")
             && let Some(data) = document.decode(stream, raw)
         {
-            font.read_cmap(&data, true);
+            font.read_cmap(&data, true, budget);
         }
         font
     }
 
-    fn composite(&mut self, document: &Document, dict: &Dict) {
+    fn composite(&mut self, document: &Document, dict: &Dict, budget: &mut usize) {
         let mut identity = false;
         match document.get(dict, b"Encoding") {
             Object::Name(name) => {
@@ -82,7 +87,7 @@ impl Font {
             }
             Object::Stream(stream, raw) => {
                 if let Some(data) = document.decode(stream, raw) {
-                    self.read_cmap(&data, false);
+                    self.read_cmap(&data, false, budget);
                 }
             }
             _ => identity = true,
@@ -108,7 +113,8 @@ impl Font {
         };
         // Two-byte codes are CIDs up to 0xFFFF; the budget bounds the work however
         // many entries the array has.
-        let mut entries = MAX_MAP_ENTRIES;
+        let start = MAX_MAP_ENTRIES.min(*budget);
+        let mut entries = start;
         let mut at = 0;
         while at + 1 < items.len() && entries > 0 {
             let Some(first) = document.resolve(&items[at]).number() else {
@@ -143,6 +149,7 @@ impl Font {
                 }
             }
         }
+        *budget -= start - entries;
     }
 
     fn simple(&mut self, document: &Document, dict: &Dict) {
@@ -218,12 +225,13 @@ impl Font {
 
     /// Reads a CMap: its code space always, and its mappings to Unicode when it is
     /// a ToUnicode map.
-    fn read_cmap(&mut self, data: &[u8], to_unicode: bool) {
+    fn read_cmap(&mut self, data: &[u8], to_unicode: bool, budget: &mut usize) {
         let mut parser = Parser::new(data, 0);
         let mut operands = Vec::new();
         let mut ranges = Vec::new();
         // Each range can name 65536 codes; a map never needs more than a few such.
-        let mut entries = MAX_MAP_ENTRIES;
+        let start = MAX_MAP_ENTRIES.min(*budget);
+        let mut entries = start;
         while let Some(object) = parser.object() {
             let Object::Operator(operator) = object else {
                 if operands.len() < 100_000 {
@@ -234,8 +242,11 @@ impl Font {
             match operator.as_slice() {
                 b"endcodespacerange" => {
                     for pair in operands.chunks(2) {
+                        // Real maps have a handful; each code shown is looked up in
+                        // them all.
                         if let [Object::String(first), Object::String(last)] = pair
                             && !first.is_empty()
+                            && ranges.len() < 256
                         {
                             ranges.push((first.len().min(4), code(first), code(last)));
                         }
@@ -291,6 +302,7 @@ impl Font {
             }
             operands.clear();
         }
+        *budget -= start - entries;
         // A ToUnicode map's code space is no guide to a composite font's codes, which
         // its encoding decides; only an embedded encoding CMap sets them.
         if !to_unicode && !ranges.is_empty() {

@@ -325,6 +325,45 @@ fn files_are_told_apart_and_damaged_ones_refused() {
 }
 
 #[test]
+fn an_empty_shared_string_keeps_its_place_and_wide_sheets_keep_their_far_columns() {
+    let strings = "<sst><si/><si><t>second</t></si></sst>";
+    let sheet = r#"<worksheet><sheetData>
+        <row r="1"><c r="A1" t="s"><v>1</v></c><c r="IW1"><v>257</v></c></row>
+        </sheetData></worksheet>"#;
+    let book = zip(
+        &[
+            ("xl/sharedStrings.xml", strings),
+            ("xl/worksheets/sheet1.xml", sheet),
+        ],
+        &[],
+    );
+    let text = text(Kind::Excel, &book, usize::MAX).unwrap();
+    let row = text.lines().find(|line| line.starts_with("1,")).unwrap();
+    assert!(row.starts_with("1,second,"), "{row}");
+    assert!(row.ends_with(",257"), "{row}");
+    assert_eq!(row.matches(',').count(), 257);
+}
+
+#[test]
+fn many_note_references_are_numbered_without_slowing_down() {
+    let started = std::time::Instant::now();
+    let references = r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#.repeat(40_000);
+    let document = format!("<w:document><w:body><w:p>{references}</w:p></w:body></w:document>");
+    let text = text(
+        Kind::Word,
+        &zip(&[("word/document.xml", &document)], &[]),
+        1 << 20,
+    )
+    .unwrap();
+    assert!(text.contains("[40000]"), "{}", &text[..200.min(text.len())]);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
 fn small_files_that_expand_to_a_lot_stop_at_the_limit() {
     let started = std::time::Instant::now();
     // One long shared string in every cell.

@@ -52,17 +52,17 @@ declare_class!(
         fn decide(&self, _web: &AnyObject, action: &AnyObject, handler: &Block<dyn Fn(isize)>) {
             // SAFETY: WebKit passes a live WKNavigationAction, whose request and URL are
             // read with their public getters.
-            let address = unsafe {
+            let scheme = unsafe {
                 let request: Option<Retained<AnyObject>> = msg_send_id![action, request];
                 let url: Option<Retained<NSURL>> =
                     request.and_then(|request| msg_send_id![&*request, URL]);
-                url.and_then(|url| url.absoluteString())
-                    .map(|address| address.to_string())
+                url.map(|url| url.scheme().map(|scheme| scheme.to_string()))
             };
-            // The page loaded from a string has no address but about:blank, and a link
-            // to one of its own anchors only adds a fragment to it.
-            let allowed = address.is_none_or(|address| {
-                address == "about:blank" || address.starts_with("about:blank#")
+            // The page loaded from a string is about:blank, and a link to one of its own
+            // anchors adds a fragment to it, spelt differently by macOS versions; no
+            // about: page reaches the network.
+            let allowed = scheme.is_none_or(|scheme| {
+                scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("about"))
             });
             // WKNavigationActionPolicyCancel is 0, WKNavigationActionPolicyAllow 1.
             handler.call((isize::from(allowed),));
