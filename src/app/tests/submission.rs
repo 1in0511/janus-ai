@@ -277,7 +277,12 @@ fn a_waiting_message_stays_in_the_field_when_the_reply_fails_stops_or_is_taken_b
                 });
                 app.events();
             }
-            "stop" => app.stop(1),
+            // The Stop button stays beside a message in the field.
+            "stop" => {
+                let output = chat_frame(&mut app, &context, vec![]);
+                chat_frame(&mut app, &context, click_named(&output, "停止生成"));
+                assert!(!app.active.contains_key(&1));
+            }
             "click again" => {
                 let output = chat_frame(&mut app, &context, vec![]);
                 chat_frame(&mut app, &context, click_named(&output, "回复后发送"));

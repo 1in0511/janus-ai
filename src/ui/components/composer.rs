@@ -275,18 +275,23 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let empty = props.text.trim().is_empty() && props.attachments.is_empty() && props.command.is_none();
-                        if props.busy && empty {
+                        // While a reply is written, Stop keeps its place whatever the field
+                        // holds; a message can then interrupt it or wait for it.
+                        if props.busy {
                             action.stop =
                                 atoms::icon_button(ui, Icon::Stop, t!("停止生成", "Stop generating"), 36., true).clicked();
+                            if !empty {
+                                ui.add_enabled_ui(props.attaching.is_none(), |ui| {
+                                    action.send |= atoms::circle_button(ui, Icon::Send, t!("打断并发送", "Interrupt and send"), 32.).clicked();
+                                });
+                                action.toggle_queue |= queue_button(ui, props.queued).clicked();
+                            }
                         } else {
                             ui.add_enabled_ui(props.attaching.is_none() && !empty, |ui| {
                                 action.send |=
-                                    atoms::icon_button(ui, Icon::Send, if props.busy { t!("打断并发送", "Interrupt and send") } else { t!("发送消息", "Send message") }, 36., true)
+                                    atoms::icon_button(ui, Icon::Send, t!("发送消息", "Send message"), 36., true)
                                         .clicked();
                             });
-                            if props.busy {
-                                action.toggle_queue |= queue_button(ui, props.queued).clicked();
-                            }
                         }
 
                         action.model = model_picker::show(ui, props.models, props.force_model_menu, props.settings);
