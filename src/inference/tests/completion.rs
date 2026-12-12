@@ -188,3 +188,26 @@ fn an_address_that_answers_with_a_web_page_is_named_and_not_retried() {
     assert!(error.contains("返回的是一个网页"), "{error}");
     server.join().unwrap();
 }
+
+#[test]
+fn a_not_found_from_an_address_without_a_version_suggests_adding_v1() {
+    for versioned in [false, true] {
+        // A 404 also tries the service's other protocols.
+        let (mut settings, server) = scripted_service(vec![
+            (
+                "404 Not Found",
+                "application/json",
+                r#"{"error":{"message":"Not Found"}}"#,
+            );
+            2
+        ]);
+        settings.model = "missing-v1-fixture".into();
+        if !versioned {
+            settings.connection.base_url = settings.base_url.trim_end_matches("/v1").into();
+        }
+        let error = run_request(stream_chat(&settings, &[], |_| {}, |_| {})).unwrap_err();
+        assert!(error.contains("HTTP 404"), "{error}");
+        assert_eq!(error.contains("通常以 /v1 结尾"), !versioned, "{error}");
+        server.join().unwrap();
+    }
+}

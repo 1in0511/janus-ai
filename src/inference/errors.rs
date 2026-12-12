@@ -131,8 +131,26 @@ async fn head(mut response: reqwest::Response) -> Vec<u8> {
     bytes
 }
 
+/// A hint for a 404 from an address with no version in its path, as when `/v1` was left
+/// off an OpenAI-compatible base URL.
+fn missing_version(url: &reqwest::Url) -> Option<&'static str> {
+    let versioned = url.path_segments().into_iter().flatten().any(|segment| {
+        segment == "api"
+            || segment
+                .strip_prefix('v')
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    });
+    (!versioned).then_some(t!(
+        "地址里没有版本路径；OpenAI 兼容的服务通常以 /v1 结尾，例如 https://example.com/v1",
+        "the address has no version in its path; OpenAI-compatible services usually end in /v1, as in https://example.com/v1"
+    ))
+}
+
 pub(super) async fn http_error(response: reqwest::Response, key: &str) -> String {
     let status = response.status();
+    let unversioned = (status.as_u16() == 404)
+        .then(|| missing_version(response.url()))
+        .flatten();
     let hint = match status.as_u16() {
         401 | 403 => t!(
             "认证失败或没有访问权限",
@@ -158,6 +176,11 @@ pub(super) async fn http_error(response: reqwest::Response, key: &str) -> String
         "The model service returned HTTP {}: {hint}",
         status.as_u16()
     );
+    if let Some(unversioned) = unversioned {
+        message.push_str(t!("（", " ("));
+        message.push_str(unversioned);
+        message.push_str(t!("）", ")"));
+    }
     let bytes = head(response).await;
     let body = String::from_utf8_lossy(&bytes);
     let raw = serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| {
