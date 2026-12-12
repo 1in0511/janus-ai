@@ -69,6 +69,81 @@ fn highlighted_in_parts(
     job
 }
 
+/// Code of at least this size is kept highlighted across frames.
+const KEPT_FROM_BYTES: usize = 2048;
+/// How much highlighted code is kept, counting its text and its coloured sections.
+const KEPT_BYTES: usize = 32 * 1024 * 1024;
+
+/// `text` highlighted, kept from frame to frame for a block of some size: egui forgets
+/// highlighting the first frame a block is not drawn, as when it scrolls out of view, and
+/// a long block would hold up the window each time it came back.
+fn highlighted(
+    ui: &egui::Ui,
+    theme: &egui_extras::syntax_highlighting::CodeTheme,
+    text: &str,
+    language: &str,
+) -> egui::text::LayoutJob {
+    use std::{
+        collections::HashMap,
+        hash::{Hash, Hasher},
+        sync::Mutex,
+    };
+    #[derive(Default)]
+    struct Kept {
+        jobs: HashMap<u64, (egui::text::LayoutJob, usize, u64)>,
+        bytes: usize,
+        clock: u64,
+    }
+    let highlight =
+        || egui_extras::syntax_highlighting::highlight(ui.ctx(), ui.style(), theme, text, language);
+    if text.len() < KEPT_FROM_BYTES {
+        return highlight();
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (text, language, theme, &ui.style().override_font_id).hash(&mut hasher);
+    egui::TextStyle::Monospace
+        .resolve(ui.style())
+        .hash(&mut hasher);
+    let key = hasher.finish();
+    let store = ui.ctx().data_mut(|data| {
+        data.get_temp_mut_or_default::<Arc<Mutex<Kept>>>(egui::Id::new("kept-highlighting"))
+            .clone()
+    });
+    let lock = || store.lock().unwrap_or_else(|error| error.into_inner());
+    {
+        let mut kept = lock();
+        kept.clock += 1;
+        let clock = kept.clock;
+        if let Some((job, _, used)) = kept.jobs.get_mut(&key) {
+            *used = clock;
+            return job.clone();
+        }
+    }
+    let job = highlight();
+    let bytes =
+        job.text.len() + job.sections.len() * std::mem::size_of::<egui::text::LayoutSection>();
+    if bytes <= KEPT_BYTES {
+        let mut kept = lock();
+        while kept.bytes + bytes > KEPT_BYTES {
+            let Some(oldest) = kept
+                .jobs
+                .iter()
+                .min_by_key(|(_, (.., used))| *used)
+                .map(|(key, _)| *key)
+            else {
+                break;
+            };
+            if let Some((_, size, _)) = kept.jobs.remove(&oldest) {
+                kept.bytes -= size;
+            }
+        }
+        kept.bytes += bytes;
+        let clock = kept.clock;
+        kept.jobs.insert(key, (job.clone(), bytes, clock));
+    }
+    job
+}
+
 pub(crate) fn code(
     ui: &mut egui::Ui,
     source: &str,
@@ -260,13 +335,7 @@ fn code_block(
                 } else if streaming {
                     highlighted_in_parts(ui, &theme, text, highlight_language)
                 } else {
-                    egui_extras::syntax_highlighting::highlight(
-                        ui.ctx(),
-                        ui.style(),
-                        &theme,
-                        text,
-                        highlight_language,
-                    )
+                    highlighted(ui, &theme, text, highlight_language)
                 };
                 job.wrap.max_width = wrap_width;
                 ui.fonts(|fonts| fonts.layout_job(job))

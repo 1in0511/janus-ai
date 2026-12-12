@@ -161,3 +161,31 @@ fn find_looks_for_the_text_a_reply_shows_not_its_markdown() {
     let json = "{\"a\": \"**raw**\"}";
     assert_eq!(shown_text(json), json);
 }
+
+#[test]
+fn a_long_block_keeps_its_highlighting_after_frames_without_it() {
+    let context = egui::Context::default();
+    context.set_theme(egui::Theme::Light);
+    let code = "fn main() { let x = \"text\"; }\n".repeat(120);
+    let source = format!("```rust\n{code}```\n");
+    let colors = |output: &egui::FullOutput| {
+        let job = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == code => Some(&text.galley.job),
+                _ => None,
+            })
+            .expect("code drawn");
+        job.sections
+            .iter()
+            .map(|section| (section.byte_range.clone(), section.format.color))
+            .collect::<Vec<_>>()
+    };
+    let first = colors(&frame(&context, &source, vec![]).0);
+    assert!(first.len() > 100);
+    // Frames that draw other text let egui forget its own copy.
+    frame(&context, "Other text", vec![]);
+    frame(&context, "Other text", vec![]);
+    assert_eq!(first, colors(&frame(&context, &source, vec![]).0));
+}
