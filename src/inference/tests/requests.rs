@@ -226,3 +226,57 @@ fn server_errors_keep_the_remote_reason_redact_credentials_and_do_not_retry_blin
     assert!(error.contains("[密钥已隐藏]"));
     assert_eq!(server.join().unwrap().len(), 1);
 }
+
+#[test]
+fn a_services_own_parameters_are_merged_into_its_requests() {
+    let (mut settings, server) = service(
+        "200 OK",
+        r#"{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}"#,
+        1,
+    );
+    settings.model = "parameters-fixture".into();
+    settings.parameters =
+        r#"{"temperature": 0.3, "stream_options": null, "extra": {"top_k": 20}}"#.into();
+    let messages = [Message::text(Role::User, "hello")];
+    run_request(stream_chat(&settings, &messages, |_| {}, |_| {})).unwrap();
+    let request = server.join().unwrap().remove(0);
+    let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body["temperature"], 0.3);
+    assert_eq!(body["extra"], json!({"top_k": 20}));
+    assert!(body.get("stream_options").is_none(), "{body}");
+    assert_eq!(body["model"], "parameters-fixture");
+
+    settings.parameters = "[1, 2]".into();
+    let error = run_request(stream_chat(&settings, &messages, |_| {}, |_| {})).unwrap_err();
+    assert!(
+        error.contains("JSON 对象") && error.contains("请求参数"),
+        "{error}"
+    );
+}
+
+#[test]
+fn request_parameters_merge_objects_level_by_level() {
+    let mut body = json!({
+        "contents": [1],
+        "generationConfig": {"maxOutputTokens": 100, "thinkingConfig": {"thinkingBudget": 0}},
+        "stream": true,
+    });
+    let parameters = json!({
+        "generationConfig": {"temperature": 0.9, "thinkingConfig": null},
+        "stream": false,
+        "safetySettings": [],
+    });
+    crate::inference::transport::merge_parameters(
+        &mut body,
+        parameters.as_object().unwrap().clone(),
+    );
+    assert_eq!(
+        body,
+        json!({
+            "contents": [1],
+            "generationConfig": {"maxOutputTokens": 100, "temperature": 0.9},
+            "stream": false,
+            "safetySettings": [],
+        })
+    );
+}

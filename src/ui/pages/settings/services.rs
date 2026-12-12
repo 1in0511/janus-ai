@@ -241,6 +241,27 @@ pub(super) fn show(
             RichText::new(t!("0 使用服务默认值；Claude Messages 默认 8192。超时不限制工具循环轮数。", "0 uses the service default; Claude Messages defaults to 8192. Timeouts do not limit tool-loop rounds."))
                 .weak(),
         );
+        ui.add_space(4.);
+        ui.label(t!("请求参数（JSON）", "Request parameters (JSON)"));
+        action.edited |= ui
+            .add(
+                egui::TextEdit::multiline(&mut draft.parameters)
+                    .code_editor()
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(r#"{"temperature": 0.7}"#),
+            )
+            .changed();
+        if let Err(error) = draft.request_parameters() {
+            ui.colored_label(theme::palette(ui.ctx()).error_text(), error);
+        }
+        ui.label(
+            RichText::new(t!(
+                "合并进发往这个服务的每个请求，对它的所有模型生效。对象逐层合并（Gemini 的参数写在 generationConfig 里），值为 null 时去掉 Janus 原本发送的字段。参数不被接受时请求会失败。",
+                "Merged into every request to this service, for all its models. Objects merge level by level (Gemini's go inside generationConfig), and null removes a field Janus would send. A parameter the service does not accept makes the request fail."
+            ))
+            .weak(),
+        );
         action.edited |= controls::seconds(
             ui,
             t!("建立连接超时", "Connect timeout"),

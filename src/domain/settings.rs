@@ -49,6 +49,28 @@ pub(crate) struct ModelService {
     pub reasoning: std::collections::BTreeMap<String, ReasoningEffort>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub reasoning_profiles: std::collections::BTreeMap<String, ReasoningProfile>,
+    /// A JSON object merged into every request body sent to this service, such as
+    /// `{"temperature": 0.7}`; kept as written.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub parameters: String,
+}
+impl ModelService {
+    /// The request parameters as a JSON object, or nothing when none are set.
+    pub(crate) fn request_parameters(
+        &self,
+    ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
+        if self.parameters.trim().is_empty() {
+            return Ok(None);
+        }
+        match serde_json::from_str(&self.parameters) {
+            Ok(serde_json::Value::Object(parameters)) => Ok(Some(parameters)),
+            _ => Err(t!(
+                "请求参数必须是一个 JSON 对象，例如 {\"temperature\": 0.7}",
+                "Request parameters must be a JSON object, such as {\"temperature\": 0.7}"
+            )
+            .into()),
+        }
+    }
 }
 impl Default for ModelService {
     fn default() -> Self {
@@ -69,6 +91,7 @@ impl Default for ModelService {
             model_contexts_updated_at: 0,
             reasoning: Default::default(),
             reasoning_profiles: Default::default(),
+            parameters: String::new(),
         }
     }
 }

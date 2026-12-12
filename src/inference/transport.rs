@@ -252,9 +252,18 @@ pub(super) async fn send_wire(
     http: &Client,
     settings: &Settings,
     codec: &super::codec::Codec,
-    wire: crate::inference::wire_types::WireRequest,
+    mut wire: crate::inference::wire_types::WireRequest,
 ) -> super::recovery::Result<reqwest::Response> {
     let url = super::codec::endpoint(settings, &wire.path)?;
+    if let Some(parameters) = settings.request_parameters().map_err(|error| {
+        tf!(
+            "{}（服务设置 → 高级连接 → 请求参数）",
+            "{} (service settings → Advanced connection → Request parameters)",
+            error
+        )
+    })? {
+        merge_parameters(&mut wire.body, parameters);
+    }
     let request = http.post(url).header(
         "Accept",
         match wire.framing {
@@ -286,6 +295,28 @@ pub(super) async fn send_wire(
         codec.remember();
     }
     Ok(response)
+}
+
+/// Adds a service's own parameters to a request body: objects merge key by key, so
+/// `{"generationConfig": {"temperature": 0.7}}` keeps the rest of Gemini's settings;
+/// null removes a key; anything else replaces what Janus would have sent.
+pub(super) fn merge_parameters(body: &mut Value, parameters: serde_json::Map<String, Value>) {
+    let Some(body) = body.as_object_mut() else {
+        return;
+    };
+    for (key, value) in parameters {
+        match (body.get_mut(&key), value) {
+            (_, Value::Null) => {
+                body.remove(&key);
+            }
+            (Some(existing @ Value::Object(_)), Value::Object(inner)) => {
+                merge_parameters(existing, inner);
+            }
+            (_, value) => {
+                body.insert(key, value);
+            }
+        }
+    }
 }
 
 pub(super) async fn read_json(mut response: reqwest::Response) -> Result<Value> {

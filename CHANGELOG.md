@@ -16,6 +16,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Web search for chats without a workspace: with the globe button beside the message field on, Janus searches the web for the message, reads the top three pages and sends them with the results, dated, as one text attachment; a follow-up is first turned into a search query by the model, using the conversation.
 - Models are told today's date on your computer's clock, so questions about the latest version or how long until a day come out right.
 - A bar points out a newer release when Janus starts, with a download link and a way to skip that version; the check can be turned off under Settings → About.
+- Request parameters per service: a JSON object, such as `{"temperature": 0.7}`, merged into every request body it gets; objects merge level by level and null removes a field.
 - Optional approval before commands, MCP tools or file changes run.
 - Undo for the file changes a reply made with the file tools, and, when Git is installed, for the text files its shell commands changed or deleted; a command's step shows the files it changed, and lists the files it created, which undo keeps.
 - Find in the open chat with Cmd+F (Ctrl+F), with matches marked in replies, code and your own messages; chat search from the sidebar with Cmd+K (Ctrl+K), opening the chat on the match; it also finds chats by the name of their workspace folder.
