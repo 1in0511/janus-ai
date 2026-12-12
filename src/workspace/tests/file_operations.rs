@@ -561,3 +561,29 @@ fn edits_forgive_spaces_at_line_ends_and_show_lines_indented_differently() {
         "c\r\nd\r\nc\r\nd\r\n"
     );
 }
+
+#[test]
+fn writing_a_file_makes_the_folders_on_the_way() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    ok(
+        &workspace,
+        "write_file",
+        json!({"path":"src/deep/er/new.rs","content":"fn main() {}\n"}),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("src/deep/er/new.rs")).unwrap(),
+        "fn main() {}\n"
+    );
+    // Not into .git, and not past the workspace.
+    for path in [".git/hooks/pre-commit", "../outside/file.txt"] {
+        let result = workspace.execute(
+            "write_file",
+            &json!({"path":path,"content":"x"}).to_string(),
+        );
+        assert!(result.output.contains("error"), "{path}: {}", result.output);
+    }
+    assert!(!root.join(".git").exists());
+    assert!(!root.parent().unwrap().join("outside").exists());
+    fs::remove_dir_all(root).unwrap();
+}

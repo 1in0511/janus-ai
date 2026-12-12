@@ -135,7 +135,7 @@
   },
   {
     "name": "write_file",
-    "description": "Create or replace a UTF-8 file (at most 1 MiB). Read existing files first. Create missing parent directories with create_directory.",
+    "description": "Create or replace a UTF-8 file (at most 1 MiB). Read existing files first. Missing parent directories are created.",
     "parameters": {
       "additionalProperties": false,
       "required": [

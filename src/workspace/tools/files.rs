@@ -499,7 +499,34 @@ pub(super) fn execute(
         }
         return Ok(json!({"path":relative,"deleted":true}));
     }
-    let path = workspace.locate(&dir, relative, name == "write_file")?;
+    let path = match workspace.locate(&dir, relative, name == "write_file") {
+        Err(error) if name == "write_file" => {
+            // Folders missing on the way to a new file are made first, as
+            // create_directory would make them.
+            let parent = Path::new(relative)
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .ok_or_else(|| error.clone())?;
+            let tree = workspace
+                .locate_tree(&dir, &parent.to_string_lossy())
+                .map_err(|_| error.clone())?;
+            if dir.symlink_metadata(&tree).is_ok() {
+                return Err(error);
+            }
+            writable(&tree)?;
+            dir.create_dir_all(&tree).map_err(|failure| {
+                denied(
+                    &failure,
+                    &tf!(
+                        "创建目录失败：{failure}",
+                        "Failed to create the directory: {failure}"
+                    ),
+                )
+            })?;
+            workspace.locate(&dir, relative, true)?
+        }
+        located => located?,
+    };
     if name != "read_file" {
         writable(&path)?;
     }
