@@ -94,6 +94,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A round that only called tools, replayed to Claude or Gemini without their own blocks, as after switching models or services, no longer sends an empty text block, which they refuse.
 - Parallel Gemini calls to the same function each get their own answer; the second no longer answers to the first call's id.
 - Tool calls Gemini or Ollama give no id get one no other round has, so a conversation later replayed to Claude does not repeat ids.
+- xAI's Grok reasoning models are asked for their reasoning as encrypted content, as with OpenAI, so it goes back with the tool rounds that follow it.
+- A refusal sent beside empty content, as some Chat Completions services do, shows instead of an empty reply.
 - A Responses stream's `error` event in its documented form shows its message, and an overloaded server is retried, instead of "the connection ended early".
 - Pictures attached to a message that a service would refuse as they are, over 3 MiB or 8,000 pixels a side, are kept scaled down; others stay as they were.
 - In workspace chats, a picture or PDF on the request no longer counts as the text of its data when the frame is sized, which folded every earlier round of the request at once; pictures the model viewed count the same in folding as in the size check.

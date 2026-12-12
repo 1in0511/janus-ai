@@ -292,3 +292,28 @@ fn openai_at_another_address_is_a_gateway_with_the_old_custom_behaviour() {
     assert_eq!(body["max_tokens"], 100);
     assert!(body.get("max_completion_tokens").is_none(), "{body}");
 }
+
+#[test]
+fn openai_and_xai_send_reasoning_back_encrypted_and_others_are_not_asked() {
+    let tools = json!([{"type":"function","function":{"name":"read_file","description":"Read","parameters":{"type":"object","properties":{}}}}]);
+    for (provider, asked) in [
+        (Provider::OpenAi, true),
+        (Provider::Xai, true),
+        (Provider::DeepSeek, false),
+    ] {
+        let mut settings = support::codec_settings(Api::Responses);
+        settings.provider = provider;
+        settings.model = "fixture".into();
+        let mut body =
+            crate::inference::protocol::request_body(&settings, &[Message::text(Role::User, "hi")]);
+        body["tools"] = tools.clone();
+        let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+        codec.use_test_api(Api::Responses);
+        let sent = codec.request(&settings, &body).unwrap().body;
+        assert_eq!(
+            sent["include"] == json!(["reasoning.encrypted_content"]),
+            asked,
+            "{provider:?}"
+        );
+    }
+}

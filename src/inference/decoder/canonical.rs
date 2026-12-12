@@ -72,10 +72,11 @@ impl Decoder {
             }
         }
         let mut texts = Vec::new();
+        // A refusal may come beside empty content.
         if let Some(text) = delta["content"]
             .as_str()
-            .or_else(|| delta["refusal"].as_str())
             .filter(|s| !s.is_empty())
+            .or_else(|| delta["refusal"].as_str().filter(|s| !s.is_empty()))
         {
             texts.push(text);
         }

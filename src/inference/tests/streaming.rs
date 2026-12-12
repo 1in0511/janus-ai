@@ -203,3 +203,15 @@ fn a_responses_error_event_says_what_went_wrong() {
     assert_eq!(decoder.error.as_deref(), Some("Bad prompt."));
     assert!(!decoder.error_transient);
 }
+
+#[test]
+fn a_refusal_beside_empty_content_is_shown() {
+    let mut decoder = Decoder::default();
+    let text = decoder
+        .feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"\",\"refusal\":\"I can't help with that.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+        .unwrap()
+        .concat();
+    assert_eq!(text, "I can't help with that.");
+    let complete = serde_json::json!({"choices":[{"message":{"content":"","refusal":"No."}}]});
+    assert_eq!(crate::inference::decoder::response_text(&complete), "No.");
+}

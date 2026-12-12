@@ -471,7 +471,9 @@ pub(crate) fn request(
             Api::Anthropic=>json!(defs.map(|d|json!({"name":d["name"],"description":d["description"],"input_schema":d["parameters"]})).collect::<Vec<_>>()),
             Api::Gemini=>json!([{"functionDeclarations":defs.map(|d|json!({"name":d["name"],"description":d["description"],"parametersJsonSchema":d["parameters"]})).collect::<Vec<_>>()}]),
         };
-        if api == Api::Responses && service.provider == Provider::OpenAi {
+        // With store:false, reasoning goes back only as its encrypted content; xAI's
+        // Grok reasoning models document the same.
+        if api == Api::Responses && matches!(service.provider, Provider::OpenAi | Provider::Xai) {
             body["include"] = json!(["reasoning.encrypted_content"]);
         }
     }
