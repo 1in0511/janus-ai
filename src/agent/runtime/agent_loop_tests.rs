@@ -1016,3 +1016,58 @@ fn the_latest_images_are_kept_within_a_round_too() {
     assert!(last[1].contains("[tool:3] ./././chart.png, [tool:4] ././././chart.png"));
     assert!(last[1].contains("1 viewed earlier"));
 }
+
+#[test]
+fn pages_fetched_in_one_round_are_read_at_the_same_time() {
+    // A local site that takes a while to answer each page.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                use std::io::{BufRead, Write};
+                let mut stream = stream;
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let path = line.split(' ').nth(1).unwrap_or("/").to_owned();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let body = format!("PAGE{path}");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    let fetches: Vec<(&str, Value)> = (0..4)
+        .map(|i| {
+            (
+                "fetch_url",
+                json!({"url":format!("http://127.0.0.1:{port}/p{i}")}),
+            )
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let (result, sent) = drive(
+        vec![calls("", &fetches), answer("done")],
+        vec![Message::text(Role::User, "read them")],
+        &[],
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(result.unwrap(), "done");
+    let results = tool_results(&sent[1]);
+    assert_eq!(results.len(), 4);
+    // In the order they were asked for.
+    for (i, result) in results.iter().enumerate() {
+        assert!(result.contains(&format!("PAGE/p{i}")), "{result}");
+    }
+    assert!(
+        elapsed < std::time::Duration::from_millis(1500),
+        "{elapsed:?}"
+    );
+}

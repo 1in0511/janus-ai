@@ -668,6 +668,30 @@ fn exchange_index(rounds: &[Round], exchange: &Exchange) -> usize {
         .unwrap_or_default()
 }
 
+/// Runs `futures` at the same time on this task and gives their outputs in order.
+async fn all<F: std::future::Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let mut futures: Vec<_> = futures.into_iter().map(Box::pin).collect();
+    let mut outputs: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    std::future::poll_fn(|context| {
+        let mut pending = false;
+        for (future, output) in futures.iter_mut().zip(&mut outputs) {
+            if output.is_none() {
+                match future.as_mut().poll(context) {
+                    std::task::Poll::Ready(value) => *output = Some(value),
+                    std::task::Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(())
+        }
+    })
+    .await;
+    outputs.into_iter().flatten().collect()
+}
+
 pub(super) fn recall_definition() -> Value {
     json!({
         "name": "recall",
@@ -1056,7 +1080,41 @@ pub(super) async fn run(
         // Parallel calls of one round share its room.
         let share = (round_bytes / turn.calls.len()).clamp(MIN_SHARE_BYTES, cap);
         let mut exchanges: Vec<Exchange> = Vec::new();
-        for call in std::mem::take(&mut turn.calls) {
+        let mut calls_left = std::mem::take(&mut turn.calls).into_iter().peekable();
+        while let Some(call) = calls_left.next() {
+            // Calls that wait on the network and need no approval, side by side in the
+            // round, run at the same time: five pages take as long as the slowest.
+            let alongside = |call: &ToolCall| {
+                matches!(call.name.as_str(), "fetch_url" | "web_search")
+                    && !tools.needs_approval(&call.name, interaction.map(|i| i.request))
+            };
+            if alongside(&call) && calls_left.peek().is_some_and(&alongside) {
+                let mut group = vec![call];
+                while let Some(next) = calls_left.next_if(|next| alongside(next)) {
+                    group.push(next);
+                }
+                for call in &group {
+                    reporter.tool_started(call);
+                }
+                let shared = std::cell::RefCell::new(&mut *reporter);
+                let results = all(group.iter().map(|call| {
+                    let shared = &shared;
+                    async move {
+                        tools
+                            .execute(&call.name, &call.arguments, interaction, |out| {
+                                shared.borrow_mut().tool_output(call, out)
+                            })
+                            .await
+                    }
+                }))
+                .await;
+                for (call, result) in group.into_iter().zip(results) {
+                    let output = result.output.clone();
+                    reporter.tool_completed(&call, result);
+                    exchanges.push(Exchange::new(calls + exchanges.len(), call, output, share));
+                }
+                continue;
+            }
             reporter.tool_started(&call);
             let mut image = None;
             let output = if call.name == "recall" {
