@@ -8,7 +8,7 @@ mod commands;
 mod context;
 mod versions;
 
-const VERSION: i64 = 10;
+pub(super) const VERSION: i64 = 10;
 
 const SCHEMA: &str = "
 CREATE TABLE app (id INTEGER PRIMARY KEY CHECK(id=1), settings TEXT NOT NULL, selected INTEGER, sidebar INTEGER NOT NULL);
@@ -116,11 +116,15 @@ fn open(path: &Path, create: bool) -> io::Result<Connection> {
             Err(e) => return Err(error(e)),
         }
     }
+    // Told apart from a damaged file: setting it aside would only hide it until the upgrade.
     if version > VERSION {
-        return Err(io::Error::other(tf!(
-            "数据由更新版本的 Janus 创建（数据版本 {version}），请升级 Janus 后再打开",
-            "The data was created by a newer version of Janus (data version {version}). Upgrade Janus to open it."
-        )));
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            tf!(
+                "数据由更新版本的 Janus 创建（数据版本 {version}），请升级 Janus 后再打开",
+                "The data was created by a newer version of Janus (data version {version}). Upgrade Janus to open it."
+            ),
+        ));
     }
     if !(version == VERSION || create && version == 0) {
         return Err(io::Error::other(tf!(

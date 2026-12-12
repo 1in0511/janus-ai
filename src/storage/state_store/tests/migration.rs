@@ -121,3 +121,17 @@ fn data_from_before_pinning_that_cannot_be_written_is_still_read() {
     fs::set_permissions(&store.path, fs::Permissions::from_mode(0o600)).unwrap();
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn data_from_a_newer_janus_is_told_apart_from_damaged_data() {
+    let store = store();
+    store.save(&fixture()).unwrap();
+    Connection::open(&store.path)
+        .unwrap()
+        .execute_batch(&format!("PRAGMA user_version={};", database::VERSION + 1))
+        .unwrap();
+    let error = Store::new(store.path.clone()).load().err().unwrap();
+    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    assert!(error.to_string().contains("Janus"), "{error}");
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}

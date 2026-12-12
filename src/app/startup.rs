@@ -13,10 +13,14 @@ impl JanusApp {
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let store = Store::new(Store::default_path());
+        let mut newer_data = false;
         let (mut state, store, unreadable, notice) = match store.load() {
             Ok(state) => (state, Some(store), None, None),
             Err(error) => (
-                SavedState::default(),
+                {
+                    newer_data = error.kind() == std::io::ErrorKind::Unsupported;
+                    SavedState::default()
+                },
                 None,
                 Some(store),
                 Some(tf!(
@@ -104,6 +108,7 @@ impl JanusApp {
             confirm: None,
             quit_confirmed: false,
             unreadable,
+            newer_data,
             notice,
             crashes: crate::crash::take_unseen(&crate::crash::directory()),
             window: crate::storage::window::WindowState::load(&janus::paths::data_directory()),
