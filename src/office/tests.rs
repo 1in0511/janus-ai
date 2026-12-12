@@ -1,0 +1,190 @@
+use super::{Kind, column, column_name, kind, legacy, text};
+use flate2::{Compression, write::DeflateEncoder};
+use std::io::Write;
+
+/// A ZIP archive of the entries, deflated except those named in `stored`. CRCs are
+/// left at zero: the reader does not check them.
+pub(crate) fn zip(entries: &[(&str, &str)], stored: &[&str]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, content) in entries {
+        let deflated = !stored.contains(name);
+        let data = if deflated {
+            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(content.as_bytes()).unwrap();
+            encoder.finish().unwrap()
+        } else {
+            content.as_bytes().to_vec()
+        };
+        let method: u16 = if deflated { 8 } else { 0 };
+        let offset = out.len() as u32;
+        out.extend(b"PK\x03\x04");
+        out.extend(20u16.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend(method.to_le_bytes());
+        out.extend([0; 8]);
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend((content.len() as u32).to_le_bytes());
+        out.extend((name.len() as u16).to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend(name.as_bytes());
+        out.extend(&data);
+
+        central.extend(b"PK\x01\x02");
+        central.extend(20u16.to_le_bytes());
+        central.extend(20u16.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(method.to_le_bytes());
+        central.extend([0; 8]);
+        central.extend((data.len() as u32).to_le_bytes());
+        central.extend((content.len() as u32).to_le_bytes());
+        central.extend((name.len() as u16).to_le_bytes());
+        central.extend([0; 12]);
+        central.extend(offset.to_le_bytes());
+        central.extend(name.as_bytes());
+    }
+    let start = out.len() as u32;
+    out.extend(&central);
+    out.extend(b"PK\x05\x06");
+    out.extend([0; 4]);
+    out.extend((entries.len() as u16).to_le_bytes());
+    out.extend((entries.len() as u16).to_le_bytes());
+    out.extend((central.len() as u32).to_le_bytes());
+    out.extend(start.to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    out
+}
+
+const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+
+#[test]
+fn word_documents_keep_headings_lists_and_tables() {
+    let styles = format!(
+        r#"<?xml version="1.0"?><w:styles {W}>
+        <w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/></w:style>
+        <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>
+        <w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+        </w:styles>"#
+    );
+    let document = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <w:document {W}><w:body>
+        <w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>季度报告</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="1"/><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>
+          <w:r><w:t xml:space="preserve">概要 </w:t></w:r><w:r><w:t>&amp; 目标</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Revenue rose</w:t></w:r><w:r><w:tab/><w:t>12%</w:t></w:r>
+          <w:del><w:r><w:delText>deleted</w:delText></w:r></w:del><w:r><w:br/><w:t>next line</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>First point</w:t></w:r></w:p>
+        <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Region</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Sales</w:t></w:r></w:p></w:tc></w:tr>
+        <w:tr><w:tc><w:p><w:r><w:t>East</w:t></w:r></w:p><w:p><w:r><w:t>coast</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>&#x31;&#50;0</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        <w:p><w:r><w:t>The end</w:t></w:r></w:p>
+        </w:body></w:document>"#
+    );
+    let file = zip(
+        &[
+            ("[Content_Types].xml", "<Types/>"),
+            ("word/document.xml", &document),
+            ("word/styles.xml", &styles),
+        ],
+        &["[Content_Types].xml"],
+    );
+    assert_eq!(
+        text(Kind::Word, &file, usize::MAX).unwrap(),
+        "# 季度报告\n## 概要 & 目标\nRevenue rose\t12%\nnext line\n- First point\n\
+         | Region | Sales |\n| East coast | 120 |\n\nThe end"
+    );
+}
+
+#[test]
+fn workbooks_give_each_sheet_as_numbered_rows() {
+    let workbook = r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <sheets><sheet name="Sales &amp; costs" sheetId="1" r:id="rId2"/><sheet name="Empty" sheetId="2" r:id="rId1"/></sheets></workbook>"#;
+    let relationships = r#"<Relationships>
+        <Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet2.xml"/>
+        <Relationship Id="rId2" Type="worksheet" Target="/xl/worksheets/sheet1.xml"/></Relationships>"#;
+    let strings = r#"<sst><si><t>Region</t></si><si><r><t>Sa</t></r><r><t>les</t></r></si>
+        <si><t>東京</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh></si><si><t>a, "b"</t></si></sst>"#;
+    let sheet = r#"<worksheet><sheetData>
+        <row r="1" spans="1:3"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
+        <row r="3"><c r="A3" t="s"><v>2</v></c><c r="B3"><f>SUM(1,2)</f><v>3</v></c><c r="C3" t="b"><v>1</v></c><c r="D3" s="1"/></row>
+        <row r="4"><c r="C4" t="inlineStr"><is><t>inline</t></is></c><c r="AA4" t="s"><v>3</v></c></row>
+        </sheetData></worksheet>"#;
+    let file = zip(
+        &[
+            ("xl/workbook.xml", workbook),
+            ("xl/_rels/workbook.xml.rels", relationships),
+            ("xl/sharedStrings.xml", strings),
+            ("xl/worksheets/sheet1.xml", sheet),
+            (
+                "xl/worksheets/sheet2.xml",
+                "<worksheet><sheetData/></worksheet>",
+            ),
+        ],
+        &[],
+    );
+    let text = text(Kind::Excel, &file, usize::MAX).unwrap();
+    let commas = ",".repeat(24);
+    assert_eq!(
+        text,
+        format!(
+            "## Sheet: Sales & costs\nRow,{}\n1,Region,Sales\n3,東京,3,TRUE\n4,,,inline{commas}\"a, \"\"b\"\"\"\n\n\
+             ## Sheet: Empty\n(empty)",
+            (0..27).map(column_name).collect::<Vec<_>>().join(",")
+        )
+    );
+}
+
+#[test]
+fn presentations_give_each_slide_in_order() {
+    let slide = |text: &str| {
+        format!(
+            r#"<p:sld xmlns:a="a" xmlns:p="p"><p:cSld><p:spTree><p:sp><p:txBody>
+            <a:p><a:r><a:t>{text}</a:t></a:r></a:p><a:p><a:r><a:t>Line</a:t></a:r><a:br/><a:r><a:t>break</a:t></a:r></a:p>
+            </p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
+        )
+    };
+    let (first, second, tenth) = (slide("Intro"), slide("Plan"), slide("End"));
+    let file = zip(
+        &[
+            ("ppt/slides/slide10.xml", &tenth),
+            ("ppt/slides/slide2.xml", &second),
+            ("ppt/slides/slide1.xml", &first),
+            ("ppt/slides/_rels/slide1.xml.rels", "<Relationships/>"),
+        ],
+        &[],
+    );
+    assert_eq!(
+        text(Kind::PowerPoint, &file, usize::MAX).unwrap(),
+        "## Slide 1\nIntro\nLine\nbreak\n\n## Slide 2\nPlan\nLine\nbreak\n\n## Slide 3\nEnd\nLine\nbreak"
+    );
+}
+
+#[test]
+fn files_are_told_apart_and_damaged_ones_refused() {
+    assert_eq!(kind("Report.DOCX"), Some(Kind::Word));
+    assert_eq!(kind("budget.xlsm"), Some(Kind::Excel));
+    assert_eq!(kind("deck.pptx"), Some(Kind::PowerPoint));
+    assert_eq!(kind("notes.txt"), None);
+    assert!(legacy("old.DOC") && legacy("old.xls") && !legacy("new.docx"));
+    assert!(text(Kind::Word, b"\xd0\xcf\x11\xe0 not a zip", usize::MAX).is_err());
+    let file = zip(&[("word/document.xml", "<w:document/>")], &[]);
+    assert!(text(Kind::Word, &file, usize::MAX).is_err(), "no text");
+    for end in (0..file.len()).step_by(3) {
+        let _ = text(Kind::Word, &file[..end], usize::MAX);
+    }
+    let long = format!(
+        "<w:document><w:body><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:body></w:document>",
+        "字".repeat(100)
+    );
+    let cut = text(Kind::Word, &zip(&[("word/document.xml", &long)], &[]), 100).unwrap();
+    assert!(cut.starts_with(&"字".repeat(33)), "{cut}");
+    assert!(cut.ends_with("201 more bytes, is left out.]"), "{cut}");
+    assert_eq!(
+        (column("A1"), column("AB12"), column("12")),
+        (Some(0), Some(27), None)
+    );
+    assert_eq!(
+        (column_name(0), column_name(27), column_name(701)),
+        ("A".into(), "AB".into(), "ZZ".into())
+    );
+}

@@ -93,3 +93,25 @@ fn inputs_are_bounded_validated_and_never_trust_serialized_paths() {
     assert!(hydrate(&mut file).is_err());
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn office_files_are_kept_as_their_text() {
+    let store = store();
+    let repository = Repository::new(&store.path);
+    let document = crate::office::tests::zip(
+        &[(
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:r><w:t>会议纪要</w:t><w:br/><w:t>Page\u{c}two</w:t></w:r></w:p></w:body></w:document>",
+        )],
+        &[],
+    );
+    let mut file = repository.add_bytes("纪要.docx", &document).unwrap();
+    assert_eq!(file.media_type, "text/plain");
+    hydrate(&mut file).unwrap();
+    assert_eq!(file.text(), Some("会议纪要\nPagetwo"));
+    let damaged = repository.add_bytes("broken.xlsx", b"PK\x03\x04 cut short");
+    assert!(damaged.unwrap_err().starts_with("broken.xlsx："));
+    let legacy = repository.add_bytes("old.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1");
+    assert!(legacy.unwrap_err().contains("旧版 Office"));
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}

@@ -57,27 +57,32 @@ pub(super) fn read_text(dir: &Dir, path: &Path) -> Result<String, String> {
     })
 }
 
-/// Largest PDF `read_file` takes, and most text it keeps from one.
-const MAX_PDF_BYTES: u64 = 50 * 1024 * 1024;
-const MAX_PDF_TEXT: usize = 8 * 1024 * 1024;
+/// Largest PDF or Office file `read_file` takes, and most text it keeps from one.
+const MAX_DOCUMENT_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_DOCUMENT_TEXT: usize = 8 * 1024 * 1024;
 
-/// The text of a PDF in the workspace, pages marked `[Page n]`.
-fn read_pdf(dir: &Dir, path: &Path) -> Result<String, String> {
+/// A PDF or Office file in the workspace, to be read as its text.
+fn read_document(dir: &Dir, path: &Path) -> Result<Vec<u8>, String> {
     let file = dir
         .open(path)
         .map_err(|error| denied(&error, t!("无法打开文件", "Cannot open the file")))?;
     let mut bytes = Vec::new();
-    file.take(MAX_PDF_BYTES + 1)
+    file.take(MAX_DOCUMENT_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| t!("无法读取文件", "Cannot read the file"))?;
-    if bytes.len() as u64 > MAX_PDF_BYTES {
+    if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
         return Err(t!(
-            "PDF 超过 50 MiB，请使用命令工具处理",
-            "The PDF exceeds 50 MiB; use the command tool"
+            "文件超过 50 MiB，请使用命令工具处理",
+            "The file exceeds 50 MiB; use the command tool"
         )
         .into());
     }
-    crate::pdf::text(&bytes, MAX_PDF_TEXT).map_err(|problem| {
+    Ok(bytes)
+}
+
+/// The text of a PDF, pages marked `[Page n]`.
+fn pdf_text(bytes: &[u8]) -> Result<String, String> {
+    crate::pdf::text(bytes, MAX_DOCUMENT_TEXT).map_err(|problem| {
         match problem {
             crate::pdf::Problem::NotPdf => t!("文件不是有效的 PDF", "The file is not a valid PDF"),
             crate::pdf::Problem::Encrypted => t!(
@@ -291,8 +296,13 @@ pub(super) fn execute(
         let pdf = path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
-        let text = if pdf {
-            read_pdf(&dir, &path)?
+        let office = crate::office::kind(&path.to_string_lossy());
+        let text = if pdf || office.is_some() {
+            let bytes = read_document(&dir, &path)?;
+            match office {
+                Some(kind) => crate::office::text(kind, &bytes, MAX_DOCUMENT_TEXT)?,
+                None => pdf_text(&bytes)?,
+            }
         } else {
             read_text(&dir, &path)?
         };

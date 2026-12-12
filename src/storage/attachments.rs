@@ -57,6 +57,16 @@ impl Repository {
     }
 
     pub(crate) fn add_bytes(&self, name: &str, bytes: &[u8]) -> Result<Attachment, String> {
+        // Word, Excel and PowerPoint files are kept as their text, which every model reads.
+        let converted;
+        let bytes = match crate::office::kind(name) {
+            Some(kind) => {
+                converted = crate::office::text(kind, bytes, MAX_TEXT_BYTES - 1024)
+                    .map_err(|error| tf!("{}：{}", "{}: {}", name, error))?;
+                converted.as_bytes()
+            }
+            None => bytes,
+        };
         let media_type = validate(name, bytes)?;
         fs::create_dir_all(&self.directory).map_err(|_| {
             t!(
@@ -218,6 +228,12 @@ fn validate(name: &str, bytes: &[u8]) -> Result<&'static str, String> {
     if name.to_ascii_lowercase().ends_with(".pdf") {
         return Err(t!("PDF 文件无效", "The PDF file is invalid").into());
     }
+    if crate::office::legacy(name) {
+        return Err(tf!(
+            "{name} 是旧版 Office 格式，无法读取；请在 Office 中另存为 .docx、.xlsx、.pptx 或 PDF 后再添加",
+            "{name} is in an old Office format that cannot be read; save it as .docx, .xlsx, .pptx or PDF in Office and add that"
+        ));
+    }
     if bytes.len() > MAX_TEXT_BYTES {
         return Err(tf!(
             "文本文件 {name} 不能超过 1 MB",
@@ -230,8 +246,8 @@ fn validate(name: &str, bytes: &[u8]) -> Result<&'static str, String> {
             .any(|b| *b < 0x20 && !matches!(b, b'\n' | b'\r' | b'\t' | 0x0c))
     {
         return Err(t!(
-            "目前支持图片、PDF 以及 UTF-8 文本和代码文件",
-            "Images, PDFs, and UTF-8 text and code files are supported"
+            "目前支持图片、PDF、Word、Excel、PowerPoint 以及 UTF-8 文本和代码文件",
+            "Images, PDFs, Word, Excel and PowerPoint files, and UTF-8 text and code files are supported"
         )
         .into());
     }

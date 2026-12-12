@@ -450,3 +450,23 @@ fn pdfs_are_read_as_their_text() {
     let scan = workspace.execute("read_file", &json!({"path":"scan.pdf"}).to_string());
     assert!(scan.output.contains("扫描件"), "{}", scan.output);
 }
+
+#[test]
+fn office_files_are_read_as_their_text() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let book = crate::office::tests::zip(
+        &[(
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="2"><c r="B2" t="inlineStr"><is><t>total</t></is></c><c r="C2"><v>42</v></c></row></sheetData></worksheet>"#,
+        )],
+        &[],
+    );
+    fs::write(root.join("book.xlsx"), book).unwrap();
+    let read = ok(&workspace, "read_file", json!({"path":"book.xlsx"}));
+    let value: serde_json::Value = serde_json::from_str(&read.output).unwrap();
+    assert_eq!(
+        value["content"],
+        "1: ## Sheet: Sheet1\n2: Row,A,B,C\n3: 2,,total,42"
+    );
+}

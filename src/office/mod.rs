@@ -1,0 +1,470 @@
+//! The text of Word, Excel and PowerPoint files, so any model can read them.
+//!
+//! Office files are ZIP archives of XML. Word documents keep their headings, lists
+//! and tables (as Markdown-like lines); workbooks become one block of comma-separated
+//! rows per sheet, numbered as in Excel; presentations give each slide's text.
+
+#[cfg(test)]
+pub(crate) mod tests;
+mod xml;
+mod zip;
+
+use std::collections::HashMap;
+use xml::{Token, attribute, local, tokens, unescape};
+use zip::Archive;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Kind {
+    Word,
+    Excel,
+    PowerPoint,
+}
+
+/// The kind of Office file `name` is, by its extension.
+pub(crate) fn kind(name: &str) -> Option<Kind> {
+    let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    match extension.as_str() {
+        "docx" | "docm" => Some(Kind::Word),
+        "xlsx" | "xlsm" => Some(Kind::Excel),
+        "pptx" | "pptm" => Some(Kind::PowerPoint),
+        _ => None,
+    }
+}
+
+/// Whether `name` is an Office file from before 2007, which only Office itself reads.
+pub(crate) fn legacy(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
+        matches!(
+            extension.to_ascii_lowercase().as_str(),
+            "doc" | "xls" | "ppt"
+        )
+    })
+}
+
+/// The text of an Office file, at most `limit` bytes, with a note where it stops.
+pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, String> {
+    let unreadable = || {
+        t!(
+            "无法读取这个 Office 文件：它可能已损坏或加密",
+            "This Office file cannot be read: it may be damaged or encrypted"
+        )
+        .to_owned()
+    };
+    let archive = Archive::open(bytes).ok_or_else(unreadable)?;
+    let text = match kind {
+        Kind::Word => word(&archive),
+        Kind::Excel => excel(&archive),
+        Kind::PowerPoint => slides(&archive),
+    }
+    .ok_or_else(unreadable)?;
+    // Word keeps page breaks, field marks and the like as control characters.
+    let text: String = text
+        .chars()
+        .filter(|&c| !c.is_control() || c == '\n' || c == '\t')
+        .collect();
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(t!("文件里没有文字", "The file has no text").into());
+    }
+    if text.len() <= limit {
+        return Ok(text.to_owned());
+    }
+    let mut cut = limit;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    Ok(format!(
+        "{}\n\n[The text stops here; the rest of the file, {} more bytes, is left out.]",
+        &text[..cut],
+        text.len() - cut
+    ))
+}
+
+/// Heading levels by style ID, from the names Word gives its styles ("heading 2",
+/// "Title") whatever the language of the document.
+fn heading_styles(archive: &Archive) -> HashMap<String, usize> {
+    let mut levels = HashMap::new();
+    let Some(styles) = archive.text("word/styles.xml") else {
+        return levels;
+    };
+    let mut style = None;
+    for token in tokens(&styles) {
+        match token {
+            Token::Open {
+                name, attributes, ..
+            } => match local(name) {
+                "style" => style = attribute(attributes, "w:styleId").map(String::from),
+                "name" => {
+                    let value = attribute(attributes, "w:val").unwrap_or_default();
+                    let value = value.to_ascii_lowercase();
+                    let level = if value == "title" {
+                        Some(1)
+                    } else {
+                        value
+                            .strip_prefix("heading ")
+                            .and_then(|level| level.parse::<usize>().ok())
+                            .map(|level| (level + 1).min(6))
+                    };
+                    if let (Some(style), Some(level)) = (&style, level) {
+                        levels.insert(style.clone(), level);
+                    }
+                }
+                _ => {}
+            },
+            Token::Close(name) if local(name) == "style" => style = None,
+            _ => {}
+        }
+    }
+    levels
+}
+
+fn word(archive: &Archive) -> Option<String> {
+    let document = archive.text("word/document.xml")?;
+    let headings = heading_styles(archive);
+    let mut out = String::new();
+    let (mut run, mut text) = (false, false);
+    let mut cells = 0usize;
+    for token in tokens(&document) {
+        match token {
+            Token::Open {
+                name,
+                attributes,
+                empty,
+            } => match local(name) {
+                "r" => run = !empty,
+                "t" if !empty => text = true,
+                // Tabs and breaks in runs; a paragraph's tab stops are `tab` too.
+                "tab" if run => out.push('\t'),
+                "br" | "cr" if run => out.push(if cells > 0 { ' ' } else { '\n' }),
+                "pStyle" if cells == 0 => {
+                    let style = attribute(attributes, "w:val").unwrap_or_default();
+                    if let Some(&level) = headings.get(style.as_ref()) {
+                        out.push_str(&"#".repeat(level));
+                        out.push(' ');
+                    }
+                }
+                "numPr" if cells == 0 && !out.ends_with("# ") && !out.ends_with("- ") => {
+                    out.push_str("- ");
+                }
+                "tr" => out.push('|'),
+                "tc" => {
+                    cells += 1;
+                    out.push(' ');
+                }
+                _ => {}
+            },
+            Token::Close(name) => match local(name) {
+                "r" => run = false,
+                "t" => text = false,
+                "p" => out.push(if cells > 0 { ' ' } else { '\n' }),
+                "tc" => {
+                    cells = cells.saturating_sub(1);
+                    trim_spaces(&mut out);
+                    out.push_str(" |");
+                }
+                "tr" => out.push('\n'),
+                "tbl" => out.push('\n'),
+                _ => {}
+            },
+            Token::Text(content) if text => out.push_str(&unescape(content)),
+            Token::Text(_) => {}
+        }
+    }
+    Some(tidy(&out))
+}
+
+fn trim_spaces(out: &mut String) {
+    let kept = out.trim_end_matches([' ', '\t']).len();
+    out.truncate(kept);
+}
+
+/// Lines without trailing spaces, and at most one blank line in a row.
+fn tidy(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut blank = false;
+    for line in text.lines() {
+        let line = line.trim_end();
+        if line.is_empty() {
+            if !blank && !out.is_empty() {
+                out.push('\n');
+            }
+            blank = true;
+            continue;
+        }
+        blank = false;
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// The text of shared strings, by index, leaving out phonetic guides.
+fn shared_strings(archive: &Archive) -> Vec<String> {
+    let mut strings = Vec::new();
+    let Some(xml) = archive.text("xl/sharedStrings.xml") else {
+        return strings;
+    };
+    let mut current = String::new();
+    let (mut text, mut phonetic) = (false, false);
+    for token in tokens(&xml) {
+        match token {
+            Token::Open { name, empty, .. } => match local(name) {
+                "si" => current.clear(),
+                "t" if !empty => text = true,
+                "rPh" => phonetic = !empty,
+                _ => {}
+            },
+            Token::Close(name) => match local(name) {
+                "si" => strings.push(std::mem::take(&mut current)),
+                "t" => text = false,
+                "rPh" => phonetic = false,
+                _ => {}
+            },
+            Token::Text(content) if text && !phonetic => current.push_str(&unescape(content)),
+            Token::Text(_) => {}
+        }
+    }
+    strings
+}
+
+/// The sheets in workbook order, each with its name and the entry holding it.
+fn sheets(archive: &Archive) -> Vec<(String, String)> {
+    let mut targets = HashMap::new();
+    if let Some(relationships) = archive.text("xl/_rels/workbook.xml.rels") {
+        for token in tokens(&relationships) {
+            if let Token::Open {
+                name, attributes, ..
+            } = token
+                && local(name) == "Relationship"
+                && let (Some(id), Some(target)) =
+                    (attribute(attributes, "Id"), attribute(attributes, "Target"))
+            {
+                let target = match target.strip_prefix('/') {
+                    Some(absolute) => absolute.to_owned(),
+                    None => format!("xl/{target}"),
+                };
+                targets.insert(id.into_owned(), target);
+            }
+        }
+    }
+    let mut sheets = Vec::new();
+    if let Some(workbook) = archive.text("xl/workbook.xml") {
+        for token in tokens(&workbook) {
+            if let Token::Open {
+                name, attributes, ..
+            } = token
+                && local(name) == "sheet"
+                && let Some(id) = attribute(attributes, "r:id")
+                && let Some(target) = targets.get(id.as_ref())
+            {
+                let name = attribute(attributes, "name").unwrap_or_default();
+                sheets.push((name.into_owned(), target.clone()));
+            }
+        }
+    }
+    if sheets.is_empty() {
+        let mut names: Vec<_> = archive
+            .names()
+            .filter(|name| name.starts_with("xl/worksheets/") && name.ends_with(".xml"))
+            .map(String::from)
+            .collect();
+        names.sort_by_key(|name| number_in(name));
+        sheets = names
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| (format!("Sheet{}", index + 1), name))
+            .collect();
+    }
+    sheets
+}
+
+fn number_in(name: &str) -> u32 {
+    let digits: String = name.chars().filter(char::is_ascii_digit).collect();
+    digits.parse().unwrap_or(u32::MAX)
+}
+
+/// The zero-based column of a cell reference such as `AB12`.
+fn column(reference: &str) -> Option<usize> {
+    let letters = reference
+        .bytes()
+        .take_while(u8::is_ascii_alphabetic)
+        .collect::<Vec<_>>();
+    if letters.is_empty() || letters.len() > 3 {
+        return None;
+    }
+    let number = letters.iter().fold(0usize, |number, letter| {
+        number * 26 + usize::from(letter.to_ascii_uppercase() - b'A') + 1
+    });
+    Some(number - 1)
+}
+
+fn column_name(mut index: usize) -> String {
+    let mut name = Vec::new();
+    loop {
+        name.push(b'A' + (index % 26) as u8);
+        if index < 26 {
+            break;
+        }
+        index = index / 26 - 1;
+    }
+    name.reverse();
+    String::from_utf8(name).unwrap_or_default()
+}
+
+fn csv(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_owned()
+    }
+}
+
+/// Columns a sheet shows at most, so a stray cell far to the right cannot blow up
+/// every row.
+const MAX_COLUMNS: usize = 256;
+
+fn excel(archive: &Archive) -> Option<String> {
+    let strings = shared_strings(archive);
+    let sheets = sheets(archive);
+    if sheets.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for (name, entry) in sheets {
+        let Some(xml) = archive.text(&entry) else {
+            continue;
+        };
+        let mut rows: Vec<(String, Vec<String>)> = Vec::new();
+        let mut row = (String::new(), Vec::<String>::new());
+        let mut cell: Option<(Option<usize>, String)> = None;
+        let mut value = String::new();
+        let (mut reading, mut phonetic) = (false, false);
+        for token in tokens(&xml) {
+            match token {
+                Token::Open {
+                    name,
+                    attributes,
+                    empty,
+                } => match local(name) {
+                    "row" => {
+                        let number = attribute(attributes, "r").unwrap_or_default();
+                        row = (number.into_owned(), Vec::new());
+                    }
+                    "c" => {
+                        let reference = attribute(attributes, "r").unwrap_or_default();
+                        let kind = attribute(attributes, "t").unwrap_or_default();
+                        value.clear();
+                        cell = (!empty).then(|| (column(&reference), kind.into_owned()));
+                    }
+                    "v" | "t" if !empty && cell.is_some() => reading = true,
+                    "rPh" => phonetic = !empty,
+                    _ => {}
+                },
+                Token::Close(name) => match local(name) {
+                    "v" | "t" => reading = false,
+                    "rPh" => phonetic = false,
+                    "c" => {
+                        let Some((place, kind)) = cell.take() else {
+                            continue;
+                        };
+                        let shown = match kind.as_str() {
+                            "s" => value
+                                .trim()
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|index| strings.get(index))
+                                .cloned()
+                                .unwrap_or_default(),
+                            "b" => if value.trim() == "1" { "TRUE" } else { "FALSE" }.into(),
+                            _ => std::mem::take(&mut value),
+                        };
+                        let place = place.unwrap_or(row.1.len());
+                        if place < MAX_COLUMNS {
+                            if row.1.len() <= place {
+                                row.1.resize(place + 1, String::new());
+                            }
+                            row.1[place] = shown;
+                        }
+                    }
+                    "row" => {
+                        while row.1.last().is_some_and(String::is_empty) {
+                            row.1.pop();
+                        }
+                        if !row.1.is_empty() {
+                            rows.push(std::mem::take(&mut row));
+                        }
+                    }
+                    _ => {}
+                },
+                Token::Text(content) if reading && !phonetic => value.push_str(&unescape(content)),
+                Token::Text(_) => {}
+            }
+        }
+        out.push_str(&format!("## Sheet: {name}\n"));
+        let width = rows.iter().map(|(_, cells)| cells.len()).max().unwrap_or(0);
+        if width == 0 {
+            out.push_str("(empty)\n\n");
+            continue;
+        }
+        let header: Vec<String> = (0..width).map(column_name).collect();
+        out.push_str(&format!("Row,{}\n", header.join(",")));
+        for (index, (number, cells)) in rows.iter().enumerate() {
+            let number = if number.is_empty() {
+                (index + 1).to_string()
+            } else {
+                number.clone()
+            };
+            let cells: Vec<String> = cells.iter().map(|value| csv(value)).collect();
+            out.push_str(&format!("{number},{}\n", cells.join(",")));
+            if out.len() > 64 * 1024 * 1024 {
+                break;
+            }
+        }
+        out.push('\n');
+    }
+    Some(out)
+}
+
+fn slides(archive: &Archive) -> Option<String> {
+    let mut names: Vec<_> = archive
+        .names()
+        .filter(|name| {
+            name.strip_prefix("ppt/slides/slide")
+                .and_then(|rest| rest.strip_suffix(".xml"))
+                .is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(String::from)
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    names.sort_by_key(|name| number_in(name));
+    let mut out = String::new();
+    for (index, name) in names.iter().enumerate() {
+        out.push_str(&format!("## Slide {}\n", index + 1));
+        let Some(xml) = archive.text(name) else {
+            continue;
+        };
+        let mut text = false;
+        let mut slide = String::new();
+        for token in tokens(&xml) {
+            match token {
+                Token::Open { name, empty, .. } => match local(name) {
+                    "t" if !empty => text = true,
+                    "br" => slide.push('\n'),
+                    _ => {}
+                },
+                Token::Close(name) => match local(name) {
+                    "t" => text = false,
+                    "p" => slide.push('\n'),
+                    _ => {}
+                },
+                Token::Text(content) if text => slide.push_str(&unescape(content)),
+                Token::Text(_) => {}
+            }
+        }
+        out.push_str(&tidy(&slide));
+        out.push('\n');
+    }
+    Some(out)
+}

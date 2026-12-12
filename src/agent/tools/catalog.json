@@ -809,7 +809,7 @@
   },
   {
     "name": "read_file",
-    "description": "Read UTF-8 text with line numbers. Defaults to 200 lines, at most 400 lines/64 KiB per call and 1 MiB per file. A PDF (up to 50 MiB) is read as its text, with [Page n] lines between pages.",
+    "description": "Read UTF-8 text with line numbers. Defaults to 200 lines, at most 400 lines/64 KiB per call and 1 MiB per file. PDF, Word, Excel and PowerPoint files (up to 50 MiB) are read as their text: PDFs with [Page n] lines between pages, workbooks as comma-separated rows numbered as in Excel.",
     "parameters": {
       "additionalProperties": false,
       "required": [
