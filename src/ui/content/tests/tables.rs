@@ -134,8 +134,17 @@ fn line_breaks_comments_and_formatting_tags_in_cells_read_as_text() {
     let notes = text(&output, "first");
     assert_eq!(notes.galley.job.text, "first\nsecond");
     assert!(notes.galley.rows.len() >= 2);
-    assert_eq!(
-        text(&output, "x2").galley.job.text,
-        "x2 and Ctrl with <custom>"
-    );
+    let job = &text(&output, "x2").galley.job;
+    assert_eq!(job.text, "x2 and Ctrl with <custom>");
+    let size = |at: usize| {
+        let section = job
+            .sections
+            .iter()
+            .find(|section| section.byte_range.contains(&at))
+            .unwrap();
+        (section.format.font_id.size, section.format.valign)
+    };
+    assert!(size(1).0 < size(0).0 * 0.8, "the superscript is smaller");
+    assert_eq!(size(1).1, egui::Align::TOP);
+    assert_eq!(size(3).0, size(0).0);
 }

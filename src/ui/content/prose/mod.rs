@@ -39,8 +39,8 @@ pub(super) fn shown_text(source: &str) -> String {
                 Event::Html(value) | Event::InlineHtml(value) => {
                     out.push_str(&super::markdown::html(value));
                 }
-                Event::SoftBreak => out.push(' '),
-                Event::HardBreak => out.push('\n'),
+                // As the reply shows it, a single line break included.
+                Event::SoftBreak | Event::HardBreak => out.push('\n'),
                 Event::Start(
                     Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. },
                 ) => walk(&node.children, out),

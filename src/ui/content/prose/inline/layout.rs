@@ -10,31 +10,62 @@ pub(super) fn append(
     links: &mut Vec<(usize, String)>,
     formulas: &mut Vec<super::super::math::InlineFormula>,
 ) {
+    // Text between `<sup>` and `</sup>`, or `<sub>` and `</sub>`, as in `mc<sup>2</sup>`
+    // or `H<sub>2</sub>O`: smaller, and raised or lowered.
+    let mut raised = None;
     for node in nodes {
-        let text = match &node.event {
-            Event::Text(text) | Event::DisplayMath(text) => text.to_string(),
-            Event::Html(text) | Event::InlineHtml(text) => crate::ui::content::markdown::html(text),
-            Event::InlineMath(text) => {
-                let section = job.sections.len();
-                if super::super::math::append(ui, text, style, job, formulas) {
-                    if let Some(link) = style.link {
-                        links.push((section, link.into()));
-                    }
-                } else {
-                    append_text(
-                        ui,
-                        text,
-                        InlineStyle {
-                            code: true,
-                            ..style
-                        },
-                        job,
-                        links,
-                    );
-                }
-                continue;
+        if let Event::InlineHtml(tag) = &node.event
+            && let Some(change) = script(tag)
+        {
+            raised = change;
+            continue;
+        }
+        let first = job.sections.len();
+        append_node(ui, node, style, job, links, formulas);
+        if let Some(align) = raised
+            && !matches!(node.event, Event::InlineMath(_))
+        {
+            for section in &mut job.sections[first..] {
+                section.format.font_id.size *= 0.72;
+                section.format.valign = align;
             }
-            Event::Code(text) => {
+        }
+    }
+}
+
+/// What a `<sup>` or `<sub>` tag, opening or closing, does to the text after it.
+fn script(tag: &str) -> Option<Option<egui::Align>> {
+    let name = tag
+        .strip_prefix('<')?
+        .strip_suffix('>')?
+        .trim()
+        .to_ascii_lowercase();
+    match name.as_str() {
+        "sup" => Some(Some(egui::Align::TOP)),
+        "sub" => Some(Some(egui::Align::BOTTOM)),
+        "/sup" | "/sub" => Some(None),
+        _ => None,
+    }
+}
+
+fn append_node(
+    ui: &egui::Ui,
+    node: &Node<'_>,
+    style: InlineStyle<'_>,
+    job: &mut LayoutJob,
+    links: &mut Vec<(usize, String)>,
+    formulas: &mut Vec<super::super::math::InlineFormula>,
+) {
+    let text = match &node.event {
+        Event::Text(text) | Event::DisplayMath(text) => text.to_string(),
+        Event::Html(text) | Event::InlineHtml(text) => crate::ui::content::markdown::html(text),
+        Event::InlineMath(text) => {
+            let section = job.sections.len();
+            if super::super::math::append(ui, text, style, job, formulas) {
+                if let Some(link) = style.link {
+                    links.push((section, link.into()));
+                }
+            } else {
                 append_text(
                     ui,
                     text,
@@ -45,46 +76,59 @@ pub(super) fn append(
                     job,
                     links,
                 );
-                continue;
             }
-            // A single line break in a reply is meant, as in a poem or an address; read as a
-            // space it would also put a gap between two lines of Chinese.
-            Event::SoftBreak | Event::HardBreak => "\n".into(),
-            Event::FootnoteReference(name) => {
-                let number = style
-                    .document
-                    .map(|doc| doc.number(name))
-                    .unwrap_or_else(|| name.to_string());
-                let target = format!("#fn-{name}");
-                append_text(
-                    ui,
-                    &format!("[{number}]"),
-                    InlineStyle {
-                        link: Some(&target),
-                        ..style
-                    },
-                    job,
-                    links,
-                );
-                continue;
-            }
-            Event::TaskListMarker(_) => continue,
-            Event::Start(tag) => {
-                let style = tagged(tag, style);
-                append(
-                    ui,
-                    &node.children.iter().collect::<Vec<_>>(),
-                    style,
-                    job,
-                    links,
-                    formulas,
-                );
-                continue;
-            }
-            _ => continue,
-        };
-        append_text(ui, &text, style, job, links);
-    }
+            return;
+        }
+        Event::Code(text) => {
+            append_text(
+                ui,
+                text,
+                InlineStyle {
+                    code: true,
+                    ..style
+                },
+                job,
+                links,
+            );
+            return;
+        }
+        // A single line break in a reply is meant, as in a poem or an address; read as a
+        // space it would also put a gap between two lines of Chinese.
+        Event::SoftBreak | Event::HardBreak => "\n".into(),
+        Event::FootnoteReference(name) => {
+            let number = style
+                .document
+                .map(|doc| doc.number(name))
+                .unwrap_or_else(|| name.to_string());
+            let target = format!("#fn-{name}");
+            append_text(
+                ui,
+                &format!("[{number}]"),
+                InlineStyle {
+                    link: Some(&target),
+                    ..style
+                },
+                job,
+                links,
+            );
+            return;
+        }
+        Event::TaskListMarker(_) => return,
+        Event::Start(tag) => {
+            let style = tagged(tag, style);
+            append(
+                ui,
+                &node.children.iter().collect::<Vec<_>>(),
+                style,
+                job,
+                links,
+                formulas,
+            );
+            return;
+        }
+        _ => return,
+    };
+    append_text(ui, &text, style, job, links);
 }
 
 pub(super) fn tagged<'a>(tag: &'a Tag<'_>, style: InlineStyle<'a>) -> InlineStyle<'a> {
