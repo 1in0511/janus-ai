@@ -78,14 +78,18 @@ impl TerminalManager {
         }))
     }
 
+    /// Every session, oldest first.
     pub(crate) fn snapshots(&self) -> Vec<TerminalSnapshot> {
-        self.0
+        let mut snapshots: Vec<_> = self
+            .0
             .sessions
             .lock()
             .unwrap()
             .values()
             .map(|s| s.state.lock().unwrap().snapshot(0))
-            .collect()
+            .collect();
+        snapshots.sort_by_key(|snapshot| started(&snapshot.session_id));
+        snapshots
     }
 
     pub(crate) fn set_network(&self, network: &crate::domain::settings::NetworkSettings) {
@@ -299,8 +303,9 @@ impl TerminalManager {
             if sessions.len() >= 32 {
                 let oldest = sessions
                     .iter()
-                    .find(|(_, s)| !s.state.lock().unwrap().view.status.active())
-                    .map(|(id, _)| id.clone());
+                    .filter(|(_, s)| !s.state.lock().unwrap().view.status.active())
+                    .map(|(id, _)| id.clone())
+                    .min_by_key(|id| started(id));
                 if let Some(oldest) = oldest {
                     sessions.remove(&oldest);
                 }
@@ -354,6 +359,15 @@ impl TerminalManager {
     }
 }
 
+/// The order a session started in, from its id: `term-10` came after `term-9`, though
+/// it sorts before it as text.
+fn started(id: &str) -> u64 {
+    id.rsplit('-')
+        .next()
+        .and_then(|number| number.parse().ok())
+        .unwrap_or(0)
+}
+
 // Join workers as well as killing their groups, so their private homes, pipes,
 // sandbox guards and output buffers are gone when the session is retired.
 fn close_sessions(sessions: &mut BTreeMap<String, Arc<Session>>) {
@@ -366,4 +380,14 @@ fn close_sessions(sessions: &mut BTreeMap<String, Arc<Session>>) {
         }
     }
     sessions.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sessions_sort_by_when_they_started_not_as_text() {
+        let mut ids = ["term-10", "term-9", "term-100", "term-1"];
+        ids.sort_by_key(|id| super::started(id));
+        assert_eq!(ids, ["term-1", "term-9", "term-10", "term-100"]);
+    }
 }

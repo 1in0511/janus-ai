@@ -89,6 +89,12 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- `fetch_url` and pages read for a message: inline scripts and styles no longer hide the rest of the page (a script's `i<n` or `'it\'s'` used to swallow it), a tag left open no longer makes reading take minutes, the longest `<article>` is taken as the content with ones nested inside it kept, and a link around a block in preformatted text no longer stops the request.
+- Pages in GBK, GB2312, Big5, Shift_JIS, EUC-JP, EUC-KR, Windows-125x and other charsets they or their server name are read in that charset, through the system's converter, instead of as garbled text.
+- A page on the internet that `fetch_url` reads can no longer redirect it to this computer or the local network, and addresses that only looked public are recognized: `localhost.`, IPv4 written as IPv6 (`[::ffff:127.0.0.1]`), shared CGNAT addresses (`100.64.0.0/10`, as Tailscale uses) and `0.0.0.0/8`.
+- In the Auto proxy mode, the web tools use the same proxy as commands, the login shell's included; a certificate the site's chain does not reach is reported as such, pointing at the extra root certificates setting.
+- Input a terminal stops reading part way says how many of its bytes were sent, so sending it again does not repeat them; terminals are listed, and the oldest finished one dropped, in the order they started (`term-10` after `term-9`).
+- A terminal's output keeps its first 8 KiB, where a development server prints its address, beside the newest output once it passes 64 KiB, with a note of how much was left out between them.
 - Closing the window saves first, and if the latest changes cannot be saved it asks before quitting instead of losing them without a word.
 - Workspace commands find the programs on your login shell's `PATH`, such as those of Homebrew, nvm, pyenv, Bun, Conda or `~/.local/bin`, not only the system's and Cargo's; the folders those programs live in become readable to commands, never the home folder itself or folders of secrets such as `.ssh`. What a command installs with `cargo install` or `pipx` is found by the next one.
 - Commits that commands make carry the name and email from your git config instead of a name git made up from the computer's.

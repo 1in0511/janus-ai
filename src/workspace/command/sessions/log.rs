@@ -10,12 +10,24 @@ struct Chunk {
     bytes: Vec<u8>,
 }
 
+/// Output kept per terminal; past it, the oldest is dropped, except its start.
+const MAX_BYTES: usize = 65_536;
+/// The start of the output, kept when later output is dropped: a server prints its
+/// address first, and a build its first error early.
+const HEAD_BYTES: usize = 8 * 1024;
+
 pub(super) struct State {
     pub view: TerminalSnapshot,
     pub stop_requested: bool,
     chunks: VecDeque<Chunk>,
     bytes: usize,
+    /// The newest chunk dropped, by sequence; chunks between the head and it are gone.
     dropped_before: u64,
+    /// The first chunks, never dropped, and whether more may still join them.
+    head_chunks: usize,
+    head_open: bool,
+    /// Bytes dropped between the head and what follows.
+    left_out: usize,
     /// The start of a multibyte character whose rest has not been read yet, per stream
     /// (stdout, stderr). Held back so no chunk begins or ends inside a character: a
     /// cursor or a dropped chunk then never splits one.
@@ -61,6 +73,9 @@ impl State {
             chunks: VecDeque::new(),
             bytes: 0,
             dropped_before: 0,
+            head_chunks: 0,
+            head_open: true,
+            left_out: 0,
             stop_requested: false,
             partial: Default::default(),
         }
@@ -80,14 +95,19 @@ impl State {
         }
         self.view.cursor += 1;
         self.bytes += bytes.len();
+        self.head_open &= self.bytes <= HEAD_BYTES;
+        if self.head_open {
+            self.head_chunks += 1;
+        }
         self.chunks.push_back(Chunk {
             sequence: self.view.cursor,
             stderr,
             bytes,
         });
-        while self.bytes > 65_536 {
-            if let Some(chunk) = self.chunks.pop_front() {
+        while self.bytes > MAX_BYTES && self.chunks.len() > self.head_chunks + 1 {
+            if let Some(chunk) = self.chunks.remove(self.head_chunks) {
                 self.bytes -= chunk.bytes.len();
+                self.left_out += chunk.bytes.len();
                 self.dropped_before = chunk.sequence;
             }
         }
@@ -97,7 +117,17 @@ impl State {
         let mut view = self.view.clone();
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        for chunk in self.chunks.iter().filter(|c| c.sequence > after) {
+        // A reader that sees the head is told where output was left out after it.
+        let head_seen = self.head_chunks > 0 && self.chunks[self.head_chunks - 1].sequence > after;
+        for (index, chunk) in self.chunks.iter().enumerate() {
+            if index == self.head_chunks && head_seen && self.left_out > 0 {
+                stdout.extend_from_slice(
+                    format!("\n[… {} bytes left out …]\n", self.left_out).as_bytes(),
+                );
+            }
+            if chunk.sequence <= after {
+                continue;
+            }
             if chunk.stderr {
                 stderr.extend_from_slice(&chunk.bytes);
             } else {
@@ -170,13 +200,26 @@ mod tests {
         }
         let snapshot = log.snapshot(0);
         assert!(snapshot.truncated);
-        assert!(snapshot.stdout.len() <= 65_536);
         assert!(
             !snapshot.stdout.contains('\u{fffd}'),
             "{:?}",
             snapshot.stdout.chars().take(4).collect::<String>()
         );
-        assert!(text.ends_with(&snapshot.stdout));
+        // The start is kept beside the end, with what was left out between them.
+        let (head, tail) = snapshot.stdout.split_once("\n[… ").unwrap();
+        let (left_out, tail) = tail.split_once(" bytes left out …]\n").unwrap();
+        assert!(text.starts_with(head) && text.ends_with(tail));
+        assert!(head.len() <= 8 * 1024 && head.len() + tail.len() <= 65_536);
+        assert_eq!(
+            head.len() + left_out.parse::<usize>().unwrap() + tail.len(),
+            text.len()
+        );
+        // A reader part way into the start is told too; one past it only by `truncated`.
+        let within = log.snapshot(log.chunks[0].sequence);
+        assert!(within.stdout.contains(" bytes left out …]\n"));
+        let later = log.snapshot(log.chunks[log.head_chunks - 1].sequence);
+        assert!(later.truncated && !later.stdout.contains("left out"));
+        assert!(text.ends_with(&later.stdout));
     }
 
     #[test]

@@ -105,13 +105,10 @@ async fn execute(
             command=control.recv(),if control_open=>{
                 match command {
                     Some(Control::Input{text,close,reply})=>{
-                        let result=if let Some(input)=&mut stdin {
-                            match tokio::time::timeout(Duration::from_millis(500),input.write_all(text.as_bytes())).await {
-                                Ok(Ok(()))=>Ok(()),
-                                Ok(Err(_))=>Err(t!("无法写入进程标准输入", "Could not write to the process's standard input").into()),
-                                Err(_)=>Err(t!("进程未读取标准输入，写入超时", "The process did not read standard input, write timed out").into()),
-                            }
-                        } else {Err(t!("标准输入已经关闭", "Standard input is already closed").into())};
+                        let result=match &mut stdin {
+                            Some(input)=>write_input(input,text.as_bytes()).await,
+                            None=>Err(t!("标准输入已经关闭", "Standard input is already closed").into()),
+                        };
                         if close {stdin=None;}
                         let _=reply.send(result);
                     }
@@ -143,5 +140,40 @@ async fn execute(
         .lock()
         .unwrap()
         .finish(terminal_status, status.code(), error);
+    Ok(())
+}
+
+/// Writes `bytes` to a process for at most half a second. When it stops reading part way,
+/// the error says how much it got, so that sending the input again does not repeat it.
+async fn write_input(input: &mut tokio::process::ChildStdin, bytes: &[u8]) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    let mut written = 0;
+    while written < bytes.len() {
+        // An unfinished write that is given up on has written nothing.
+        match tokio::time::timeout_at(deadline, input.write(&bytes[written..])).await {
+            Ok(Ok(count)) if count > 0 => written += count,
+            Ok(_) => {
+                return Err(t!(
+                    "无法写入进程标准输入",
+                    "Could not write to the process's standard input"
+                )
+                .into());
+            }
+            Err(_) if written == 0 => {
+                return Err(t!(
+                    "进程未读取标准输入，写入超时",
+                    "The process did not read standard input, write timed out"
+                )
+                .into());
+            }
+            Err(_) => {
+                let total = bytes.len();
+                return Err(tf!(
+                    "进程没有读完输入：{total} 字节中只送出了前 {written} 字节，其余没有发送",
+                    "The process stopped reading its input: only the first {written} of {total} bytes were sent, the rest were not"
+                ));
+            }
+        }
+    }
     Ok(())
 }

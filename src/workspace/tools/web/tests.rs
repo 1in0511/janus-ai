@@ -279,7 +279,92 @@ fn pages_read_for_a_message_do_not_follow_redirects_to_the_local_network() {
         ("http://[fd00::1]/", false),
         ("http://intranet/", false),
         ("https://93.184.216.34/", true),
+        ("http://localhost.:8080/", false),
+        ("http://[::ffff:127.0.0.1]/", false),
+        ("http://[::ffff:c0a8:101]/", false),
+        ("http://100.100.1.1/", false),
+        ("http://0.1.2.3/", false),
+        ("http://255.255.255.255/", false),
+        ("https://[2606:4700::1111]/", true),
     ] {
         assert_eq!(public(&Url::parse(url).unwrap()), expected, "{url}");
     }
+}
+
+#[test]
+fn scripts_and_styles_never_hide_the_page_however_their_code_reads() {
+    let html = "<html><head><script>for(i=0;i<n;i++){x()}</script></head><body>\
+        <p>Visible one</p><SCRIPT type=\"module\">var s = 'it\\'s'; if (a<b && c>d) {}</Script>\
+        <p>Visible two</p><style>a<b{color:red}</style><p>Visible three</p>\
+        <script>document.write('</div>')</script><p>don't stop <b>here</b></p></body></html>";
+    let (_, text) = readable(html, &base());
+    assert_eq!(
+        text,
+        "Visible one\n\nVisible two\n\nVisible three\n\ndon't stop here"
+    );
+}
+
+#[test]
+fn a_tag_never_closed_ends_the_page_at_once() {
+    let started = std::time::Instant::now();
+    let html = format!("<p>Kept</p>{}", "a<b ".repeat(200_000));
+    let (_, text) = readable(&html, &base());
+    assert_eq!(text, "Kept\n\na");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    // A stray quote in a tag does not run on to the end either.
+    let (_, text) = readable("<p title='it>Shown</p><p>And this</p>", &base());
+    assert_eq!(text, "Shown\n\nAnd this");
+}
+
+#[test]
+fn the_longest_article_is_the_content_and_ones_inside_it_stay_there() {
+    let teaser = "A teaser card that is long enough to pass for content. ".repeat(5);
+    let story = "The story itself, which goes on for a while. ".repeat(10);
+    let html = format!(
+        "<body><article><p>{teaser}</p></article><article><h1>Story</h1><p>{story}</p>\
+         <article><p>A quoted post</p></article><p>The end of the story.</p></article></body>"
+    );
+    let (_, text) = readable(&html, &base());
+    assert!(text.starts_with("# Story"), "{text}");
+    assert!(text.contains("A quoted post") && text.ends_with("The end of the story."));
+    assert!(!text.contains("teaser"), "{text}");
+}
+
+#[test]
+fn a_link_around_a_block_in_preformatted_text_does_not_break_the_page() {
+    let (_, text) = readable(
+        "<pre>x\n\n  <a href=\"https://e.example/\"><div>中</div></a></pre><p>after</p>",
+        &base(),
+    );
+    assert!(text.contains('中') && text.ends_with("after"), "{text}");
+}
+
+#[test]
+fn pages_are_read_in_the_charset_they_name() {
+    // "中文网页" in GBK.
+    let gbk = b"<html><body><p>\xd6\xd0\xce\xc4\xcd\xf8\xd2\xb3</p></body></html>";
+    assert!(body_text(gbk, "text/html; charset=gbk").contains("中文网页"));
+    let mut meta = b"<html><head><meta charset=\"GB2312\"></head><body>".to_vec();
+    meta.extend_from_slice(&gbk[12..]);
+    assert!(body_text(&meta, "text/html").contains("中文网页"));
+    let mut equivalent =
+        b"<meta http-equiv=\"Content-Type\" content=\"text/html; charset=shift_jis\">".to_vec();
+    equivalent.extend_from_slice(b"\x93\xfa\x96\x7b\x8c\xea");
+    assert!(body_text(&equivalent, "text/html").ends_with("日本語"));
+    // Nothing named: UTF-8, else GBK when it reads as GBK.
+    assert_eq!(body_text("中文".as_bytes(), ""), "中文");
+    assert_eq!(body_text(b"\xd6\xd0\xce\xc4", "text/plain"), "中文");
+    assert_eq!(
+        body_text(b"\xef\xbb\xbfBOM", "text/html; charset=gbk"),
+        "BOM"
+    );
+    let utf16: Vec<u8> = [0xff, 0xfe]
+        .into_iter()
+        .chain("页".encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    assert_eq!(body_text(&utf16, ""), "页");
 }

@@ -150,7 +150,8 @@ fn persistent_sessions_keep_sandbox_boundaries_and_bounded_output() {
     let output = finished(&manager, started["session_id"].as_str().unwrap());
     assert_eq!(output.status, TerminalStatus::Exited);
     assert!(output.truncated);
-    assert!(output.stdout.len() <= 65536 && output.stdout.ends_with("finish"));
+    assert!(output.stdout.contains(" bytes left out …]"));
+    assert!(output.stdout.len() <= 65536 + 64 && output.stdout.ends_with("finish"));
     assert!(
         run_request(manager.execute(
             "start_process",
@@ -192,5 +193,45 @@ fn dropping_terminal_manager_kills_descendants_and_removes_private_home() {
     assert!(!home.exists());
     std::thread::sleep(Duration::from_millis(450));
     assert!(!root.join("marker").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn input_a_process_stops_reading_says_how_much_it_got_and_sessions_list_oldest_first() {
+    let root = fixture();
+    let manager = TerminalManager::new(Workspace::open(&root).unwrap());
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let started = call(&manager, "start_process", json!({"command":"sleep 30"}));
+        ids.push(started["session_id"].as_str().unwrap().to_owned());
+    }
+    // Input a process never reads fills its pipe; the send that no longer fits whole
+    // is cut short, since 10,000 bytes never fill a pipe exactly.
+    let input = "x".repeat(10_000);
+    let error = (0..40)
+        .find_map(|_| {
+            run_request(manager.execute(
+                "send_process_input",
+                &json!({"session_id":ids[0],"input":input}),
+                Arc::new(|| {}),
+            ))
+            .err()
+        })
+        .expect("the pipe never filled");
+    assert!(error.contains("只送出了前"), "{error}");
+    let sent: usize = error
+        .split("前 ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|number| number.parse().ok())
+        .unwrap();
+    assert!(sent > 0 && sent < 10_000, "{error}");
+    let listed: Vec<String> = manager
+        .snapshots()
+        .into_iter()
+        .map(|snapshot| snapshot.session_id)
+        .collect();
+    assert_eq!(listed, ids);
+    drop(manager);
     fs::remove_dir_all(root).unwrap();
 }

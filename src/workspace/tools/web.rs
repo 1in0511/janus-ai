@@ -17,8 +17,8 @@ pub(super) async fn fetch(network: &NetworkSettings, args: &Value) -> Result<Val
     fetch_from(network, args, false).await
 }
 
-/// Reads a page as `fetch_url` does; with `public_only`, redirects to this computer or
-/// the local network are not followed.
+/// Reads a page as `fetch_url` does; with `public_only`, or for a page on the internet,
+/// redirects to this computer or the local network are not followed.
 async fn fetch_from(
     network: &NetworkSettings,
     args: &Value,
@@ -33,7 +33,9 @@ async fn fetch_from(
             "url should be a full http:// or https:// address"
         ))?;
     let start = args.get("start").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let client = if public_only {
+    // A page on the internet may not send the request on to this computer or the local
+    // network; one there already, such as a development server, may.
+    let client = if public_only || public(&url) {
         client_with(network, &url, public_redirects())?
     } else {
         client(network, &url)?
@@ -78,7 +80,7 @@ async fn fetch_from(
             detail.trim()
         ));
     }
-    let text = String::from_utf8_lossy(&body);
+    let text = body_text(&body, &kind);
     let html = kind.contains("html") || (kind.is_empty() && looks_like_html(&text));
     let textual = html
         || kind.starts_with("text/")
@@ -95,7 +97,7 @@ async fn fetch_from(
     let (title, text) = if html {
         readable(&text, &final_url)
     } else {
-        (String::new(), text.into_owned())
+        (String::new(), text)
     };
     let total = text.chars().count();
     let page: String = text.chars().skip(start).take(PAGE_CHARS).collect();
@@ -138,6 +140,58 @@ pub(crate) async fn read_page(network: &NetworkSettings, url: &str) -> Result<Pa
         text: field("text"),
         more: output.get("next_start").is_some(),
     })
+}
+
+/// The body as text in the charset it is in: a byte-order mark's, else the one the
+/// server names, else one a `<meta>` names near the start of the page, else UTF-8 (or,
+/// when it is not valid UTF-8 and nothing was named, GBK or Windows-1252 if it reads as
+/// either).
+fn body_text(body: &[u8], kind: &str) -> String {
+    if let Some(rest) = body.strip_prefix(b"\xef\xbb\xbf") {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    for (mark, unit) in [
+        (b"\xff\xfe", u16::from_le_bytes as fn([u8; 2]) -> u16),
+        (b"\xfe\xff", u16::from_be_bytes),
+    ] {
+        if let Some(rest) = body.strip_prefix(mark) {
+            let units = rest.chunks_exact(2).map(|pair| unit([pair[0], pair[1]]));
+            return char::decode_utf16(units)
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect();
+        }
+    }
+    let named = charset_after(kind).or_else(|| {
+        let head = String::from_utf8_lossy(&body[..body.len().min(1024)]).to_ascii_lowercase();
+        head.contains("<meta")
+            .then(|| charset_after(&head))
+            .flatten()
+    });
+    if let Some(text) = named
+        .as_deref()
+        .and_then(|label| crate::platform::encoding::decode_labeled(body, label))
+    {
+        return text;
+    }
+    match std::str::from_utf8(body) {
+        Ok(text) => text.to_owned(),
+        Err(_) => named
+            .is_none()
+            .then(|| crate::platform::encoding::decode(body).map(|(text, _)| text))
+            .flatten()
+            .unwrap_or_else(|| String::from_utf8_lossy(body).into_owned()),
+    }
+}
+
+/// The charset named by the first `charset=` in lower-case `text`.
+fn charset_after(text: &str) -> Option<String> {
+    let rest = &text[text.find("charset=")? + "charset=".len()..];
+    let label: String = rest
+        .trim_start_matches(['"', '\'', ' '])
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+        .collect();
+    (!label.is_empty()).then_some(label)
 }
 
 fn looks_like_html(text: &str) -> bool {
@@ -183,28 +237,47 @@ impl std::fmt::Display for LocalRedirect {
 impl std::error::Error for LocalRedirect {}
 
 /// Whether `url` names a host on the internet, not this computer or the local network:
-/// localhost, `.local` names, private, link-local and unique-local addresses, and
-/// names without a dot are not.
+/// localhost, `.local` names, private, shared (CGNAT, as Tailscale uses), link-local and
+/// unique-local addresses, IPv4 ones written as IPv6, and names without a dot are not.
 pub(crate) fn public(url: &Url) -> bool {
-    use std::net::IpAddr;
+    use std::net::{IpAddr, Ipv4Addr};
     let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
         return false;
     };
-    let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+    // `localhost.` is `localhost` to the resolver.
+    let host = host
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+    {
         return false;
     }
+    let public_v4 = |ip: Ipv4Addr| {
+        let [first, second, ..] = ip.octets();
+        !(ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            || ip.is_unspecified()
+            || ip.is_broadcast()
+            || first == 0
+            || (first == 100 && second & 0xc0 == 64))
+    };
     match host.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => {
-            !(ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified())
-        }
-        Ok(IpAddr::V6(ip)) => {
-            let first = ip.segments()[0];
-            !(ip.is_loopback()
-                || ip.is_unspecified()
-                || first & 0xfe00 == 0xfc00
-                || first & 0xffc0 == 0xfe80)
-        }
+        Ok(IpAddr::V4(ip)) => public_v4(ip),
+        Ok(IpAddr::V6(ip)) => match ip.to_ipv4_mapped() {
+            Some(ip) => public_v4(ip),
+            None => {
+                let first = ip.segments()[0];
+                !(ip.is_loopback()
+                    || ip.is_unspecified()
+                    || first & 0xfe00 == 0xfc00
+                    || first & 0xffc0 == 0xfe80)
+            }
+        },
         Err(_) => host.contains('.'),
     }
 }
@@ -232,7 +305,13 @@ fn client_with(
     });
     builder = match network.for_tools() {
         _ if loopback => builder.no_proxy(),
-        ProxyMode::Auto => builder,
+        ProxyMode::Auto => match found_proxies(network) {
+            // The proxy commands get, so a page a command can reach the tool reaches too.
+            Some(proxies) => proxies
+                .into_iter()
+                .fold(builder.no_proxy(), |builder, proxy| builder.proxy(proxy)),
+            None => builder,
+        },
         ProxyMode::Direct => builder.no_proxy(),
         ProxyMode::Custom => {
             network.validate()?;
@@ -252,7 +331,56 @@ fn client_with(
     })
 }
 
+/// The proxies Auto finds for commands (Janus's environment, the login shell's, the
+/// system's), or `None` to leave it to the HTTP client's own reading of the system's.
+fn found_proxies(network: &NetworkSettings) -> Option<Vec<reqwest::Proxy>> {
+    let variables: Vec<(String, String)> = network
+        .tool_environment()
+        .ok()?
+        .into_iter()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    let get = |name: &str| {
+        variables
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.trim().to_owned())
+            .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
+    };
+    let bypass = variables
+        .iter()
+        .find(|(key, _)| key == "NO_PROXY")
+        .and_then(|(_, list)| reqwest::NoProxy::from_string(list));
+    let proxies: Vec<_> = [
+        get("http_proxy").and_then(|url| reqwest::Proxy::http(url).ok()),
+        get("https_proxy").and_then(|url| reqwest::Proxy::https(url).ok()),
+        get("all_proxy").and_then(|url| reqwest::Proxy::all(url).ok()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|proxy| proxy.no_proxy(bypass.clone()))
+    .collect();
+    (!proxies.is_empty()).then_some(proxies)
+}
+
 fn describe(error: &reqwest::Error) -> String {
+    let mut cause = std::error::Error::source(error);
+    while let Some(inner) = cause {
+        let text = inner.to_string().to_ascii_lowercase();
+        if text.contains("certificate") || text.contains("unknownissuer") {
+            return t!(
+                "网站的证书不受信任。如果公司网络或代理会检查 HTTPS 流量，请在 设置 → 模型服务 → 网络代理 → 额外信任的根证书 中选择它的根证书",
+                "The site's certificate is not trusted. If a company network or proxy inspects HTTPS traffic, choose its root certificate under Settings → Model services → Network proxy → Extra trusted root certificates"
+            )
+            .into();
+        }
+        cause = inner.source();
+    }
     if error.is_timeout() {
         t!("请求超时", "The request timed out").into()
     } else if error.is_redirect() {
@@ -306,38 +434,74 @@ const BLOCKS: [&str; 24] = [
     "body",
 ];
 
-/// The page title and its readable text; the `main` or `article` element alone when it
-/// holds enough text to be the page's content.
+/// The page title and its readable text; the `main` element, or else the longest
+/// `article`, alone when it holds enough text to be the page's content.
 pub(super) fn readable(html: &str, base: &Url) -> (String, String) {
-    let title = element_text(html, "title")
+    // ASCII lower case keeps every byte where it was.
+    let lower = html.to_ascii_lowercase();
+    let title = elements(html, &lower, "title")
+        .first()
         .map(|t| decode(t.split_whitespace().collect::<Vec<_>>().join(" ").as_str()))
         .unwrap_or_default();
     for tag in ["main", "article"] {
-        if let Some(inner) = element_text(html, tag) {
-            let text = convert(inner, base);
-            if text.chars().count() >= 200 {
-                return (title, text);
-            }
+        let longest = elements(html, &lower, tag)
+            .into_iter()
+            .map(|inner| convert(inner, base))
+            .max_by_key(|text| text.chars().count());
+        if let Some(text) = longest.filter(|text| text.chars().count() >= 200) {
+            return (title, text);
         }
     }
     (title, convert(html, base))
 }
 
-/// The inside of the first `<tag …>…</tag>`, matched without regard to case.
-fn element_text<'a>(html: &'a str, tag: &str) -> Option<&'a str> {
-    let lower = html.to_ascii_lowercase();
-    let open = format!("<{tag}");
-    let mut from = 0;
-    let start = loop {
-        let at = from + lower[from..].find(&open)?;
-        let next = lower.as_bytes().get(at + open.len()).copied();
-        if matches!(next, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')) {
-            break at + lower[at..].find('>')? + 1;
-        }
-        from = at + open.len();
+/// The inside of each outermost `<tag …>…</tag>`, matched without regard to case, with
+/// any of the same name inside it kept whole; one left open runs to the end.
+fn elements<'a>(html: &'a str, lower: &str, tag: &str) -> Vec<&'a str> {
+    let bytes = lower.as_bytes();
+    let named_at = |at: usize| {
+        lower[at..].starts_with(tag)
+            && matches!(
+                bytes.get(at + tag.len()),
+                Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')
+            )
     };
-    let end = start + lower[start..].find(&format!("</{tag}"))?;
-    html.get(start..end)
+    let mut found = Vec::new();
+    let (mut depth, mut start, mut at) = (0_usize, 0, 0);
+    while let Some(next) = lower[at..].find('<') {
+        let open = at + next;
+        at = open + 1;
+        if bytes.get(at) == Some(&b'/') && named_at(at + 1) {
+            if depth == 1 {
+                found.extend(html.get(start..open));
+            }
+            depth = depth.saturating_sub(1);
+        } else if named_at(at) {
+            let Some(end) = lower[at..].find('>') else {
+                break;
+            };
+            if depth == 0 {
+                start = at + end + 1;
+            }
+            depth += 1;
+        }
+    }
+    if depth > 0 {
+        found.extend(html.get(start..));
+    }
+    found
+}
+
+/// Elements whose content is text of their own, never markup: what is inside is passed
+/// over whole, up to the tag that closes it.
+const RAW_TEXT: [&str; 4] = ["script", "style", "iframe", "noscript"];
+
+/// Where `needle`, in ASCII lower case, first appears in `text`, matched without regard
+/// to case.
+fn find_ignoring_case(text: &str, needle: &str) -> Option<usize> {
+    text.as_bytes()
+        .windows(needle.len())
+        .position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 fn convert(html: &str, base: &Url) -> String {
@@ -353,14 +517,27 @@ fn convert(html: &str, base: &Url) -> String {
             continue;
         }
         if rest.starts_with('<') {
-            let Some((tag, after)) = parse_tag(rest) else {
-                if skipping.is_none() {
-                    out.push('<');
+            let (tag, after) = match parse_tag(rest) {
+                Ok(parsed) => parsed,
+                Err(Unparsed::NotATag) => {
+                    if skipping.is_none() {
+                        out.push('<');
+                    }
+                    rest = &rest[1..];
+                    continue;
                 }
-                rest = &rest[1..];
-                continue;
+                // As in a browser, a tag never closed takes the rest of the page with it.
+                Err(Unparsed::Unterminated) => break,
             };
             rest = after;
+            if !tag.closing && !tag.self_closing && RAW_TEXT.contains(&tag.name.as_str()) {
+                // A script's `i<n` or `'it\'s'` is no markup to read tags in.
+                let close = format!("</{}", tag.name);
+                rest = find_ignoring_case(rest, &close)
+                    .and_then(|at| rest[at..].find('>').map(|end| &rest[at + end + 1..]))
+                    .unwrap_or("");
+                continue;
+            }
             if let Some(skipped) = &skipping {
                 // `</head>` may be left out; the body ends it all the same.
                 let ends_head = skipped == "head" && !tag.closing && tag.name == "body";
@@ -405,7 +582,10 @@ fn convert(html: &str, base: &Url) -> String {
                 ("a", true) => {
                     if let Some((start, Some(href))) = links.pop() {
                         // A block inside the link may have taken back spaces before it.
-                        let start = start.min(out.len());
+                        let mut start = start.min(out.len());
+                        while !out.is_char_boundary(start) {
+                            start -= 1;
+                        }
                         let text = out[start..].trim();
                         if !text.is_empty() && !text.contains('\n') && text != href {
                             let text = text.to_owned();
@@ -524,14 +704,22 @@ impl Tag {
     }
 }
 
-/// A tag at the start of `text`, and the text after it; `None` when `<` starts no tag.
-fn parse_tag(text: &str) -> Option<(Tag, &str)> {
+/// Why `<` starts no tag.
+enum Unparsed {
+    /// What follows is no tag name, so the `<` is text.
+    NotATag,
+    /// No `>` ends the tag anywhere after it.
+    Unterminated,
+}
+
+/// A tag at the start of `text`, and the text after it.
+fn parse_tag(text: &str) -> Result<(Tag, &str), Unparsed> {
     let inner = &text[1..];
     let closing = inner.starts_with('/');
     let inner = inner.strip_prefix('/').unwrap_or(inner);
     if inner.starts_with('!') || inner.starts_with('?') {
-        let end = inner.find('>')?;
-        return Some((
+        let end = inner.find('>').ok_or(Unparsed::Unterminated)?;
+        return Ok((
             Tag {
                 name: String::new(),
                 closing,
@@ -542,34 +730,20 @@ fn parse_tag(text: &str) -> Option<(Tag, &str)> {
         ));
     }
     if !inner.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        return None;
+        return Err(Unparsed::NotATag);
     }
     let name_end = inner
         .find(|c: char| !c.is_ascii_alphanumeric() && c != '-')
         .unwrap_or(inner.len());
     let name = inner[..name_end].to_ascii_lowercase();
-    // The tag ends at the first `>` outside quotes.
-    let mut quote = None;
-    let mut end = None;
-    for (index, c) in inner[name_end..].char_indices() {
-        match (quote, c) {
-            (None, '"' | '\'') => quote = Some(c),
-            (Some(q), c) if c == q => quote = None,
-            (None, '>') => {
-                end = Some(name_end + index);
-                break;
-            }
-            _ => {}
-        }
-    }
-    let end = end?;
+    let end = name_end + tag_end(&inner[name_end..]).ok_or(Unparsed::Unterminated)?;
     let attributes = inner[name_end..end].to_owned();
     let self_closing = attributes.trim_end().ends_with('/')
         || matches!(
             name.as_str(),
             "br" | "hr" | "img" | "meta" | "link" | "input"
         );
-    Some((
+    Ok((
         Tag {
             name,
             closing,
@@ -578,6 +752,32 @@ fn parse_tag(text: &str) -> Option<(Tag, &str)> {
         },
         &inner[end + 1..],
     ))
+}
+
+/// Where a tag's attributes end: the first `>` outside a quoted value. A quote opens a
+/// value only after `=`, so the apostrophe in `<b>don't` is text; one left open for a
+/// KiB, or to the end, is taken to be a stray mark, and the first `>` ends the tag.
+fn tag_end(attributes: &str) -> Option<usize> {
+    let mut quote: Option<(char, usize)> = None;
+    let mut after_equals = false;
+    for (index, c) in attributes.char_indices() {
+        match quote {
+            Some((open, _)) if c == open => {
+                quote = None;
+                after_equals = false;
+            }
+            Some((_, from)) if index - from > 1024 => return attributes.find('>'),
+            Some(_) => {}
+            None => match c {
+                '>' => return Some(index),
+                '"' | '\'' if after_equals => quote = Some((c, index)),
+                '=' => after_equals = true,
+                c if c.is_whitespace() => {}
+                _ => after_equals = false,
+            },
+        }
+    }
+    quote.and_then(|_| attributes.find('>'))
 }
 
 /// Character references: the common named ones and every numeric one.

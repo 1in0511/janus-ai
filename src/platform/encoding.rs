@@ -67,6 +67,59 @@ fn windows_1252(bytes: &[u8]) -> Option<String> {
         .collect()
 }
 
+/// `bytes` in the charset a web page or server names, such as `gbk`, `big5` or
+/// `shift_jis`, read as browsers read them: bytes that are not valid there become U+FFFD.
+/// `None` for UTF-8 and for charsets the system cannot convert.
+pub(crate) fn decode_labeled(bytes: &[u8], label: &str) -> Option<String> {
+    let label = label.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
+    let (name, page) = charset(&label)?;
+    #[cfg(unix)]
+    {
+        let _ = page;
+        convert(bytes, name, true)
+    }
+    #[cfg(windows)]
+    {
+        let _ = name;
+        convert(bytes, page, true)
+    }
+}
+
+/// The system's name for a charset and its Windows code page, by the labels pages use.
+/// GBK and GB2312 are read as GB18030, Shift_JIS as Windows-31J and EUC-KR as code page
+/// 949, the supersets that browsers use for them; Latin-1 and ASCII as Windows-1252.
+fn charset(label: &str) -> Option<(&'static std::ffi::CStr, u32)> {
+    Some(match label {
+        "gbk" | "gb2312" | "gb_2312-80" | "x-gbk" | "gb18030" | "csgb2312" | "chinese"
+        | "euc-cn" | "cp936" | "windows-936" => (c"GB18030", 54936),
+        "big5" | "big5-hkscs" | "cn-big5" | "x-x-big5" | "csbig5" | "cp950" => (c"BIG5", 950),
+        "shift_jis" | "shift-jis" | "sjis" | "x-sjis" | "ms_kanji" | "csshiftjis"
+        | "windows-31j" | "cp932" => (c"CP932", 932),
+        "euc-jp" | "x-euc-jp" | "cseucpkdfmtjapanese" => (c"EUC-JP", 20932),
+        "euc-kr" | "ks_c_5601-1987" | "korean" | "windows-949" | "cp949" | "x-windows-949" => {
+            (c"CP949", 949)
+        }
+        "iso-8859-1" | "latin1" | "l1" | "us-ascii" | "ascii" | "windows-1252" | "cp1252"
+        | "iso8859-1" | "x-cp1252" => (c"CP1252", 1252),
+        "windows-1250" | "cp1250" | "x-cp1250" => (c"CP1250", 1250),
+        "windows-1251" | "cp1251" | "x-cp1251" => (c"CP1251", 1251),
+        "windows-1253" | "cp1253" => (c"CP1253", 1253),
+        "windows-1254" | "cp1254" | "iso-8859-9" | "latin5" => (c"CP1254", 1254),
+        "windows-1255" | "cp1255" => (c"CP1255", 1255),
+        "windows-1256" | "cp1256" => (c"CP1256", 1256),
+        "windows-1257" | "cp1257" => (c"CP1257", 1257),
+        "windows-1258" | "cp1258" => (c"CP1258", 1258),
+        "iso-8859-2" | "latin2" => (c"ISO-8859-2", 28592),
+        "iso-8859-5" => (c"ISO-8859-5", 28595),
+        "iso-8859-7" => (c"ISO-8859-7", 28597),
+        "iso-8859-15" | "latin-9" => (c"ISO-8859-15", 28605),
+        "koi8-r" | "cskoi8r" => (c"KOI8-R", 20866),
+        "koi8-u" => (c"KOI8-U", 21866),
+        "tis-620" | "windows-874" | "iso-8859-11" => (c"CP874", 874),
+        _ => return None,
+    })
+}
+
 fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
     if bytes.len() % 2 != 0 {
         return None;
@@ -78,6 +131,13 @@ fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
 
 #[cfg(unix)]
 fn gb18030(bytes: &[u8]) -> Option<String> {
+    convert(bytes, c"GB18030", false)
+}
+
+/// `bytes` from the charset `from` through iconv; with `lossy`, a byte iconv cannot
+/// convert becomes U+FFFD, and otherwise it fails the whole conversion.
+#[cfg(unix)]
+fn convert(bytes: &[u8], from: &std::ffi::CStr, lossy: bool) -> Option<String> {
     use std::ffi::{c_char, c_int, c_void};
     #[cfg_attr(target_os = "macos", link(name = "iconv"))]
     unsafe extern "C" {
@@ -92,31 +152,48 @@ fn gb18030(bytes: &[u8]) -> Option<String> {
         fn iconv_close(descriptor: *mut c_void) -> c_int;
     }
     // SAFETY: the names are NUL-terminated; a failed open returns -1, checked below.
-    let descriptor = unsafe { iconv_open(c"UTF-8".as_ptr(), c"GB18030".as_ptr()) };
+    let descriptor = unsafe { iconv_open(c"UTF-8".as_ptr(), from.as_ptr()) };
     if descriptor as isize == -1 {
         return None;
     }
-    // Each GB18030 byte becomes at most two UTF-8 bytes: two-byte characters become
-    // three, and four-byte ones four.
-    let mut out = vec![0u8; bytes.len() * 2 + 4];
+    // No byte becomes more than three UTF-8 bytes, U+FFFD included.
+    let mut out = vec![0u8; bytes.len() * 3 + 4];
     let mut input = bytes.as_ptr() as *mut c_char;
     let mut input_left = bytes.len();
     let mut output = out.as_mut_ptr() as *mut c_char;
     let mut output_left = out.len();
-    // SAFETY: the pointers and counts describe `bytes` and `out`, which outlive the
-    // call; iconv only reads the input.
-    let result = unsafe {
-        iconv(
-            descriptor,
-            &mut input,
-            &mut input_left,
-            &mut output,
-            &mut output_left,
-        )
-    };
+    let mut failed = false;
+    while input_left > 0 {
+        // SAFETY: the pointers and counts describe what is left of `bytes` and `out`,
+        // which outlive the call; iconv only reads the input.
+        let result = unsafe {
+            iconv(
+                descriptor,
+                &mut input,
+                &mut input_left,
+                &mut output,
+                &mut output_left,
+            )
+        };
+        if result != usize::MAX {
+            break;
+        }
+        if !lossy || output_left < 3 {
+            failed = true;
+            break;
+        }
+        // SAFETY: one byte of input is left to skip, and three of output to fill.
+        unsafe {
+            input = input.add(1);
+            std::ptr::copy_nonoverlapping("\u{fffd}".as_ptr(), output as *mut u8, 3);
+            output = output.add(3);
+        }
+        input_left -= 1;
+        output_left -= 3;
+    }
     // SAFETY: the descriptor came from iconv_open and is closed once.
     unsafe { iconv_close(descriptor) };
-    if result == usize::MAX || input_left != 0 {
+    if failed {
         return None;
     }
     out.truncate(out.len() - output_left);
@@ -125,19 +202,22 @@ fn gb18030(bytes: &[u8]) -> Option<String> {
 
 #[cfg(windows)]
 fn gb18030(bytes: &[u8]) -> Option<String> {
+    convert(bytes, 54936, false)
+}
+
+/// `bytes` from the code page `page`; with `lossy`, bytes not valid there become U+FFFD,
+/// and otherwise they fail the whole conversion.
+#[cfg(windows)]
+fn convert(bytes: &[u8], page: u32, lossy: bool) -> Option<String> {
     use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
-    const GB18030: u32 = 54936;
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    let flags = if lossy { 0 } else { MB_ERR_INVALID_CHARS };
     let length = i32::try_from(bytes.len()).ok()?;
     // SAFETY: a null output buffer asks only for the length needed.
     let needed = unsafe {
-        MultiByteToWideChar(
-            GB18030,
-            MB_ERR_INVALID_CHARS,
-            bytes.as_ptr(),
-            length,
-            std::ptr::null_mut(),
-            0,
-        )
+        MultiByteToWideChar(page, flags, bytes.as_ptr(), length, std::ptr::null_mut(), 0)
     };
     if needed <= 0 {
         return None;
@@ -146,8 +226,8 @@ fn gb18030(bytes: &[u8]) -> Option<String> {
     // SAFETY: `wide` holds the `needed` units the first call asked for.
     let written = unsafe {
         MultiByteToWideChar(
-            GB18030,
-            MB_ERR_INVALID_CHARS,
+            page,
+            flags,
             bytes.as_ptr(),
             length,
             wide.as_mut_ptr(),
@@ -158,7 +238,7 @@ fn gb18030(bytes: &[u8]) -> Option<String> {
         return None;
     }
     wide.truncate(written as usize);
-    String::from_utf16(&wide).ok()
+    Some(String::from_utf16_lossy(&wide))
 }
 
 #[cfg(test)]
@@ -194,5 +274,46 @@ mod tests {
         // Control characters and bytes Windows-1252 leaves out are no text.
         assert_eq!(decode(b"\xe9\x01\x02"), None);
         assert_eq!(decode(b"caf\xe9 \x81"), None);
+    }
+
+    #[test]
+    fn pages_in_the_charsets_they_name_are_read_and_bad_bytes_kept_as_replacements() {
+        use super::decode_labeled;
+        // "中文网页" in GBK, labeled as GB2312 the way older Chinese sites do.
+        assert_eq!(
+            decode_labeled(b"<p>\xd6\xd0\xce\xc4\xcd\xf8\xd2\xb3</p>", "GB2312").as_deref(),
+            Some("<p>中文网页</p>")
+        );
+        // "日本語" in Shift_JIS, "繁體" in Big5 and "한국어" in EUC-KR.
+        assert_eq!(
+            decode_labeled(b"\x93\xfa\x96\x7b\x8c\xea", "Shift_JIS").as_deref(),
+            Some("日本語")
+        );
+        assert_eq!(
+            decode_labeled(b"\xc1\x63\xc5\xe9", "big5").as_deref(),
+            Some("繁體")
+        );
+        assert_eq!(
+            decode_labeled(b"\xc7\xd1\xb1\xb9\xbe\xee", "\"euc-kr\"").as_deref(),
+            Some("한국어")
+        );
+        assert_eq!(
+            decode_labeled(b"\xcf\xf0\xe8\xe2\xe5\xf2", "windows-1251").as_deref(),
+            Some("Привет")
+        );
+        assert_eq!(
+            decode_labeled(b"caf\xe9 \x93ok\x94", "ISO-8859-1").as_deref(),
+            Some("café “ok”")
+        );
+        // A byte the charset has no character for is replaced, and the rest is still read.
+        let broken = decode_labeled(b"\xd6\xd0\xff\xce\xc4", "gbk").unwrap();
+        assert!(
+            broken.starts_with('中') && broken.ends_with('文'),
+            "{broken}"
+        );
+        // Windows maps some such bytes to a private-use character of its own instead.
+        assert!(cfg!(windows) || broken.contains('\u{fffd}'), "{broken}");
+        assert_eq!(decode_labeled(b"abc", "utf-8"), None);
+        assert_eq!(decode_labeled(b"abc", "x-unknown"), None);
     }
 }

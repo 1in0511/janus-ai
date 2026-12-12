@@ -513,7 +513,7 @@
   },
   {
     "name": "read_process_output",
-    "description": "Read a persistent process's output and status. Pass the previous cursor for only newer output; omit it for the retained output tail. wait_ms can wait up to 10000 ms for new output. The retained output is bounded to 64 KiB and truncated signals lost earlier output.",
+    "description": "Read a persistent process's output and status. Pass the previous cursor for only newer output; omit it for all retained output. wait_ms can wait up to 10000 ms for new output. At most 64 KiB is retained: past that, its first 8 KiB (where servers print their address) is kept with the newest output and a note of how much was left out between them, and truncated says output before the cursor's next read was lost.",
     "parameters": {
       "additionalProperties": false,
       "required": [
