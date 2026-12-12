@@ -359,3 +359,74 @@ fn at_lists_nothing_without_a_workspace() {
     let (action, ..) = frame(&context, &settings, &mut text, &mut focus, vec![]);
     assert!(!action.wants_files);
 }
+
+fn key(key: Key, modifiers: Modifiers) -> Vec<egui::Event> {
+    vec![egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }]
+}
+
+#[test]
+fn the_at_list_keeps_its_choice_takes_clicks_and_leaves_shift_alone() {
+    let context = egui::Context::default();
+    let settings = Settings::default();
+    let files: Vec<String> = ["a/view1.rs", "b/view22.rs", "c/view333.rs"]
+        .map(str::to_owned)
+        .to_vec();
+    let mut focus = true;
+    let mut run = |text: &mut String, events| {
+        frame_in(
+            &context,
+            &settings,
+            text,
+            &mut focus,
+            events,
+            None,
+            Some(&files),
+        )
+    };
+    // Down in one frame, Enter in a later one.
+    // (Two frames first: the field holds on to the arrow keys from its second frame.)
+    let mut text = "@view".to_owned();
+    run(&mut text, vec![]);
+    run(&mut text, vec![]);
+    run(&mut text, key(Key::ArrowDown, Modifiers::NONE));
+    run(&mut text, vec![]);
+    let (action, ..) = run(&mut text, key(Key::Enter, Modifiers::NONE));
+    assert_eq!(text, "@b/view22.rs ");
+    assert!(action.picked_file, "the app gives the field its focus back");
+    // Shift+Enter is a new line, not a pick.
+    let mut text = "see @view".to_owned();
+    run(&mut text, vec![]);
+    run(&mut text, key(Key::Enter, Modifiers::SHIFT));
+    assert!(text.starts_with("see @view"), "{text:?}");
+    assert!(!text.contains(".rs"), "{text:?}");
+    // A click on a row picks it, though the press takes the focus from the field.
+    let mut text = "请看@view3".to_owned();
+    run(&mut text, vec![]);
+    let (action, _, output) = run(&mut text, vec![]);
+    assert!(action.wants_files, "@ after Chinese text lists files");
+    let row = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text.starts_with("@view333.rs") => {
+                Some(text.pos + egui::vec2(6., 4.))
+            }
+            _ => None,
+        })
+        .expect("the row is shown");
+    let press = |pressed| egui::Event::PointerButton {
+        pos: row,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    run(&mut text, vec![egui::Event::PointerMoved(row), press(true)]);
+    run(&mut text, vec![press(false)]);
+    assert_eq!(text, "请看@c/view333.rs ");
+}

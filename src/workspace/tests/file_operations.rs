@@ -657,6 +657,35 @@ fn line_numbers_in_old_text_never_reach_the_file_or_the_wrong_lines() {
         json!({"old_text":"foo\nbar\n","new_text":"one\ntwo\n"}),
     );
     assert_eq!(after, "x\r\none\ntwo\nbaz\n");
+    // Stale numbers on a CRLF file: the lines found keep CRLF, as does a last line with
+    // no line break at all.
+    let (after, _) = edit(
+        "f.txt",
+        "a\r\nb\r\nc\r\n",
+        json!({"old_text":"9: b","new_text":"9: x\n10: y"}),
+    );
+    assert_eq!(after, "a\r\nx\r\ny\r\nc\r\n");
+    let (after, _) = edit(
+        "g.txt",
+        "a\r\nb  ",
+        json!({"old_text":"b\n","new_text":"x\ny\n"}),
+    );
+    assert_eq!(after, "a\r\nx\r\ny\r\n");
+    // With replace_all the numbers do not narrow it to one place.
+    let (after, _) = edit(
+        "h.txt",
+        "a\nb\na\nb\n",
+        json!({"old_text":"1: a","new_text":"1: x","replace_all":true}),
+    );
+    assert_eq!(after, "x\nb\nx\nb\n");
+    // Numbered text is whole lines: it never lands inside another line.
+    let (after, error) = edit(
+        "i.toml",
+        "max = 1\nx = 2\n",
+        json!({"old_text":"2: x = 1","new_text":"2: x = 3"}),
+    );
+    assert_eq!(after, "max = 1\nx = 2\n");
+    assert!(!error.is_empty());
     // A number too large to count on from is not a line number.
     let (after, error) = edit(
         "e.txt",

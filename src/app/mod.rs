@@ -123,7 +123,7 @@ pub(crate) struct JanusApp {
     /// Usage month by month for Settings → Data, and what it was worked out from.
     usage_cache: Option<(u64, Vec<crate::domain::execution::MonthSpend>)>,
     /// The files of a workspace that `@` offers in the message field, and when they were listed.
-    workspace_files: Option<(std::path::PathBuf, Instant, Vec<String>)>,
+    workspace_files: Option<view::WorkspaceFiles>,
     /// The search field, while it has keyboard focus.
     search_focus: Option<eframe::egui::Id>,
     /// The find bar over the selected conversation, while it is open.

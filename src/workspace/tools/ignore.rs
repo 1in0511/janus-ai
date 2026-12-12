@@ -49,9 +49,11 @@ impl Ignored {
         let rules = text
             .lines()
             .filter_map(|line| {
-                // Spaces at the end are dropped unless the last one is escaped.
+                // Spaces at the end are dropped, unless the first of them is escaped by a
+                // backslash that is not itself escaped.
                 let trimmed = line.trim_end();
-                let line = if trimmed.ends_with('\\') && trimmed.len() < line.len() {
+                let backslashes = trimmed.bytes().rev().take_while(|&b| b == b'\\').count();
+                let line = if backslashes % 2 == 1 && line[trimmed.len()..].starts_with(' ') {
                     &line[..trimmed.len() + 1]
                 } else {
                     trimmed
@@ -59,9 +61,11 @@ impl Ignored {
                 if line.is_empty() || line.starts_with('#') {
                     return None;
                 }
+                // `\!` and `\#` start a name with those characters; `glob_of` drops the
+                // backslash, as it does before any other character.
                 let (negated, line) = match line.strip_prefix('!') {
                     Some(rest) => (true, rest),
-                    None => (false, line.strip_prefix('\\').unwrap_or(line)),
+                    None => (false, line),
                 };
                 let (directories_only, line) = match line.strip_suffix('/') {
                     Some(rest) => (true, rest),
@@ -188,6 +192,12 @@ mod tests {
         assert!(check("lit*eral") && !check("litXeral"));
         assert!(check("space ") && !check("space"));
         assert!(check("foo/x/y/bar") && check("foo/bar"));
+        // An escaped star is a star, and an escaped backslash leaves the spaces after it
+        // to be dropped; odd spaces after a backslash do not break reading.
+        let literal = Ignored::parse("\\*.txt\nback\\\\ \nodd\\\u{3000}\n\\#hash\n");
+        assert!(literal.ignores("*.txt", false) && !literal.ignores("a.txt", false));
+        assert!(literal.ignores("back\\", false) && !literal.ignores("back\\ ", false));
+        assert!(literal.ignores("#hash", false));
         // Where the file system ignores case, so does Git by default.
         let folded = Ignored::parse("Build/\n");
         assert_eq!(

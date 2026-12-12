@@ -56,6 +56,8 @@ pub(crate) struct Action {
     pub drop_command: bool,
     /// An `@` is being typed in a workspace chat: the list of its files is wanted.
     pub wants_files: bool,
+    /// A file from the `@` list was written into the message.
+    pub picked_file: bool,
     pub model: model_picker::Action,
 }
 
@@ -94,7 +96,8 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                         range.primary.index == range.secondary.index
                             && range.primary.index == props.text.chars().count()
                     });
-                let mention = (props.workspace.is_some() && focused && at_end && matches.is_empty())
+                // Not only while focused: a click on a row takes the focus first.
+                let mention = (props.workspace.is_some() && at_end && matches.is_empty())
                     .then(|| mention(props.text))
                     .flatten();
                 action.wants_files = mention.is_some();
@@ -104,12 +107,11 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                 let mention = mention.map(|(at, _)| at);
                 let mut pick_file = None;
                 let choice_id = edit_id.with("prompt-choice");
+                let listed = matches.len().max(files.len());
                 let mut choice = ui
                     .data(|data| data.get_temp::<usize>(choice_id))
                     .unwrap_or(0)
-                    .min(matches.len().saturating_sub(1));
-                let listed = matches.len().max(files.len());
-                choice = choice.min(listed.saturating_sub(1));
+                    .min(listed.saturating_sub(1));
                 if focused && listed > 0 {
                     ui.input_mut(|input| {
                         if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
@@ -118,9 +120,8 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                         if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
                             choice = (choice + listed - 1) % listed;
                         }
-                        if input.consume_key(Modifiers::NONE, Key::Enter)
-                            || input.consume_key(Modifiers::NONE, Key::Tab)
-                        {
+                        // Shift+Enter still starts a new line, and Shift+Tab moves back.
+                        if take_plain(input, Key::Enter) || take_plain(input, Key::Tab) {
                             if matches.is_empty() {
                                 pick_file = Some(files[choice]);
                             } else {
@@ -182,9 +183,9 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                     props.text.push_str(&props.files[index]);
                     props.text.push(' ');
                     action.draft_changed = true;
-                    // The field keeps the focus (Tab would move it on) with the cursor
-                    // after the path.
-                    ui.memory_mut(|memory| memory.request_focus(edit_id));
+                    // The field takes the focus back next frame (Tab moves it on), with
+                    // the cursor after the path.
+                    action.picked_file = true;
                     let mut state = egui::TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
                     state.cursor.set_char_range(Some(egui::text::CCursorRange::one(
                         egui::text::CCursor::new(props.text.chars().count()),
@@ -421,16 +422,28 @@ fn prompt_matches(prompts: &[crate::domain::settings::SavedPrompt], query: &str)
         .collect()
 }
 
+/// Whether a key was pressed with no modifier at all, taking it if so.
+fn take_plain(input: &mut egui::InputState, wanted: Key) -> bool {
+    let mut taken = false;
+    input.events.retain(|event| {
+        let plain = matches!(event, egui::Event::Key { key, pressed: true, modifiers, .. }
+            if *key == wanted && modifiers.is_none());
+        taken |= plain;
+        !plain
+    });
+    taken
+}
+
 /// The `@` being typed at the end of `text`: where it starts and what follows it, when
-/// it begins a word and no space has followed yet.
+/// no space has followed yet and it is not in an address like `me@example.com`.
 fn mention(text: &str) -> Option<(usize, &str)> {
     let at = text.rfind('@')?;
     let query = &text[at + 1..];
-    let starts_word = text[..at]
+    let in_address = text[..at]
         .chars()
         .next_back()
-        .is_none_or(char::is_whitespace);
-    (starts_word && !query.contains(char::is_whitespace)).then_some((at, query))
+        .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'));
+    (!in_address && !query.contains(char::is_whitespace)).then_some((at, query))
 }
 
 /// The files whose paths hold `query`, ignoring case: those whose name starts with it

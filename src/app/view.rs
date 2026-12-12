@@ -197,22 +197,46 @@ impl JanusApp {
         }
     }
 
-    /// Lists the files of the chat's workspace for `@`, unless they were listed in the
-    /// last few seconds.
+    /// Lists the files of the chat's workspace for `@` on a thread of its own, unless
+    /// they were listed in the last few seconds; picks up a list that has come in.
     fn list_workspace_files(&mut self, index: usize, context: &egui::Context) {
         let Some(root) = self.state.chats[index].workspace.clone() else {
             return;
         };
-        if matches!(&self.workspace_files, Some((listed, at, _))
-            if *listed == root && at.elapsed() < Duration::from_secs(10))
-        {
-            return;
+        if let Some(listing) = &mut self.workspace_files {
+            if let Some(pending) = &listing.pending {
+                match pending.try_recv() {
+                    Ok(files) => {
+                        listing.files = files;
+                        listing.pending = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => listing.pending = None,
+                }
+            }
+            if listing.root == root && listing.listed_at.elapsed() < Duration::from_secs(10) {
+                return;
+            }
         }
-        let files = crate::workspace::Workspace::open(&root)
-            .map(|workspace| workspace.files(5_000))
-            .unwrap_or_default();
-        self.workspace_files = Some((root, Instant::now(), files));
-        context.request_repaint();
+        let (sender, pending) = std::sync::mpsc::channel();
+        let (folder, context) = (root.clone(), context.clone());
+        std::thread::spawn(move || {
+            let files = crate::workspace::Workspace::open(&folder)
+                .map(|workspace| workspace.files(5_000))
+                .unwrap_or_default();
+            let _ = sender.send(files);
+            context.request_repaint();
+        });
+        let files = match self.workspace_files.take() {
+            Some(listing) if listing.root == root => listing.files,
+            _ => Vec::new(),
+        };
+        self.workspace_files = Some(WorkspaceFiles {
+            root,
+            listed_at: Instant::now(),
+            files,
+            pending: Some(pending),
+        });
     }
 
     pub(super) fn composer(&mut self, ui: &mut egui::Ui) {
@@ -227,7 +251,7 @@ impl JanusApp {
         let busy = self.active.contains_key(&id);
         let question_open = self.questions.contains_key(&id);
         let files: &[String] = match (&self.workspace_files, &chat.workspace) {
-            (Some((root, _, files)), Some(workspace)) if root == workspace => files,
+            (Some(listing), Some(workspace)) if &listing.root == workspace => &listing.files,
             _ => &[],
         };
         let usage = chat
@@ -309,6 +333,9 @@ impl JanusApp {
         }
         if action.wants_files {
             self.list_workspace_files(index, ui.ctx());
+        }
+        if action.picked_file {
+            self.focus_input = true;
         }
         if let Some(prompt) = action
             .pick_prompt
@@ -587,4 +614,13 @@ impl JanusApp {
             self.toast = None;
         }
     }
+}
+
+/// The files of a workspace that `@` offers in the message field.
+pub(super) struct WorkspaceFiles {
+    root: std::path::PathBuf,
+    listed_at: Instant,
+    files: Vec<String>,
+    /// A newer list, being made.
+    pending: Option<std::sync::mpsc::Receiver<Vec<String>>>,
 }

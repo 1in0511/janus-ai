@@ -256,7 +256,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
         result["gitignored_entries"] = json!(gitignored);
         if found_none {
             result["note"] = json!(format!(
-                "{gitignored} files or folders listed in the workspace's .gitignore were not looked in; give one as path, or set include_hidden, to search them."
+                "{gitignored} files or folders listed in the workspace's .gitignore were not looked in; set include_hidden to search them too."
             ));
         }
     }

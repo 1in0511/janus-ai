@@ -299,13 +299,12 @@ fn edit_text(before: &str, old: &str, new: &str, all: bool) -> Result<String, St
         }
         None => new,
     };
-    if let Some(after) = edit_at_line(before, first, &plain_old, &plain_new) {
+    // The numbers say which lines are meant, unless every match is.
+    if !all && let Some(after) = edit_at_line(before, first, &plain_old, &plain_new) {
         return Ok(after);
     }
-    // The numbers are from an earlier read; the text may have moved since.
-    if let Some(after) = exact_edit(before, &plain_old, &plain_new, all)? {
-        return Ok(after);
-    }
+    // The numbers are from an earlier read and the lines may have moved since; numbered
+    // text is whole lines, so only whole lines match.
     if let Some(after) = loose_edit(before, &plain_old, &plain_new, all)? {
         return Ok(after);
     }
@@ -365,13 +364,15 @@ fn wanted_lines(old: &str) -> (Vec<&str>, bool) {
     (wanted, whole)
 }
 
-/// `new` in the line endings of the line at `span`.
+/// `new` in the line endings of the line at `span`, or of the file for a last line
+/// without one.
 fn ending_of(before: &str, span: (usize, usize, usize), new: &str) -> String {
-    if before[span.1..span.2].starts_with('\r') {
-        to_crlf(new)
+    let crlf = if span.1 == span.2 {
+        uses_crlf(before)
     } else {
-        new.to_owned()
-    }
+        before[span.1..span.2].starts_with('\r')
+    };
+    if crlf { to_crlf(new) } else { new.to_owned() }
 }
 
 /// The lines from line `first` (counted from 1) replaced, when they read as `old` with
