@@ -67,7 +67,19 @@ impl Repository {
             }
             None => bytes,
         };
-        let media_type = validate(name, bytes)?;
+        // Text in GBK or UTF-16, as Excel and Notepad on Windows often save it, is kept
+        // as UTF-8.
+        let decoded;
+        let (bytes, media_type) = match validate(name, bytes) {
+            Ok(media_type) => (bytes, media_type),
+            Err(error) => match crate::platform::encoding::decode(bytes) {
+                Some((text, _)) => {
+                    decoded = text;
+                    (decoded.as_bytes(), validate(name, decoded.as_bytes())?)
+                }
+                None => return Err(error),
+            },
+        };
         fs::create_dir_all(&self.directory).map_err(|_| {
             t!(
                 "无法创建附件目录",

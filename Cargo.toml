@@ -60,7 +60,7 @@ eframe = { version = "0.31.1", default-features = false, features = ["wgpu"] }
 # [metal, webgpu, wgsl], leaving no usable backend on Windows -- so
 # `-W unused-crate-dependencies` reporting it as unused is expected, not actionable.
 wgpu = { version = "24", default-features = false, features = ["dx12"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -1,3 +1,4 @@
+pub(crate) mod encoding;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub(crate) mod single_instance;

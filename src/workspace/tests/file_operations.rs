@@ -470,3 +470,19 @@ fn office_files_are_read_as_their_text() {
         "1: ## Sheet: Sheet1\n2: Row,A,B,C\n3: 2,,total,42"
     );
 }
+
+#[test]
+fn text_in_gbk_is_read_and_said_to_be_gbk() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    fs::write(root.join("old.txt"), b"\xd6\xd0\xce\xc4\n\xb2\xe2\xca\xd4").unwrap();
+    let read = ok(&workspace, "read_file", json!({"path":"old.txt"}));
+    let value: serde_json::Value = serde_json::from_str(&read.output).unwrap();
+    assert_eq!(value["content"], "1: 中文\n2: 测试");
+    assert_eq!(value["encoding"], "GB18030");
+    let edit = workspace.execute(
+        "edit_file",
+        &json!({"path":"old.txt","old_text":"中文","new_text":"英文"}).to_string(),
+    );
+    assert!(edit.output.contains("error"), "{}", edit.output);
+}

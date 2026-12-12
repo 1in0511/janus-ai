@@ -16,6 +16,11 @@ use std::{
 
 /// A regular UTF-8 text file in the workspace, at most 1 MiB.
 pub(super) fn read_text(dir: &Dir, path: &Path) -> Result<String, String> {
+    text(read_small(dir, path)?)
+}
+
+/// A regular file in the workspace, at most 1 MiB.
+fn read_small(dir: &Dir, path: &Path) -> Result<Vec<u8>, String> {
     let file = dir
         .open(path)
         .map_err(|error| denied(&error, t!("无法打开文件", "Cannot open the file")))?;
@@ -41,6 +46,10 @@ pub(super) fn read_text(dir: &Dir, path: &Path) -> Result<String, String> {
         )
         .into());
     }
+    Ok(bytes)
+}
+
+fn text(bytes: Vec<u8>) -> Result<String, String> {
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
         return Err(t!(
             "文件是 UTF-16 编码，可用 run_command 配合 iconv 读取或转换",
@@ -297,6 +306,7 @@ pub(super) fn execute(
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
         let office = crate::office::kind(&path.to_string_lossy());
+        let mut encoding = None;
         let text = if pdf || office.is_some() {
             let bytes = read_document(&dir, &path)?;
             match office {
@@ -304,7 +314,18 @@ pub(super) fn execute(
                 None => pdf_text(&bytes)?,
             }
         } else {
-            read_text(&dir, &path)?
+            let bytes = read_small(&dir, &path)?;
+            let decoded = std::str::from_utf8(&bytes)
+                .is_err()
+                .then(|| crate::platform::encoding::decode(&bytes))
+                .flatten();
+            match decoded {
+                Some((text, name)) => {
+                    encoding = Some(name);
+                    text
+                }
+                None => text(bytes)?,
+            }
         };
         let start = args
             .get("start_line")
@@ -333,6 +354,12 @@ pub(super) fn execute(
         }
         let mut page =
             json!({"content":content.join("\n"),"total_lines":lines.len(),"start_line":start});
+        if let Some(encoding) = encoding {
+            page["encoding"] = json!(encoding);
+            page["note"] = json!(format!(
+                "Decoded from {encoding}. edit_file and write_file work in UTF-8: convert the file first (for example with iconv) if it must keep {encoding}."
+            ));
+        }
         let next = start.saturating_add(content.len() as u64);
         if next <= lines.len() as u64 {
             page["next_page_arguments"] =

@@ -115,3 +115,23 @@ fn office_files_are_kept_as_their_text() {
     assert!(legacy.unwrap_err().contains("旧版 Office"));
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn text_in_gbk_or_utf16_is_kept_as_utf8() {
+    let store = store();
+    let repository = Repository::new(&store.path);
+    let mut file = repository
+        .add_bytes(
+            "销量.csv",
+            b"\xc3\xfb\xb3\xc6,\xca\xfd\xc1\xbf\r\n\xc6\xbb\xb9\xfb,3",
+        )
+        .unwrap();
+    hydrate(&mut file).unwrap();
+    assert_eq!(file.text(), Some("名称,数量\r\n苹果,3"));
+    let mut utf16 = vec![0xff, 0xfe];
+    utf16.extend("备注".encode_utf16().flat_map(u16::to_le_bytes));
+    let mut file = repository.add_bytes("notes.txt", &utf16).unwrap();
+    hydrate(&mut file).unwrap();
+    assert_eq!(file.text(), Some("备注"));
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}
