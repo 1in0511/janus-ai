@@ -289,8 +289,13 @@ fn a_command_returns_when_it_ends_though_a_detached_child_holds_its_output() {
             "{result}"
         );
     }
+    // Bubblewrap reports its child's signal as an exit code of 128 and the signal.
     let killed = command(&workspace, json!({"command":"kill -9 $$"}));
-    assert_eq!(killed["error"], "命令被信号 9 终止", "{killed}");
+    let expected = match cfg!(target_os = "macos") {
+        true => "命令被信号 9 终止",
+        false => "命令退出码：137",
+    };
+    assert_eq!(killed["error"], expected, "{killed}");
     fs::remove_dir_all(root).unwrap();
 }
 
