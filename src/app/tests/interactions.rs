@@ -1328,3 +1328,45 @@ fn the_arrows_beside_a_regenerated_reply_go_back_to_an_earlier_one() {
     let output = chat_frame(&mut app, &context, vec![]);
     assert!(shows(&output, "1 / 2"));
 }
+
+#[test]
+fn a_long_history_draws_only_the_chats_in_view() {
+    let mut app = app();
+    let now = crate::domain::now();
+    for index in 0..3000u64 {
+        let mut chat = Chat::new(100 + index);
+        chat.title = format!("History {index}");
+        chat.messages.push(Message::text(Role::User, "hello"));
+        // One a day, going back about eight years.
+        chat.updated_at = now - index * 86_400;
+        app.state.chats.push(chat);
+    }
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let output = context.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900., 650.),
+            )),
+            ..Default::default()
+        },
+        |context| app.draw(context),
+    );
+    let texts: Vec<String> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    let rows = texts
+        .iter()
+        .filter(|text| text.starts_with("History "))
+        .count();
+    assert!((5..40).contains(&rows), "{rows} rows drawn");
+    for label in ["今天", "最近一周", "最近 30 天"] {
+        assert!(texts.iter().any(|text| text == label), "{label}: {texts:?}");
+    }
+}

@@ -10,6 +10,12 @@ pub(crate) fn today() -> String {
 
 /// The date `days` after 1970-01-01, as YYYY-MM-DD.
 pub(crate) fn date(days: i64) -> String {
+    let (year, month, day) = civil(days);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The year, month and day `days` after 1970-01-01.
+pub(crate) fn civil(days: i64) -> (i64, i64, i64) {
     // Howard Hinnant's civil-from-days.
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -25,7 +31,7 @@ pub(crate) fn date(days: i64) -> String {
         month_index - 9
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
+    (year, month, day)
 }
 
 #[cfg(unix)]

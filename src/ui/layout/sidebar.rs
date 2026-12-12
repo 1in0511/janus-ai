@@ -68,6 +68,72 @@ pub(crate) fn listed<'a>(chats: &'a [Chat], matches: Option<&[u64]>) -> Vec<&'a 
     listed
 }
 
+/// Where a chat goes in the sidebar: pinned, by how recent it is, then by month this
+/// year and by year before.
+#[derive(Clone, Copy, PartialEq)]
+enum Group {
+    Pinned,
+    Today,
+    Week,
+    Month,
+    InMonth(i64, i64),
+    InYear(i64),
+}
+
+impl Group {
+    fn of(chat: &Chat, now: u64) -> Self {
+        let age = now.saturating_sub(chat.updated_at);
+        if chat.pinned {
+            Group::Pinned
+        } else if age < 86_400 {
+            Group::Today
+        } else if age < 7 * 86_400 {
+            Group::Week
+        } else if age < 30 * 86_400 {
+            Group::Month
+        } else {
+            let (year, month, _) = crate::domain::date::civil((chat.updated_at / 86_400) as i64);
+            let (this_year, ..) = crate::domain::date::civil((now / 86_400) as i64);
+            if year == this_year {
+                Group::InMonth(year, month)
+            } else {
+                Group::InYear(year)
+            }
+        }
+    }
+
+    fn label(self) -> String {
+        const MONTHS: [&str; 12] = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        match self {
+            Group::Pinned => t!("已置顶", "Pinned").into(),
+            Group::Today => t!("今天", "Today").into(),
+            Group::Week => t!("最近一周", "Last 7 days").into(),
+            Group::Month => t!("最近 30 天", "Last 30 days").into(),
+            Group::InMonth(year, month) => {
+                let name = MONTHS[(month as usize).clamp(1, 12) - 1];
+                tf!("{year} 年 {month} 月", "{name} {year}")
+            }
+            Group::InYear(year) => tf!("{year} 年", "{year}"),
+        }
+    }
+}
+
+/// Height of a chat's row in the sidebar.
+const ROW_HEIGHT: f32 = 36.;
+
 pub(crate) fn show(
     context: &egui::Context,
     openness: f32,
@@ -154,28 +220,33 @@ pub(crate) fn show(
             }
 
             scroll::show(ui, "chat-history", ScrollArea::vertical(), |ui| {
-                let mut previous_group = "";
+                let now = now();
+                let mut previous_group = None;
+                // Rows out of view only take their space, so thousands of chats (an
+                // imported history) cost little each frame.
+                let visible = ui.clip_rect();
+                let step = ROW_HEIGHT + ui.spacing().item_spacing.y;
+                let mut skipped = 0.;
                 for chat in &chats {
                     let id = chat.id;
                     let title = &chat.title;
-                    let group = if chat.pinned {
-                        t!("已置顶", "Pinned")
-                    } else if now().saturating_sub(chat.updated_at) < 86_400 {
-                        t!("今天", "Today")
-                    } else if now().saturating_sub(chat.updated_at) < 604_800 {
-                        t!("最近一周", "Last 7 days")
-                    } else {
-                        t!("更早", "Earlier")
-                    };
-                    if group != previous_group {
+                    let group = Group::of(chat, now);
+                    if previous_group != Some(group) {
+                        ui.add_space(std::mem::take(&mut skipped));
                         ui.add_space(10.);
-                        ui.label(RichText::new(group).small().weak());
-                        previous_group = group;
+                        ui.label(RichText::new(group.label()).small().weak());
+                        previous_group = Some(group);
                     }
+                    let top = ui.cursor().top() + skipped;
                     let selected = state.page == Page::Chat && state.selected == Some(id);
+                    if (top + ROW_HEIGHT < visible.top() || top > visible.bottom()) && !selected {
+                        skipped += step;
+                        continue;
+                    }
+                    ui.add_space(std::mem::take(&mut skipped));
                     let response = ui.add(
                         egui::Button::new(title.as_str())
-                            .min_size(egui::vec2(ui.available_width(), 36.))
+                            .min_size(egui::vec2(ui.available_width(), ROW_HEIGHT))
                             .selected(selected)
                             .truncate()
                             .corner_radius(theme::palette(ui.ctx()).radius)
@@ -230,22 +301,26 @@ pub(crate) fn show(
                         Some(4) => action = Some(Action::Delete(id)),
                         _ => {}
                     }
-                    // The title, the folder the chat works in, and what is going on.
-                    let mut tooltip = title.clone();
-                    if let Some(workspace) = &chat.workspace {
-                        tooltip.push('\n');
-                        tooltip.push_str(&workspace.display().to_string());
+                    // The title, the folder the chat works in, and what is going on, put
+                    // together only for the row under the pointer.
+                    if response.hovered() {
+                        let mut tooltip = title.clone();
+                        if let Some(workspace) = &chat.workspace {
+                            tooltip.push('\n');
+                            tooltip.push_str(&workspace.display().to_string());
+                        }
+                        if let Some(activity) = activity {
+                            tooltip.push('\n');
+                            tooltip.push_str(match activity {
+                                Activity::Running => t!("正在回复", "Replying"),
+                                Activity::Waiting => t!("等待你的回答", "Waiting for you"),
+                                Activity::Unseen => t!("有新回复", "New reply"),
+                            });
+                        }
+                        response.tooltip(tooltip);
                     }
-                    if let Some(activity) = activity {
-                        tooltip.push('\n');
-                        tooltip.push_str(match activity {
-                            Activity::Running => t!("正在回复", "Replying"),
-                            Activity::Waiting => t!("等待你的回答", "Waiting for you"),
-                            Activity::Unseen => t!("有新回复", "New reply"),
-                        });
-                    }
-                    response.tooltip(tooltip);
                 }
+                ui.add_space(skipped);
             });
         });
     let rect = sidebar.response.rect;
@@ -260,4 +335,32 @@ pub(crate) fn show(
         .rect_filled(separator, 0., separator_color.gamma_multiply(openness));
 
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_chats_are_grouped_by_month_this_year_and_by_year_before() {
+        // 2026-12-12 12:00 UTC.
+        let now = 20_799 * 86_400 + 43_200;
+        let at = |days_ago: u64, pinned: bool| {
+            let mut chat = Chat::new(1);
+            chat.updated_at = now - days_ago * 86_400;
+            chat.pinned = pinned;
+            Group::of(&chat, now).label()
+        };
+        assert_eq!(at(400, true), "已置顶");
+        assert_eq!(at(0, false), "今天");
+        assert_eq!(at(3, false), "最近一周");
+        assert_eq!(at(20, false), "最近 30 天");
+        assert_eq!(at(45, false), "2026 年 10 月");
+        assert_eq!(at(340, false), "2026 年 1 月");
+        assert_eq!(at(400, false), "2025 年");
+        crate::i18n::english_on_this_thread(true);
+        let english = (at(45, false), at(800, false));
+        crate::i18n::english_on_this_thread(false);
+        assert_eq!(english, ("October 2026".into(), "2024".into()));
+    }
 }
