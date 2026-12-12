@@ -309,6 +309,27 @@ pub(super) fn show(
             ))
             .weak(),
         );
+        ui.add_space(4.);
+        ui.label(t!("请求头（JSON）", "Request headers (JSON)"));
+        action.edited |= ui
+            .add(
+                egui::TextEdit::multiline(&mut draft.headers)
+                    .code_editor()
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(r#"{"X-Title": "Janus"}"#),
+            )
+            .changed();
+        if let Err(error) = draft.request_headers() {
+            ui.colored_label(theme::palette(ui.ctx()).error_text(), error);
+        }
+        ui.label(
+            RichText::new(t!(
+                "随发往这个服务的每个请求发送，包括读取模型列表，供需要自己请求头的网关使用（如 Cloudflare AI Gateway、Portkey、Helicone）。同名时替换 Janus 原本发送的请求头，包括 API 密钥。和 API 密钥一样保存在本机。",
+                "Sent with every request to this service, model listing included, for gateways that ask for their own (such as Cloudflare AI Gateway, Portkey or Helicone). A header of the same name replaces the one Janus would send, the API key's included. Kept on this computer like the API key."
+            ))
+            .weak(),
+        );
         action.edited |= controls::seconds(
             ui,
             t!("建立连接超时", "Connect timeout"),

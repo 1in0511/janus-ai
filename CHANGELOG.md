@@ -6,6 +6,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Added
 
+- Request headers for a service, under its Advanced connection: a JSON object sent with every request to it, model listing included, for gateways that ask for their own, such as Cloudflare AI Gateway, Portkey or Helicone. A header of the same name replaces the one Janus would send, the API key's included.
 - English interface, following the system language, alongside Simplified Chinese.
 - Dark appearance that follows the system, or can be fixed to light or dark.
 - MCP tools in workspace chats, from local servers or remote ones over Streamable HTTP, set up with the usual `mcpServers` JSON.

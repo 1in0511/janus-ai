@@ -283,3 +283,45 @@ fn a_refused_request_with_pictures_says_the_model_may_not_take_them() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn a_service_s_own_headers_go_with_every_request_and_replace_janus_s() {
+    let (mut settings, server) = scripted_service(vec![
+        (
+            "200 OK",
+            "application/json",
+            r#"{"data":[{"id":"gateway-model"}]}"#,
+        ),
+        (
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"stop here"}}"#,
+        ),
+    ]);
+    settings.model = "gateway-model".into();
+    settings.connection.headers =
+        r#"{"X-Title": "Janus", "Authorization": "Bearer gateway-token"}"#.into();
+    let models = run_request(crate::inference::fetch_models(&settings)).unwrap();
+    assert_eq!(models.models, ["gateway-model"]);
+    run_request(stream_chat(&settings, &[], |_| {}, |_| {})).unwrap_err();
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        let request = request.to_ascii_lowercase();
+        assert!(request.contains("x-title: janus"), "{request}");
+        // One authorization header, the gateway's.
+        assert_eq!(request.matches("authorization:").count(), 1, "{request}");
+        assert!(
+            request.contains("authorization: bearer gateway-token"),
+            "{request}"
+        );
+        assert!(!request.contains("test-credential"), "{request}");
+    }
+    // A header Janus cannot send is named before anything is sent.
+    settings.connection.headers = r#"{"Content-Length": "1"}"#.into();
+    let error = run_request(stream_chat(&settings, &[], |_| {}, |_| {})).unwrap_err();
+    assert!(
+        error.contains("Content-Length") && error.contains("请求头"),
+        "{error}"
+    );
+}

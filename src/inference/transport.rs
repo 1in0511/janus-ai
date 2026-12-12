@@ -55,7 +55,14 @@ pub(super) fn authenticate(
         value.set_sensitive(true);
         request = request.header(&auth.header, value);
     }
-    Ok(request)
+    let headers = settings.request_headers().map_err(|error| {
+        tf!(
+            "{}（服务设置 → 高级连接 → 请求头）",
+            "{} (service settings → Advanced connection → Request headers)",
+            error
+        )
+    })?;
+    Ok(request.headers(headers))
 }
 
 pub(super) fn client(settings: &Settings) -> Result<Client> {

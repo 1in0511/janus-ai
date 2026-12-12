@@ -53,8 +53,52 @@ pub(crate) struct ModelService {
     /// `{"temperature": 0.7}`; kept as written.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub parameters: String,
+    /// Headers sent with every request to this service, as a JSON object of strings,
+    /// for gateways that ask for their own, such as `{"cf-aig-authorization": "…"}`;
+    /// kept as written.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub headers: String,
 }
 impl ModelService {
+    /// The extra request headers, which replace any Janus would send under the same
+    /// name, the API key's included.
+    pub(crate) fn request_headers(&self) -> Result<reqwest::header::HeaderMap, String> {
+        use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+        let mut headers = HeaderMap::new();
+        if self.headers.trim().is_empty() {
+            return Ok(headers);
+        }
+        let invalid = || -> String {
+            t!(
+                "请求头必须是一个值为字符串的 JSON 对象，例如 {\"X-Title\": \"Janus\"}",
+                "Request headers must be a JSON object of strings, such as {\"X-Title\": \"Janus\"}"
+            )
+            .into()
+        };
+        let Ok(serde_json::Value::Object(fields)) = serde_json::from_str(&self.headers) else {
+            return Err(invalid());
+        };
+        for (name, value) in fields {
+            let value = value.as_str().ok_or_else(invalid)?;
+            let name = name.trim();
+            // These describe the connection and the body, which Janus sets itself.
+            let reserved = ["host", "content-length", "transfer-encoding", "connection"];
+            let header = HeaderName::from_bytes(name.as_bytes())
+                .ok()
+                .filter(|header| !reserved.contains(&header.as_str()))
+                .ok_or_else(|| tf!("不能使用请求头 {name}", "The header {name} cannot be used"))?;
+            let mut value = HeaderValue::from_str(value.trim()).map_err(|_| {
+                tf!(
+                    "请求头 {name} 的值无效",
+                    "The value of header {name} is not valid"
+                )
+            })?;
+            value.set_sensitive(true);
+            headers.insert(header, value);
+        }
+        Ok(headers)
+    }
+
     /// The request parameters as a JSON object, or nothing when none are set.
     pub(crate) fn request_parameters(
         &self,
@@ -92,6 +136,7 @@ impl Default for ModelService {
             reasoning: Default::default(),
             reasoning_profiles: Default::default(),
             parameters: String::new(),
+            headers: String::new(),
         }
     }
 }

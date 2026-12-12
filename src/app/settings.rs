@@ -189,6 +189,7 @@ impl JanusApp {
             {
                 if service.base_url != previous.base_url
                     || service.api_key != previous.api_key
+                    || service.headers != previous.headers
                     || service.provider != previous.provider
                     || service.protocol != previous.protocol
                 {
@@ -214,6 +215,7 @@ impl JanusApp {
                     .is_none_or(|old| {
                         old.base_url != service.base_url
                             || old.api_key != service.api_key
+                            || old.headers != service.headers
                             || old.enabled != service.enabled
                             || old.provider != service.provider
                             || old.protocol != service.protocol
