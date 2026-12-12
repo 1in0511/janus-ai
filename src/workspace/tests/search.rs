@@ -77,6 +77,15 @@ fn searches_skip_what_gitignore_lists_and_clip_long_lines() {
     };
     let found = get("search_files", json!({"pattern":"needle"}));
     assert_eq!(paths(&found), ["keep.log", "src/app.js"]);
+    assert_eq!(found["gitignored_entries"], 2);
+    assert!(found.get("note").is_none());
+    // Nothing found, but something ignored: the result says where it did not look.
+    let logs = get("search_files", json!({"pattern":"needle","glob":"debug.*"}));
+    assert!(paths(&logs).is_empty());
+    assert!(
+        logs["note"].as_str().unwrap().contains(".gitignore"),
+        "{logs}"
+    );
     let globbed = get("glob_files", json!({"pattern":"**/*.js"}));
     assert_eq!(paths(&globbed), ["src/app.js"]);
     // Asked for by name, or with include_hidden, what is ignored is still searched;
@@ -88,6 +97,14 @@ fn searches_skip_what_gitignore_lists_and_clip_long_lines() {
         "{line}"
     );
     assert!(line.contains("aneedleb"));
+    // A match that runs across the line shows only its start.
+    let wide = get(
+        "search_files",
+        json!({"path":"dist","pattern":"a.*b","regex":true}),
+    );
+    let line = wide["matches"][0]["text"].as_str().unwrap();
+    assert!(line.len() < 1000, "{}", line.len());
+    assert_eq!(wide["truncated"], false);
     let everything = get(
         "search_files",
         json!({"pattern":"needle","include_hidden":true}),

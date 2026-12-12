@@ -585,5 +585,85 @@ fn writing_a_file_makes_the_folders_on_the_way() {
     }
     assert!(!root.join(".git").exists());
     assert!(!root.parent().unwrap().join("outside").exists());
+    // A write that cannot go through makes no folders for it.
+    let big = "x".repeat(2 * 1024 * 1024);
+    for args in [
+        json!({"path":"left/over/f.txt"}),
+        json!({"path":"left/over/f.txt","content":big}),
+        json!({"path":"left/over/","content":"x"}),
+    ] {
+        let result = workspace.execute("write_file", &args.to_string());
+        assert!(result.output.contains("error"), "{}", result.output);
+    }
+    assert!(!root.join("left").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn line_numbers_in_old_text_never_reach_the_file_or_the_wrong_lines() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let edit = |file: &str, before: &str, args: serde_json::Value| -> (String, String) {
+        fs::write(root.join(file), before).unwrap();
+        let mut args = args;
+        args["path"] = json!(file);
+        let result = workspace.execute("edit_file", &args.to_string());
+        let value: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+        (
+            fs::read_to_string(root.join(file)).unwrap(),
+            value["error"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
+    // A blank numbered line is no text to look for.
+    for old in ["5: ", "1:\n2:"] {
+        let (after, error) = edit(
+            "a.txt",
+            "abc\ndef\n",
+            json!({"old_text":old,"new_text":"X","replace_all":true}),
+        );
+        assert_eq!(after, "abc\ndef\n");
+        assert!(!error.is_empty());
+    }
+    // New text numbered only in part is refused, not written with its numbers.
+    let (after, error) = edit(
+        "b.rs",
+        "fn a() {\n    x();\n}\n",
+        json!({"old_text":"2:     x();\n3: }","new_text":"2:     x();\n    y();\n3: }"}),
+    );
+    assert_eq!(after, "fn a() {\n    x();\n}\n");
+    assert!(error.contains("new_text"), "{error}");
+    // Lines that really start with numbers are matched as written first.
+    let (after, error) = edit(
+        "codes.yaml",
+        "codes:\n200: OK   \n201: Created\nmessages:\nOK\nCreated\n",
+        json!({"old_text":"200: OK\n201: Created","new_text":"200: Fine\n201: Made"}),
+    );
+    assert_eq!(error, "");
+    assert_eq!(
+        after,
+        "codes:\n200: Fine\n201: Made\nmessages:\nOK\nCreated\n"
+    );
+    // The numbers say which of two equal places is meant.
+    let (after, _) = edit(
+        "c.txt",
+        "one\ntwo\none\ntwo\n",
+        json!({"old_text":"3: one\n4: two","new_text":"3: uno\n4: dos"}),
+    );
+    assert_eq!(after, "one\ntwo\nuno\ndos\n");
+    // An LF part of a file with some CRLF lines stays LF.
+    let (after, _) = edit(
+        "d.txt",
+        "x\r\nfoo  \nbar\nbaz\n",
+        json!({"old_text":"foo\nbar\n","new_text":"one\ntwo\n"}),
+    );
+    assert_eq!(after, "x\r\none\ntwo\nbaz\n");
+    // A number too large to count on from is not a line number.
+    let (after, error) = edit(
+        "e.txt",
+        "x\n",
+        json!({"old_text":"18446744073709551615: x","new_text":"y"}),
+    );
+    assert_eq!(after, "x\n");
+    assert!(!error.is_empty());
     fs::remove_dir_all(root).unwrap();
 }

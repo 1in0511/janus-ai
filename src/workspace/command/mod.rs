@@ -16,10 +16,19 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 
 fn decode_output(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
-    let (data, big_endian) = if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
-        (rest, false)
-    } else if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
-        (rest, true)
+    match utf16_order(bytes) {
+        Some((mark, big_endian)) => utf16_text(&bytes[mark..], big_endian).into(),
+        None => String::from_utf8_lossy(bytes),
+    }
+}
+
+/// How output in UTF-16, as Windows programs may write it, is laid out: the length of
+/// its byte order mark and whether it is big-endian. `None` for anything else.
+fn utf16_order(bytes: &[u8]) -> Option<(usize, bool)> {
+    if bytes.starts_with(&[0xff, 0xfe]) {
+        Some((2, false))
+    } else if bytes.starts_with(&[0xfe, 0xff]) {
+        Some((2, true))
     } else if cfg!(windows)
         && bytes.len() >= 8
         && bytes
@@ -28,10 +37,13 @@ fn decode_output(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
             .count()
             >= bytes.len().div_ceil(6)
     {
-        (bytes, false)
+        Some((0, false))
     } else {
-        return String::from_utf8_lossy(bytes);
-    };
+        None
+    }
+}
+
+fn utf16_text(data: &[u8], big_endian: bool) -> String {
     let units = data.chunks_exact(2).map(|p| {
         if big_endian {
             u16::from_be_bytes([p[0], p[1]])
@@ -41,8 +53,26 @@ fn decode_output(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     });
     char::decode_utf16(units)
         .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .collect::<String>()
-        .into()
+        .collect()
+}
+
+/// How much of `bytes` is whole UTF-8 characters at its end: a character cut short at
+/// the end is left out, whatever comes before it.
+fn whole_characters(bytes: &[u8]) -> usize {
+    let end = bytes.len();
+    for back in 1..=end.min(4) {
+        let byte = bytes[end - back];
+        if byte & 0xc0 != 0x80 {
+            let length = match byte {
+                0xf0.. => 4,
+                0xe0.. => 3,
+                0xc0.. => 2,
+                _ => 1,
+            };
+            return if length > back { end - back } else { end };
+        }
+    }
+    end
 }
 
 pub(super) async fn run(
@@ -162,24 +192,76 @@ impl Captured {
             all.extend_from_slice(&self.tail);
             return decode_output(&all).into_owned();
         }
-        // Cut at whole UTF-8 characters on both sides of what was left out.
-        let mut head = self.head.as_slice();
-        if let Err(error) = std::str::from_utf8(head)
-            && error.error_len().is_none()
-        {
-            head = &head[..error.valid_up_to()];
-        }
-        let tail = &self.tail[self
-            .tail
-            .iter()
-            .take_while(|byte| **byte & 0xc0 == 0x80)
-            .count()..];
+        // Cut at whole characters on both sides of what was left out.
+        let order = utf16_order(&self.head);
+        let (head, tail) = match order {
+            Some((mark, _)) => {
+                let head = &self.head[mark..];
+                // The tail starts on a whole code unit, counted from the mark.
+                let skip = (head.len() + self.left_out) % 2;
+                let tail = self.tail.get(skip..).unwrap_or_default();
+                (&head[..head.len() & !1], &tail[..tail.len() & !1])
+            }
+            None => {
+                let continuing = self
+                    .tail
+                    .iter()
+                    .take(3)
+                    .take_while(|byte| **byte & 0xc0 == 0x80)
+                    .count();
+                (
+                    &self.head[..whole_characters(&self.head)],
+                    &self.tail[continuing..],
+                )
+            }
+        };
+        let text = |bytes: &[u8]| match order {
+            Some((_, big_endian)) => utf16_text(bytes, big_endian),
+            None => String::from_utf8_lossy(bytes).into_owned(),
+        };
+        let mark = order.map_or(0, |(mark, _)| mark);
         let left_out =
-            self.left_out + (self.head.len() - head.len()) + (self.tail.len() - tail.len());
+            self.left_out + (self.head.len() - mark - head.len()) + (self.tail.len() - tail.len());
         format!(
             "{}\n[… {left_out} bytes left out …]\n{}",
-            decode_output(head),
-            decode_output(tail)
+            text(head),
+            text(tail)
         )
+    }
+}
+
+#[cfg(test)]
+mod captured_tests {
+    use super::*;
+
+    fn captured(bytes: &[u8], chunk: usize) -> String {
+        let mut captured = Captured::default();
+        for piece in bytes.chunks(chunk) {
+            captured.push(piece);
+        }
+        assert!(captured.truncated());
+        captured.text()
+    }
+
+    #[test]
+    fn long_output_is_cut_at_whole_characters() {
+        // Two bad bytes first, so the head's cut falls inside a character; the cut
+        // still leaves no broken character of its own.
+        let mut bytes = vec![0xff, 0xff];
+        bytes.extend("文".repeat(60_000).as_bytes());
+        for chunk in [1, 7, 4096, 100_000] {
+            let text = captured(&bytes, chunk);
+            assert_eq!(text.matches('\u{fffd}').count(), 2, "chunk {chunk}");
+        }
+        // UTF-16 with a byte order mark, as Windows programs write it.
+        let mut wide = vec![0xff, 0xfe];
+        for unit in "文字abc".repeat(20_000).encode_utf16() {
+            wide.extend(unit.to_le_bytes());
+        }
+        for chunk in [1, 7, 4095, 100_000] {
+            let text = captured(&wide, chunk);
+            assert!(!text.contains('\u{fffd}'), "chunk {chunk}");
+            assert!(text.ends_with("文字abc") && text.starts_with("文字abc"));
+        }
     }
 }

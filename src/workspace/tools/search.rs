@@ -26,7 +26,9 @@ fn around(line: &str, start: usize, end: usize) -> std::borrow::Cow<'_, str> {
     while !line.is_char_boundary(from) {
         from -= 1;
     }
-    let mut to = end.max(start + 1).saturating_add(CONTEXT).min(line.len());
+    // A long match, such as `a.*b` across minified code, shows only its start.
+    let end = end.max(start + 1).min(start + LONG);
+    let mut to = end.saturating_add(CONTEXT).min(line.len());
     while !line.is_char_boundary(to) {
         to += 1;
     }
@@ -103,6 +105,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     let mut visited = 0;
     let mut bytes = 0;
     let mut skipped = 0;
+    let mut gitignored = 0;
     let mut truncated = false;
     'walk: while let Some((path, depth)) = stack.pop() {
         visited += 1;
@@ -148,6 +151,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                         entry.file_type().is_ok_and(|kind| kind.is_dir()),
                     )
                 {
+                    gitignored += 1;
                     continue;
                 }
                 entries.push(path);
@@ -245,7 +249,18 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
             matches.push(json!(relative));
         }
     }
-    Ok(json!({"matches":matches,"truncated":truncated,"skipped_files":skipped}))
+    let found_none = matches.is_empty();
+    let mut result = json!({"matches":matches,"truncated":truncated,"skipped_files":skipped});
+    // What .gitignore lists may be just what was asked for, such as logs: say it is there.
+    if gitignored > 0 {
+        result["gitignored_entries"] = json!(gitignored);
+        if found_none {
+            result["note"] = json!(format!(
+                "{gitignored} files or folders listed in the workspace's .gitignore were not looked in; give one as path, or set include_hidden, to search them."
+            ));
+        }
+    }
+    Ok(result)
 }
 
 impl Workspace {

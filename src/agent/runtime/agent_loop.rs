@@ -46,6 +46,8 @@ const NOTE_BYTES: usize = 2048;
 /// well over a hundred rounds. The one before last is told to save its results, the
 /// last to reply without tools.
 pub(super) const MAX_ROUNDS: usize = 200;
+/// Pages fetched or searches run at the same time, at most.
+const MAX_AT_ONCE: usize = 4;
 /// Earlier requests sent in full with their replies; older ones are only indexed.
 pub(super) const RECENT_REQUESTS: usize = 2;
 /// Bytes of earlier requests the index lists at most, newest first. A user's requests are
@@ -1089,8 +1091,12 @@ pub(super) async fn run(
                     && !tools.needs_approval(&call.name, interaction.map(|i| i.request))
             };
             if alongside(&call) && calls_left.peek().is_some_and(&alongside) {
+                // A few at a time: each holds a connection and up to a page in memory,
+                // and search engines turn away bursts.
                 let mut group = vec![call];
-                while let Some(next) = calls_left.next_if(|next| alongside(next)) {
+                while group.len() < MAX_AT_ONCE
+                    && let Some(next) = calls_left.next_if(|next| alongside(next))
+                {
                     group.push(next);
                 }
                 for call in &group {

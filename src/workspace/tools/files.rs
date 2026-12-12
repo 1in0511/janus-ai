@@ -248,53 +248,89 @@ pub(super) fn edited(before: &str, args: &Value) -> Result<String, String> {
         )
         .into());
     }
-    // The model sees CRLF lines without their `\r`; match and write in the file's own
-    // line endings.
-    let (old, new) = if before.contains("\r\n") && !before.contains(old) {
-        (to_crlf(old), to_crlf(new))
-    } else if uses_crlf(before) {
-        (old.to_owned(), to_crlf(new))
-    } else {
-        (old.to_owned(), new.to_owned())
-    };
-    // Line numbers copied from `read_file` along with the text are not in the file.
-    let (old, new) = match without_line_numbers(&old) {
-        Some(plain) if !before.contains(&old) => {
-            let new = without_line_numbers(&new).unwrap_or(new);
-            (plain, new)
-        }
-        _ => (old, new),
-    };
-    let (old, new) = (old.as_str(), new.as_str());
-    let count = before.matches(old).count();
-    if count == 0 {
-        let after = loose_edit(before, old, new, flag(args, "replace_all"))?;
-        if after.len() > MAX_FILE_BYTES {
-            return Err(t!("修改后的文件超过 1 MiB", "The modified file exceeds 1 MiB").into());
-        }
-        return Ok(after);
-    }
-    if count > 1 && !flag(args, "replace_all") {
-        return Err(tf!(
-            "old_text 匹配 {count} 处，请补充唯一上下文或设置 replace_all",
-            "old_text matches {count} places; add context to make it unique or set replace_all"
-        ));
-    }
-    let after = if flag(args, "replace_all") {
-        before.replace(old, new)
-    } else {
-        before.replacen(old, new, 1)
-    };
+    let after = edit_text(before, old, new, flag(args, "replace_all"))?;
     if after.len() > MAX_FILE_BYTES {
         return Err(t!("修改后的文件超过 1 MiB", "The modified file exceeds 1 MiB").into());
     }
     Ok(after)
 }
 
+/// `before` with `old` replaced by `new`: as written; else in the file's CRLF line
+/// endings, which `read_file` does not show; else whole lines with the spaces at their
+/// ends left out; else, when `old` was copied with `read_file`'s line numbers, the lines
+/// those numbers name.
+fn edit_text(before: &str, old: &str, new: &str, all: bool) -> Result<String, String> {
+    let crlf_new = if uses_crlf(before) {
+        to_crlf(new)
+    } else {
+        new.to_owned()
+    };
+    for (old, new) in [(old.to_owned(), crlf_new), (to_crlf(old), to_crlf(new))] {
+        if let Some(after) = exact_edit(before, &old, &new, all)? {
+            return Ok(after);
+        }
+    }
+    let old = old.replace("\r\n", "\n");
+    let new = new.replace("\r\n", "\n");
+    if let Some(after) = loose_edit(before, &old, &new, all)? {
+        return Ok(after);
+    }
+    let Some((first, plain_old)) = without_line_numbers(&old) else {
+        return Err(missing(before, &old));
+    };
+    if plain_old.trim().is_empty() {
+        return Err(t!(
+            "old_text 去掉行号后是空的；请写出要替换的原文",
+            "old_text is empty without its line numbers; give the text to replace"
+        )
+        .into());
+    }
+    let plain_new = match without_line_numbers(&new) {
+        Some((_, plain)) => plain,
+        None if new
+            .split('\n')
+            .any(|line| without_line_numbers(line).is_some()) =>
+        {
+            return Err(t!(
+                "old_text 带着 read_file 的行号，new_text 却只有部分行带行号；请去掉行号重写两者",
+                "old_text has read_file's line numbers but only some lines of new_text do; write both again without them"
+            )
+            .into());
+        }
+        None => new,
+    };
+    if let Some(after) = edit_at_line(before, first, &plain_old, &plain_new) {
+        return Ok(after);
+    }
+    // The numbers are from an earlier read; the text may have moved since.
+    if let Some(after) = exact_edit(before, &plain_old, &plain_new, all)? {
+        return Ok(after);
+    }
+    if let Some(after) = loose_edit(before, &plain_old, &plain_new, all)? {
+        return Ok(after);
+    }
+    Err(missing(before, &plain_old))
+}
+
+/// `old` replaced where it is in `before` exactly; `None` when it is not there.
+fn exact_edit(before: &str, old: &str, new: &str, all: bool) -> Result<Option<String>, String> {
+    match before.matches(old).count() {
+        0 => Ok(None),
+        count if count > 1 && !all => Err(tf!(
+            "old_text 匹配 {count} 处，请补充唯一上下文或设置 replace_all",
+            "old_text matches {count} places; add context to make it unique or set replace_all"
+        )),
+        _ if all => Ok(Some(before.replace(old, new))),
+        _ => Ok(Some(before.replacen(old, new, 1))),
+    }
+}
+
 /// `text` without the `N: ` that `read_file` puts before each line, when every line
-/// that has text starts with one and the numbers count up one at a time.
-fn without_line_numbers(text: &str) -> Option<String> {
-    let mut expected = None;
+/// that has text starts with one and the numbers count up one at a time; with the
+/// first number.
+fn without_line_numbers(text: &str) -> Option<(u64, String)> {
+    let mut first = None;
+    let mut expected: Option<u64> = None;
     let mut lines = Vec::new();
     for line in text.split('\n') {
         let digits = line.bytes().take_while(u8::is_ascii_digit).count();
@@ -312,10 +348,53 @@ fn without_line_numbers(text: &str) -> Option<String> {
         if expected.is_some_and(|expected| expected != number) {
             return None;
         }
-        expected = Some(number + 1);
+        first.get_or_insert(number);
+        expected = Some(number.checked_add(1)?);
         lines.push(rest);
     }
-    expected.map(|_| lines.join("\n"))
+    first.map(|first| (first, lines.join("\n")))
+}
+
+/// The lines of `old`, without the newline that ends the last one.
+fn wanted_lines(old: &str) -> (Vec<&str>, bool) {
+    let whole = old.ends_with('\n');
+    let mut wanted: Vec<&str> = old.split('\n').collect();
+    if whole {
+        wanted.pop();
+    }
+    (wanted, whole)
+}
+
+/// `new` in the line endings of the line at `span`.
+fn ending_of(before: &str, span: (usize, usize, usize), new: &str) -> String {
+    if before[span.1..span.2].starts_with('\r') {
+        to_crlf(new)
+    } else {
+        new.to_owned()
+    }
+}
+
+/// The lines from line `first` (counted from 1) replaced, when they read as `old` with
+/// spaces at line ends left out.
+fn edit_at_line(before: &str, first: u64, old: &str, new: &str) -> Option<String> {
+    let lines = line_spans(before);
+    let (wanted, whole) = wanted_lines(old);
+    let start = usize::try_from(first).ok()?.checked_sub(1)?;
+    let spans = lines.get(start..start.checked_add(wanted.len())?)?;
+    let same = spans
+        .iter()
+        .zip(&wanted)
+        .all(|(span, want)| before[span.0..span.1].trim_end() == want.trim_end());
+    if !same {
+        return None;
+    }
+    let last = spans[spans.len() - 1];
+    Some(format!(
+        "{}{}{}",
+        &before[..spans[0].0],
+        ending_of(before, spans[0], new),
+        &before[if whole { last.2 } else { last.1 }..]
+    ))
 }
 
 /// The most of one line `read_file` shows: less than a page, so a file whose lines are
@@ -326,11 +405,70 @@ const MAX_LINE_BYTES: usize = 48 * 1024;
 const SHOWN_BYTES: usize = 4096;
 
 /// An edit whose `old` is not in `before` as written. Models often get the whitespace
-/// at the ends of lines wrong, so whole lines that match with it left out are replaced.
-/// Lines that match only with their indentation left out are not guessed at: the error
-/// shows how they read in the file, so the next try can copy them, and so does a first
-/// line found on its own.
-fn loose_edit(before: &str, old: &str, new: &str, all: bool) -> Result<String, String> {
+/// at the ends of lines wrong, so whole lines that match with it left out are replaced,
+/// each in the line endings of the lines it replaces; `None` when no lines match so.
+fn loose_edit(before: &str, old: &str, new: &str, all: bool) -> Result<Option<String>, String> {
+    let lines = line_spans(before);
+    let (wanted, whole) = wanted_lines(old);
+    if wanted.iter().all(|line| line.trim().is_empty()) {
+        return Ok(None);
+    }
+    let mut starts = matching_lines(before, &lines, &wanted, |line, want| {
+        line.trim_end() == want.trim_end()
+    });
+    if starts.len() > 1 && !all {
+        return Err(tf!(
+            "old_text 忽略行尾空白后匹配 {} 处，请补充唯一上下文或设置 replace_all",
+            "old_text matches {} places when spaces at line ends are ignored; add context to make it unique or set replace_all",
+            starts.len()
+        ));
+    }
+    if starts.is_empty() {
+        return Ok(None);
+    }
+    // Matches that overlap an earlier one are left for it.
+    let mut next = 0;
+    starts.retain(|&start| {
+        let free = start >= next;
+        if free {
+            next = start + wanted.len();
+        }
+        free
+    });
+    let mut after = String::with_capacity(before.len() + new.len());
+    let mut copied = 0;
+    for start in starts {
+        let last = lines[start + wanted.len() - 1];
+        after.push_str(&before[copied..lines[start].0]);
+        after.push_str(&ending_of(before, lines[start], new));
+        copied = if whole { last.2 } else { last.1 };
+    }
+    after.push_str(&before[copied..]);
+    Ok(Some(after))
+}
+
+/// Where the lines of `before` read as `wanted`, by `same`.
+fn matching_lines(
+    before: &str,
+    lines: &[(usize, usize, usize)],
+    wanted: &[&str],
+    same: fn(&str, &str) -> bool,
+) -> Vec<usize> {
+    (0..lines.len().saturating_sub(wanted.len().saturating_sub(1)))
+        .filter(|&start| {
+            wanted.iter().enumerate().all(|(offset, want)| {
+                lines
+                    .get(start + offset)
+                    .is_some_and(|span| same(&before[span.0..span.1], want))
+            })
+        })
+        .collect()
+}
+
+/// Why `old` is not in `before`. Lines that match only with their indentation left out
+/// are not guessed at: the error shows how they read in the file, so the next try can
+/// copy them, and so does a first line found on its own.
+fn missing(before: &str, old: &str) -> String {
     let not_found = || -> String {
         t!(
             "未找到 old_text，文件可能已变化，请重新读取",
@@ -339,28 +477,11 @@ fn loose_edit(before: &str, old: &str, new: &str, all: bool) -> Result<String, S
         .into()
     };
     let lines = line_spans(before);
-    let whole = old.ends_with('\n');
-    let mut wanted: Vec<&str> = old
-        .split('\n')
-        .map(|line| line.trim_end_matches('\r'))
-        .collect();
-    if whole {
-        wanted.pop();
-    }
-    if wanted.iter().all(|line| line.trim().is_empty()) {
-        return Err(not_found());
+    let (wanted, _) = wanted_lines(old);
+    if lines.is_empty() || wanted.iter().all(|line| line.trim().is_empty()) {
+        return not_found();
     }
     let line = |index: usize| &before[lines[index].0..lines[index].1];
-    let find = |same: fn(&str, &str) -> bool| -> Vec<usize> {
-        (0..lines.len().saturating_sub(wanted.len() - 1))
-            .filter(|&start| {
-                wanted
-                    .iter()
-                    .enumerate()
-                    .all(|(offset, want)| same(line(start + offset), want))
-            })
-            .collect()
-    };
     let shown = |start: usize, count: usize| -> String {
         let end = (start + count).min(lines.len());
         let text = &before[lines[start].0..lines[end - 1].1];
@@ -374,44 +495,17 @@ fn loose_edit(before: &str, old: &str, new: &str, all: bool) -> Result<String, S
             text.to_owned()
         }
     };
-    let mut starts = find(|line, want| line.trim_end() == want.trim_end());
-    if starts.len() > 1 && !all {
-        return Err(tf!(
-            "old_text 忽略行尾空白后匹配 {} 处，请补充唯一上下文或设置 replace_all",
-            "old_text matches {} places when spaces at line ends are ignored; add context to make it unique or set replace_all",
-            starts.len()
-        ));
-    }
-    if !starts.is_empty() {
-        // Matches that overlap an earlier one are left for it.
-        let mut next = 0;
-        starts.retain(|&start| {
-            let free = start >= next;
-            if free {
-                next = start + wanted.len();
-            }
-            free
-        });
-        let mut after = String::with_capacity(before.len() + new.len());
-        let mut copied = 0;
-        for start in starts {
-            let last = lines[start + wanted.len() - 1];
-            after.push_str(&before[copied..lines[start].0]);
-            after.push_str(new);
-            copied = if whole { last.2 } else { last.1 };
-        }
-        after.push_str(&before[copied..]);
-        return Ok(after);
-    }
-    let indented = find(|line, want| line.trim() == want.trim());
+    let indented = matching_lines(before, &lines, &wanted, |line, want| {
+        line.trim() == want.trim()
+    });
     if let [start] = indented[..] {
-        return Err(tf!(
+        return tf!(
             "未找到 old_text 原文；忽略缩进后它在第 {}–{} 行。请按文件里的原样（包括缩进）重写 old_text：\n{}",
             "old_text was not found as written; with indentation ignored it is at lines {}–{}. Write old_text again exactly as the file has it, indentation included:\n{}",
             start + 1,
             start + wanted.len(),
             shown(start, wanted.len())
-        ));
+        );
     }
     // The first line that says something, found once on its own: show what follows it.
     if let Some((offset, first)) = wanted
@@ -425,16 +519,16 @@ fn loose_edit(before: &str, old: &str, new: &str, all: bool) -> Result<String, S
         if let [hit] = hits[..]
             && hit >= offset
         {
-            return Err(tf!(
+            return tf!(
                 "未找到 old_text；它的第 {} 行在文件第 {} 行，但后面的内容不同。文件里那一段是：\n{}",
                 "old_text was not found; its line {} is line {} of the file, but what follows differs. That part of the file reads:\n{}",
                 offset + 1,
                 hit + 1,
                 shown(hit - offset, wanted.len())
-            ));
+            );
         }
     }
-    Err(not_found())
+    not_found()
 }
 
 /// Each line of `text`: where it starts, where its text ends (before `\r\n` or `\n`),
@@ -502,7 +596,22 @@ pub(super) fn execute(
     let path = match workspace.locate(&dir, relative, name == "write_file") {
         Err(error) if name == "write_file" => {
             // Folders missing on the way to a new file are made first, as
-            // create_directory would make them.
+            // create_directory would make them; only for a write that can go through,
+            // so a failed one leaves nothing behind.
+            if relative.ends_with(['/', '\\']) {
+                return Err(t!(
+                    "write_file 需要文件路径，不能以 / 结尾",
+                    "write_file needs a file path, not one ending in /"
+                )
+                .into());
+            }
+            if string(args, "content")?.len() > MAX_FILE_BYTES {
+                return Err(t!(
+                    "单次写入不能超过 1 MiB",
+                    "A single write cannot exceed 1 MiB"
+                )
+                .into());
+            }
             let parent = Path::new(relative)
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())

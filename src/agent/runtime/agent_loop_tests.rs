@@ -1044,7 +1044,7 @@ fn pages_fetched_in_one_round_are_read_at_the_same_time() {
             });
         }
     });
-    let fetches: Vec<(&str, Value)> = (0..4)
+    let fetches: Vec<(&str, Value)> = (0..6)
         .map(|i| {
             (
                 "fetch_url",
@@ -1061,13 +1061,15 @@ fn pages_fetched_in_one_round_are_read_at_the_same_time() {
     let elapsed = started.elapsed();
     assert_eq!(result.unwrap(), "done");
     let results = tool_results(&sent[1]);
-    assert_eq!(results.len(), 4);
+    assert_eq!(results.len(), 6);
     // In the order they were asked for.
     for (i, result) in results.iter().enumerate() {
         assert!(result.contains(&format!("PAGE/p{i}")), "{result}");
     }
+    // Four at a time, then the other two: two waits rather than six.
     assert!(
-        elapsed < std::time::Duration::from_millis(1500),
+        elapsed >= std::time::Duration::from_millis(1000)
+            && elapsed < std::time::Duration::from_millis(2500),
         "{elapsed:?}"
     );
 }
