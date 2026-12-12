@@ -156,6 +156,10 @@ fn pdf_text(bytes: &[u8]) -> Result<String, String> {
                 "PDF 没有文字层（可能是扫描件）；能看图片时可以用 view_image 查看页面截图",
                 "The PDF has no text layer (it may be a scan); with a model that takes images, view a picture of a page with view_image"
             ),
+            crate::pdf::Problem::Unmapped => t!(
+                "PDF 里的文字用的字体没有说明每个字是什么，无法取出；能看图片时可以用 view_image 查看页面截图",
+                "The PDF draws its text with fonts that do not say which characters they are, so it cannot be taken out; with a model that takes images, view a picture of a page with view_image"
+            ),
         }
         .into()
     })

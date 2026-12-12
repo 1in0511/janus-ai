@@ -128,6 +128,16 @@ fn word(archive: &Archive, budget: usize) -> Option<String> {
     let headings = heading_styles(archive);
     let mut references = Vec::new();
     let mut out = paragraphs(tokens(&document), &headings, budget, &mut references);
+    let shown = diagrams(
+        archive,
+        "word/document.xml",
+        &document,
+        budget.saturating_sub(out.len()),
+    );
+    if !shown.is_empty() {
+        out.push_str("\n\n## Diagrams\n");
+        out.push_str(&shown);
+    }
     if !references.is_empty() {
         let notes = notes(archive, &headings, budget.saturating_sub(out.len()));
         for (title, comments) in [("Notes", false), ("Comments", true)] {
@@ -657,6 +667,12 @@ fn slides(archive: &Archive, budget: usize) -> Option<String> {
             out.push_str(slide.trim_end());
             out.push('\n');
         }
+        out.push_str(&diagrams(
+            archive,
+            name,
+            &xml,
+            budget.saturating_sub(out.len()),
+        ));
         let notes = relationships(archive, name)
             .into_values()
             .find(|(kind, _)| kind.ends_with("/notesSlide"))
@@ -722,7 +738,9 @@ fn drawing_text(xml: &str, notes: bool, budget: usize) -> String {
                 attributes,
                 empty,
             } => match local(name) {
-                "t" if !empty => text = true,
+                "t" => text = !empty,
+                // `a:t` holds only text; SmartArt's `dgm:t` holds paragraphs.
+                _ if text => text = false,
                 "br" => shape.push('\n'),
                 "ph" if notes => {
                     body = attribute(attributes, "type").as_deref() == Some("body");
@@ -752,6 +770,59 @@ fn drawing_text(xml: &str, notes: bool, budget: usize) -> String {
     }
     if body {
         out.push_str(&shape);
+    }
+    out
+}
+
+/// The text of the SmartArt diagrams in `xml`, the part `part`, in the order it holds
+/// them, a line to a shape: from the drawing Office keeps of each, as it is shown, or
+/// from the diagram's data where there is none.
+fn diagrams(archive: &Archive, part: &str, xml: &str, budget: usize) -> String {
+    let mut out = String::new();
+    if !xml.contains("relIds") {
+        return out;
+    }
+    let targets = relationships(archive, part);
+    let mut seen = std::collections::HashSet::new();
+    for token in tokens(xml) {
+        let Token::Open {
+            name, attributes, ..
+        } = token
+        else {
+            continue;
+        };
+        let Some((_, data)) = (local(name) == "relIds")
+            .then(|| attribute(attributes, "r:dm"))
+            .flatten()
+            .and_then(|id| targets.get(id.as_ref()))
+        else {
+            continue;
+        };
+        if out.len() > budget || !seen.insert(data.clone()) {
+            continue;
+        }
+        let Some(model) = archive.text(data) else {
+            continue;
+        };
+        // The data names its drawing by a relationship of the part that shows it.
+        let drawing = tokens(&model)
+            .find_map(|token| match token {
+                Token::Open {
+                    name, attributes, ..
+                } if local(name) == "dataModelExt" => attribute(attributes, "relId"),
+                _ => None,
+            })
+            .and_then(|id| targets.get(id.as_ref()))
+            .and_then(|(_, drawing)| archive.text(drawing));
+        let text = drawing_text(
+            drawing.as_deref().unwrap_or(&model),
+            false,
+            budget.saturating_sub(out.len()),
+        );
+        for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            out.push_str(line);
+            out.push('\n');
+        }
     }
     out
 }

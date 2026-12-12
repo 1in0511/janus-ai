@@ -13,7 +13,7 @@ use std::{
 /// Most bytes one stream may inflate to, and all streams together (filtered or not),
 /// so a small file cannot expand without end.
 const STREAM_BYTES: usize = 32 * 1024 * 1024;
-const TOTAL_BYTES: usize = 256 * 1024 * 1024;
+const TOTAL_BYTES: usize = if cfg!(test) { 4 << 20 } else { 256 << 20 };
 const MAX_PAGES: usize = 5000;
 
 pub(super) struct Document {
@@ -24,6 +24,8 @@ pub(super) struct Document {
     /// Trailer dictionaries and cross-reference stream dictionaries, in file order.
     trailers: Vec<Dict>,
     decoded: Cell<usize>,
+    /// A stream was left undecoded because the document's budget was spent.
+    spent: Cell<bool>,
     /// Encrypted in a way that needs a password, or that this reader does not know.
     locked: bool,
     /// Encrypted at all, even if it opens without a password.
@@ -45,6 +47,7 @@ impl Document {
             offsets: HashMap::new(),
             trailers: Vec::new(),
             decoded: Cell::new(0),
+            spent: Cell::new(false),
             locked: false,
             protected: false,
         };
@@ -300,6 +303,7 @@ impl Document {
         };
         let budget = TOTAL_BYTES.saturating_sub(self.decoded.get());
         if budget == 0 {
+            self.spent.set(true);
             return None;
         }
         let mut data = raw[..raw.len().min(budget)].to_vec();
@@ -308,19 +312,28 @@ impl Document {
                 b"FlateDecode" | b"Fl" => inflate(&data, budget.min(STREAM_BYTES)),
                 b"ASCIIHexDecode" | b"AHx" => hex_stream(&data),
                 b"ASCII85Decode" | b"A85" => ascii85(&data),
+                b"LZWDecode" | b"LZW" => lzw(&data, budget.min(STREAM_BYTES)),
                 // Only the identity crypt filter is met past decryption.
                 b"Crypt" => data,
                 _ => return None,
             };
         }
+        if data.len() >= budget {
+            self.spent.set(true);
+        }
         self.decoded.set(self.decoded.get() + data.len());
         Some(data)
     }
 
-    /// The pages in order, each with the resources it uses or inherits.
-    pub(super) fn pages(&self) -> Vec<Page<'_>> {
-        let root = self
-            .trailers
+    /// Whether streams were left undecoded once the document's budget was spent, so
+    /// that later pages show less than they hold.
+    pub(super) fn spent(&self) -> bool {
+        self.spent.get()
+    }
+
+    /// The document's catalog: the trailer's root, or the object that says it is one.
+    fn catalog(&self) -> Option<&Dict> {
+        self.trailers
             .iter()
             .rev()
             .map(|trailer| self.get(trailer, b"Root"))
@@ -331,9 +344,106 @@ impl Document {
                         .dict()
                         .is_some_and(|dict| self.get(dict, b"Type").name() == Some(b"Catalog"))
                 })
-            });
+            })
+            .and_then(Object::dict)
+    }
+
+    /// The filled-in fields of the document's form, by their full names: what was
+    /// typed or chosen in them is kept apart from the page's own drawing.
+    pub(super) fn form_fields(&self) -> Vec<(String, String)> {
+        let mut fields = Vec::new();
+        let Some(form) = self
+            .catalog()
+            .and_then(|catalog| self.get(catalog, b"AcroForm").dict())
+        else {
+            return fields;
+        };
+        let mut seen = HashSet::new();
+        if let Some(roots) = self.get(form, b"Fields").array() {
+            for root in roots {
+                self.field(root, "", None, 0, &mut seen, &mut fields);
+            }
+        }
+        fields
+    }
+
+    fn field(
+        &self,
+        node: &Object,
+        parent: &str,
+        inherited: Option<&Object>,
+        depth: usize,
+        seen: &mut HashSet<*const Object>,
+        fields: &mut Vec<(String, String)>,
+    ) {
+        let node = self.resolve(node);
+        let Some(dict) = node.dict() else {
+            return;
+        };
+        if depth > 32 || fields.len() >= 10_000 || !seen.insert(std::ptr::from_ref(node)) {
+            return;
+        }
+        let name = match self.get(dict, b"T") {
+            Object::String(bytes) if parent.is_empty() => text_string(bytes),
+            Object::String(bytes) => format!("{parent}.{}", text_string(bytes)),
+            _ => parent.to_owned(),
+        };
+        // A value set on a field is its kids' too, as with radio buttons.
+        let value = dict
+            .get(b"V".as_slice())
+            .map(|value| self.resolve(value))
+            .or(inherited);
+        let kids: Vec<&Object> = self
+            .get(dict, b"Kids")
+            .array()
+            .unwrap_or_default()
+            .iter()
+            .filter(|kid| {
+                self.resolve(kid)
+                    .dict()
+                    .is_some_and(|kid| kid.contains_key(b"T".as_slice()))
+            })
+            .collect();
+        if kids.is_empty() {
+            if let Some(shown) = value.and_then(|value| self.field_value(value))
+                && !name.is_empty()
+            {
+                fields.push((name, shown));
+            }
+            return;
+        }
+        for kid in kids {
+            self.field(kid, &name, value, depth + 1, seen, fields);
+        }
+    }
+
+    /// A field's value as text: what was typed, the choices made, or the state of a
+    /// box that is checked; nothing for one left empty or unchecked.
+    fn field_value(&self, value: &Object) -> Option<String> {
+        let shown = match value {
+            Object::String(bytes) => text_string(bytes),
+            Object::Name(name) if name.as_slice() != b"Off" => {
+                String::from_utf8_lossy(name).into_owned()
+            }
+            Object::Array(items) => items
+                .iter()
+                .filter_map(|item| match self.resolve(item) {
+                    Object::String(bytes) => Some(text_string(bytes)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => return None,
+        };
+        let shown = shown.trim().to_owned();
+        (!shown.is_empty()).then_some(shown)
+    }
+
+    /// The pages in order, each with the resources it uses or inherits.
+    pub(super) fn pages(&self) -> Vec<Page<'_>> {
+        let root = self.catalog();
         let mut pages = Vec::new();
-        if let Some(root) = root.and_then(Object::dict) {
+        if let Some(root) = root {
             let mut seen = HashSet::new();
             self.walk(self.get(root, b"Pages"), None, 0, &mut seen, &mut pages);
         }
@@ -465,6 +575,71 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// Zlib (or, failing that, raw deflate) data, keeping what came out before any error.
+/// LZW as PDF writes it (ISO 32000-1, 7.4.4), at most `limit` bytes: codes of 9 to 12
+/// bits, most significant bit first, 256 clearing the table and 257 ending the data,
+/// and each code length taken one code early, as older PDF writers all do.
+pub(super) fn lzw(data: &[u8], limit: usize) -> Vec<u8> {
+    const CLEAR: usize = 256;
+    const END: usize = 257;
+    let fresh = || -> Vec<Vec<u8>> {
+        (0..=255u8)
+            .map(|byte| vec![byte])
+            .chain([Vec::new(), Vec::new()])
+            .collect()
+    };
+    let mut table = fresh();
+    let mut out = Vec::new();
+    let (mut buffer, mut bits, mut width) = (0u32, 0u32, 9u32);
+    let mut previous: Option<Vec<u8>> = None;
+    for &byte in data {
+        buffer = (buffer << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= width {
+            let code = ((buffer >> (bits - width)) & ((1 << width) - 1)) as usize;
+            bits -= width;
+            buffer &= (1 << bits) - 1;
+            if code == CLEAR {
+                table = fresh();
+                width = 9;
+                previous = None;
+                continue;
+            }
+            if code == END {
+                return out;
+            }
+            let entry = match (table.get(code), &previous) {
+                (Some(entry), _) => entry.clone(),
+                // The code being defined: the previous string and its own first byte.
+                (None, Some(previous)) if code == table.len() => {
+                    let mut entry = previous.clone();
+                    entry.push(previous[0]);
+                    entry
+                }
+                _ => return out,
+            };
+            out.extend_from_slice(&entry);
+            if out.len() >= limit {
+                out.truncate(limit);
+                return out;
+            }
+            if let Some(mut grown) = previous.take()
+                && table.len() < 4096
+            {
+                grown.push(entry[0]);
+                table.push(grown);
+            }
+            previous = Some(entry);
+            width = match table.len() + 1 {
+                2048.. => 12,
+                1024.. => 11,
+                512.. => 10,
+                _ => 9,
+            };
+        }
+    }
+    out
+}
+
 fn inflate(data: &[u8], limit: usize) -> Vec<u8> {
     let mut out = Vec::new();
     let zlib = flate2::read::ZlibDecoder::new(data)
@@ -476,4 +651,20 @@ fn inflate(data: &[u8], limit: usize) -> Vec<u8> {
             .read_to_end(&mut out);
     }
     out
+}
+
+/// A text string, as names and values of form fields are: UTF-16 or UTF-8 after a byte
+/// order mark, and otherwise PDFDocEncoding, read as the Latin-1 it mostly is.
+fn text_string(bytes: &[u8]) -> String {
+    if let Some(units) = bytes.strip_prefix(&[0xfe, 0xff]) {
+        let units: Vec<u16> = units
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Some(text) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
+        return String::from_utf8_lossy(text).into_owned();
+    }
+    bytes.iter().map(|&byte| char::from(byte)).collect()
 }

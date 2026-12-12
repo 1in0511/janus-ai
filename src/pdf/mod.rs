@@ -20,6 +20,9 @@ pub(crate) enum Problem {
     Encrypted,
     /// No page has a text layer, as with a scan.
     NoText,
+    /// The pages draw text, but only with fonts that do not say which characters
+    /// their codes stand for.
+    Unmapped,
 }
 
 /// How many pages the PDF has, if it can be read.
@@ -90,17 +93,25 @@ pub(crate) fn text(data: &[u8], limit: usize) -> Result<String, Problem> {
     let mut reader = content::Reader::new(&document);
     let mut out = String::new();
     let mut found = false;
+    let missing = |reader: &content::Reader| {
+        if reader.unmapped > 0 {
+            Problem::Unmapped
+        } else {
+            Problem::NoText
+        }
+    };
     for (index, page) in pages.iter().enumerate() {
+        let before = reader.unmapped;
         let text = reader.page(page, limit.saturating_sub(out.len()).saturating_add(64));
         found |= !text.is_empty();
         let mut piece = String::new();
         if pages.len() > 1 {
             piece.push_str(&format!("[Page {}]\n", index + 1));
         }
-        piece.push_str(if text.is_empty() {
-            "(no text on this page)"
-        } else {
-            &text
+        piece.push_str(match (text.is_empty(), reader.unmapped > before) {
+            (false, _) => &text,
+            (true, true) => "(the text on this page uses fonts that cannot be decoded)",
+            (true, false) => "(no text on this page)",
         });
         piece.push_str("\n\n");
         if out.len() + piece.len() > limit {
@@ -114,12 +125,41 @@ pub(crate) fn text(data: &[u8], limit: usize) -> Result<String, Problem> {
                 index + 1,
                 pages.len()
             ));
-            return if found { Ok(out) } else { Err(Problem::NoText) };
+            return if found {
+                Ok(out)
+            } else {
+                Err(missing(&reader))
+            };
         }
         out.push_str(&piece);
     }
-    if !found {
-        return Err(Problem::NoText);
+    // What was typed into a form is not drawn on its pages until a viewer draws it.
+    let fields = document.form_fields();
+    if !fields.is_empty() {
+        let mut piece = String::from("[Form fields]\n");
+        for (name, value) in fields {
+            piece.push_str(&format!("{name}: {value}\n"));
+        }
+        let mut cut = limit.saturating_sub(out.len()).min(piece.len());
+        while !piece.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.push_str(&piece[..cut]);
+        found = true;
     }
-    Ok(out.trim_end().to_owned())
+    if !found {
+        return Err(missing(&reader));
+    }
+    let mut out = out.trim_end().to_owned();
+    let shown = out.chars().filter(|c| !c.is_whitespace()).count();
+    if reader.unmapped > 20 && reader.unmapped * 10 > shown {
+        out.push_str(&format!(
+            "\n\n[About {} characters are drawn with fonts that do not say which characters they are, so they are left out; a picture of the page shows them.]",
+            reader.unmapped
+        ));
+    }
+    if document.spent() {
+        out.push_str("\n\n[The PDF holds more than Janus decodes from one file; some text near the end may be missing.]");
+    }
+    Ok(out)
 }

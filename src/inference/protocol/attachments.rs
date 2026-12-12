@@ -132,6 +132,11 @@ fn pdf_as_text(file: &Attachment, limit: usize) -> Result<Attachment, String> {
                 "{} has no text to take out (it may be a scan), and the current model service cannot read PDFs; try a model that reads PDFs or images",
                 file.name
             ),
+            Problem::Unmapped => tf!(
+                "「{}」里的文字用的字体没有说明每个字是什么，Janus 无法取出，当前模型服务也不能直接读取 PDF；可以换用能读取 PDF 或图片的模型",
+                "{} draws its text with fonts that do not say which characters they are, so Janus cannot take it out, and the current model service cannot read PDFs; try a model that reads PDFs or images",
+                file.name
+            ),
         }),
     }
 }

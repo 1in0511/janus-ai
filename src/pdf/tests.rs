@@ -430,6 +430,33 @@ fn fonts_sharing_one_huge_map_share_one_budget() {
 }
 
 #[test]
+fn what_was_typed_into_a_form_follows_the_pages() {
+    let file = pdf(&[
+        object(
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >> >>",
+        ),
+        object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        object(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources \
+             << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>",
+        ),
+        compressed("", b"BT /F1 12 Tf 72 700 Td (Application form) Tj ET"),
+        object("<< /FT /Tx /T (Name) /V (Ada Lovelace) >>"),
+        object("<< /FT /Tx /T (City) /V <FEFF53174EAC> >>"),
+        object("<< /FT /Btn /T (Agree) /V /Yes >>"),
+        object("<< /FT /Btn /T (Spam) /V /Off >>"),
+        object("<< /T (Address) /Kids [10 0 R 11 0 R] >>"),
+        object("<< /FT /Tx /T (Street) /V (1 Main St) /Parent 9 0 R >>"),
+        object("<< /FT /Tx /T (Unit) /V () /Parent 9 0 R >>"),
+    ]);
+    assert_eq!(
+        text_of(&file),
+        "Application form\n\n[Form fields]\nName: Ada Lovelace\nCity: 北京\nAgree: Yes\n\
+         Address.Street: 1 Main St"
+    );
+}
+
+#[test]
 fn an_object_saved_again_in_a_later_object_stream_replaces_the_first() {
     let resources = "/Resources << /Font << /F1 << /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
     let newer = "<< /Type /Pages /Kids [5 0 R] /Count 1 >>";
@@ -460,4 +487,120 @@ fn an_object_saved_again_in_a_later_object_stream_replaces_the_first() {
         Some("<< /Root 1 0 R /Size 8 >>"),
     );
     assert_eq!(text_of(&file), "New");
+}
+
+/// LZW as PDF writers write it, with a clear code first and whenever the table fills.
+fn lzw_encode(data: &[u8]) -> Vec<u8> {
+    let width = |next: usize| match next {
+        2048.. => 12,
+        1024.. => 11,
+        512.. => 10,
+        _ => 9,
+    };
+    let (mut out, mut buffer, mut bits) = (Vec::new(), 0u64, 0u32);
+    let mut emit = |code: usize, width: u32| {
+        buffer = (buffer << width) | code as u64;
+        bits += width;
+        while bits >= 8 {
+            out.push((buffer >> (bits - 8)) as u8);
+            bits -= 8;
+        }
+    };
+    let fresh = || -> std::collections::HashMap<Vec<u8>, usize> {
+        (0..=255u8)
+            .map(|byte| (vec![byte], byte as usize))
+            .collect()
+    };
+    let (mut table, mut next) = (fresh(), 258);
+    emit(256, 9);
+    let mut current: Vec<u8> = Vec::new();
+    for &byte in data {
+        let mut longer = current.clone();
+        longer.push(byte);
+        if table.contains_key(&longer) {
+            current = longer;
+            continue;
+        }
+        emit(table[&current], width(next));
+        table.insert(longer, next);
+        next += 1;
+        if next == 4096 {
+            emit(256, 12);
+            (table, next) = (fresh(), 258);
+        }
+        current = vec![byte];
+    }
+    if !current.is_empty() {
+        emit(table[&current], width(next));
+        next += 1;
+    }
+    emit(257, width(next));
+    emit(0, 7);
+    out
+}
+
+#[test]
+fn lzw_streams_decode() {
+    use super::document::lzw;
+    // The example in the PDF specification.
+    assert_eq!(
+        lzw(&[0x80, 0x0b, 0x60, 0x50, 0x22, 0x0c, 0x0c, 0x85, 0x01], ALL),
+        [0x2d, 0x2d, 0x2d, 0x2d, 0x2d, 0x41, 0x2d, 0x2d, 0x2d, 0x42]
+    );
+    // Long enough for every code width and for the table to fill and clear twice.
+    let mut seed = 7u32;
+    let data: Vec<u8> = (0..60_000)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            b"abcdefgh "[(seed >> 16) as usize % 9]
+        })
+        .collect();
+    let encoded = lzw_encode(&data);
+    assert_eq!(lzw(&encoded, ALL), data);
+    assert_eq!(lzw(&encoded, 1000), data[..1000]);
+    let file = pdf(&[
+        object("<< /Type /Catalog /Pages 2 0 R >>"),
+        object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        object(
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources \
+             << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>",
+        ),
+        stream(
+            "/Filter /LZWDecode",
+            &lzw_encode(b"BT /F1 12 Tf 72 700 Td (Packed the old way) Tj ET"),
+        ),
+    ]);
+    assert_eq!(text_of(&file), "Packed the old way");
+}
+
+#[test]
+fn text_in_fonts_that_cannot_be_decoded_is_named_as_such() {
+    let font = "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H \
+                /DescendantFonts [<< /Subtype /CIDFontType2 >>] >>";
+    let codes = "<0102030405060708090a0b0c0d0e0f10111213141516171819> Tj ".repeat(2);
+    let unreadable = page(
+        format!("BT /F2 10 Tf 72 700 Td {codes} ET").as_bytes(),
+        "/F2 5 0 R",
+        &[object(font)],
+    );
+    assert_eq!(text(&unreadable, ALL), Err(Problem::Unmapped));
+    let mixed = page(
+        format!("BT /F1 10 Tf 72 720 Td (Title) Tj ET BT /F2 10 Tf 72 700 Td {codes} ET")
+            .as_bytes(),
+        "/F2 5 0 R",
+        &[object(font)],
+    );
+    let read = text(&mixed, ALL).unwrap();
+    assert!(read.starts_with("Title\n\n[About 26 characters"), "{read}");
+}
+
+#[test]
+fn text_past_what_one_file_may_decode_is_said_to_be_missing() {
+    let mut content = b"BT /F1 12 Tf 72 700 Td (First) Tj ET\n".to_vec();
+    content.resize(5 << 20, b' ');
+    let file = page(&content, "", &[]);
+    let read = text(&file, ALL).unwrap();
+    assert!(read.starts_with("First\n\n[The PDF holds more"), "{read}");
+    let small = page(b"BT /F1 12 Tf 72 700 Td (First) Tj ET", "", &[]);
+    assert_eq!(text(&small, ALL), Ok("First".to_owned()));
 }

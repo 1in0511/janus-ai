@@ -146,6 +146,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - PDF, Word, Excel and PowerPoint:
   - A small PDF whose object stream names one place many times, or whose fonts share one map naming every code, no longer takes gigabytes of memory; nor does one with a code space of millions of ranges take minutes.
   - A PDF encrypted with AES whose dictionary gives a short key no longer crashes Janus, and AES and RC4 files that give their key length only in the crypt filter open without a password.
+  - What was typed into a PDF form follows the pages, field by field; text in PowerPoint and Word SmartArt comes out in the order it is shown; and PDFs compressed with LZW, as older writers saved them, give their text.
+  - A PDF whose text is drawn only with fonts that do not say which characters they are says so, with a picture of the page as the way to read it, instead of passing for a scan; where such fonts carry much of the text, or the file holds more than Janus decodes, the text says what is missing.
   - Excel sheets keep columns past IV, up to Excel's own XFD, and an empty shared string no longer shifts every later text cell to the wrong string.
   - Word documents with very many footnote or comment references, headers with many lines and presentations listing a slide many times no longer take minutes to read.
 - A request the service finds too long for the model is folded and sent again also when it says so inside its answer, as OpenAI's Responses API and Claude's context-window stop do, and in the words Kimi, Qwen, GLM and Grok use; what the round began to say is taken back first.

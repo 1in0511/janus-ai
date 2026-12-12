@@ -418,3 +418,98 @@ fn text_boxes_are_read_once() {
     .unwrap();
     assert_eq!(read, "Boxed\n\nAfter");
 }
+
+#[test]
+fn smartart_text_is_read_from_its_drawing_or_its_data() {
+    let frame = |id: &str| {
+        format!(
+            r#"<p:graphicFrame><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram">
+            <dgm:relIds xmlns:dgm="d" r:dm="{id}" r:lo="rId9" r:qs="rId9" r:cs="rId9"/></a:graphicData></a:graphic></p:graphicFrame>"#
+        )
+    };
+    let slide = format!(
+        r#"<p:sld xmlns:a="a" xmlns:p="p" xmlns:r="r"><p:cSld><p:spTree>
+        <p:sp><p:txBody><a:p><a:r><a:t>Roadmap</a:t></a:r></a:p></p:txBody></p:sp>{}{}{}
+        </p:spTree></p:cSld></p:sld>"#,
+        frame("rId2"),
+        frame("rId3"),
+        frame("rId2")
+    );
+    let relationships = r#"<Relationships>
+        <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="../diagrams/data1.xml"/>
+        <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="../diagrams/data2.xml"/>
+        <Relationship Id="rId5" Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" Target="../diagrams/drawing1.xml"/>
+        </Relationships>"#;
+    // Data in the order the nodes were made; the drawing in the order they are shown.
+    let point = |kind: &str, text: &str| {
+        format!(
+            r#"<dgm:pt modelId="1"{kind}><dgm:t>
+              <a:bodyPr/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></dgm:t></dgm:pt>"#
+        )
+    };
+    let data = |points: &str, drawing: &str| {
+        format!(
+            r#"<dgm:dataModel xmlns:dgm="d" xmlns:a="a"><dgm:ptLst>{points}</dgm:ptLst>
+            <dgm:extLst><a:ext uri="x"><dsp:dataModelExt xmlns:dsp="s" relId="{drawing}" minVer="x"/></a:ext></dgm:extLst>
+            </dgm:dataModel>"#
+        )
+    };
+    let first = data(
+        &[
+            point(r#" type="doc""#, ""),
+            point("", "Ship"),
+            point("", "Plan"),
+        ]
+        .concat(),
+        "rId5",
+    );
+    let second = data(
+        &[
+            point("", "Alpha"),
+            point(r#" type="sibTrans""#, ""),
+            point("", "Beta"),
+        ]
+        .concat(),
+        "rId7",
+    );
+    let drawing = r#"<dsp:drawing xmlns:dsp="s" xmlns:a="a"><dsp:spTree>
+        <dsp:sp><dsp:txBody><a:p><a:r><a:t>Plan</a:t></a:r></a:p></dsp:txBody></dsp:sp>
+        <dsp:sp/>
+        <dsp:sp><dsp:txBody><a:p><a:r><a:t>Ship</a:t></a:r></a:p></dsp:txBody></dsp:sp>
+        </dsp:spTree></dsp:drawing>"#;
+    let file = zip(
+        &[
+            ("ppt/slides/slide1.xml", &slide),
+            ("ppt/slides/_rels/slide1.xml.rels", relationships),
+            ("ppt/diagrams/data1.xml", &first),
+            ("ppt/diagrams/data2.xml", &second),
+            ("ppt/diagrams/drawing1.xml", drawing),
+        ],
+        &[],
+    );
+    assert_eq!(
+        text(Kind::PowerPoint, &file, usize::MAX).unwrap(),
+        "## Slide 1\nRoadmap\nPlan\nShip\nAlpha\nBeta"
+    );
+
+    let document = format!(
+        r#"<w:document {W} xmlns:a="a" xmlns:r="r"><w:body><w:p><w:r><w:t>Steps</w:t></w:r></w:p>
+        <w:p><w:r><w:drawing><a:graphic><a:graphicData>
+        <dgm:relIds xmlns:dgm="d" r:dm="rId8"/></a:graphicData></a:graphic></w:drawing></w:r></w:p></w:body></w:document>"#
+    );
+    let file = zip(
+        &[
+            ("word/document.xml", &document),
+            (
+                "word/_rels/document.xml.rels",
+                r#"<Relationships><Relationship Id="rId8" Type="x/diagramData" Target="diagrams/data1.xml"/></Relationships>"#,
+            ),
+            ("word/diagrams/data1.xml", &second),
+        ],
+        &[],
+    );
+    assert_eq!(
+        text(Kind::Word, &file, usize::MAX).unwrap(),
+        "Steps\n\n## Diagrams\nAlpha\nBeta"
+    );
+}
