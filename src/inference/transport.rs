@@ -97,6 +97,7 @@ pub(crate) fn client_for(settings: &Settings, target: &str) -> Result<Client> {
             }
         };
     }
+    builder = settings.network.trust(builder)?;
     builder.build().map_err(|_| {
         t!(
             "无法初始化网络客户端",

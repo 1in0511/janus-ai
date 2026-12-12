@@ -148,3 +148,76 @@ fn chat_instructions_follow_the_default_ones_or_stand_alone() {
         "Answer in English.\n\nFor this chat:\nPlay a pirate."
     );
 }
+
+/// A self-signed CA made for these tests; only the certificate, no key.
+const TEST_CA: &str = "-----BEGIN CERTIFICATE-----
+MIIBZTCCAQygAwIBAgIUeFEZeHVM64ylSKULcW+oi+lagOQwCgYIKoZIzj0EAwIw
+GDEWMBQGA1UEAwwNSmFudXMgVGVzdCBDQTAgFw0yNjEyMTIwNzAyMzZaGA8yMTI2
+MTExODA3MDIzNlowGDEWMBQGA1UEAwwNSmFudXMgVGVzdCBDQTBZMBMGByqGSM49
+AgEGCCqGSM49AwEHA0IABIUuzjmV/jfKEao/UQUYR6BSc4uS+OMZyzoWB9LlAGWM
+v42p+NlhXDukMzRfLVkSXmg5oKLJF0geDKzcprVGSRujMjAwMB0GA1UdDgQWBBRl
+xcCSo2BzN5zSPDhcJRrXCeRcljAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMC
+A0cAMEQCIDYc/KBG4KuY3BFrjwVO+RHqJCSON+vhn7jsyK4RGNs+AiBfSaZfpwEa
+zpSWqG0mkpduQHWLDyHV3Dbdj13JBmm5Gw==
+-----END CERTIFICATE-----
+";
+
+#[test]
+fn extra_root_certificates_are_read_as_pem_or_der_and_a_bad_file_is_named() {
+    use base64::Engine;
+    let dir = tempfile::tempdir().unwrap();
+    let mut network = NetworkSettings::default();
+    assert!(network.certificates().unwrap().is_empty());
+
+    let pem = dir.path().join("company-ca.pem");
+    std::fs::write(&pem, format!("Company root\n{TEST_CA}")).unwrap();
+    network.ca_certificates = format!(" {} ", pem.display());
+    assert_eq!(network.certificates().unwrap().len(), 1);
+    assert!(
+        network
+            .trust(reqwest::Client::builder())
+            .unwrap()
+            .build()
+            .is_ok()
+    );
+
+    let bundle = dir.path().join("bundle.crt");
+    std::fs::write(&bundle, format!("{TEST_CA}{TEST_CA}")).unwrap();
+    network.ca_certificates = bundle.display().to_string();
+    assert_eq!(network.certificates().unwrap().len(), 2);
+
+    let body: String = TEST_CA
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    let der = dir.path().join("company-ca.cer");
+    std::fs::write(
+        &der,
+        base64::engine::general_purpose::STANDARD
+            .decode(body)
+            .unwrap(),
+    )
+    .unwrap();
+    network.ca_certificates = der.display().to_string();
+    assert_eq!(network.certificates().unwrap().len(), 1);
+
+    for (name, content) in [
+        ("notes.txt", "not a certificate".as_bytes()),
+        (
+            "broken.pem",
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n".as_bytes(),
+        ),
+    ] {
+        let file = dir.path().join(name);
+        std::fs::write(&file, content).unwrap();
+        network.ca_certificates = file.display().to_string();
+        let error = network.certificates().unwrap_err();
+        assert!(
+            error.contains(name) && error.contains("没有可用的证书"),
+            "{error}"
+        );
+        assert!(network.trust(reqwest::Client::builder()).is_err());
+    }
+    network.ca_certificates = dir.path().join("missing.pem").display().to_string();
+    assert!(network.certificates().unwrap_err().contains("missing.pem"));
+}

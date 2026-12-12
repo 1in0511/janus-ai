@@ -122,6 +122,7 @@ fn client(settings: &NetworkSettings) -> Result<Client, String> {
             )
         }
     };
+    builder = settings.trust(builder)?;
     builder.build().map_err(|_| {
         t!(
             "无法初始化更新检查连接",

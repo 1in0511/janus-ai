@@ -31,8 +31,74 @@ pub(crate) struct NetworkSettings {
     /// of in WSL2: no sandbox, so each one asks first. Ignored elsewhere.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub commands_without_wsl: bool,
+    /// A file of root certificates to trust besides the built-in ones, for a company
+    /// network that inspects HTTPS or a gateway with its own certificate authority.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ca_certificates: String,
 }
+
+/// The most a certificate file is read; bundles of every public root are well under it.
+const MAX_CERTIFICATE_BYTES: u64 = 4 << 20;
+
 impl NetworkSettings {
+    /// `builder`, also trusting the certificates `ca_certificates` names.
+    pub(crate) fn trust(
+        &self,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<reqwest::ClientBuilder, String> {
+        Ok(self
+            .certificates()?
+            .into_iter()
+            .fold(builder, |builder, certificate| {
+                builder.add_root_certificate(certificate)
+            }))
+    }
+
+    /// The certificates in the `ca_certificates` file, PEM (one or many) or DER; none
+    /// when no file is set.
+    pub(crate) fn certificates(&self) -> Result<Vec<reqwest::Certificate>, String> {
+        let path = self.ca_certificates.trim();
+        if path.is_empty() {
+            return Ok(Vec::new());
+        }
+        let unreadable = |error: &dyn std::fmt::Display| {
+            tf!(
+                "无法读取 CA 证书文件 {path}：{error}",
+                "Could not read the CA certificate file {path}: {error}"
+            )
+        };
+        let size = std::fs::metadata(path)
+            .map_err(|error| unreadable(&error))?
+            .len();
+        if size > MAX_CERTIFICATE_BYTES {
+            return Err(unreadable(&t!("文件过大", "the file is too large")));
+        }
+        let bytes = std::fs::read(path).map_err(|error| unreadable(&error))?;
+        let pem = bytes.windows(11).any(|window| window == b"-----BEGIN ");
+        let certificates = if pem {
+            reqwest::Certificate::from_pem_bundle(&bytes).unwrap_or_default()
+        } else {
+            reqwest::Certificate::from_der(&bytes)
+                .map(|certificate| vec![certificate])
+                .unwrap_or_default()
+        };
+        // rustls checks a certificate only when a client takes it.
+        let usable = !certificates.is_empty()
+            && certificates
+                .iter()
+                .try_fold(reqwest::Client::builder(), |builder, certificate| {
+                    Some(builder.add_root_certificate(certificate.clone()))
+                })
+                .is_some_and(|builder| builder.build().is_ok());
+        if !usable {
+            return Err(unreadable(&t!(
+                "里面没有可用的证书（需要 PEM 或 DER 格式）",
+                "it holds no usable certificate (PEM or DER expected)"
+            )));
+        }
+        Ok(certificates)
+    }
+
     /// Whether workspace commands run unsandboxed in Windows PowerShell: only on Windows,
     /// and only when chosen.
     pub(crate) fn native_commands(&self) -> bool {

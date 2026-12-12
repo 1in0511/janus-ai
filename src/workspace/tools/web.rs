@@ -242,6 +242,7 @@ fn client_with(
             )
         }
     };
+    builder = network.trust(builder)?;
     builder.build().map_err(|_| {
         t!(
             "无法初始化网络客户端",

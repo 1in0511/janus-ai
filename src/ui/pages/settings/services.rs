@@ -199,6 +199,36 @@ pub(super) fn show(
             }
         }
         ui.label(RichText::new(t!("工具代理对后续任务中的新进程生效。", "The tool proxy applies to new processes in later tasks.")).weak());
+        ui.add_space(8.);
+        ui.label(t!("额外信任的根证书", "Extra trusted root certificates"));
+        action.edited |= atoms::text_input(
+            ui,
+            &mut draft.network.ca_certificates,
+            t!("PEM 或 DER 证书文件的路径", "Path to a PEM or DER certificate file"),
+            false,
+        );
+        if !draft.network.ca_certificates.trim().is_empty() {
+            // Read again only when the path changes, not on every frame.
+            let id = ui.id().with("ca-certificates");
+            let path = draft.network.ca_certificates.clone();
+            let checked = ui
+                .data(|data| data.get_temp::<(String, Result<usize, String>)>(id))
+                .filter(|(checked, _)| *checked == path)
+                .map(|(_, result)| result)
+                .unwrap_or_else(|| {
+                    let result = draft.network.certificates().map(|found| found.len());
+                    ui.data_mut(|data| data.insert_temp(id, (path, result.clone())));
+                    result
+                });
+            match checked {
+                Ok(count) => ui.colored_label(
+                    theme::palette(ui.ctx()).success_text(),
+                    tf!("已读取 {count} 个证书", "{count} certificates read"),
+                ),
+                Err(error) => ui.colored_label(theme::palette(ui.ctx()).error_text(), error),
+            };
+        }
+        ui.label(RichText::new(t!("公司网络会检查 HTTPS 流量，或自建网关使用自己的证书机构时填写。模型请求、网页工具、MCP 服务器和更新检查都会信任这些证书。", "For a company network that inspects HTTPS, or a gateway with its own certificate authority. Model requests, web tools, MCP servers and update checks all trust these certificates.")).weak());
     });
     egui::CollapsingHeader::new(t!("高级连接", "Advanced connection")).show(ui, |ui| {
         action.edited |= ui.checkbox(&mut draft.enabled, t!("启用此服务", "Enable this service")).changed();

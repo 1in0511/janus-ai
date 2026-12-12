@@ -315,6 +315,7 @@ fn send_in(
         proxy_url: settings.base_url.trim_end_matches("/v1").into(),
         offline_commands: false,
         commands_without_wsl: false,
+        ca_certificates: String::new(),
     };
     app.state.chats[0].draft = draft.into();
     app.start(draft.into());
