@@ -207,6 +207,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Token estimates follow what each model reports it used: where a model counts Chinese text well under the estimate, as DeepSeek and Qwen do, chats keep more of their history and requests are no longer refused as too large; where it counts more, the history is cut sooner, so the request still fits.
 - A remote MCP server whose address is written with `${VAR}` can be signed in to: Settings → Workspace and tools offers the Sign in button and shows the sign-in under the address the server was reached at, as connecting uses it, and signing in or out reconnects it.
 - An MCP server that sends a message over 64 MiB, or a line that never ends, is stopped with an error saying so instead of filling the memory, and a large message arriving in many pieces over HTTP is no longer searched again with each piece.
+- Exporting chats no longer fails as a whole when their attachments pass 40 MiB or one of them can no longer be read: attachments up to 160 MiB are included and the rest left out, with a note saying how many, and the export may be up to 256 MiB. Importing such a backup keeps the attachments it does not hold in their messages, as no longer available, and says how many.
+- An attachment that is gone from an earlier message, such as one left out of a backup or deleted from the data folder, no longer stops every later request in the chat: it goes to the model as a note saying it is no longer available.
 
 ### Release
 

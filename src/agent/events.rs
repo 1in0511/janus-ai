@@ -25,7 +25,8 @@ pub(crate) enum Event {
     /// Wake the UI; terminal data is read from live snapshots.
     TerminalChanged,
     DataExported {
-        result: Result<(), String>,
+        /// How many attachments were left out.
+        result: Result<usize, String>,
     },
     DataImported {
         result: Result<crate::storage::archive::ImportedChats, String>,

@@ -35,13 +35,26 @@ fn prepare_groups<'a>(
     let count = groups.len();
     for (index, files) in groups.iter_mut().enumerate() {
         crate::storage::attachments::check_count(&[], files)?;
+        let earlier = index + 1 < count;
         for file in files.iter_mut() {
-            crate::storage::attachments::hydrate(file)?;
+            match crate::storage::attachments::hydrate(file) {
+                Ok(()) => {}
+                // One sent before and gone since, or left out of a backup, goes as a note,
+                // so it does not stop the chat; the message being sent must have its own.
+                Err(error) if earlier => {
+                    *file = text_attachment(
+                        file,
+                        format!("(This attachment is no longer available: {error})").into_bytes(),
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
             if file.is_pdf() && !reads_pdf {
                 *file = match pdf_as_text(file, limit) {
                     Ok(text) => text,
                     // A PDF sent before goes as a note, so it does not stop the chat.
-                    Err(error) if index + 1 < count => text_attachment(
+                    Err(error) if earlier => text_attachment(
                         file,
                         format!("(Janus could not send this PDF to the model: {error})")
                             .into_bytes(),

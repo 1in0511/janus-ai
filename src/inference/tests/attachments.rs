@@ -160,3 +160,41 @@ fn services_that_cannot_read_pdfs_get_their_text() {
         "OpenAI reads the PDF itself"
     );
 }
+
+#[test]
+fn an_attachment_gone_from_an_earlier_message_goes_as_a_note() {
+    let gone = Attachment {
+        name: "photo.png".into(),
+        media_type: "image/png".into(),
+        byte_len: 10,
+        ..Default::default()
+    };
+    let message = |content: &str, attachments: Vec<Attachment>| Message {
+        replay: None,
+        role: Role::User,
+        content: content.into(),
+        reasoning_content: None,
+        attachments,
+    };
+    let settings = Settings::default();
+    let mut messages = vec![
+        message("look", vec![gone.clone()]),
+        message("and now?", Vec::new()),
+    ];
+    crate::inference::prepare_attachments(&settings, &mut messages).unwrap();
+    let note = &messages[0].attachments[0];
+    assert_eq!(
+        (note.name.as_str(), note.media_type.as_str()),
+        ("photo.png", "text/plain")
+    );
+    assert!(
+        note.text()
+            .unwrap()
+            .starts_with("(This attachment is no longer available"),
+        "{:?}",
+        note.text()
+    );
+    // The message being sent needs its own.
+    let mut messages = vec![message("look", vec![gone])];
+    assert!(crate::inference::prepare_attachments(&settings, &mut messages).is_err());
+}

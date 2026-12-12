@@ -227,6 +227,19 @@ impl JanusApp {
 
     pub(super) fn import_chats(&mut self, chats: Vec<crate::domain::Chat>) {
         let count = chats.len();
+        // Attachments a backup left out come with neither a file nor their bytes.
+        let missing: std::collections::BTreeSet<&str> = chats
+            .iter()
+            .flat_map(|chat| {
+                chat.messages
+                    .iter()
+                    .flat_map(|message| &message.attachments)
+                    .chain(&chat.draft_attachments)
+            })
+            .filter(|attachment| attachment.path.is_none() && attachment.data.is_none())
+            .map(|attachment| attachment.id.as_str())
+            .collect();
+        let missing = missing.len();
         for mut chat in chats {
             chat.id = self.next_chat;
             self.next_chat += 1;
@@ -251,10 +264,15 @@ impl JanusApp {
         if count > 0 {
             self.dirty = true;
         }
-        self.show_toast(
-            tf!("已导入 {count} 个对话", "Imported {count} chats"),
-            false,
-        );
+        let message = if missing == 0 {
+            tf!("已导入 {count} 个对话", "Imported {count} chats")
+        } else {
+            tf!(
+                "已导入 {count} 个对话；备份里没有其中 {missing} 个附件",
+                "Imported {count} chats; {missing} of their attachments are not in the backup"
+            )
+        };
+        self.show_toast(message, false);
     }
 }
 

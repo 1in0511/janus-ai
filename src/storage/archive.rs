@@ -12,8 +12,11 @@ mod foreign;
 mod zip_file;
 
 const VERSION: u32 = 2;
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
-/// ChatGPT and Claude exports run larger than Janus's own.
+const MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// The attachments an export holds, at most, before base64; those past it are left out,
+/// so the chats are still backed up.
+const MAX_ASSET_BYTES: usize = 160 * 1024 * 1024;
+/// ChatGPT and Claude exports.
 const MAX_FOREIGN_BYTES: u64 = 256 * 1024 * 1024;
 
 pub(crate) struct ImportedChats(pub Vec<Chat>);
@@ -31,35 +34,45 @@ struct Archive {
     assets: BTreeMap<String, String>,
 }
 
-pub(crate) fn export(path: &Path, mut chats: Vec<Chat>) -> Result<(), String> {
+/// Writes the chats and their attachments to `path`, and returns how many attachments
+/// were left out: those that could no longer be read, and those past `MAX_ASSET_BYTES`.
+/// They come back from the backup as attachments that are no longer available.
+pub(crate) fn export(path: &Path, mut chats: Vec<Chat>) -> Result<usize, String> {
     let mut assets = BTreeMap::new();
+    let mut left_out = std::collections::BTreeSet::new();
     let mut asset_bytes = 0;
     for attachment in all_attachments(&mut chats) {
-        if assets.contains_key(&attachment.id) {
+        if assets.contains_key(&attachment.id) || left_out.contains(&attachment.id) {
             continue;
         }
-        crate::storage::attachments::hydrate(attachment)?;
-        let bytes = attachment.data.as_deref().unwrap();
-        asset_bytes += bytes.len();
-        if asset_bytes > 40 * 1024 * 1024 {
-            return Err(t!(
-                "附件过多，导出内容超过 64 MiB",
-                "Too many attachments: the export exceeds 64 MiB"
-            )
-            .into());
+        let mut file = attachment.clone();
+        let fits = asset_bytes + attachment.byte_len as usize <= MAX_ASSET_BYTES;
+        match fits.then(|| crate::storage::attachments::hydrate(&mut file)) {
+            Some(Ok(())) => {
+                let bytes = file.data.as_deref().unwrap_or_default();
+                asset_bytes += bytes.len();
+                assets.insert(attachment.id.clone(), STANDARD.encode(bytes));
+            }
+            _ => {
+                left_out.insert(attachment.id.clone());
+            }
         }
-        assets.insert(attachment.id.clone(), STANDARD.encode(bytes));
     }
-    let data = serde_json::to_vec_pretty(&Archive {
+    let data = serde_json::to_vec(&Archive {
         version: VERSION,
         chats,
         assets,
     })
     .map_err(|_| t!("无法序列化对话", "Could not serialize the chats"))?;
     if data.len() as u64 > MAX_BYTES {
-        return Err(t!("导出内容超过 64 MiB", "The export exceeds 64 MiB").into());
+        return Err(tf!(
+            "导出内容超过 {} MiB",
+            "The export exceeds {} MiB",
+            MAX_BYTES >> 20
+        ));
     }
-    write_private(path, &data)
+    write_private(path, &data)?;
+    Ok(left_out.len())
 }
 
 /// Writes `data` to `path`, readable only by the user, staged beside it so an existing
@@ -180,13 +193,12 @@ pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, Str
             *attachment = crate::domain::attachment::Attachment::clone(owned);
             continue;
         }
-        let encoded = archive.assets.get(&attachment.id).ok_or_else(|| {
-            tf!(
-                "备份缺少附件 {}",
-                "The backup is missing attachment {}",
-                attachment.name
-            )
-        })?;
+        // Left out of the backup: kept in its message, as no longer available.
+        let Some(encoded) = archive.assets.get(&attachment.id) else {
+            attachment.path = None;
+            attachment.data = None;
+            continue;
+        };
         let bytes = STANDARD.decode(encoded).map_err(|_| {
             t!(
                 "备份附件编码无效",

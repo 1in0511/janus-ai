@@ -55,7 +55,13 @@ fn files_are_owned_and_survive_restart_retry_and_portable_export() {
             .any(|bytes| bytes == b"println!")
     );
     let export = store.path.with_file_name("backup.json");
-    archive::export(&export, loaded.chats).unwrap();
+    // An attachment whose file is gone is left out, and the rest is still backed up.
+    let mut chats = loaded.chats;
+    let mut gone = repository.add_bytes("gone.txt", b"gone soon").unwrap();
+    fs::remove_file(gone.path.as_deref().unwrap()).unwrap();
+    gone.data = None;
+    chats[0].messages[0].attachments.push(gone);
+    assert_eq!(archive::export(&export, chats).unwrap(), 1);
     // A backup is portable: remove originals, then import into another data root.
     fs::remove_dir_all(store.path.with_file_name("attachments")).unwrap();
     let other = store.path.with_file_name("other").join("state.sqlite3");
@@ -63,6 +69,9 @@ fn files_are_owned_and_survive_restart_retry_and_portable_export() {
     let mut attachment = imported[0].messages[0].attachments[0].clone();
     hydrate(&mut attachment).unwrap();
     assert!(attachment.text().unwrap().contains("你好"));
+    let gone = &imported[0].messages[0].attachments[1];
+    assert_eq!(gone.name, "gone.txt");
+    assert!(gone.path.is_none() && gone.data.is_none());
     state.chats[0].draft_attachments.clear();
     state.chats[0].touch();
     store.save(&state).unwrap();
