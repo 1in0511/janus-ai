@@ -524,13 +524,23 @@ async fn attempt_turn(
     Ok(turn)
 }
 
-/// A finished turn as it can be used; DeepSeek's "server busy" finish is tried again,
-/// as the next try usually goes through.
+/// A finished turn as it can be used. DeepSeek's "server busy" finish is tried again, as
+/// the next try usually goes through, and tool calls whose arguments are not JSON are
+/// asked for once more, as a model that garbled them once seldom does so twice.
 fn checked(turn: Turn) -> super::recovery::Result<Turn> {
     let busy = turn.finish_reason.as_deref() == Some("insufficient_system_resource");
-    turn.validate().map_err(|error| match busy {
-        true => super::recovery::Failure::transient(error),
-        false => error.into(),
+    let garbled = turn.calls.iter().any(|call| {
+        !call.arguments.trim().is_empty()
+            && serde_json::from_str::<serde_json::Value>(&call.arguments).is_err()
+    });
+    turn.validate().map_err(|error| {
+        if busy {
+            super::recovery::Failure::transient(error)
+        } else if garbled {
+            super::recovery::Failure::unusable(error)
+        } else {
+            error.into()
+        }
     })
 }
 

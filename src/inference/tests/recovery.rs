@@ -506,4 +506,15 @@ fn an_empty_answer_is_asked_for_once_more_and_used_up_quota_not_at_all() {
     ]);
     assert_eq!(result.unwrap().text, "done");
     assert_eq!(requests, 2);
+    // Tool arguments that are not JSON are asked for once more.
+    let (result, requests) = ask(vec![
+        (
+            "200 OK",
+            "application/json",
+            r#"{"choices":[{"message":{"content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"read_file","arguments":"{\"path\": "}}]},"finish_reason":"tool_calls"}]}"#,
+        ),
+        ("200 OK", "application/json", DONE),
+    ]);
+    assert_eq!(result.unwrap().text, "done");
+    assert_eq!(requests, 2);
 }
