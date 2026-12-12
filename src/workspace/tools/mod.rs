@@ -4,7 +4,7 @@ mod files;
 mod ignore;
 pub(crate) mod image;
 mod patch;
-mod search;
+pub(super) mod search;
 mod transfer;
 mod undo;
 mod web;
@@ -22,6 +22,7 @@ pub(crate) fn web_search_endpoint() -> &'static std::sync::Mutex<Option<String>>
 use super::Workspace;
 use crate::domain::changes::FileChange;
 use serde_json::{Value, json};
+use std::path::Path;
 
 pub(super) const MAX_FILE_BYTES: usize = 1_048_576;
 pub(super) const MAX_OUTPUT_BYTES: usize = 65_536;
@@ -81,7 +82,30 @@ pub(super) fn flag(value: &Value, key: &str) -> bool {
 }
 
 impl Workspace {
+    /// Tool arguments with their paths made relative where a model wrote the workspace's
+    /// own absolute path, and, outside Windows, with `\\` separators as `/`.
+    fn local_paths(&self, mut args: Value) -> Value {
+        for key in ["path", "source", "destination"] {
+            let Some(Value::String(path)) = args.get_mut(key) else {
+                continue;
+            };
+            if let Ok(inside) = Path::new(path.as_str()).strip_prefix(&self.root) {
+                let inside = inside.to_string_lossy();
+                *path = if inside.is_empty() {
+                    ".".into()
+                } else {
+                    inside.into_owned()
+                };
+            }
+            if cfg!(not(windows)) && path.contains('\\') {
+                *path = path.replace('\\', "/");
+            }
+        }
+        args
+    }
+
     pub(crate) fn execute(&self, name: &str, source: &str) -> ToolResult {
+        let arguments = |source: &str| arguments(source).map(|args| self.local_paths(args));
         if name == "view_image" {
             return match arguments(source).and_then(|args| image::view(self, &args)) {
                 Ok((output, picture)) => ToolResult {

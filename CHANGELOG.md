@@ -227,6 +227,10 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Text files in Big5, Shift-JIS, EUC-JP or EUC-KR, as Excel in Taiwan, Hong Kong, Japan and Korea saves CSV files, are read in their encoding instead of as GBK or Western text, or refused; each encoding is tried and the one whose characters read most like its language is kept, so text that reads like none of them is refused rather than garbled.
 - PowerPoint slides are read in the order they are shown, which moving slides in PowerPoint changes, instead of the order they were made in.
 - PDFs that are encrypted but open without a password, as files restricted only against copying, printing or changes are, give their text (RC4, AES-128 and AES-256), and go as that text even to services that read PDFs, since Claude refuses encrypted ones; files that need a password to open still say so.
+- `write_file` no longer replaces a PDF, Word, Excel, PowerPoint or binary file with plain text, which could not be undone; `read_file` says such a file's text cannot be edited, and `edit_file` says why a file cannot be edited instead of calling every such file non-UTF-8.
+- Files keep a UTF-8 byte order mark through `edit_file` and `write_file`, which Windows PowerShell 5 needs to read scripts with Chinese text, and `read_file` no longer shows it as an invisible character on line 1; a GBK or UTF-16 file with CRLF line endings keeps them when rewritten.
+- `glob_files` and `search_files` skip folders a glob cannot reach and never walk into `.git`, so a narrow glob in a large repository is not cut short; `glob_files` looks at up to 100,000 entries and says when it stopped. A glob that repeats `path`, as `src/**/*.ts` with path `src`, finds its files.
+- File tools take the workspace's own absolute paths, and outside Windows read `\` in paths as `/`, instead of refusing them or making a file named `src\util\x.ts`; a new file can be written through a link to another folder of the workspace.
 
 ### Release
 

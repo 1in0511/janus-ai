@@ -179,6 +179,9 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     } else {
         super::ignore::Ignores::above(&dir, &root)
     };
+    // Listing names is cheap; searching reads each file.
+    let walk_limit = if matcher.is_some() { 20_000 } else { 100_000 };
+    let mut walk_stopped = false;
     let mut stack: Vec<(PathBuf, usize, super::ignore::Ignores)> = vec![(root, 0, ignores)];
     let mut matches = Vec::new();
     let mut visited = 0;
@@ -189,8 +192,9 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     let mut truncated = false;
     'walk: while let Some((path, depth, ignores)) = stack.pop() {
         visited += 1;
-        if visited > 20_000 || depth > 64 {
+        if visited > walk_limit || depth > 64 {
             truncated = true;
+            walk_stopped = true;
             break;
         }
         let metadata = match dir.symlink_metadata(&path) {
@@ -214,15 +218,19 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                 .read_dir(&path)
                 .map_err(|_| t!("无法搜索目录", "Cannot search the directory"))?
             {
-                if entries.len() + visited > 20_000 {
+                if entries.len() + visited > walk_limit {
                     truncated = true;
+                    walk_stopped = true;
                     break;
                 }
                 let entry =
                     entry.map_err(|_| t!("无法读取目录项", "Cannot read a directory entry"))?;
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                if !everything && ["node_modules", "target", ".git"].contains(&name.as_ref()) {
+                // A repository's own store is never what is looked for.
+                if name == ".git"
+                    || !everything && ["node_modules", "target"].contains(&name.as_ref())
+                {
                     continue;
                 }
                 if !everything && !names_hidden && name.starts_with('.') {
@@ -230,13 +238,18 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                     continue;
                 }
                 let path = path.join(entry.file_name());
-                if !everything
-                    && ignores.ignores(
-                        &shown(&path),
-                        entry.file_type().is_ok_and(|kind| kind.is_dir()),
-                    )
-                {
+                let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                if !everything && ignores.ignores(&shown(&path), is_dir) {
                     gitignored += 1;
+                    continue;
+                }
+                // Folders no glob can reach into are not walked, so a narrow glob such as
+                // 'src/app/**/*.ts' does not use up the walk on the rest of the tree.
+                if is_dir
+                    && let Ok(below) = path.strip_prefix(&search_root)
+                    && !may_hold(&globs, &shown(below))
+                    && !may_hold(&globs, &shown(&path))
+                {
                     continue;
                 }
                 entries.push(path);
@@ -264,8 +277,11 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                 .map_err(|_| t!("搜索路径超出范围", "The search path is out of range"))?,
         );
         let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+        // A glob may also spell the path from the workspace root, as 'src/**/*.ts' with
+        // path 'src' does.
         if !globs.iter().any(|glob| {
             glob.matches_with(&search_relative, options)
+                || glob.matches_with(&relative, options)
                 || glob.matches_with(file_name.as_ref(), options)
         }) {
             continue;
@@ -353,7 +369,49 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     if found_none && !notes.is_empty() {
         result["note"] = json!(notes.join(" "));
     }
+    if walk_stopped {
+        result["note"] = json!(format!(
+            "The search stopped after looking at {walk_limit} files and folders, so files further on were not looked at; give a path inside the workspace, or a glob that starts with folder names, to look in fewer."
+        ));
+    }
     Ok(result)
+}
+
+#[cfg(test)]
+pub(crate) fn may_hold_for_tests(glob: &str, folder: &str) -> bool {
+    may_hold(&globs(glob).unwrap(), folder)
+}
+
+/// Whether files under the folder `folder` (relative, `/`-separated) can match one of
+/// `globs`: a glob with no `/` matches file names anywhere, and one with folders
+/// reaches only into folders its leading parts match.
+fn may_hold(globs: &[Pattern], folder: &str) -> bool {
+    let folders: Vec<&str> = folder
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    globs.iter().any(|glob| {
+        let parts: Vec<&str> = glob.as_str().split('/').collect();
+        if parts.len() == 1 {
+            return true;
+        }
+        for (index, name) in folders.iter().enumerate() {
+            let Some(part) = parts.get(index) else {
+                return false;
+            };
+            if part.contains("**") {
+                return true;
+            }
+            // The last part names files, not folders.
+            if index + 1 == parts.len() {
+                return false;
+            }
+            if !Pattern::new(part).map_or(true, |part| part.matches(name)) {
+                return false;
+            }
+        }
+        true
+    })
 }
 
 impl Workspace {

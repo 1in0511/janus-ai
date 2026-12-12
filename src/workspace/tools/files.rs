@@ -229,12 +229,43 @@ fn to_crlf(text: &str) -> String {
     out
 }
 
-/// New content for a file that uses CRLF line endings keeps them.
-fn matching_line_endings(before: Option<&str>, content: &str) -> String {
-    if before.is_some_and(uses_crlf) {
-        to_crlf(content)
-    } else {
-        content.to_owned()
+/// Mostly CRLF line endings in raw bytes, in UTF-8, legacy encodings or UTF-16.
+fn crlf_bytes(bytes: &[u8]) -> bool {
+    let count = |pattern: &[u8]| {
+        bytes
+            .windows(pattern.len())
+            .filter(|w| *w == pattern)
+            .count()
+    };
+    let crlf = count(b"\r\n") + count(b"\r\0\n\0") + count(b"\0\r\0\n");
+    crlf > 0 && crlf * 2 >= count(b"\n")
+}
+
+/// The first 64 KiB of a file, empty if it cannot be read.
+fn read_head(dir: &Dir, path: &Path) -> Vec<u8> {
+    let mut head = Vec::new();
+    if let Ok(file) = dir.open(path) {
+        let _ = file.take(64 * 1024).read_to_end(&mut head);
+    }
+    head
+}
+
+/// What kind of document `path` is, by its name, if one whose text read_file shows
+/// but which is not itself text.
+fn document(path: &Path) -> Option<&'static str> {
+    let name = path.to_string_lossy();
+    let pdf = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
+    match crate::office::kind(&name) {
+        _ if pdf => Some(t!("PDF 文件", "PDF file")),
+        Some(crate::office::Kind::Word) => Some(t!("Word 文档", "Word document")),
+        Some(crate::office::Kind::Excel) => Some(t!("Excel 工作簿", "Excel workbook")),
+        Some(crate::office::Kind::PowerPoint) => {
+            Some(t!("PowerPoint 演示文稿", "PowerPoint presentation"))
+        }
+        None if crate::office::legacy(&name) => Some(t!("Office 文档", "Office document")),
+        None => None,
     }
 }
 
@@ -705,6 +736,7 @@ pub(super) fn execute(
             .and_then(Value::as_u64)
             .unwrap_or(200)
             .clamp(1, 400);
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let lines: Vec<_> = text.lines().collect();
         let mut clipped = false;
         // A page of long lines stops at 64 KiB; the next page goes on from there.
@@ -742,8 +774,13 @@ pub(super) fn execute(
         {
             page["page_cut"] = json!("This page stopped at 64 KiB; next_page_arguments goes on.");
         }
-        if uses_crlf(&text) {
+        if uses_crlf(text) {
             page["line_endings"] = json!("crlf");
+        }
+        if let Some(kind) = document(&path) {
+            page["note"] = json!(format!(
+                "This is the text of a {kind}, taken out by Janus: edit_file and write_file cannot change the document itself."
+            ));
         }
         if clipped {
             page["long_lines"] = json!(
@@ -763,22 +800,77 @@ pub(super) fn execute(
         }
         return Ok(page);
     }
-    let before = exists.then(|| read_text(&dir, &path).ok());
+    let before = exists.then(|| read_text(&dir, &path));
+    let known = before
+        .as_ref()
+        .and_then(|before| before.as_ref().ok())
+        .map(String::as_str);
     let after = if name == "edit_file" {
-        edited(
-            before.as_ref().and_then(|x| x.as_deref()).ok_or(t!(
-                "文件不是可编辑的 UTF-8 文本",
-                "The file is not editable UTF-8 text"
-            ))?,
-            args,
-        )?
+        let text = match &before {
+            Some(Ok(text)) => text,
+            Some(Err(error)) => {
+                return Err(match document(&path) {
+                    Some(kind) => tf!(
+                        "这是{}：read_file 只能取出其中的文字，不能当作文本编辑",
+                        "This is a {}: read_file shows only its text, which cannot be edited as text",
+                        kind
+                    ),
+                    None => tf!(
+                        "文件不能作为文本编辑：{}",
+                        "The file cannot be edited as text: {}",
+                        error
+                    ),
+                });
+            }
+            None => {
+                return Err(t!(
+                    "文件不存在；创建文件请用 write_file",
+                    "The file does not exist; use write_file to create it"
+                )
+                .into());
+            }
+        };
+        // read_file does not show a byte order mark; the edit keeps it.
+        let (mark, body) = match text.strip_prefix('\u{feff}') {
+            Some(body) => ("\u{feff}", body),
+            None => ("", text.as_str()),
+        };
+        format!("{mark}{}", edited(body, args)?)
     } else {
+        // The start of a file read_text cannot take, for its line endings and mark.
+        let head = match before {
+            Some(Err(_)) => read_head(&dir, &path),
+            _ => Vec::new(),
+        };
+        if before.as_ref().is_some_and(Result::is_err)
+            && let Some(kind) = document(&path)
+                .or_else(|| head.contains(&0).then(|| t!("二进制文件", "binary file")))
+        {
+            return Err(tf!(
+                "{} 是{}，write_file 会把它换成纯文本，无法撤销；请写到新文件，确实要替换时先用 delete_file 删除它",
+                "{} is a {}: write_file would replace it with plain text, which cannot be undone; write a new file instead, or delete_file it first if replacing it is really meant",
+                relative,
+                kind
+            ));
+        }
         let content = string(args, "content")?;
-        match args.get("line_endings").and_then(Value::as_str) {
+        let crlf = known.map_or_else(|| crlf_bytes(&head), uses_crlf);
+        let mark = known.map_or_else(
+            || head.starts_with(b"\xef\xbb\xbf"),
+            |text| text.starts_with('\u{feff}'),
+        );
+        let mut after = match args.get("line_endings").and_then(Value::as_str) {
             Some("lf") => content.replace("\r\n", "\n"),
             Some("crlf") => to_crlf(content),
-            _ => matching_line_endings(before.as_ref().and_then(|x| x.as_deref()), content),
+            _ if crlf => to_crlf(content),
+            _ => content.to_owned(),
+        };
+        // A byte order mark, which Windows PowerShell 5 needs to read UTF-8 scripts,
+        // stays.
+        if mark && !after.starts_with('\u{feff}') {
+            after.insert(0, '\u{feff}');
         }
+        after
     };
     let parent = path.parent().unwrap_or(Path::new("."));
     if !dir.is_dir(crate::workspace::paths::here(parent)) {
@@ -791,8 +883,8 @@ pub(super) fn execute(
     replace(&dir, &path, &after)?;
     let before = match before {
         None => Some(None),
-        Some(Some(text)) => Some(Some(text)),
-        Some(None) => None,
+        Some(Ok(text)) => Some(Some(text)),
+        Some(Err(_)) => None,
     };
     let mut written = json!({"path":relative,"written_bytes":after.len()});
     match before {

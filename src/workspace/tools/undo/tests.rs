@@ -291,12 +291,13 @@ fn a_moved_folder_or_binary_file_is_reported_as_not_undoable() {
         "{}",
         copied.output
     );
+    // A binary file is not replaced with text, which could not be undone.
     let written = workspace.execute(
         "write_file",
         &json!({"path":"copy.bin","content":"text now"}).to_string(),
     );
     assert!(
-        written.output.contains("\"not_undoable\":1") && written.change.is_none(),
+        written.output.contains("delete_file") && written.change.is_none(),
         "{}",
         written.output
     );

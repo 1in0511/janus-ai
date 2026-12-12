@@ -133,7 +133,14 @@ impl Workspace {
         let path = clean(validate_relative(relative)?);
         let resolved = match self.canonical(dir, &path) {
             Ok(resolved) => resolved,
-            Err(error) if allow_new && error.kind() == io::ErrorKind::NotFound => {
+            // A new file in a folder reached through a link to elsewhere in the
+            // workspace fails as a path leading outside, not as a missing one.
+            Err(error)
+                if allow_new
+                    && (error.kind() == io::ErrorKind::NotFound
+                        || std::fs::symlink_metadata(self.root.join(&path))
+                            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)) =>
+            {
                 let name = path
                     .file_name()
                     .ok_or(t!("无效的文件名", "Invalid file name"))?;

@@ -805,3 +805,125 @@ fn a_folder_whose_name_is_not_utf8_is_not_opened_as_a_workspace() {
     assert!(error.contains("UTF-8"), "{error}");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn documents_and_binaries_are_not_overwritten_with_text_and_marks_and_line_endings_stay() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let document = crate::office::tests::zip(
+        &[(
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:r><w:t>Proposal</w:t></w:r></w:p></w:body></w:document>",
+        )],
+        &[],
+    );
+    fs::write(root.join("proposal.docx"), &document).unwrap();
+    let read = ok(&workspace, "read_file", json!({"path":"proposal.docx"}));
+    assert!(
+        read.output.contains("cannot change the document itself"),
+        "{}",
+        read.output
+    );
+    let edit = workspace.execute(
+        "edit_file",
+        &json!({"path":"proposal.docx","old_text":"Proposal","new_text":"Offer"}).to_string(),
+    );
+    assert!(edit.output.contains("Word 文档"), "{}", edit.output);
+    let write = workspace.execute(
+        "write_file",
+        &json!({"path":"proposal.docx","content":"Offer"}).to_string(),
+    );
+    assert!(write.output.contains("delete_file"), "{}", write.output);
+    fs::write(root.join("logo.bin"), b"\x89PNG\r\n\x1a\n\0\0").unwrap();
+    let write = workspace.execute(
+        "write_file",
+        &json!({"path":"logo.bin","content":"text"}).to_string(),
+    );
+    assert!(write.output.contains("二进制文件"), "{}", write.output);
+    assert_eq!(fs::read(root.join("proposal.docx")).unwrap(), document);
+
+    // A UTF-8 byte order mark is not shown, and stays through edits and rewrites.
+    fs::write(
+        root.join("setup.ps1"),
+        "\u{feff}Write-Host 你好\r\nexit 0\r\n",
+    )
+    .unwrap();
+    let read = ok(&workspace, "read_file", json!({"path":"setup.ps1"}));
+    let value: serde_json::Value = serde_json::from_str(&read.output).unwrap();
+    assert_eq!(value["content"], "1: Write-Host 你好\n2: exit 0");
+    ok(
+        &workspace,
+        "edit_file",
+        json!({"path":"setup.ps1","old_text":"1: Write-Host 你好","new_text":"Write-Host 再见"}),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("setup.ps1")).unwrap(),
+        "\u{feff}Write-Host 再见\r\nexit 0\r\n"
+    );
+    ok(
+        &workspace,
+        "write_file",
+        json!({"path":"setup.ps1","content":"exit 1\n"}),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("setup.ps1")).unwrap(),
+        "\u{feff}exit 1\r\n"
+    );
+    // A GBK file with CRLF line endings, rewritten in UTF-8, keeps them.
+    fs::write(root.join("run.bat"), b"echo \xd6\xd0\xce\xc4\r\npause\r\n").unwrap();
+    ok(
+        &workspace,
+        "write_file",
+        json!({"path":"run.bat","content":"echo 中文\npause\n"}),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("run.bat")).unwrap(),
+        "echo 中文\r\npause\r\n"
+    );
+}
+
+#[test]
+fn absolute_paths_inside_the_workspace_and_backslashes_name_workspace_files() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    fs::create_dir_all(root.join("src/util")).unwrap();
+    let absolute = workspace.root.join("src/util/a.txt");
+    ok(
+        &workspace,
+        "write_file",
+        json!({"path":absolute.to_string_lossy(),"content":"a"}),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("src/util/a.txt")).unwrap(),
+        "a"
+    );
+    let listed = ok(
+        &workspace,
+        "list_directory",
+        json!({"path":workspace.root.to_string_lossy()}),
+    );
+    assert!(listed.output.contains("src"), "{}", listed.output);
+    #[cfg(unix)]
+    {
+        ok(
+            &workspace,
+            "write_file",
+            json!({"path":"src\\util\\b.txt","content":"b"}),
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("src/util/b.txt")).unwrap(),
+            "b"
+        );
+        // A link to another folder of the workspace, by its absolute path.
+        std::os::unix::fs::symlink(workspace.root.join("src/util"), root.join("alias")).unwrap();
+        ok(
+            &workspace,
+            "write_file",
+            json!({"path":"alias/new.txt","content":"new"}),
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("src/util/new.txt")).unwrap(),
+            "new"
+        );
+    }
+}

@@ -326,3 +326,43 @@ fn globs_take_braces_brackets_a_leading_dot_slash_and_named_hidden_files() {
     assert!(found(get("glob_files", json!({"pattern":".git/*"}))).is_empty());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn globs_may_repeat_the_path_and_never_walk_into_git_or_folders_they_cannot_reach() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    fs::create_dir_all(root.join("src/app")).unwrap();
+    fs::create_dir_all(root.join(".git/objects")).unwrap();
+    fs::create_dir_all(root.join("vendor/deep")).unwrap();
+    fs::write(root.join("src/app/page.ts"), "export const X = 1;\n").unwrap();
+    fs::write(root.join(".git/objects/page.ts"), "export const X = 1;\n").unwrap();
+    for index in 0..30 {
+        fs::write(root.join(format!("vendor/deep/{index}.ts")), "X").unwrap();
+    }
+    let get = |name, args: serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(&workspace.execute(name, &args.to_string()).output).unwrap()
+    };
+    let repeated = get("glob_files", json!({"path":"src","pattern":"src/**/*.ts"}));
+    assert_eq!(repeated["matches"], json!(["src/app/page.ts"]));
+    let hidden = get(
+        "search_files",
+        json!({"pattern":"export const X","include_hidden":true}),
+    );
+    assert_eq!(hidden["matches"].as_array().unwrap().len(), 1, "{hidden}");
+    assert_eq!(hidden["matches"][0]["path"], "src/app/page.ts");
+    assert!(crate::workspace::tools::search::may_hold_for_tests(
+        "src/app/**/*.ts",
+        "src/app/x"
+    ));
+    assert!(!crate::workspace::tools::search::may_hold_for_tests(
+        "src/app/**/*.ts",
+        "vendor"
+    ));
+    assert!(crate::workspace::tools::search::may_hold_for_tests(
+        "*.ts",
+        "vendor/deep"
+    ));
+    assert!(!crate::workspace::tools::search::may_hold_for_tests(
+        "src/*.ts", "src/app"
+    ));
+}
