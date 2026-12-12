@@ -4,7 +4,7 @@ mod connectors;
 
 use super::{SessionTools, reporter::Reporter, tools::Interaction};
 use crate::{
-    domain::{Settings, execution::StepUpdate},
+    domain::{Message, Role, Settings, execution::StepUpdate},
     workspace::Workspace,
 };
 use janus::core::{Cancellation, ModelEvent};
@@ -69,7 +69,6 @@ impl Session<'_> {
                 )
                 .await;
             }
-            let messages = super::context::fit(self.settings, messages);
             if let Some(tools) = connectors {
                 return connectors::run(
                     self.settings,
@@ -81,6 +80,7 @@ impl Session<'_> {
                 )
                 .await;
             }
+            let messages = super::context::fit(self.settings, without_tool_rounds(messages), None);
             let mut context = super::context::Context::new(messages, self.interaction);
             let mut report = |event: super::context::ModelEvent<'_>| match event {
                 ModelEvent::Text(text) => reply(Reply::Text(text)),
@@ -108,4 +108,37 @@ impl Session<'_> {
             },
         }
     }
+}
+
+/// Earlier tool rounds go out as the text around them when a request offers no tools, as
+/// when a chat's MCP servers are off or unavailable: some services refuse tool calls and
+/// results in a request that defines no tools. A reply that was split around its rounds
+/// goes back together.
+fn without_tool_rounds(messages: Vec<Message>) -> Vec<Message> {
+    let mut out: Vec<Message> = Vec::with_capacity(messages.len());
+    for mut message in messages {
+        message.replay = None;
+        match out.last_mut() {
+            Some(last)
+                if message.role == Role::Assistant
+                    && last.role == Role::Assistant
+                    && message.attachments.is_empty()
+                    && last.attachments.is_empty() =>
+            {
+                if !message.content.trim().is_empty() {
+                    let apart = !last.content.ends_with(char::is_whitespace)
+                        && !message.content.starts_with(char::is_whitespace);
+                    if apart && !last.content.is_empty() {
+                        last.content.push_str("\n\n");
+                    }
+                    last.content.push_str(&message.content);
+                }
+                if message.reasoning_content.is_some() {
+                    last.reasoning_content = message.reasoning_content;
+                }
+            }
+            _ => out.push(message),
+        }
+    }
+    out
 }

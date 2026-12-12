@@ -107,9 +107,9 @@ fn a_plain_history_longer_than_the_window_keeps_its_first_and_newest_exchanges()
     messages.push(Message::text(Role::User, "CURRENT"));
     // A history that fits is sent whole and unchanged.
     let short = messages[..3].to_vec();
-    assert_eq!(fit(&settings, short.clone()).len(), short.len());
+    assert_eq!(fit(&settings, short.clone(), None).len(), short.len());
 
-    let fitted = fit(&settings, messages.clone());
+    let fitted = fit(&settings, messages.clone(), None);
     assert!(frame(&settings, &fitted).is_ok());
     assert!(frame(&settings, &messages).is_err());
     assert_eq!(fitted[1].content, "RULE: answer in French");

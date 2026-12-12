@@ -74,9 +74,18 @@ struct Shared {
     state: watch::Sender<State>,
     /// Whether it has ever been ready.
     worked: AtomicBool,
+    /// When it last failed.
+    failed_at: Mutex<Option<Instant>>,
     tools: Mutex<Vec<Value>>,
     /// Set when the server says its tools changed; they are listed again before the next request.
     stale: AtomicBool,
+}
+
+impl Shared {
+    fn fail(&self, reason: String) {
+        *self.failed_at.lock().unwrap() = Some(Instant::now());
+        self.state.send_replace(State::Failed(reason));
+    }
 }
 
 /// One running server, shared by the chats of a workspace.
@@ -279,7 +288,11 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
     if let Some(server) = servers.get(&key) {
         let failed = matches!(*server.shared.state.borrow(), State::Failed(_));
         let worked = server.shared.worked.load(Ordering::Relaxed);
-        if !failed || (!worked && server.started.elapsed() < RETRY_AFTER) {
+        // Counted from the failure: a server that took long to fail is not tried again at
+        // once, to hold up the next request as long.
+        let recently =
+            (*server.shared.failed_at.lock().unwrap()).is_some_and(|at| at.elapsed() < RETRY_AFTER);
+        if !failed || (!worked && recently) {
             return server.clone();
         }
     }
@@ -365,6 +378,7 @@ fn launch(config: McpServer, rooted: bool, serve: Serve) -> Arc<Server> {
         rooted,
         state: watch::channel(State::Starting).0,
         worked: AtomicBool::new(false),
+        failed_at: Mutex::default(),
         tools: Mutex::default(),
         stale: AtomicBool::new(false),
     });
@@ -389,11 +403,11 @@ fn launch(config: McpServer, rooted: bool, serve: Serve) -> Arc<Server> {
                 crate::trace::event(
                     || json!({"event":"mcp_stopped","server":config.name,"reason":reason}),
                 );
-                shared.state.send_replace(State::Failed(reason));
+                shared.fail(reason);
             }
         });
     if let Err(error) = thread {
-        shared.state.send_replace(State::Failed(error.to_string()));
+        shared.fail(error.to_string());
     }
     server
 }
@@ -581,7 +595,7 @@ async fn pump(
         let _ = reply.send(outcome(&message));
     };
     // Marked before the waiting calls hear of it, so the next request starts it again.
-    shared.state.send_replace(State::Failed(reason.clone()));
+    shared.fail(reason.clone());
     for (_, reply) in pending {
         let _ = reply.send(Err(reason.clone()));
     }
@@ -888,9 +902,8 @@ pub(crate) fn output(
 fn command(config: &McpServer, root: &Path) -> tokio::process::Command {
     let path = search_path();
     let mut command = tokio::process::Command::new(program(&config.command, &path));
-    // A server for chats without a workspace starts in the home folder.
     let directory = match root.as_os_str().is_empty() {
-        true => janus::paths::home_directory().unwrap_or_else(std::env::temp_dir),
+        true => unrooted_directory(),
         false => plain(root),
     };
     command
@@ -905,6 +918,16 @@ fn command(config: &McpServer, root: &Path) -> tokio::process::Command {
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
     command
+}
+
+/// Where a server for chats without a workspace starts: an empty folder of Janus's own,
+/// so a relative path in its arguments, such as the usual ".", reaches nothing of yours.
+pub(crate) fn unrooted_directory() -> PathBuf {
+    let directory = janus::paths::cache_directory().join("mcp-no-workspace");
+    match std::fs::create_dir_all(&directory) {
+        Ok(()) => directory,
+        Err(_) => std::env::temp_dir(),
+    }
 }
 
 /// On Windows `npx` is `npx.cmd`, which a bare name does not reach.

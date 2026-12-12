@@ -57,9 +57,26 @@ fn frame(settings: &Settings, messages: &[Message]) -> Result<(Value, usize), St
 /// given, and the newest exchanges that fit are sent, and the system message says how
 /// many messages between them were left out. Nothing is deleted from the chat. A history
 /// that cannot fit even so is returned whole, for the size check to report.
-pub(super) fn fit(settings: &Settings, messages: Vec<Message>) -> Vec<Message> {
+///
+/// With `tools`, the tool list goes in every request too, and room is left for what the
+/// calls return.
+pub(super) fn fit(
+    settings: &Settings,
+    messages: Vec<Message>,
+    tools: Option<&Value>,
+) -> Vec<Message> {
     use crate::domain::Role;
-    if frame(settings, &messages).is_ok() {
+    let limit = input_limit(settings);
+    let reserve = tools.map_or(0, |_| (limit / 8).min(4096));
+    let fits_in = |messages: &[Message]| {
+        let mut body = inference::request_body(settings, messages);
+        if let Some(tools) = tools {
+            body["tools"] = tools.clone();
+        }
+        let size = request_size(&body);
+        size.bytes <= MAX_REQUEST_BYTES && size.tokens + reserve <= limit
+    };
+    if fits_in(&messages) {
         return messages;
     }
     let system = messages
@@ -108,7 +125,7 @@ pub(super) fn fit(settings: &Settings, messages: Vec<Message>) -> Vec<Message> {
                 }
             })
             .collect();
-        let fits = |index: usize| frame(settings, &build(head, options[index])).is_ok();
+        let fits = |index: usize| fits_in(&build(head, options[index]));
         let Some(last) = options.len().checked_sub(1) else {
             continue;
         };

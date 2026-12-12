@@ -568,3 +568,44 @@ fn a_reply_with_tool_turns_goes_out_as_edited() {
         [("I checked: it is half past twelve.".to_string(), false)]
     );
 }
+
+#[test]
+fn a_long_tool_result_goes_out_again_clipped_as_it_was_sent() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    use crate::domain::transcript::{RESULT_BYTES, RecordedCall, RecordedTurn};
+    let mut chat = Chat::new(1);
+    chat.begin("Read the log".into());
+    chat.start_trace(1);
+    let mut model = Step::new("model:1".into(), StepKind::Model, "Model".into());
+    chat.update_step(1, model.clone());
+    chat.append_answer("Reading.");
+    model.turn = Some(RecordedTurn {
+        origin: None,
+        text: "Reading.".into(),
+        calls: vec![RecordedCall {
+            index: 0,
+            id: "call-1".into(),
+            name: "mcp__logs__read".into(),
+            arguments: "{}".into(),
+        }],
+        output: Vec::new(),
+        reasoning: None,
+    });
+    model.finish(StepStatus::Completed, "done");
+    chat.update_step(1, model);
+    let mut tool = Step::new("tool:1:0".into(), StepKind::Tool, "read".into());
+    tool.result_confirmed = true;
+    tool.output = "line\n".repeat(RESULT_BYTES);
+    tool.finish(StepStatus::Completed, "done");
+    chat.update_step(1, tool);
+    chat.append_answer(" It is long.");
+    chat.finish(None);
+    chat.begin("Thanks".into());
+    let context = chat.context();
+    let replay = context
+        .iter()
+        .find_map(|m| m.replay.as_ref())
+        .expect("the round goes out again");
+    assert!(replay.results[0].len() < RESULT_BYTES + 100);
+    assert!(replay.results[0].contains("bytes left out"));
+}

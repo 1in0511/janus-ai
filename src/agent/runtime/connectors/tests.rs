@@ -37,6 +37,22 @@ fn tool_results(body: &Value) -> Vec<String> {
 /// Runs one request of a chat without a workspace against `script`, with the MCP server
 /// `server`, and gives the request bodies the model was sent and what the reply said.
 fn drive(server: &str, takes_images: bool, script: &[String]) -> (Vec<Value>, String) {
+    let transcript = vec![
+        Message::text(Role::User, "earlier question"),
+        Message::text(Role::Assistant, "earlier answer"),
+        Message::text(Role::User, "echo hi"),
+    ];
+    let (bodies, out) = drive_with(server, takes_images, 128_000, &transcript, script);
+    (bodies, out.unwrap())
+}
+
+fn drive_with(
+    server: &str,
+    takes_images: bool,
+    window: u64,
+    transcript: &[Message],
+    script: &[String],
+) -> (Vec<Value>, Result<String, String>) {
     let (mut settings, service) = scripted_service(
         script
             .iter()
@@ -46,7 +62,7 @@ fn drive(server: &str, takes_images: bool, script: &[String]) -> (Vec<Value>, St
     set_protocol(&mut settings, inference::Api::Chat);
     settings.model = "fixture".into();
     let mut context = crate::domain::model::ModelContext::new(
-        128_000,
+        window,
         None,
         crate::domain::model::ContextSource::ModelsDev,
     )
@@ -55,11 +71,6 @@ fn drive(server: &str, takes_images: bool, script: &[String]) -> (Vec<Value>, St
     settings.model_contexts.insert("fixture".into(), context);
     settings.mcp_servers = vec![mcp::tests::fake(server)];
     let tools = SessionTools::connectors().unwrap();
-    let transcript = vec![
-        Message::text(Role::User, "earlier question"),
-        Message::text(Role::Assistant, "earlier answer"),
-        Message::text(Role::User, "echo hi"),
-    ];
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -67,7 +78,7 @@ fn drive(server: &str, takes_images: bool, script: &[String]) -> (Vec<Value>, St
     let mut out = String::new();
     let result = runtime.block_on(
         Session {
-            messages: &transcript,
+            messages: transcript,
             settings: &settings,
             workspace: None,
             tools: Some(&tools),
@@ -79,14 +90,13 @@ fn drive(server: &str, takes_images: bool, script: &[String]) -> (Vec<Value>, St
             &Cancellation::default(),
         ),
     );
-    result.unwrap();
     let bodies = service
         .join()
         .unwrap()
         .iter()
         .map(|request| serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap())
         .collect();
-    (bodies, out)
+    (bodies, result.map(|()| out))
 }
 
 #[test]
@@ -113,11 +123,10 @@ fn a_chat_without_a_workspace_calls_its_mcp_servers_tools() {
     assert!(results[0].contains("hi:t0k"), "{results:?}");
     let results = tool_results(&bodies[2]);
     assert_eq!(results.len(), 2);
-    // The server runs in the home folder and is given no root to widen what it reaches.
+    // The server runs in an empty folder of Janus's own and is given no root, so it
+    // reaches only what it was set up with.
     assert!(results[1].contains(r#""roots":[]"#), "{}", results[1]);
-    let home = janus::paths::home_directory().unwrap();
-    let home = home.file_name().unwrap().to_string_lossy();
-    assert!(results[1].contains(home.as_ref()), "{}", results[1]);
+    assert!(results[1].contains("mcp-no-workspace"), "{}", results[1]);
     mcp::tests::retain_for(std::path::Path::new(""), &[]);
 }
 
@@ -177,12 +186,78 @@ fn only_the_latest_pictures_are_sent_again() {
 }
 
 #[test]
-fn long_results_keep_their_head_and_tail() {
-    let short = "short".repeat(10);
-    assert_eq!(clipped(&short), short);
-    let long = format!("{}{}", "页".repeat(RESULT_BYTES), "end");
-    let clipped = clipped(&long);
-    assert!(clipped.len() < RESULT_BYTES + 100);
-    assert!(clipped.starts_with('页') && clipped.ends_with("end"));
-    assert!(clipped.contains("bytes left out"));
+fn a_long_chat_leaves_room_for_the_tool_list_and_results_give_way() {
+    let filler = "word ".repeat(700);
+    let mut transcript = Vec::new();
+    for n in 0..4 {
+        transcript.push(Message::text(Role::User, format!("question {n} {filler}")));
+        transcript.push(Message::text(
+            Role::Assistant,
+            format!("answer {n} {filler}"),
+        ));
+    }
+    transcript.push(Message::text(Role::User, "CURRENT"));
+    let big = "x ".repeat(2500);
+    let script = [
+        call("mcp__roomy__echo", json!({"text": big})),
+        call("mcp__roomy__echo", json!({"text": "small"})),
+        answer("ok"),
+    ];
+    let (bodies, out) = drive_with("roomy", false, 8192, &transcript, &script);
+    assert_eq!(out.unwrap(), "Let me check.\n\nLet me check.\n\nok");
+    // Earlier messages make way for the tool list, and the oldest results for newer ones.
+    assert!(
+        bodies[0].to_string().contains("not included"),
+        "{}",
+        bodies[0]
+    );
+    assert!(bodies[0].to_string().contains("CURRENT"));
+    let results = tool_results(&bodies[2]);
+    assert_eq!(results[0], RESULT_LEFT_OUT, "{results:?}");
+    assert!(results[1].contains("small:t0k"), "{results:?}");
+    mcp::tests::retain_for(std::path::Path::new(""), &[]);
+}
+
+#[test]
+fn without_tools_earlier_rounds_go_out_as_their_text() {
+    let replayed = |text: &str| Message {
+        replay: Some(Replay {
+            turn: RecordedTurn {
+                origin: None,
+                text: text.into(),
+                calls: vec![RecordedCall {
+                    index: 0,
+                    id: "c".into(),
+                    name: "mcp__a__b".into(),
+                    arguments: "{}".into(),
+                }],
+                output: Vec::new(),
+                reasoning: None,
+            },
+            results: vec!["result".into()],
+        }),
+        ..Message::text(Role::Assistant, text)
+    };
+    let messages = vec![
+        Message::text(Role::User, "look it up"),
+        replayed("Let me check."),
+        replayed("One more."),
+        Message::text(Role::Assistant, "\n\nIt is 4."),
+        Message::text(Role::User, "and now?"),
+    ];
+    let plain = super::super::without_tool_rounds(messages);
+    let contents: Vec<&str> = plain.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(
+        contents,
+        [
+            "look it up",
+            "Let me check.\n\nOne more.\n\nIt is 4.",
+            "and now?"
+        ]
+    );
+    assert!(plain.iter().all(|m| m.replay.is_none()));
+    let mut settings = Settings::default();
+    set_protocol(&mut settings, inference::Api::Anthropic);
+    let body = inference::request_body(&settings, &plain);
+    assert!(!body.to_string().contains("tool"), "{body}");
 }

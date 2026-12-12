@@ -1,6 +1,6 @@
 //! Streamable HTTP: every message is a POST, answered with JSON or with a stream of
 //! server-sent events that may carry the server's own requests before the answer.
-use super::{Outgoing, Shared, State, answer, oauth, outcome, stopped};
+use super::{Outgoing, Shared, answer, oauth, outcome, stopped};
 use crate::domain::settings::{NetworkSettings, ProxyMode, mcp::McpServer};
 use reqwest::{
     StatusCode,
@@ -256,7 +256,7 @@ impl Endpoint {
         };
         // A session the server no longer knows cannot be resumed; the next request starts over.
         if status == StatusCode::NOT_FOUND && session.is_some() {
-            self.shared.state.send_replace(State::Failed(error.clone()));
+            self.shared.fail(error.clone());
         }
         Err(error)
     }

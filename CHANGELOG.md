@@ -9,7 +9,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - English interface, following the system language, alongside Simplified Chinese.
 - Dark appearance that follows the system, or can be fixed to light or dark.
 - MCP tools in workspace chats, from local servers or remote ones over Streamable HTTP, set up with the usual `mcpServers` JSON.
-- MCP tools in chats without a workspace too: their servers start in the home folder and are given no workspace as a root; the history and attachments go out as in any such chat.
+- MCP tools in chats without a workspace too: their servers start in an empty folder of Janus's own, so a relative path such as `.` reaches none of your files, and are given no workspace as a root; the history and attachments go out as in any such chat.
 - Remote MCP servers on the older HTTP+SSE transport, picked by an address ending in `/sse` or by `"type": "sse"`.
 - Pictures MCP tools return, such as browser screenshots, reach a model that takes images after the round, in chats with or without a workspace, scaled down as `view_image` does; only the latest few are sent again.
 - Switch off an MCP server's tools one by one: once it connects, Settings → Workspace and tools lists them with checkboxes, saved as `"disabledTools"` in its configuration; the server keeps running, and the model is no longer offered them, which saves room in every request.

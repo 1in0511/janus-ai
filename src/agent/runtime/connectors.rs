@@ -8,7 +8,7 @@ use crate::{
     domain::{
         Message, Role, Settings,
         execution::StepUpdate,
-        transcript::{RecordedCall, RecordedTurn, Replay},
+        transcript::{RecordedCall, RecordedTurn, Replay, clipped},
     },
     inference,
 };
@@ -16,14 +16,12 @@ use serde_json::{Value, json};
 
 /// Rounds one request may take before it stops unfinished.
 const MAX_ROUNDS: usize = 50;
-/// The largest tool result sent whole; a larger one keeps its head and tail.
-const RESULT_BYTES: usize = 32 * 1024;
 /// Pictures the tools returned that are sent again with each round: the latest ones.
 const MAX_IMAGES: usize = 4;
 
 pub(super) async fn run(
     settings: &Settings,
-    mut messages: Vec<Message>,
+    messages: Vec<Message>,
     tools: &SessionTools,
     interaction: Option<&Interaction>,
     reporter: &mut Reporter<impl FnMut(StepUpdate)>,
@@ -34,15 +32,29 @@ pub(super) async fn run(
         .into_iter()
         .map(|definition| json!({"type": "function", "function": definition}))
         .collect();
+    let specs = json!(specs);
+    let mut messages = super::super::context::fit(settings, messages, Some(&specs));
+    // This request's rounds start here.
+    let first = messages.len();
     // Where the messages that carry the tools' pictures are, oldest first.
     let mut pictures: Vec<usize> = Vec::new();
     for round in 1..=MAX_ROUNDS {
-        let mut body = inference::request_body(settings, &messages);
-        body["tools"] = json!(specs);
-        if let Some(interaction) = interaction {
-            body["_janus_cache_key"] = json!(inference::cache_key(settings, interaction.chat));
-        }
-        let estimate = super::super::context::validate_packet(settings, &body)?;
+        // Results that no longer fit the window give way, oldest first.
+        let (body, estimate) = loop {
+            let mut body = inference::request_body(settings, &messages);
+            body["tools"] = specs.clone();
+            if let Some(interaction) = interaction {
+                body["_janus_cache_key"] = json!(inference::cache_key(settings, interaction.chat));
+            }
+            match super::super::context::validate_packet(settings, &body) {
+                Ok(estimate) => break (body, estimate),
+                Err(error) => {
+                    if !leave_out_oldest(&mut messages[first..]) {
+                        return Err(error);
+                    }
+                }
+            }
+        };
         reporter.model_started(round);
         let turn = stream_round(settings, &body, reporter, reply).await?;
         if let Some(interaction) = interaction {
@@ -130,6 +142,31 @@ pub(super) async fn run(
     ))
 }
 
+/// What a result that no longer fits is sent as.
+const RESULT_LEFT_OUT: &str = "[This result was left out to fit the model's context window. \
+     Call the tool again if you need it.]";
+
+/// Leaves out the oldest tool result or picture of this request's rounds still sent,
+/// whether there was one.
+fn leave_out_oldest(rounds: &mut [Message]) -> bool {
+    for message in rounds {
+        if let Some(replay) = &mut message.replay
+            && let Some(result) = replay.results.iter_mut().find(|r| *r != RESULT_LEFT_OUT)
+        {
+            *result = RESULT_LEFT_OUT.into();
+            return true;
+        }
+        if !message.attachments.is_empty() {
+            message.attachments.clear();
+            if !message.content.contains(LEFT_OUT) {
+                message.content.push_str(LEFT_OUT);
+            }
+            return true;
+        }
+    }
+    false
+}
+
 const LEFT_OUT: &str = "\n\nSome of these images are no longer sent: only the latest ones are.";
 
 /// Leaves the pictures beyond the latest `MAX_IMAGES` out of the messages at `pictures`.
@@ -147,27 +184,6 @@ fn keep_latest(messages: &mut [Message], pictures: &[usize]) {
             }
         }
     }
-}
-
-/// `output` whole, or its head and tail when it is longer than `RESULT_BYTES`.
-fn clipped(output: &str) -> String {
-    if output.len() <= RESULT_BYTES {
-        return output.to_owned();
-    }
-    let boundary = |mut at: usize| {
-        while !output.is_char_boundary(at) {
-            at -= 1;
-        }
-        at
-    };
-    let head = boundary(RESULT_BYTES * 3 / 4);
-    let tail = boundary(output.len() - RESULT_BYTES / 4);
-    format!(
-        "{}\n[… {} bytes left out …]\n{}",
-        &output[..head],
-        tail - head,
-        &output[tail..]
-    )
 }
 
 #[cfg(test)]
