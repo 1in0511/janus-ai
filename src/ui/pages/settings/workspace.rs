@@ -135,6 +135,15 @@ pub(super) fn show(
             ),
         ],
     );
+    if draft.network.native_commands() {
+        ui.label(
+            egui::RichText::new(t!(
+                "命令在 PowerShell 中运行，没有沙箱，所以每条命令都会先询问。",
+                "Commands run in PowerShell without a sandbox, so each one asks first."
+            ))
+            .weak(),
+        );
+    }
     #[cfg(windows)]
     if ui
         .checkbox(
