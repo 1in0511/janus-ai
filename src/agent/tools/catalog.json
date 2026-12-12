@@ -849,6 +849,38 @@
     "group": "workspace-browser"
   },
   {
+    "name": "view_image",
+    "description": "Look at an image file in the workspace: PNG, JPEG or WebP, up to 20 MiB. The picture follows in the next message, scaled down to at most 1568 pixels on its longer side. Use it to check charts, screenshots and other images you or the user made.",
+    "parameters": {
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "behavior": {
+      "label_en": "View image",
+      "label": "查看图片",
+      "subject": "path",
+      "waiting_for_user": false,
+      "instructions": "",
+      "icon": "document",
+      "results": [
+        {
+          "field": "/width",
+          "text_en": "Viewed · {{/width}}×{{/height}}",
+          "text": "已查看 · {{/width}}×{{/height}}"
+        }
+      ]
+    },
+    "group": "workspace-browser"
+  },
+  {
     "name": "glob_files",
     "description": "Find workspace files with a glob, e.g. '**/*.cpp'. Patterns are relative to path (default '.'); returned paths are relative to the workspace. Skips symlinks, hidden directories, node_modules, and target by default. truncated=true means there are more results; narrow the pattern.",
     "parameters": {

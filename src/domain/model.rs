@@ -20,6 +20,9 @@ pub(crate) struct ModelContext {
     /// What the model costs, as models.dev lists it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<Price>,
+    /// Whether the model takes images, where the catalog says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<bool>,
 }
 
 /// US dollars per million tokens.
@@ -69,6 +72,7 @@ impl ModelContext {
             input: input.filter(|n| *n > 0).map(|n| n.min(window) as u32),
             source,
             price: None,
+            images: None,
         })
     }
 

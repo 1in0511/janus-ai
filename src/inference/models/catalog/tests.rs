@@ -135,3 +135,18 @@ fn failed_catalog_refresh_keeps_saved_limits_and_native_limits_win() {
     .unwrap();
     assert_eq!(contexts["gpt-fixture"].window, 128000);
 }
+
+#[test]
+fn image_support_comes_from_the_catalog_and_aliases_need_every_match_to_agree() {
+    let catalog = Catalog::parse(&json!({
+        "a":{"models":{"seeing":{"limit":{"context":200000},"modalities":{"input":["text","image"]}}}},
+        "b":{"models":{"seeing":{"limit":{"context":200000},"modalities":{"input":["text","image","pdf"]}}}},
+        "c":{"models":{"mixed":{"limit":{"context":64000},"modalities":{"input":["text","image"]}}}},
+        "d":{"models":{"mixed":{"limit":{"context":64000},"modalities":{"input":["text"]}}}},
+        "e":{"models":{"unlisted":{"limit":{"context":32000}}}}
+    }))
+    .unwrap();
+    assert_eq!(catalog.lookup("seeing").unwrap().images, Some(true));
+    assert_eq!(catalog.lookup("mixed").unwrap().images, Some(false));
+    assert_eq!(catalog.lookup("unlisted").unwrap().images, None);
+}

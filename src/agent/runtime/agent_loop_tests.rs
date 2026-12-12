@@ -854,3 +854,133 @@ fn the_round_limit_is_reported_when_the_wrap_up_still_calls_tools() {
 
 #[path = "agent_loop_reliability_tests.rs"]
 mod reliability;
+
+/// Runs `script` in a workspace holding a small picture, for a model that takes images
+/// or is not known to.
+fn drive_with_picture(takes_images: bool, script: Vec<String>) -> Vec<Value> {
+    let root = tempfile::tempdir().unwrap();
+    let picture = image::RgbImage::from_pixel(8, 6, image::Rgb([0, 0, 255]));
+    picture.save(root.path().join("chart.png")).unwrap();
+    let workspace = crate::workspace::Workspace::open(root.path()).unwrap();
+    let tools = SessionTools::new(workspace.clone());
+    let (mut settings, server) = scripted_service(
+        script
+            .iter()
+            .map(|b| ("200 OK", "application/json", b.as_str()))
+            .collect(),
+    );
+    set_protocol(&mut settings, inference::Api::Chat);
+    settings.model = "fixture".into();
+    let mut context = crate::domain::model::ModelContext::new(
+        128_000,
+        None,
+        crate::domain::model::ContextSource::ModelsDev,
+    )
+    .unwrap();
+    context.images = Some(takes_images);
+    settings.model_contexts.insert("fixture".into(), context);
+    let transcript = vec![Message::text(Role::User, "What colour is chart.png?")];
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime
+        .block_on(async {
+            tools.prepare().await?;
+            let prepared = crate::agent::context::prepare_messages(
+                &settings,
+                &transcript,
+                Some(&workspace),
+                Some(&tools),
+            )?;
+            let mut reporter = Reporter::new(|_| {});
+            run(
+                &settings,
+                &prepared,
+                &transcript,
+                &tools,
+                None,
+                &mut reporter,
+                &mut |_| {},
+            )
+            .await
+        })
+        .unwrap();
+    bodies(&server.join().unwrap())
+}
+
+fn offers(body: &Value, tool: &str) -> bool {
+    body["tools"]
+        .as_array()
+        .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == tool))
+}
+
+#[test]
+fn a_viewed_image_reaches_the_model_after_its_round() {
+    let bodies = drive_with_picture(
+        true,
+        vec![
+            call("view_image", json!({"path":"chart.png"})),
+            answer("It is blue."),
+        ],
+    );
+    assert!(offers(&bodies[0], "view_image"));
+    let messages = messages_of(&bodies[1]);
+    let tool = messages.iter().position(|m| m["role"] == "tool").unwrap();
+    assert!(
+        messages[tool]["content"]
+            .as_str()
+            .unwrap()
+            .contains("\"width\":8")
+    );
+    let follow = &messages[tool + 1];
+    assert_eq!(follow["role"], "user");
+    let parts = follow["content"].as_array().expect("text and the picture");
+    assert_eq!(
+        parts[0]["text"],
+        "The images you asked to view, in order: [tool:0] chart.png"
+    );
+    let url = parts[1]["image_url"]["url"].as_str().unwrap();
+    assert!(url.starts_with("data:image/png;base64,"), "{url}");
+}
+
+#[test]
+fn models_not_known_to_take_images_are_not_offered_the_image_tool() {
+    let bodies = drive_with_picture(false, vec![answer("I cannot look at it.")]);
+    assert!(!offers(&bodies[0], "view_image"));
+    assert!(offers(&bodies[0], "read_file"));
+}
+
+#[test]
+fn only_the_latest_images_are_sent_again() {
+    let mut script: Vec<String> = (0..6)
+        .map(|n| {
+            call(
+                "view_image",
+                json!({"path": format!("{}chart.png", "./".repeat(n))}),
+            )
+        })
+        .collect();
+    script.push(answer("Seen them all."));
+    let bodies = drive_with_picture(true, script);
+    let pictures = |body: &Value| {
+        messages_of(body)
+            .iter()
+            .filter(|m| m["role"] == "user" && m["content"].is_array())
+            .filter(|m| {
+                m["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("The images you asked to view"))
+            })
+            .map(|m| m["content"][0]["text"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pictures(&bodies[1]).len(), 1);
+    let last = pictures(bodies.last().unwrap());
+    assert_eq!(last.len(), MAX_IMAGES);
+    assert!(last[0].ends_with("[tool:2] ././chart.png"), "{last:?}");
+    assert!(
+        last[3].ends_with("[tool:5] ./././././chart.png"),
+        "{last:?}"
+    );
+}

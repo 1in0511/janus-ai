@@ -109,6 +109,7 @@ pub(super) fn native_context(model: &Value) -> Option<ModelContext> {
     let window = model["context_length"].as_u64()?;
     let mut context = ModelContext::new(window, input, ContextSource::Service)?;
     context.price = crate::domain::model::Price::from_catalog(&model["janus_price"]);
+    context.images = model["janus_images"].as_bool();
     Some(context)
 }
 

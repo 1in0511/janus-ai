@@ -36,6 +36,13 @@ impl Settings {
             .find_map(|service| service.model_contexts.get(model)?.price)
     }
 
+    /// Whether `model` is known to take images.
+    pub(crate) fn model_takes_images(&self, model: &str) -> bool {
+        self.services()
+            .find_map(|service| service.model_contexts.get(model)?.images)
+            == Some(true)
+    }
+
     pub(crate) fn model_services(&self, model: &str) -> Vec<&ModelService> {
         let mut services: Vec<_> = self
             .services()

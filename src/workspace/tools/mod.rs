@@ -1,6 +1,7 @@
 mod authoring;
 mod directories;
 mod files;
+mod image;
 mod patch;
 mod search;
 mod transfer;
@@ -19,6 +20,8 @@ pub(crate) struct ToolResult {
     pub output: String,
     pub change: Option<FileChange>,
     pub additional_changes: Vec<FileChange>,
+    /// A picture for the model to look at, sent after the round.
+    pub image: Option<crate::domain::attachment::Attachment>,
 }
 
 impl ToolResult {
@@ -31,6 +34,7 @@ impl ToolResult {
             output,
             change,
             additional_changes: changes,
+            image: None,
         }
     }
 }
@@ -68,6 +72,15 @@ pub(super) fn flag(value: &Value, key: &str) -> bool {
 
 impl Workspace {
     pub(crate) fn execute(&self, name: &str, source: &str) -> ToolResult {
+        if name == "view_image" {
+            return match arguments(source).and_then(|args| image::view(self, &args)) {
+                Ok((output, picture)) => ToolResult {
+                    image: Some(picture),
+                    ..ToolResult::new(Ok(output), Vec::new())
+                },
+                Err(error) => ToolResult::new(Err(error), Vec::new()),
+            };
+        }
         let mut changes = Vec::new();
         let result = arguments(source).and_then(|args| match name {
             "list_directory" | "create_directory" | "delete_directory" => {

@@ -49,6 +49,9 @@ impl Catalog {
                         ContextSource::ModelsDev,
                     )?;
                     context.price = Price::from_catalog(&value["cost"]);
+                    context.images = value["modalities"]["input"]
+                        .as_array()
+                        .map(|kinds| kinds.iter().any(|kind| kind == "image"));
                     Some((name.clone(), context))
                 })
                 .collect();
@@ -159,6 +162,14 @@ async fn enrich_contexts(
     downloaded: Option<Arc<Catalog>>,
 ) -> (ModelContexts, u64) {
     let mut contexts = cached_contexts(settings, names, native);
+    // A service's own list rarely says whether a model takes images; the catalog does.
+    if let Some(catalog) = &downloaded {
+        for (name, context) in contexts.iter_mut() {
+            if context.source == ContextSource::Service && context.images.is_none() {
+                context.images = catalog.lookup(name).and_then(|found| found.images);
+            }
+        }
+    }
     let updated = settings.model_contexts_updated_at;
     if names.is_empty() || names.iter().all(|name| native.contains_key(name)) {
         return (contexts, now());
@@ -175,9 +186,9 @@ async fn enrich_contexts(
             .iter()
             .all(|name| settings.known_models.contains(name))
         && names.iter().all(|name| contexts.contains_key(name))
-        // Contexts saved before prices were kept are looked up again.
+        // Contexts saved before prices and image support were kept are looked up again.
         && contexts.values().all(|context| {
-            context.price.is_some()
+            context.images.is_some()
                 || !matches!(
                     context.source,
                     ContextSource::ModelsDev | ContextSource::ModelsDevAlias

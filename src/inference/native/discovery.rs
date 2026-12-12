@@ -95,7 +95,12 @@ pub(crate) fn response(service: &ModelService, api: Api, value: Value) -> Result
                 .map(|rate| rate * 1e6)
         };
         let price = json!({"input":per_million("prompt"),"output":per_million("completion"),"cache_read":per_million("input_cache_read")});
-        models.push(json!({"id":name,"context_length":window,"max_input_tokens":input,"janus_price":price,"janus_reasoning_profile":profile.map(|p|reasoning::present(p,&connection))}));
+        // OpenRouter and gateways like it list what a model takes in.
+        let images = item
+            .pointer("/architecture/input_modalities")
+            .and_then(Value::as_array)
+            .map(|kinds| kinds.iter().any(|kind| kind == "image"));
+        models.push(json!({"id":name,"context_length":window,"max_input_tokens":input,"janus_price":price,"janus_images":images,"janus_reasoning_profile":profile.map(|p|reasoning::present(p,&connection))}));
     }
     let cursor = match api {
         Api::Anthropic if value["has_more"] == true => Some(

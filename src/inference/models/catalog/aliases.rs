@@ -17,10 +17,18 @@ pub(super) fn conservative<'a>(
     let mut input = None;
     // A price is kept only when every match agrees on it.
     let mut price = None;
+    // Images are taken only when every match takes them.
+    let mut images = None;
     for context in contexts {
         price = match window {
             None => context.price,
             Some(_) => price.filter(|price| Some(*price) == context.price),
+        };
+        images = match (window, images, context.images) {
+            (None, _, images) => images,
+            (Some(_), Some(true), Some(true)) => Some(true),
+            (Some(_), Some(false), _) | (Some(_), _, Some(false)) => Some(false),
+            _ => None,
         };
         window = Some(window.map_or(context.window, |n: u32| n.min(context.window)));
         if let Some(limit) = context.input {
@@ -33,6 +41,7 @@ pub(super) fn conservative<'a>(
         ContextSource::ModelsDevAlias,
     )?;
     context.price = price;
+    context.images = images;
     Some(context)
 }
 

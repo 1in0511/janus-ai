@@ -25,6 +25,7 @@ use crate::{
     },
     domain::{
         Message, Role, Settings,
+        attachment::Attachment,
         execution::StepUpdate,
         transcript::{RecordedCall, RecordedTurn, Replay},
     },
@@ -73,6 +74,12 @@ const WRAP_UP: &str = "This is the last model call allowed for this request. Do 
 tools. Reply to the user now: what you completed, what is still unfinished, and the next \
 step you recommend.";
 
+/// Pictures from `view_image` that stay in the frame at once, the latest ones; older
+/// ones are left to their labels.
+const MAX_IMAGES: usize = 4;
+/// What a picture is taken to cost in the frame.
+const IMAGE_TOKENS: usize = 1600;
+
 /// One tool call and its result, as executed this request.
 pub(super) struct Exchange {
     pub call: ToolCall,
@@ -81,6 +88,8 @@ pub(super) struct Exchange {
     shown: String,
     /// The line it folds into.
     label: String,
+    /// A picture the call brought in, sent after its round while the round is inline.
+    image: Option<Attachment>,
 }
 
 impl Exchange {
@@ -98,7 +107,13 @@ impl Exchange {
             output,
             shown,
             label,
+            image: None,
         }
+    }
+
+    fn with_image(mut self, image: Option<Attachment>) -> Self {
+        self.image = image;
+        self
     }
 }
 
@@ -131,8 +146,10 @@ impl Round {
                 .sum::<usize>();
         let mut folded_tokens = note(index, &text).map_or(0, |note| estimate_tokens(&note) + 2);
         for exchange in &exchanges {
-            inline_tokens +=
-                estimate_tokens(&exchange.call.arguments) + estimate_tokens(&exchange.shown) + 16;
+            inline_tokens += estimate_tokens(&exchange.call.arguments)
+                + estimate_tokens(&exchange.shown)
+                + 16
+                + exchange.image.as_ref().map_or(0, |_| IMAGE_TOKENS);
             folded_tokens += estimate_tokens(&exchange.label) + 1;
         }
         Self {
@@ -569,7 +586,26 @@ pub(super) fn render(frame: &Frame, rounds: &[Round], folding: Folding) -> Vec<M
             ),
         ));
     }
-    for round in &rounds[folded..] {
+    // Only the latest pictures are sent again with each round.
+    let mut images_left = MAX_IMAGES;
+    let mut images: Vec<Vec<&Exchange>> = rounds[folded..]
+        .iter()
+        .rev()
+        .map(|round| {
+            round
+                .exchanges
+                .iter()
+                .filter(|exchange| exchange.image.is_some())
+                .filter(|_| {
+                    let keep = images_left > 0;
+                    images_left = images_left.saturating_sub(1);
+                    keep
+                })
+                .collect()
+        })
+        .collect();
+    images.reverse();
+    for (round, images) in rounds[folded..].iter().zip(images) {
         messages.push(Message {
             replay: Some(Replay {
                 turn: RecordedTurn {
@@ -592,8 +628,39 @@ pub(super) fn render(frame: &Frame, rounds: &[Round], folding: Folding) -> Vec<M
             }),
             ..Message::text(Role::Assistant, "")
         });
+        if !images.is_empty() {
+            let names: Vec<String> = images
+                .iter()
+                .map(|exchange| {
+                    let path = serde_json::from_str::<Value>(&exchange.output)
+                        .ok()
+                        .and_then(|output| output["path"].as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    format!("[tool:{}] {path}", exchange_index(rounds, exchange))
+                })
+                .collect();
+            messages.push(Message {
+                attachments: images.iter().filter_map(|e| e.image.clone()).collect(),
+                ..Message::text(
+                    Role::User,
+                    format!(
+                        "The images you asked to view, in order: {}",
+                        names.join(", ")
+                    ),
+                )
+            });
+        }
     }
     messages
+}
+
+/// Where `exchange` stands among all the calls of `rounds`, as `tool:N` counts.
+fn exchange_index(rounds: &[Round], exchange: &Exchange) -> usize {
+    rounds
+        .iter()
+        .flat_map(|round| &round.exchanges)
+        .position(|e| std::ptr::eq(e, exchange))
+        .unwrap_or_default()
 }
 
 pub(super) fn recall_definition() -> Value {
@@ -822,6 +889,10 @@ pub(super) async fn run(
 ) -> Result<(), String> {
     let mut frame = split(prepared, transcript)?;
     let mut definitions = tools.definitions();
+    // Pictures go only to models known to take them.
+    if !settings.model_takes_images(&settings.model) {
+        definitions.retain(|definition| definition["name"] != "view_image");
+    }
     // `recall` reads back earlier tool results; with every tool group disabled there
     // are none, and the request must advertise no tools at all.
     if !definitions.is_empty() {
@@ -982,6 +1053,7 @@ pub(super) async fn run(
         let mut exchanges: Vec<Exchange> = Vec::new();
         for call in std::mem::take(&mut turn.calls) {
             reporter.tool_started(&call);
+            let mut image = None;
             let output = if call.name == "recall" {
                 let text = recall(&call.arguments, &frame, &rounds, &exchanges, share);
                 reporter.tool_finished(&call, &text, None);
@@ -992,16 +1064,19 @@ pub(super) async fn run(
                 {
                     reporter.tool_waiting(&call);
                 }
-                let result = tools
+                let mut result = tools
                     .execute(&call.name, &call.arguments, interaction, |out| {
                         reporter.tool_output(&call, out)
                     })
                     .await;
+                image = result.image.take();
                 let text = result.output.clone();
                 reporter.tool_completed(&call, result);
                 text
             };
-            exchanges.push(Exchange::new(calls + exchanges.len(), call, output, share));
+            exchanges.push(
+                Exchange::new(calls + exchanges.len(), call, output, share).with_image(image),
+            );
         }
         calls += exchanges.len();
         // What the next round says starts a paragraph of its own; the break comes before

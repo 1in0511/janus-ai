@@ -39,6 +39,7 @@
 - **Undo a reply's file changes**: whatever a reply wrote, edited, moved or deleted can be put back from the reply, newest change first. That covers the file tools and, when Git is installed, the text files its shell commands changed, found by snapshots Janus keeps outside the workspace; each command's step shows those changes. Files changed since are left alone, and later requests are told. Binary files and files over 1 MiB changed by commands are not tracked, and files a command created are listed but kept on undo, since the snapshots cannot tell them from files that were already there out of their sight.
 - **Token use and cost per reply**: beside the model's name each reply shows the tokens it used and, priced from models.dev, about what it cost, cache reads included.
 - **MCP tools**: workspace chats can use the tools of local or remote MCP servers, set up with the same `mcpServers` JSON other clients document.
+- **Looks at images**: with a model that takes images, workspace chats can view a picture in the workspace, such as a chart a script drew or a screenshot, scaled down to what the model needs.
 - **Reads web pages**: workspace chats can fetch a page as readable text, with headings, lists, code and links kept and menus and scripts left out; long pages are read in parts. In chats without a workspace, the pages a message links to are read when it is sent and go along with it, so any model can use them.
 
 ## Install and build
