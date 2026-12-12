@@ -117,3 +117,32 @@ fn a_file_with_very_long_lines_can_still_be_read() {
     assert!(read["long_lines"].is_string());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn matches_can_come_with_the_lines_around_them() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let text: String = (1..=12).map(|n| format!("line {n}\n")).collect();
+    let text = text
+        .replace("line 5\n", "line 5 hit\n")
+        .replace("line 7\n", "line 7 hit\n");
+    fs::write(root.join("notes.txt"), text).unwrap();
+    let search = |args: serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(&workspace.execute("search_files", &args.to_string()).output).unwrap()
+    };
+    let plain = search(json!({"pattern":"hit"}));
+    assert!(plain["matches"][0].get("before").is_none());
+    let near = search(json!({"pattern":"hit","context_lines":2}));
+    let matches = near["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 2);
+    assert_eq!(matches[0]["line"], 5);
+    assert_eq!(matches[0]["before"], json!(["line 3", "line 4"]));
+    // The line between two matches is shown once, after the first.
+    assert_eq!(matches[0]["after"], json!(["line 6"]));
+    assert_eq!(matches[1]["line"], 7);
+    assert!(matches[1].get("before").is_none());
+    assert_eq!(matches[1]["after"], json!(["line 8", "line 9"]));
+    let capped = search(json!({"pattern":"line 1\\b","regex":true,"context_lines":50}));
+    assert_eq!(capped["matches"][0]["after"].as_array().unwrap().len(), 10);
+    fs::remove_dir_all(root).unwrap();
+}

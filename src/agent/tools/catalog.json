@@ -931,7 +931,7 @@
   },
   {
     "name": "search_files",
-    "description": "Search UTF-8 file contents. Literal matching by default; set regex for a regular expression. Returns paths, line numbers, and matching lines; a very long line comes back as the part around the match. Skips symlinks, large/binary files, hidden directories, node_modules, target, and what the workspace's .gitignore lists unless include_hidden is set.",
+    "description": "Search UTF-8 file contents. Literal matching by default; set regex for a regular expression. Returns paths, line numbers, and matching lines; a very long line comes back as the part around the match. context_lines adds up to that many lines before and after each match as `before` and `after`; lines already shown with the previous match are not repeated. Skips symlinks, large/binary files, hidden directories, node_modules, target, and what the workspace's .gitignore lists unless include_hidden is set.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -941,6 +941,11 @@
       "properties": {
         "case_insensitive": {
           "type": "boolean"
+        },
+        "context_lines": {
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer"
         },
         "glob": {
           "type": "string"

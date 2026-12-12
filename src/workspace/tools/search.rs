@@ -58,6 +58,11 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
         .and_then(Value::as_u64)
         .unwrap_or(100)
         .clamp(1, 500) as usize;
+    let context = args
+        .get("context_lines")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(10) as usize;
     let glob_source = if name == "glob_files" {
         pattern
     } else {
@@ -187,19 +192,49 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                     continue;
                 }
             };
-            for (index, line) in text.lines().enumerate() {
-                let Some(found) = matcher.find(line) else {
+            let lines: Vec<&str> = text.lines().collect();
+            let hits: Vec<usize> = (0..lines.len())
+                .filter(|&index| matcher.is_match(lines[index]))
+                .collect();
+            // Lines before this one were already shown with an earlier match.
+            let mut shown_until = 0;
+            for (k, &index) in hits.iter().enumerate() {
+                let Some(found) = matcher.find(lines[index]) else {
                     continue;
                 };
-                let line = around(line, found.start(), found.end());
-                let line = line.as_ref();
-                if matches.len() >= limit || bytes + line.len() + relative.len() > MAX_OUTPUT_BYTES
-                {
+                let line = around(lines[index], found.start(), found.end());
+                let mut entry = json!({"path":relative,"line":index+1,"text":line});
+                let mut size = line.len() + relative.len();
+                if context > 0 {
+                    let from = index.saturating_sub(context).max(shown_until);
+                    let next = hits.get(k + 1).copied().unwrap_or(lines.len());
+                    let to = (index + 1 + context).min(next);
+                    shown_until = to;
+                    let near = |range: std::ops::Range<usize>| -> Vec<String> {
+                        lines[range]
+                            .iter()
+                            .map(|line| around(line, 0, 0).into_owned())
+                            .collect()
+                    };
+                    let (before, after) = (near(from..index), near(index + 1..to));
+                    size += before
+                        .iter()
+                        .chain(&after)
+                        .map(|l| l.len() + 4)
+                        .sum::<usize>();
+                    if !before.is_empty() {
+                        entry["before"] = json!(before);
+                    }
+                    if !after.is_empty() {
+                        entry["after"] = json!(after);
+                    }
+                }
+                if matches.len() >= limit || bytes + size > MAX_OUTPUT_BYTES {
                     truncated = true;
                     break 'walk;
                 }
-                bytes += line.len() + relative.len();
-                matches.push(json!({"path":relative,"line":index+1,"text":line}));
+                bytes += size;
+                matches.push(entry);
             }
         } else {
             if matches.len() >= limit || bytes + relative.len() > MAX_OUTPUT_BYTES {
