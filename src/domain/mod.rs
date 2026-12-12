@@ -6,6 +6,7 @@ pub(crate) mod attachment;
 pub(crate) mod changes;
 mod chat;
 pub(crate) mod context;
+pub(crate) mod date;
 pub(crate) mod execution;
 pub(crate) mod model;
 pub(crate) mod question;

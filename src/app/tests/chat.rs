@@ -152,13 +152,18 @@ fn edited_messages_use_the_preserved_context_and_ignore_the_cancelled_reply() {
     let request = server.join().unwrap();
     assert_eq!(request["model"], "original-model");
     let messages: Vec<Message> = serde_json::from_value(request["messages"].clone()).unwrap();
+    let system = format!(
+        "{}\n\nCurrent date: {}.",
+        state::SYSTEM,
+        crate::domain::date::today()
+    );
     assert_eq!(
         messages
             .iter()
             .map(|message| message.content.as_str())
             .collect::<Vec<_>>(),
         [
-            state::SYSTEM,
+            system.as_str(),
             "first question",
             "first answer",
             "edited second question"

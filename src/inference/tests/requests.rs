@@ -183,7 +183,13 @@ fn unsupported_chat_endpoint_falls_back_once_and_remembers_responses_for_followu
     }
     let payload: Value =
         serde_json::from_str(requests[2].split_once("\r\n\r\n").unwrap().1).unwrap();
-    assert_eq!(payload["instructions"], "system instruction");
+    assert_eq!(
+        payload["instructions"],
+        format!(
+            "system instruction\n\nCurrent date: {}.",
+            crate::domain::date::today()
+        )
+    );
     assert_eq!(payload["store"], false);
     assert_eq!(payload["input"].as_array().unwrap().len(), 3);
     assert_eq!(payload["input"][0]["role"], "user");
