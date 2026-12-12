@@ -18,12 +18,17 @@ fn events_become_one_message_a_line_and_endpoints_stay_on_the_site() {
     let mut lines = events.take(b"event: endpoint\r\ndata: /messages?s=1\r\n\r\n: comment\n\nda");
     lines.extend(events.take(b"ta: {\"a\":\ndata: 1}\n\nevent: other\ndata: {}\n\n"));
     lines.extend(events.take(b"event: message\ndata: [1, 2]\n\n"));
+    // A line that comes in many pieces.
+    for piece in [&b"data: [3,"[..], b" 4", b"]", b"\n", b"\n"] {
+        lines.extend(events.take(piece));
+    }
     assert_eq!(
         lines,
         [
             format!("{ENDPOINT}/messages?s=1"),
             "{\"a\":1}".into(),
-            "[1,2]".into()
+            "[1,2]".into(),
+            "[3,4]".into()
         ]
     );
     let stream = "https://a.example/mcp/sse";

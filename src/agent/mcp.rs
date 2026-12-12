@@ -42,6 +42,17 @@ const RETRY_AFTER: Duration = Duration::from_secs(60);
 const DESCRIPTION_CHARS: usize = 2000;
 /// What a failed server's standard error adds to its reason.
 const STDERR_CHARS: usize = 600;
+/// The largest message a server may send, pictures included; a server that writes more
+/// without ending it is taken to have gone wrong, rather than filling the memory.
+pub(super) const MAX_MESSAGE: usize = 64 << 20;
+
+pub(super) fn too_large() -> String {
+    tf!(
+        "服务器发来的一条消息超过了 {} MiB",
+        "The server sent a message larger than {} MiB",
+        MAX_MESSAGE >> 20
+    )
+}
 const PREFIX: &str = "mcp__";
 
 type Reply = oneshot::Sender<Result<Value, String>>;
@@ -783,7 +794,8 @@ async fn pump(
                 }
                 continue;
             }
-            read = reader.read_until(b'\n', &mut line) => match read {
+            read = read_message(&mut reader, &mut line) => match read {
+                _ if line.len() >= MAX_MESSAGE && !line.ends_with(b"\n") => break too_large(),
                 Ok(0) if remote => break t!("与服务器的连接已断开", "The connection to the server was closed").to_owned(),
                 Ok(0) => break t!("服务器程序已退出", "The server program exited").to_owned(),
                 Ok(_) => {
@@ -820,6 +832,16 @@ async fn pump(
         let _ = reply.send(Err(reason.clone()));
     }
     reason
+}
+
+/// Reads up to the end of a line onto `line`, no further than `MAX_MESSAGE`. What it has
+/// read stays in `line` when it is dropped part way.
+async fn read_message(
+    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    line: &mut Vec<u8>,
+) -> std::io::Result<usize> {
+    let room = MAX_MESSAGE.saturating_sub(line.len()) as u64;
+    reader.take(room).read_until(b'\n', line).await
 }
 
 /// A response's result, or its error's message.

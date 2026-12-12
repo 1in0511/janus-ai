@@ -363,7 +363,13 @@ impl Endpoint {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|kind| kind.to_ascii_lowercase().starts_with("text/event-stream"));
         if !events {
-            let body = response.bytes().await.map_err(|error| describe(&error))?;
+            let mut body: Vec<u8> = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|error| describe(&error))? {
+                if body.len() + chunk.len() > super::MAX_MESSAGE {
+                    return Err(super::too_large());
+                }
+                body.extend_from_slice(&chunk);
+            }
             let body: Value = serde_json::from_slice(&body)
                 .map_err(|_| t!("服务器的回应不是 JSON", "The server's answer is not JSON"))?;
             let messages = match body {
@@ -378,10 +384,21 @@ impl Endpoint {
                 });
         }
         let mut buffer: Vec<u8> = Vec::new();
+        // How much of `buffer` holds no line end, so a long line is not searched again
+        // with every piece of it that comes.
+        let mut searched = 0;
         let mut data = String::new();
         while let Some(chunk) = response.chunk().await.map_err(|error| describe(&error))? {
+            if buffer.len() + data.len() + chunk.len() > super::MAX_MESSAGE {
+                return Err(super::too_large());
+            }
             buffer.extend_from_slice(&chunk);
-            while let Some(end) = buffer.iter().position(|&byte| byte == b'\n') {
+            while let Some(end) = buffer[searched..]
+                .iter()
+                .position(|&byte| byte == b'\n')
+                .map(|at| at + searched)
+            {
+                searched = 0;
                 let line: Vec<u8> = buffer.drain(..=end).collect();
                 let line = String::from_utf8_lossy(&line);
                 let line = line.trim_end_matches(['\n', '\r']);
@@ -396,6 +413,7 @@ impl Endpoint {
                     data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
                 }
             }
+            searched = buffer.len();
         }
         self.event(&data, id).unwrap_or_else(|| {
             Err(t!(

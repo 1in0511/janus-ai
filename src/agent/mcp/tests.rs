@@ -788,3 +788,36 @@ fn a_huge_result_keeps_its_start_and_end() {
     let clipped = output(&structured, |_| None).unwrap();
     assert!(clipped["result"].as_str().unwrap().len() < 1_100_000);
 }
+
+#[test]
+fn a_message_that_never_ends_stops_the_connection_instead_of_filling_memory() {
+    use tokio::io::AsyncWriteExt;
+    let shared = Shared {
+        rooted: false,
+        state: watch::channel(State::Starting).0,
+        worked: AtomicBool::new(false),
+        failed_at: Mutex::default(),
+        tools: Mutex::default(),
+        stale: AtomicBool::new(false),
+        closed: watch::channel(false).0,
+    };
+    let (ours, mut theirs) = tokio::io::duplex(1 << 16);
+    let (reader, writer) = tokio::io::split(ours);
+    let (_sender, receiver) = mpsc::unbounded_channel();
+    let reason = run_request(async {
+        let endless = async {
+            let piece = vec![b'x'; 1 << 20];
+            for _ in 0..=(MAX_MESSAGE >> 20) {
+                theirs.write_all(&piece).await.unwrap();
+            }
+            std::future::pending::<()>().await;
+        };
+        Ok::<_, String>(tokio::select! {
+            reason = pump(reader, writer, receiver, Path::new(""), &shared, false) => reason,
+            _ = endless => unreachable!(),
+        })
+    })
+    .unwrap();
+    assert_eq!(reason, too_large());
+    assert!(matches!(&*shared.state.borrow(), State::Failed(error) if *error == reason));
+}

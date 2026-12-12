@@ -206,6 +206,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A PDF attachment counts against the model's window by its pages, about 2,500 tokens each, as the providers that read PDFs count them, instead of by its file size, so a small scanned PDF no longer passes as tiny and a large one with few pages no longer crowds out the history.
 - Token estimates follow what each model reports it used: where a model counts Chinese text well under the estimate, as DeepSeek and Qwen do, chats keep more of their history and requests are no longer refused as too large; where it counts more, the history is cut sooner, so the request still fits.
 - A remote MCP server whose address is written with `${VAR}` can be signed in to: Settings → Workspace and tools offers the Sign in button and shows the sign-in under the address the server was reached at, as connecting uses it, and signing in or out reconnects it.
+- An MCP server that sends a message over 64 MiB, or a line that never ends, is stopped with an error saying so instead of filling the memory, and a large message arriving in many pieces over HTTP is no longer searched again with each piece.
 
 ### Release
 

@@ -65,7 +65,13 @@ async fn listen(
             loop {
                 let lines = tokio::select! {
                     chunk = response.chunk() => match chunk {
-                        Ok(Some(chunk)) => events.take(&chunk),
+                        Ok(Some(chunk)) => {
+                            let lines = events.take(&chunk);
+                            if events.too_large() {
+                                break super::too_large();
+                            }
+                            lines
+                        }
                         Ok(None) => break t!("服务器关闭了事件流", "The server closed the event stream").to_owned(),
                         Err(error) => break super::http::describe(&error),
                     },
@@ -127,6 +133,9 @@ const ENDPOINT: &str = "\0endpoint ";
 #[derive(Default)]
 struct Events {
     buffer: Vec<u8>,
+    /// How much of `buffer` holds no line end, so a long line is not searched again with
+    /// every piece of it that comes.
+    searched: usize,
     /// Whether the stream's first bytes, which may be a byte order mark, have come.
     started: bool,
     event: String,
@@ -142,20 +151,29 @@ impl Events {
             self.started = true;
             if self.buffer.starts_with(b"\xEF\xBB\xBF") {
                 self.buffer.drain(..3);
+                self.searched = 0;
             }
         }
         let mut messages = Vec::new();
-        while let Some(end) = self
-            .buffer
-            .iter()
-            .position(|&byte| byte == b'\n' || byte == b'\r')
-        {
+        loop {
+            let Some(end) = self.buffer[self.searched..]
+                .iter()
+                .position(|&byte| byte == b'\n' || byte == b'\r')
+                .map(|at| at + self.searched)
+            else {
+                self.searched = self.buffer.len();
+                break;
+            };
             let next = match (self.buffer[end], self.buffer.get(end + 1)) {
                 (b'\r', Some(b'\n')) => end + 2,
                 // A CR at the end of what has come may be the first half of a CRLF.
-                (b'\r', None) => break,
+                (b'\r', None) => {
+                    self.searched = end;
+                    break;
+                }
                 _ => end + 1,
             };
+            self.searched = 0;
             let line: Vec<u8> = self.buffer.drain(..next).take(end).collect();
             let line = String::from_utf8_lossy(&line);
             if line.is_empty() {
@@ -183,6 +201,11 @@ impl Events {
             }
         }
         messages
+    }
+
+    /// Whether an unfinished line or event has grown past what a message may be.
+    fn too_large(&self) -> bool {
+        self.buffer.len() + self.data.len() > super::MAX_MESSAGE
     }
 }
 
