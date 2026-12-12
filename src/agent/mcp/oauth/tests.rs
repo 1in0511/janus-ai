@@ -184,6 +184,8 @@ fn answer(mut stream: std::net::TcpStream, fake: &Fake, origin: &str) {
                 _ => {
                     assert_eq!(form["refresh_token"], "r1");
                     fake.refreshed.fetch_add(1, Ordering::Relaxed);
+                    // Slow enough for requests turned away together to overlap.
+                    std::thread::sleep(Duration::from_millis(150));
                     json(json!({"access_token": "tok2", "expires_in": 3600}))
                 }
             }
@@ -288,7 +290,7 @@ fn a_server_that_asks_is_signed_in_to_and_its_token_refreshed() {
     let tokens = run_request(sign_in(&url, &network, browse)).unwrap();
     assert_eq!(tokens.access_token, "tok1");
     assert_eq!(tokens.refresh_token.as_deref(), Some("r1"));
-    assert!(tokens.expires_at.is_some_and(|at| at > now() + 3000));
+    assert!(tokens.renew_at.is_some_and(|at| at > now() + 3000));
     keep(&url, Some(&tokens)).unwrap();
     ASKED.lock().unwrap().remove(&url);
     super::super::reconnect(&url);
@@ -298,10 +300,21 @@ fn a_server_that_asks_is_signed_in_to_and_its_token_refreshed() {
     assert_eq!(names, ["mcp__signed__whoami"]);
     let who = run_request(tools[0].call(json!({}))).unwrap();
     assert_eq!(who["result"], "Bearer tok1");
-    // A token the server stops taking is refreshed once, and kept.
+    // A token the server stops taking is refreshed once, and kept, however many requests
+    // are turned away with it at once.
     *fake.valid.lock().unwrap() = "tok2".into();
-    let who = run_request(tools[0].call(json!({}))).unwrap();
-    assert_eq!(who["result"], "Bearer tok2");
+    let answers = run_request(async {
+        let (a, b, c) = tokio::join!(
+            tools[0].call(json!({})),
+            tools[0].call(json!({})),
+            tools[0].call(json!({}))
+        );
+        Ok::<_, String>([a, b, c])
+    })
+    .unwrap();
+    for who in answers {
+        assert_eq!(who.unwrap()["result"], "Bearer tok2");
+    }
     assert_eq!(fake.refreshed.load(Ordering::Relaxed), 1);
     let kept = saved(&url).unwrap();
     assert_eq!(kept.access_token, "tok2");
@@ -310,10 +323,11 @@ fn a_server_that_asks_is_signed_in_to_and_its_token_refreshed() {
         Some("r1"),
         "the old refresh token stays"
     );
-    // Signing out forgets the tokens.
+    // Signing out forgets the tokens and offers to sign in again.
     drop(tools);
     sign_out(&url).unwrap();
     assert!(saved(&url).is_none());
+    assert!(asks_sign_in(&url));
     assert_eq!(fake.registered.load(Ordering::Relaxed), 1);
     stop(|r, _| r == root);
     fake.done.store(true, Ordering::Relaxed);
@@ -336,11 +350,14 @@ fn signing_in_says_why_it_cannot() {
         .enable_all()
         .build()
         .unwrap();
+    let started = std::time::Instant::now();
     let error = runtime
         .block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             std::thread::spawn(move || {
+                // A connection left open first holds nothing back.
+                let _idle = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
                 for query in ["state=other&code=x", "state=s1&error=access_denied"] {
                     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
                     write!(stream, "GET /callback?{query} HTTP/1.1\r\n\r\n").unwrap();
@@ -352,4 +369,67 @@ fn signing_in_says_why_it_cannot() {
         })
         .unwrap_err();
     assert!(error.contains("access_denied"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn a_refresh_never_brings_back_a_sign_in_that_was_replaced_or_signed_out_of() {
+    let tokens = |access: &str| Tokens {
+        access_token: access.into(),
+        refresh_token: Some("r".into()),
+        renew_at: None,
+        token_endpoint: "https://a.example/token".into(),
+        client_id: "c".into(),
+        client_secret: None,
+    };
+    let url = "https://replace.example/mcp";
+    keep(url, Some(&tokens("old"))).unwrap();
+    replace(url, &tokens("old"), &tokens("fresh")).unwrap();
+    assert_eq!(saved(url).unwrap().access_token, "fresh");
+    // Signed out while the refresh was under way.
+    keep(url, None).unwrap();
+    replace(url, &tokens("fresh"), &tokens("fresher")).unwrap();
+    assert!(saved(url).is_none());
+    // Signed in again meanwhile.
+    keep(url, Some(&tokens("new"))).unwrap();
+    replace(url, &tokens("fresh"), &tokens("fresher")).unwrap();
+    assert_eq!(saved(url).unwrap().access_token, "new");
+    keep(url, None).unwrap();
+    // Renewed a minute early, or halfway through a short-lived token.
+    let short = super::tokens(
+        &json!({"access_token": "a", "expires_in": 30}),
+        None,
+        String::new(),
+        String::new(),
+        None,
+    )
+    .unwrap();
+    assert!(!short.expiring());
+    assert!(short.renew_at.is_some_and(|at| at <= now() + 15));
+}
+
+#[test]
+fn codes_and_secrets_go_only_to_secure_addresses() {
+    assert!(secure("https://a.example/token"));
+    assert!(secure("http://127.0.0.1:8080/token"));
+    assert!(secure("http://localhost/token"));
+    assert!(secure("http://[::1]/token"));
+    for unsafe_address in [
+        "http://a.example/token",
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "ms-settings:",
+        "",
+    ] {
+        assert!(!secure(unsafe_address), "{unsafe_address}");
+    }
+    let endpoints = |authorization: &str| Endpoints {
+        authorization: authorization.into(),
+        token: "https://a.example/token".into(),
+        registration: Some("https://a.example/register".into()),
+        scope: None,
+    };
+    assert!(checked(endpoints("https://a.example/authorize")).is_ok());
+    let error = checked(endpoints("calculator://open")).err().unwrap();
+    assert!(error.contains("calculator://open"), "{error}");
 }

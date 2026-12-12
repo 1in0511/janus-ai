@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -25,9 +25,10 @@ pub(crate) struct Tokens {
     pub access_token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
-    /// When the access token stops working, in seconds since 1970.
+    /// When to refresh the access token, a little before it stops working, in seconds
+    /// since 1970.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<u64>,
+    pub renew_at: Option<u64>,
     pub token_endpoint: String,
     pub client_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -35,9 +36,9 @@ pub(crate) struct Tokens {
 }
 
 impl Tokens {
-    /// Whether the access token stops working within a minute.
+    /// Whether the access token is about to stop working.
     pub(crate) fn expiring(&self) -> bool {
-        self.expires_at.is_some_and(|at| at <= now() + 60)
+        self.renew_at.is_some_and(|at| at <= now())
     }
 }
 
@@ -62,10 +63,15 @@ fn with_saved<T>(work: impl FnOnce(&mut BTreeMap<String, Tokens>) -> T) -> T {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let saved = saved.get_or_insert_with(|| {
-        std::fs::read(file())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        let path = file();
+        let Ok(bytes) = std::fs::read(&path) else {
+            return BTreeMap::new();
+        };
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+            // Set aside rather than written over, so other servers' sign-ins are not lost.
+            let _ = std::fs::rename(&path, path.with_extension("json.unreadable"));
+            BTreeMap::new()
+        })
     });
     work(saved)
 }
@@ -82,14 +88,69 @@ pub(crate) fn keep(url: &str, tokens: Option<&Tokens>) -> Result<(), String> {
             Some(tokens) => saved.insert(url.to_owned(), tokens.clone()),
             None => saved.remove(url),
         };
-        let bytes = serde_json::to_vec_pretty(saved).map_err(|error| error.to_string())?;
-        write_private(&file(), &bytes).map_err(|error| {
-            tf!(
-                "无法保存登录信息：{error}",
-                "Could not save the sign-in: {error}"
-            )
-        })
+        write(saved)
     })
+}
+
+/// Keeps `fresh` in place of `old` for the server at `url`, unless they were replaced or
+/// forgotten meanwhile: signing in again or out wins over a refresh still under way.
+fn replace(url: &str, old: &Tokens, fresh: &Tokens) -> Result<(), String> {
+    with_saved(|saved| {
+        if saved.get(url) != Some(old) {
+            return Ok(());
+        }
+        saved.insert(url.to_owned(), fresh.clone());
+        write(saved)
+    })
+}
+
+fn write(saved: &BTreeMap<String, Tokens>) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(saved).map_err(|error| error.to_string())?;
+    write_private(&file(), &bytes).map_err(|error| {
+        tf!(
+            "无法保存登录信息：{error}",
+            "Could not save the sign-in: {error}"
+        )
+    })
+}
+
+/// One refresh at a time per server, so a refresh token a server hands out only once is
+/// not spent twice.
+static REFRESHING: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(Default::default);
+
+/// The access token for the server at `url`, if signed in to it: refreshed first when it
+/// is about to stop working, or when `failed`, the token a request was just turned away
+/// with, is still the one kept. The same token back means no better one could be had.
+pub(super) async fn token(
+    url: &str,
+    network: &NetworkSettings,
+    failed: Option<&str>,
+) -> Option<String> {
+    let due = |tokens: &Tokens| {
+        tokens.refresh_token.is_some()
+            && (failed == Some(tokens.access_token.as_str()) || tokens.expiring())
+    };
+    let tokens = saved(url)?;
+    if !due(&tokens) {
+        return Some(tokens.access_token);
+    }
+    let lock = REFRESHING
+        .lock()
+        .unwrap()
+        .entry(url.to_owned())
+        .or_default()
+        .clone();
+    let _turn = lock.lock().await;
+    // Another request may have refreshed it while this one waited.
+    let tokens = saved(url)?;
+    if !due(&tokens) {
+        return Some(tokens.access_token);
+    }
+    if let Ok(fresh) = refresh(network, url, &tokens).await {
+        let _ = replace(url, &tokens, &fresh);
+    }
+    saved(url).map(|tokens| tokens.access_token)
 }
 
 /// Writes `bytes` to `path` in one step, readable and writable by the user only.
@@ -200,9 +261,11 @@ pub(crate) fn start(url: String, network: NetworkSettings) {
     }
 }
 
-/// Forgets the tokens for the server at `url` and connects it again without them.
+/// Forgets the tokens for the server at `url` and connects it again without them; the
+/// settings page then offers to sign in again.
 pub(crate) fn sign_out(url: &str) -> Result<(), String> {
     keep(url, None)?;
+    asked(url, "");
     super::reconnect(url);
     Ok(())
 }
@@ -221,9 +284,8 @@ pub(super) async fn sign_in(
     network: &NetworkSettings,
     open: impl FnOnce(String),
 ) -> Result<Tokens, String> {
-    let client = super::http::client(network, url)?;
     let challenge = ASKED.lock().unwrap().get(url).cloned();
-    let endpoints = discover(&client, url, challenge.as_deref()).await?;
+    let endpoints = discover(network, url, challenge.as_deref()).await?;
     let Some(registration) = &endpoints.registration else {
         return Err(t!(
             "这个服务器不支持自动注册客户端，暂时无法登录；如果它提供访问令牌，可以填在 headers 的 Authorization 里",
@@ -240,13 +302,15 @@ pub(super) async fn sign_in(
         .port();
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let registered = send(
-        client.post(registration).json(&json!({
-            "client_name": "Janus",
-            "redirect_uris": [redirect],
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
-            "token_endpoint_auth_method": "none",
-        })),
+        poster(network, registration)?
+            .post(registration)
+            .json(&json!({
+                "client_name": "Janus",
+                "redirect_uris": [redirect],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+            })),
         t!("注册客户端", "Registering the client"),
     )
     .await?;
@@ -302,7 +366,9 @@ pub(super) async fn sign_in(
         form.push(("client_secret", secret));
     }
     let answer = send(
-        client.post(&endpoints.token).form(&form),
+        poster(network, &endpoints.token)?
+            .post(&endpoints.token)
+            .form(&form),
         t!("换取令牌", "Getting the token"),
     )
     .await?;
@@ -315,12 +381,8 @@ pub(super) async fn sign_in(
     )
 }
 
-/// New tokens for the server at `url` from the refresh token, kept for next time.
-pub(super) async fn refresh(
-    client: &reqwest::Client,
-    url: &str,
-    old: &Tokens,
-) -> Result<Tokens, String> {
+/// New tokens for the server at `url` from the refresh token.
+async fn refresh(network: &NetworkSettings, url: &str, old: &Tokens) -> Result<Tokens, String> {
     let refresh_token = old
         .refresh_token
         .as_deref()
@@ -335,19 +397,33 @@ pub(super) async fn refresh(
         form.push(("client_secret", secret));
     }
     let answer = send(
-        client.post(&old.token_endpoint).form(&form),
+        poster(network, &old.token_endpoint)?
+            .post(&old.token_endpoint)
+            .form(&form),
         t!("刷新令牌", "Refreshing the token"),
     )
     .await?;
-    let tokens = tokens(
+    tokens(
         &answer,
         old.refresh_token.clone(),
         old.token_endpoint.clone(),
         old.client_id.clone(),
         old.client_secret.clone(),
-    )?;
-    keep(url, Some(&tokens))?;
-    Ok(tokens)
+    )
+}
+
+/// A client for posting codes and secrets to `url`: one that follows no redirect, which
+/// could carry them to another site.
+fn poster(network: &NetworkSettings, url: &str) -> Result<reqwest::Client, String> {
+    super::http::client_following(network, url, reqwest::redirect::Policy::none())
+}
+
+/// Whether `url` is fit to send codes and secrets to: https, or plain http on this
+/// computer. Anything else could be a page that runs a program, or be read on the way.
+fn secure(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "https" || (url.scheme() == "http" && super::http::loopback(&url))
+    })
 }
 
 fn tokens(
@@ -371,9 +447,10 @@ fn tokens(
             .as_str()
             .map(str::to_owned)
             .or(refresh_token),
-        expires_at: answer["expires_in"]
+        // A minute early, or halfway for a token that lasts under two minutes.
+        renew_at: answer["expires_in"]
             .as_u64()
-            .map(|seconds| now().saturating_add(seconds)),
+            .map(|seconds| now().saturating_add(seconds - (seconds / 2).min(60))),
         token_endpoint,
         client_id,
         client_secret,
@@ -413,8 +490,9 @@ async fn send(request: reqwest::RequestBuilder, step: &str) -> Result<Value, Str
 }
 
 /// A JSON object from `url`, if it has one.
-async fn metadata(client: &reqwest::Client, url: &str) -> Option<Value> {
-    let response = client
+async fn metadata(network: &NetworkSettings, url: &str) -> Option<Value> {
+    let response = super::http::client(network, url)
+        .ok()?
         .get(url)
         .header(reqwest::header::ACCEPT, "application/json")
         .timeout(REQUEST_TIMEOUT)
@@ -438,7 +516,7 @@ fn split(url: &str) -> Option<(String, String)> {
 /// metadata its 401 named or that sits at the well-known address, else (servers written
 /// to the 2025-03-26 spec) the server's own origin.
 async fn discover(
-    client: &reqwest::Client,
+    network: &NetworkSettings,
     url: &str,
     challenge: Option<&str>,
 ) -> Result<Endpoints, String> {
@@ -456,7 +534,7 @@ async fn discover(
     places.push(format!("{origin}/.well-known/oauth-protected-resource"));
     let mut resource = None;
     for place in places {
-        if let Some(found) = metadata(client, &place).await {
+        if let Some(found) = metadata(network, &place).await {
             resource = Some(found);
             break;
         }
@@ -491,14 +569,23 @@ async fn discover(
         ]
     };
     for place in places {
-        let Some(found) = metadata(client, &place).await else {
+        let Some(found) = metadata(network, &place).await else {
             continue;
         };
         let text = |key: &str| found[key].as_str().map(str::to_owned);
+        if let Some(methods) = found["code_challenge_methods_supported"].as_array() {
+            if !methods.iter().any(|method| method == "S256") {
+                return Err(t!(
+                    "这个服务器不支持 PKCE（S256），无法安全登录",
+                    "This server does not support PKCE (S256), so Janus cannot sign in safely"
+                )
+                .into());
+            }
+        }
         if let (Some(authorization), Some(token)) =
             (text("authorization_endpoint"), text("token_endpoint"))
         {
-            return Ok(Endpoints {
+            return checked(Endpoints {
                 authorization,
                 token,
                 registration: text("registration_endpoint"),
@@ -507,7 +594,7 @@ async fn discover(
         }
     }
     if resource.is_none() {
-        return Ok(Endpoints {
+        return checked(Endpoints {
             authorization: format!("{origin}/authorize"),
             token: format!("{origin}/token"),
             registration: Some(format!("{origin}/register")),
@@ -519,6 +606,21 @@ async fn discover(
         "Could not find how to sign in to this server"
     )
     .into())
+}
+
+fn checked(endpoints: Endpoints) -> Result<Endpoints, String> {
+    let addresses = [&endpoints.authorization, &endpoints.token]
+        .into_iter()
+        .chain(&endpoints.registration);
+    for address in addresses {
+        if !secure(address) {
+            return Err(tf!(
+                "服务器的登录地址不安全（需要 https）：{address}",
+                "The server's sign-in address is not secure (it needs https): {address}"
+            ));
+        }
+    }
+    Ok(endpoints)
 }
 
 /// The value of `name` in a `WWW-Authenticate` challenge such as
@@ -558,70 +660,94 @@ fn challenge_of(verifier: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
-/// Waits for the browser to come back with the code, answering it with a page that says
-/// how it went. Requests for anything else, or from another sign-in, are turned away.
+/// Waits for the browser to come back with the code. Each connection is read on its own,
+/// so one left open, by the browser or anything else, holds no other back.
 async fn callback(listener: &tokio::net::TcpListener, state: &str) -> Result<String, String> {
+    let (sender, mut outcomes) = tokio::sync::mpsc::channel(1);
     loop {
-        let Ok((mut stream, _)) = listener.accept().await else {
-            continue;
-        };
-        let mut request = Vec::new();
-        let mut buffer = [0; 2048];
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    tokio::spawn(come_back(stream, state.to_owned(), sender.clone()));
+                }
+                // Out of connections, say: a moment before trying again.
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            },
+            Some(outcome) = outcomes.recv() => return outcome,
+        }
+    }
+}
+
+/// Answers one connection to the loopback address with a page that says how signing in
+/// went; the code or the reason it failed goes to `outcomes`. Requests for anything else,
+/// or from another sign-in, are turned away.
+async fn come_back(
+    mut stream: tokio::net::TcpStream,
+    state: String,
+    outcomes: tokio::sync::mpsc::Sender<Result<String, String>>,
+) {
+    let mut request = Vec::new();
+    let mut buffer = [0; 2048];
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
         while !request.windows(4).any(|w| w == b"\r\n\r\n") && request.len() < 16 * 1024 {
-            match tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buffer)).await {
-                Ok(Ok(count)) if count > 0 => request.extend_from_slice(&buffer[..count]),
+            match stream.read(&mut buffer).await {
+                Ok(count) if count > 0 => request.extend_from_slice(&buffer[..count]),
                 _ => break,
             }
         }
-        let request = String::from_utf8_lossy(&request);
-        let target = request.split(' ').nth(1).unwrap_or_default();
-        let query = target.strip_prefix("/callback?").unwrap_or_default();
-        let pairs: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
-            .into_owned()
-            .collect();
-        let outcome = if pairs.get("state").map(String::as_str) != Some(state) {
-            None
-        } else if let Some(code) = pairs.get("code") {
-            Some(Ok(code.clone()))
-        } else {
-            let reason = pairs
-                .get("error_description")
-                .or(pairs.get("error"))
-                .cloned()
-                .unwrap_or_default();
-            Some(Err(tf!(
-                "登录未完成：{reason}",
-                "Sign-in did not finish: {reason}"
-            )))
-        };
-        let (status, message) = match &outcome {
-            Some(Ok(_)) => (
-                "200 OK",
-                t!(
-                    "已登录，可以回到 Janus 了。",
-                    "Signed in. You can go back to Janus."
-                )
-                .to_owned(),
-            ),
-            Some(Err(error)) => ("200 OK", error.clone()),
-            None => ("404 Not Found", String::new()),
-        };
-        let body = format!(
-            "<!doctype html><meta charset=\"utf-8\"><title>Janus</title><p style=\"font: 16px system-ui; margin: 3em\">{}</p>",
-            message
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-        );
-        let response = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
+    })
+    .await;
+    let request = String::from_utf8_lossy(&request);
+    let target = request.split(' ').nth(1).unwrap_or_default();
+    let query = target.strip_prefix("/callback?").unwrap_or_default();
+    let pairs: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .collect();
+    let outcome = if pairs.get("state") != Some(&state) {
+        None
+    } else if let Some(code) = pairs.get("code") {
+        Some(Ok(code.clone()))
+    } else {
+        let reason = pairs
+            .get("error_description")
+            .or(pairs.get("error"))
+            .cloned()
+            .unwrap_or_default();
+        Some(Err(tf!(
+            "登录未完成：{reason}",
+            "Sign-in did not finish: {reason}"
+        )))
+    };
+    let (status, message) = match &outcome {
+        Some(Ok(_)) => (
+            "200 OK",
+            t!(
+                "已登录，可以回到 Janus 了。",
+                "Signed in. You can go back to Janus."
+            )
+            .to_owned(),
+        ),
+        Some(Err(error)) => ("200 OK", error.clone()),
+        None => ("404 Not Found", String::new()),
+    };
+    let body = format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>Janus</title><p style=\"font: 16px system-ui; margin: 3em\">{}</p>",
+        message
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    );
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
         let _ = stream.write_all(response.as_bytes()).await;
         let _ = stream.shutdown().await;
-        if let Some(outcome) = outcome {
-            return outcome;
-        }
+    })
+    .await;
+    if let Some(outcome) = outcome {
+        let _ = outcomes.send(outcome).await;
     }
 }
 

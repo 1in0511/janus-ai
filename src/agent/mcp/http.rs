@@ -20,15 +20,106 @@ const SESSION: &str = "mcp-session-id";
 const VERSION: &str = "mcp-protocol-version";
 
 struct Endpoint {
-    client: reqwest::Client,
-    url: String,
-    headers: HeaderMap,
+    access: Access,
     root: PathBuf,
     shared: Arc<Shared>,
     session: Mutex<Option<String>>,
     version: Mutex<Option<String>>,
-    /// The tokens from signing in, unless `headers` brings its own credentials.
-    tokens: Mutex<Option<oauth::Tokens>>,
+}
+
+/// What requests to a remote server carry: the configured headers and, unless they bring
+/// their own credentials, the access token from signing in. The token is read from where
+/// it is kept for every request, so a refresh, a new sign-in or a sign-out reaches every
+/// connection to the server at once.
+pub(super) struct Access {
+    pub(super) client: reqwest::Client,
+    pub(super) url: String,
+    network: NetworkSettings,
+    headers: HeaderMap,
+}
+
+impl Access {
+    pub(super) fn new(config: &McpServer, network: &NetworkSettings) -> Result<Self, String> {
+        let mut headers = HeaderMap::new();
+        for (key, value) in &config.headers {
+            let name = HeaderName::from_bytes(key.as_bytes())
+                .map_err(|_| tf!("请求头 {key} 无效", "The header {key} is not valid"))?;
+            let mut value = HeaderValue::from_str(value)
+                .map_err(|_| tf!("请求头 {key} 无效", "The header {key} is not valid"))?;
+            value.set_sensitive(true);
+            headers.insert(name, value);
+        }
+        Ok(Self {
+            client: client(network, &config.url)?,
+            url: config.url.clone(),
+            network: network.clone(),
+            headers,
+        })
+    }
+
+    fn signs_in(&self) -> bool {
+        !self.headers.contains_key(AUTHORIZATION)
+    }
+
+    fn with_token(&self, token: Option<&str>) -> HeaderMap {
+        let mut headers = self.headers.clone();
+        if let Some(Ok(mut value)) =
+            token.map(|token| HeaderValue::from_str(&format!("Bearer {token}")))
+        {
+            value.set_sensitive(true);
+            headers.insert(AUTHORIZATION, value);
+        }
+        headers
+    }
+
+    /// The headers as they stand, without refreshing anything: for saying goodbye.
+    pub(super) fn current(&self) -> HeaderMap {
+        let token = self.signs_in().then(|| oauth::saved(&self.url)).flatten();
+        self.with_token(token.as_ref().map(|tokens| tokens.access_token.as_str()))
+    }
+
+    /// Sends the request `build` makes with these headers. A server that turns it away
+    /// for want of signing in gets it once more if a fresh token can be had; one that
+    /// still does is noted as asking to be signed in to, which the settings page offers.
+    pub(super) async fn send(
+        &self,
+        build: impl Fn(HeaderMap) -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, String> {
+        let token = match self.signs_in() {
+            true => oauth::token(&self.url, &self.network, None).await,
+            false => None,
+        };
+        let mut response = build(self.with_token(token.as_deref()))
+            .send()
+            .await
+            .map_err(|error| describe(&error))?;
+        if response.status() != StatusCode::UNAUTHORIZED || !self.signs_in() {
+            return Ok(response);
+        }
+        if let Some(used) = &token {
+            let fresh = oauth::token(&self.url, &self.network, Some(used)).await;
+            if fresh.as_ref().is_some_and(|fresh| fresh != used) {
+                response = build(self.with_token(fresh.as_deref()))
+                    .send()
+                    .await
+                    .map_err(|error| describe(&error))?;
+                if response.status() != StatusCode::UNAUTHORIZED {
+                    return Ok(response);
+                }
+            }
+        }
+        let challenge = response
+            .headers()
+            .get(WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        oauth::asked(&self.url, challenge);
+        Err(t!(
+            "需要登录：在设置 → 工作区与工具 → MCP 服务器里点“登录”",
+            "Sign-in needed: click Sign in under Settings → Workspace and tools → MCP servers"
+        )
+        .into())
+    }
 }
 
 pub(super) async fn serve(
@@ -84,29 +175,12 @@ impl Endpoint {
         root: &Path,
         shared: Arc<Shared>,
     ) -> Result<Self, String> {
-        let mut headers = HeaderMap::new();
-        for (key, value) in &config.headers {
-            let name = HeaderName::from_bytes(key.as_bytes())
-                .map_err(|_| tf!("请求头 {key} 无效", "The header {key} is not valid"))?;
-            let mut value = HeaderValue::from_str(value)
-                .map_err(|_| tf!("请求头 {key} 无效", "The header {key} is not valid"))?;
-            value.set_sensitive(true);
-            headers.insert(name, value);
-        }
-        let tokens = if headers.contains_key(AUTHORIZATION) {
-            None
-        } else {
-            oauth::saved(&config.url)
-        };
         Ok(Self {
-            client: client(network, &config.url)?,
-            url: config.url.clone(),
-            headers,
+            access: Access::new(config, network)?,
             root: root.to_path_buf(),
             shared,
             session: Mutex::default(),
             version: Mutex::default(),
-            tokens: Mutex::new(tokens),
         })
     }
 
@@ -122,79 +196,31 @@ impl Endpoint {
         result
     }
 
-    /// The headers every request carries: the configured ones, and the access token from
-    /// signing in, refreshed first when it is about to stop working.
-    async fn headers(&self) -> HeaderMap {
-        let mut headers = self.headers.clone();
-        let tokens = self.tokens.lock().unwrap().clone();
-        if let Some(mut tokens) = tokens {
-            if tokens.expiring() && tokens.refresh_token.is_some() {
-                if let Ok(fresh) = oauth::refresh(&self.client, &self.url, &tokens).await {
-                    *self.tokens.lock().unwrap() = Some(fresh.clone());
-                    tokens = fresh;
-                }
-            }
-            if let Ok(mut value) = HeaderValue::from_str(&format!("Bearer {}", tokens.access_token))
-            {
-                value.set_sensitive(true);
-                headers.insert(AUTHORIZATION, value);
-            }
-        }
-        headers
-    }
-
     async fn post(&self, message: &Value) -> Result<reqwest::Response, String> {
-        let mut refreshed = false;
-        loop {
-            let response = self.send(message).await?;
-            if response.status() != StatusCode::UNAUTHORIZED
-                || self.headers.contains_key(AUTHORIZATION)
-            {
-                return self.answer(response).await;
-            }
-            // Turned away for want of signing in: once more with a fresh token if there
-            // is a refresh token, else the settings page offers to sign in.
-            let tokens = self.tokens.lock().unwrap().clone();
-            if let Some(tokens) =
-                tokens.filter(|tokens| !refreshed && tokens.refresh_token.is_some())
-            {
-                refreshed = true;
-                if let Ok(fresh) = oauth::refresh(&self.client, &self.url, &tokens).await {
-                    *self.tokens.lock().unwrap() = Some(fresh);
-                    continue;
-                }
-            }
-            let challenge = response
-                .headers()
-                .get(WWW_AUTHENTICATE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default();
-            oauth::asked(&self.url, challenge);
-            return Err(t!(
-                "需要登录：在设置 → 工作区与工具 → MCP 服务器里点“登录”",
-                "Sign-in needed: click Sign in under Settings → Workspace and tools → MCP servers"
-            )
-            .into());
-        }
-    }
-
-    async fn send(&self, message: &Value) -> Result<reqwest::Response, String> {
         let session = self.session.lock().unwrap().clone();
         let version = self.version.lock().unwrap().clone();
-        let mut request = self
-            .client
-            .post(&self.url)
-            .headers(self.headers().await)
-            .header(ACCEPT, "application/json, text/event-stream")
-            .header(CONTENT_TYPE, "application/json")
-            .body(message.to_string());
-        if let Some(session) = &session {
-            request = request.header(SESSION, session);
-        }
-        if let Some(version) = version {
-            request = request.header(VERSION, version);
-        }
-        request.send().await.map_err(|error| describe(&error))
+        let body = message.to_string();
+        let response = self
+            .access
+            .send(|headers| {
+                let mut request = self
+                    .access
+                    .client
+                    .post(&self.access.url)
+                    .headers(headers)
+                    .header(ACCEPT, "application/json, text/event-stream")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(body.clone());
+                if let Some(session) = &session {
+                    request = request.header(SESSION, session);
+                }
+                if let Some(version) = &version {
+                    request = request.header(VERSION, version);
+                }
+                request
+            })
+            .await?;
+        self.answer(response).await
     }
 
     async fn answer(&self, response: reqwest::Response) -> Result<reqwest::Response, String> {
@@ -311,9 +337,10 @@ impl Endpoint {
             return;
         };
         let request = self
+            .access
             .client
-            .delete(&self.url)
-            .headers(self.headers().await)
+            .delete(&self.access.url)
+            .headers(self.access.current())
             .header(SESSION, session)
             .send();
         let _ = tokio::time::timeout(Duration::from_secs(2), request).await;
@@ -321,19 +348,34 @@ impl Endpoint {
 }
 
 pub(super) fn client(network: &NetworkSettings, url: &str) -> Result<reqwest::Client, String> {
+    client_following(network, url, reqwest::redirect::Policy::limited(5))
+}
+
+/// Whether `url` names this computer.
+pub(super) fn loopback(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
+}
+
+/// A client for requests to `url`, through the proxy the settings give tools unless `url`
+/// is on this computer, following redirects as `redirect` says.
+pub(super) fn client_following(
+    network: &NetworkSettings,
+    url: &str,
+    redirect: reqwest::redirect::Policy,
+) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .user_agent(concat!("Janus/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::limited(5));
-    let loopback = reqwest::Url::parse(url).ok().is_some_and(|url| {
-        url.host_str().is_some_and(|host| {
-            host.eq_ignore_ascii_case("localhost")
-                || host
-                    .trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        })
-    });
+        .redirect(redirect);
+    let loopback = reqwest::Url::parse(url)
+        .ok()
+        .is_some_and(|url| loopback(&url));
     builder = match network.for_tools() {
         _ if loopback => builder.no_proxy(),
         ProxyMode::Auto => builder,
@@ -355,7 +397,7 @@ pub(super) fn client(network: &NetworkSettings, url: &str) -> Result<reqwest::Cl
     })
 }
 
-fn describe(error: &reqwest::Error) -> String {
+pub(super) fn describe(error: &reqwest::Error) -> String {
     if error.is_timeout() {
         t!("连接服务器超时", "The connection to the server timed out").into()
     } else if error.is_connect() {
