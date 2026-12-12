@@ -39,7 +39,7 @@ fn highlighted_in_parts(
         let end = at + newline + 1;
         lines += 1;
         let blank = text[at..end].trim().is_empty();
-        if lines >= HIGHLIGHT_PART_LINES * 4 || (lines >= HIGHLIGHT_PART_LINES && blank) {
+        if lines >= HIGHLIGHT_PART_LINES * 2 || (lines >= HIGHLIGHT_PART_LINES && blank) {
             parts.push(&text[start..end]);
             (start, lines) = (end, 0);
         }

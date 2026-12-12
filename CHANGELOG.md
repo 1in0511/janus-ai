@@ -91,6 +91,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A long code block with few blank lines streams more smoothly: its highlighting is cut into parts of at most 128 lines, not 256, so each new piece of text colours less of it again.
 - Undoing a reply that renamed a file only in case, as `button.tsx` to `Button.tsx`, gives it its old name back on macOS and Windows: it used to leave it renamed and report both names as changed since.
 - The model chats use no longer changes by itself when Settings shows, adds or removes another service before a model was ever picked by hand, as on the first day after setup: it used to follow the service on screen, or become the first model of every service in alphabetical order.
 - Saving settings while the address is typed no longer trims it under the cursor: a pause after `https://` or `…/` used to turn `v1` typed next into `https:v1` or `…comv1`.
