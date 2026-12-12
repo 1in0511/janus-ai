@@ -1,6 +1,7 @@
 mod codec;
 mod decoder;
 mod errors;
+mod images;
 mod models;
 mod native;
 mod protocol;

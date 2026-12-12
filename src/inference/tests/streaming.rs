@@ -78,3 +78,110 @@ fn failed_responses_preserve_partial_text_and_expose_the_failure_reason() {
             .contains("upstream disconnected")
     );
 }
+
+#[test]
+fn pictures_a_model_draws_go_into_its_reply_as_saved_files() {
+    use crate::domain::settings::{ModelService, Provider};
+    use crate::inference::{Api, decoder::response_text};
+    let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    let data_url = format!("data:image/png;base64,{pixel}");
+
+    // Gemini, streamed: the picture follows the text, its thinking drafts are left out,
+    // and none of it is kept for replay.
+    let mut decoder = Decoder::new(Api::Gemini);
+    let frame = json!({"candidates":[{"content":{"parts":[
+        {"thought":true,"inlineData":{"mimeType":"image/png","data":pixel}},
+        {"text":"Here it is."},
+        {"inlineData":{"mimeType":"image/png","data":pixel}}
+    ]},"finishReason":"STOP"}]});
+    let text = decoder
+        .feed(format!("data: {frame}\n\n").as_bytes())
+        .unwrap()
+        .join("");
+    assert!(
+        text.starts_with("Here it is.\n\n![图片](<file://"),
+        "{text}"
+    );
+    assert_eq!(text.matches("![").count(), 1);
+    let saved = text.clone();
+    let turn = decoder.into_turn(text);
+    assert!(!serde_json::to_string(&turn.output).unwrap().contains(pixel));
+
+    // Gemini, whole.
+    let mut decoder = Decoder::new(Api::Gemini);
+    let value = decoder.convert_complete(frame).unwrap();
+    assert_eq!(response_text(&value), saved);
+    decoder.capture_complete(&value);
+    let turn = decoder.into_turn(saved.clone());
+    assert!(!serde_json::to_string(&turn.output).unwrap().contains(pixel));
+
+    // OpenRouter and the gateways like it list pictures under `images`.
+    let picture = saved.trim_start_matches("Here it is.");
+    let mut decoder = Decoder::new(Api::Chat);
+    let frame = json!({"choices":[{"delta":{"content":null,"images":[{"type":"image_url","image_url":{"url":data_url}}]}}]});
+    let text = decoder
+        .feed(format!("data: {frame}\n\ndata: [DONE]\n\n").as_bytes())
+        .unwrap()
+        .join("");
+    assert_eq!(text, picture);
+    let mut decoder = Decoder::new(Api::Chat);
+    let value = decoder
+        .convert_complete(json!({"choices":[{"message":{"role":"assistant","content":"Done.","images":[{"type":"image_url","image_url":{"url":data_url}}]},"finish_reason":"stop"}]}))
+        .unwrap();
+    assert_eq!(response_text(&value), format!("Done.{picture}"));
+    decoder.capture_complete(&value);
+    let turn = decoder.into_turn(String::new());
+    assert!(!serde_json::to_string(&turn.output).unwrap().contains(pixel));
+
+    // OpenRouter is asked for pictures only from a model that draws them, and Gemini's
+    // drawing model is not asked to think.
+    for (model, asked) in [
+        ("google/gemini-2.5-flash-image", true),
+        ("openai/gpt-5.1", false),
+    ] {
+        let mut settings = crate::domain::settings::Settings {
+            connection: ModelService {
+                provider: Provider::OpenRouter,
+                model: model.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        support::set_protocol(&mut settings, Api::Chat);
+        let body = support::request_body(&settings, &[], Api::Chat);
+        assert_eq!(body.get("modalities").is_some(), asked, "{model}");
+    }
+    for (model, thinks) in [
+        ("gemini-2.5-flash-image", false),
+        ("gemini-2.5-flash", true),
+        ("gemini-3-pro-image-preview", true),
+    ] {
+        let mut settings = support::codec_settings(Api::Gemini);
+        settings.connection.provider = Provider::Gemini;
+        settings.connection.model = model.into();
+        let body = support::request_body(&settings, &[], Api::Gemini);
+        assert_eq!(
+            body.pointer("/generationConfig/thinkingConfig").is_some(),
+            thinks,
+            "{model}"
+        );
+    }
+}
+
+#[test]
+fn an_event_of_megabytes_arriving_in_pieces_is_read_whole() {
+    let text = "x".repeat(3 << 20);
+    let event = format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        json!({"choices":[{"delta":{"content":text}}]})
+    );
+    let mut decoder = Decoder::default();
+    let mut answer = String::new();
+    let started = std::time::Instant::now();
+    for piece in event.as_bytes().chunks(16 << 10) {
+        answer.extend(decoder.feed(piece).unwrap());
+    }
+    assert_eq!(answer.len(), text.len());
+    assert!(decoder.done);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}

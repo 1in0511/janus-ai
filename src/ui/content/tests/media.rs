@@ -160,6 +160,15 @@ fn local_images_load_only_regular_files_within_the_size_limit() {
     std::fs::write(&path, encoded(image::ImageFormat::Png)).unwrap();
     let file_url = reqwest::Url::from_file_path(&path).unwrap();
     loaded(&context(), &format!("![Local image]({file_url})"));
+    // As a reply carries a picture the model drew: the address in angle brackets, so
+    // spaces and parentheses in the data folder's path do not end it.
+    let drawn = root.join("drawn (1).png");
+    std::fs::copy(&path, &drawn).unwrap();
+    let drawn_url = reqwest::Url::from_file_path(&drawn).unwrap();
+    loaded(
+        &context(),
+        &format!("Here it is.\n\n![图片](<{drawn_url}>)\n\n"),
+    );
 
     let large = root.join("large.png");
     std::fs::File::create(&large)

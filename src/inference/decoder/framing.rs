@@ -6,27 +6,50 @@ pub(super) enum Frame {
     Value(Value),
 }
 
+/// Room for one event carrying a picture the model drew, base64 and all.
+const MAX_EVENT_BYTES: usize = 48 << 20;
+
 #[derive(Default)]
 pub(super) struct Framer {
     pending: Vec<u8>,
+    /// How much of `pending` is known to hold no line break, so a long line arriving in
+    /// many pieces is searched once rather than from its start for every piece.
+    searched: usize,
     data: Vec<String>,
 }
 
 impl Framer {
     pub(super) fn push(&mut self, bytes: &[u8]) -> Result<()> {
         self.pending.extend_from_slice(bytes);
-        if self.pending.len() > 1_048_576 {
+        if self.pending.len() > MAX_EVENT_BYTES {
             return Err(t!(
-                "单条流事件超过 1 MiB",
-                "A single stream event is over 1 MiB"
+                "单条流事件超过 48 MiB",
+                "A single stream event is over 48 MiB"
             )
             .into());
         }
         Ok(())
     }
 
+    fn line_end(&mut self) -> Option<usize> {
+        match self.pending[self.searched..]
+            .iter()
+            .position(|b| *b == b'\n')
+        {
+            Some(offset) => {
+                let end = self.searched + offset;
+                self.searched = 0;
+                Some(end)
+            }
+            None => {
+                self.searched = self.pending.len();
+                None
+            }
+        }
+    }
+
     pub(super) fn next(&mut self, ndjson: bool) -> Result<Option<Frame>> {
-        while let Some(end) = self.pending.iter().position(|b| *b == b'\n') {
+        while let Some(end) = self.line_end() {
             let line: Vec<_> = self.pending.drain(..=end).collect();
             let line = std::str::from_utf8(&line)
                 .map_err(|_| {

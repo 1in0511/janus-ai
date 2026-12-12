@@ -87,7 +87,10 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
             return None;
         }
         return if model.contains("gemini-2.5") {
-            if model.contains("-pro") {
+            // 2.5's drawing model does not think, so it gets no thinking settings.
+            if model.contains("-image") {
+                None
+            } else if model.contains("-pro") {
                 profile(GeminiBudget, &[Low, Medium, High])
             } else {
                 profile(GeminiBudget, &[Off, Low, Medium, High])

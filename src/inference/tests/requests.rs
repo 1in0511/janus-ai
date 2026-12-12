@@ -11,7 +11,7 @@ fn discovery_and_connectivity_test_use_authenticated_read_only_requests() {
     let emit: Emit = Arc::new(move |event| {
         sender.send(event).unwrap();
     });
-    // The public catalog is larger than the model API's 1 MiB response limit.
+    // The public catalog is over 1 MiB.
     let catalog_body = json!({"openai":{"models":{"a":{"limit":{"context":128000}},"b":{"limit":{"context":200000}}}},"ignored":{"padding":" ".repeat(1_100_000)}}).to_string();
     let (catalog_settings, catalog_server) = service("200 OK", &catalog_body, 1);
     crate::agent::spawn_models_from(

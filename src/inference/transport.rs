@@ -322,8 +322,9 @@ pub(super) fn merge_parameters(body: &mut Value, parameters: serde_json::Map<Str
 pub(super) async fn read_json(mut response: reqwest::Response) -> Result<Value> {
     let mut bytes = Vec::new();
     while let Some(chunk) = next_chunk(&mut response).await? {
-        if bytes.len() + chunk.len() > 1_048_576 {
-            return Err(t!("响应超过 1 MiB", "The response is over 1 MiB").into());
+        // A reply can carry the pictures a model drew.
+        if bytes.len() + chunk.len() > 64 << 20 {
+            return Err(t!("响应超过 64 MiB", "The response is over 64 MiB").into());
         }
         bytes.extend_from_slice(&chunk);
     }

@@ -1,4 +1,4 @@
-use crate::inference::native::model::Api;
+use crate::inference::{images, native::model::Api};
 use serde_json::{Value, json};
 /// A Responses reply stopped by its output limit, which goes on like any other reply cut
 /// off at that limit rather than failing.
@@ -71,6 +71,19 @@ fn text(value: &Value) -> String {
         })
         .collect()
 }
+/// Moves the pictures an OpenRouter-style reply lists under `images` into its text.
+fn chat_images(message: &mut Value) {
+    let Some(images) = message.as_object_mut().and_then(|m| m.remove("images")) else {
+        return;
+    };
+    let pictures = images::listed(&images);
+    if pictures.is_empty() || !(message["content"].is_string() || message["content"].is_null()) {
+        return;
+    }
+    let text = message["content"].as_str().unwrap_or_default();
+    message["content"] = json!(format!("{text}{pictures}"));
+}
+
 fn chat_reasoning(message: &mut Value) {
     if message["reasoning_content"].is_string() {
         return;
@@ -138,6 +151,7 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
             .is_some_and(Value::is_object);
         if done {
             chat_reasoning(&mut value["choices"][0]["message"]);
+            chat_images(&mut value["choices"][0]["message"]);
         }
         let opaque = value
             .pointer("/choices/0/message")
@@ -225,6 +239,9 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
                 } else {
                     content.push_str(p["text"].as_str().unwrap_or_default());
                 }
+                if let Some((mime, data)) = images::gemini_part(p) {
+                    content.push_str(&images::markdown(mime, data));
+                }
                 if let Some(f) = p.get("functionCall") {
                     calls.push(tool(
                         i as u64,
@@ -243,6 +260,11 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
                     ));
                 }
             }
+            // Pictures are kept as files; replaying them is not worth megabytes a round.
+            let blocks: Vec<_> = blocks
+                .into_iter()
+                .filter(|p| !images::is_gemini_picture(p))
+                .collect();
             (
                 json!(blocks),
                 reason(api, candidate["finishReason"].as_str().unwrap_or_default()).into(),
@@ -343,6 +365,7 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
             .is_some_and(Value::is_object)
         {
             chat_reasoning(&mut value["choices"][0]["delta"]);
+            chat_images(&mut value["choices"][0]["delta"]);
         }
         if let Some(delta) = value.pointer("/choices/0/delta").filter(|v| v.is_object()) {
             patch(&mut patches, "/0/role".into(), json!("assistant"), false);
@@ -514,11 +537,16 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
             let mut next = state["next"].as_u64().unwrap_or(0);
             if let Some(parts) = candidate["content"]["parts"].as_array() {
                 for p in parts {
-                    patch(&mut patches, format!("/{next}"), p.clone(), false);
+                    if !images::is_gemini_picture(p) {
+                        patch(&mut patches, format!("/{next}"), p.clone(), false);
+                    }
                     if p["thought"] == true {
                         thoughts.push_str(p["text"].as_str().unwrap_or_default());
                     } else {
                         texts.push_str(p["text"].as_str().unwrap_or_default());
+                    }
+                    if let Some((mime, data)) = images::gemini_part(p) {
+                        texts.push_str(&images::markdown(mime, data));
                     }
                     if let Some(f) = p.get("functionCall") {
                         calls.push(tool(

@@ -2,7 +2,7 @@ use super::{
     inline::{InlineStyle, label},
     tree::{self, Node},
 };
-use crate::ui::atoms::TooltipExt;
+use crate::ui::atoms::{Icon, MenuItem, TooltipExt, context_menu};
 use base64::Engine;
 use eframe::egui;
 use pulldown_cmark::{Event, Tag};
@@ -41,6 +41,10 @@ pub(super) fn image(ui: &mut egui::Ui, node: &Node<'_>, style: InlineStyle<'_>) 
         Source::Remote { url, host } => return ask_to_load(ui, url, &host, style),
         Source::Unavailable => None,
     };
+    let source_uri = match &source {
+        Some(egui::ImageSource::Uri(uri)) => uri.to_string(),
+        _ => String::new(),
+    };
     let result = source.and_then(|source| {
         let image = egui::Image::new(source)
             .max_width(ui.available_width())
@@ -56,6 +60,16 @@ pub(super) fn image(ui: &mut egui::Ui, node: &Node<'_>, style: InlineStyle<'_>) 
         }
     });
     if let Some(response) = result {
+        if let Some(path) = saved_file(&source_uri) {
+            let response = response.interact(egui::Sense::click());
+            let items = [MenuItem::new(
+                t!("存储图片…", "Save image…"),
+                Icon::ImageFile,
+            )];
+            if context_menu(ui, &response, &items) == Some(0) {
+                save_copy(&path);
+            }
+        }
         if let Some(url) = style.link {
             if response
                 .interact(egui::Sense::click())
@@ -82,6 +96,26 @@ pub(super) fn image(ui: &mut egui::Ui, node: &Node<'_>, style: InlineStyle<'_>) 
                 ..style
             },
         );
+    }
+}
+
+/// The file behind a picture shown from this computer, such as one a model drew.
+fn saved_file(uri: &str) -> Option<std::path::PathBuf> {
+    uri.strip_prefix("file://").map(std::path::PathBuf::from)
+}
+
+/// Copies the picture at `path` to where the user chooses.
+fn save_copy(path: &Path) {
+    let name = path
+        .file_name()
+        .map_or("image.png".into(), |name| name.to_string_lossy());
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("png");
+    if let Ok(Some(target)) = crate::platform::dialogs::choose_save(
+        t!("存储图片", "Save image"),
+        &name,
+        (t!("图片", "Image"), extension),
+    ) {
+        let _ = std::fs::copy(path, target);
     }
 }
 

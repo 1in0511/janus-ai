@@ -368,6 +368,15 @@ pub(crate) fn request(
             {
                 b["stream_options"] = json!({"include_usage":true});
             }
+            // OpenRouter draws only when asked for pictures, and refuses the request for
+            // a model that cannot.
+            if service.provider == Provider::OpenRouter
+                && source["model"]
+                    .as_str()
+                    .is_some_and(crate::inference::images::draws)
+            {
+                b["modalities"] = json!(["image", "text"]);
+            }
             if let Some(tokens) = service.max_output_tokens {
                 // Only OpenAI's own API wants the newer field; gateways that speak the
                 // protocol at another address take the long-standing one.
@@ -405,7 +414,11 @@ pub(crate) fn request(
             if let Some(tokens) = service.max_output_tokens {
                 b["generationConfig"] = json!({"maxOutputTokens":tokens});
             }
-            if service.model.starts_with("gemini-2.5") || service.model.starts_with("gemini-3") {
+            // Gemini 2.5's drawing model does not think, so it is not asked to.
+            let thinks = service.model.starts_with("gemini-3")
+                || service.model.starts_with("gemini-2.5")
+                    && !crate::inference::images::draws(&service.model);
+            if thinks {
                 if b.get("generationConfig").is_none() {
                     b["generationConfig"] = json!({});
                 }
