@@ -212,15 +212,20 @@ fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
     ui.data_mut(|data| data.insert_temp(id, (text, base)));
     let states = crate::agent::mcp::states();
     let mut starting = false;
-    for server in &draft.mcp_servers {
+    for index in 0..draft.mcp_servers.len() {
+        let server = &draft.mcp_servers[index];
+        let listed = match states.get(&server.name) {
+            Some(State::Ready { .. }) if !server.disabled => crate::agent::mcp::tools(&server.name),
+            _ => Vec::new(),
+        };
         let (status, failed) = if server.disabled {
             (t!("已停用", "Disabled").to_owned(), false)
         } else {
             match states.get(&server.name) {
                 None => (
                     t!(
-                        "未启动：在工作区对话中发送请求时启动",
-                        "Not started: starts when a workspace chat sends a request"
+                        "未启动：对话发送请求时启动",
+                        "Not started: starts when a chat sends a request"
                     )
                     .to_owned(),
                     false,
@@ -229,10 +234,22 @@ fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
                     starting = true;
                     (t!("正在启动…", "Starting…").to_owned(), false)
                 }
-                Some(State::Ready { tools }) => (
-                    tf!("已连接 · {tools} 个工具", "Connected · {tools} tools"),
-                    false,
-                ),
+                Some(State::Ready { tools }) => {
+                    let off = listed
+                        .iter()
+                        .filter(|(name, _)| server.disabled_tools.contains(name))
+                        .count();
+                    let status = if off == 0 {
+                        tf!("已连接 · {tools} 个工具", "Connected · {tools} tools")
+                    } else {
+                        let on = tools.saturating_sub(off);
+                        tf!(
+                            "已连接 · 使用 {on}/{tools} 个工具",
+                            "Connected · using {on} of {tools} tools"
+                        )
+                    };
+                    (status, false)
+                }
                 Some(State::Failed(error)) => (
                     tf!(
                         "不可用：{}",
@@ -256,11 +273,60 @@ fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
         if !server.disabled && !server.url.is_empty() {
             starting |= sign_in(ui, server, &draft.network);
         }
+        if !listed.is_empty() {
+            changed |= tool_switches(ui, &mut draft.mcp_servers[index], &listed);
+        }
     }
     if starting {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(500));
     }
+    changed
+}
+
+/// Which of a connected server's tools the model is offered; each one it is offered takes
+/// room in every request. Whether any was switched.
+fn tool_switches(
+    ui: &mut egui::Ui,
+    server: &mut crate::domain::settings::mcp::McpServer,
+    listed: &[(String, String)],
+) -> bool {
+    let mut changed = false;
+    egui::CollapsingHeader::new(tf!("工具（{}）", "Tools ({})", listed.len()))
+        .id_salt(("settings-mcp-tools", &server.name))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.small_button(t!("全部开启", "Turn all on")).clicked() {
+                    changed |= !server.disabled_tools.is_empty();
+                    server.disabled_tools.clear();
+                }
+                if ui.small_button(t!("全部关闭", "Turn all off")).clicked() {
+                    for (name, _) in listed {
+                        changed |= server.disabled_tools.insert(name.clone());
+                    }
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt(("settings-mcp-tools-list", &server.name))
+                .max_height(260.)
+                .show(ui, |ui| {
+                    for (name, description) in listed {
+                        let mut on = !server.disabled_tools.contains(name);
+                        let mut response = ui.checkbox(&mut on, name);
+                        if !description.is_empty() {
+                            response = response.on_hover_text(description);
+                        }
+                        if response.changed() {
+                            changed = true;
+                            if on {
+                                server.disabled_tools.remove(name);
+                            } else {
+                                server.disabled_tools.insert(name.clone());
+                            }
+                        }
+                    }
+                });
+        });
     changed
 }
 

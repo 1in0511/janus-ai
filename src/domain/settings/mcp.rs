@@ -21,6 +21,19 @@ pub(crate) struct McpServer {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sse: bool,
     pub disabled: bool,
+    /// Tools of the server the model is not offered, by the server's own names.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub disabled_tools: std::collections::BTreeSet<String>,
+}
+
+impl McpServer {
+    /// The server as it runs: which of its tools are offered does not change that.
+    pub(crate) fn running(&self) -> Self {
+        Self {
+            disabled_tools: Default::default(),
+            ..self.clone()
+        }
+    }
 }
 
 /// Reads `{"mcpServers": {name: {command, args, env, disabled}}}`; the wrapper may be left out.
@@ -161,6 +174,7 @@ fn server(name: &str, entry: &Value) -> Result<McpServer, String> {
             .get("disabled")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        disabled_tools: strings("disabledTools")?.into_iter().collect(),
     })
 }
 
@@ -196,6 +210,9 @@ pub(crate) fn render(servers: &[McpServer]) -> String {
         if server.disabled {
             entry.insert("disabled".into(), json!(true));
         }
+        if !server.disabled_tools.is_empty() {
+            entry.insert("disabledTools".into(), json!(server.disabled_tools));
+        }
         map.insert(server.name.clone(), Value::Object(entry));
     }
     serde_json::to_string_pretty(&json!({ "mcpServers": map })).unwrap_or_default()
@@ -224,6 +241,19 @@ mod tests {
         assert_eq!(servers[1].env["PORT"], "8080");
         assert!(servers[1].disabled);
         assert_eq!(parse(&render(&servers)).unwrap(), servers);
+        // Tools switched off are kept with the server, and do not change how it runs.
+        let fewer = parse(r#"{"a":{"command":"x","disabledTools":["write","delete"]}}"#).unwrap();
+        assert_eq!(fewer[0].disabled_tools.len(), 2);
+        let rendered: Value = serde_json::from_str(&render(&fewer)).unwrap();
+        assert_eq!(
+            rendered["mcpServers"]["a"]["disabledTools"],
+            json!(["delete", "write"])
+        );
+        assert_eq!(parse(&render(&fewer)).unwrap(), fewer);
+        assert_eq!(
+            fewer[0].running(),
+            parse(r#"{"a":{"command":"x"}}"#).unwrap()[0]
+        );
         assert!(!servers[2].sse);
         // The older SSE transport: named, or by an address ending in /sse.
         let older = parse(

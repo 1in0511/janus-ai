@@ -11,6 +11,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - MCP tools in workspace chats, from local servers or remote ones over Streamable HTTP, set up with the usual `mcpServers` JSON.
 - MCP tools in chats without a workspace too: their servers start in the home folder and are given no workspace as a root; the history and attachments go out as in any such chat.
 - Remote MCP servers on the older HTTP+SSE transport, picked by an address ending in `/sse` or by `"type": "sse"`.
+- Switch off an MCP server's tools one by one: once it connects, Settings → Workspace and tools lists them with checkboxes, saved as `"disabledTools"` in its configuration; the server keeps running, and the model is no longer offered them, which saves room in every request.
 - Sign in to remote MCP servers that ask for it (OAuth with PKCE and client registration, as Notion, Linear or Sentry use): a Sign in button under Settings → Workspace and tools opens the server's page in the browser; tokens are kept in `mcp-auth.json` in the data folder, readable only by you, and refreshed when they expire.
 - `fetch_url` tool: workspace chats can read a web page as text.
 - `web_search` tool: workspace chats can search the web through DuckDuckGo, or Bing where DuckDuckGo cannot be reached, with no key to set up, and get titles, addresses and snippets to read further with `fetch_url`.

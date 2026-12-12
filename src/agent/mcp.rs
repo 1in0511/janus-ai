@@ -1,9 +1,9 @@
 //! Tool servers over the Model Context Protocol: local programs that exchange JSON-RPC
 //! messages, one per line, on their standard input and output.
 //!
-//! A server is started the first time a workspace chat needs it, kept for the other
-//! chats of that workspace, and stopped when it leaves the settings or Janus quits. It
-//! runs as the user, outside the command sandbox, as in other MCP clients.
+//! A server is started the first time a chat needs it, kept for the other chats of that
+//! workspace (or of no workspace), and stopped when it leaves the settings or Janus quits.
+//! It runs as the user, outside the command sandbox, as in other MCP clients.
 
 use crate::domain::{
     settings::{NetworkSettings, mcp::McpServer},
@@ -103,14 +103,14 @@ pub(crate) async fn connect(
     configs: &[McpServer],
     network: &NetworkSettings,
 ) -> Vec<RemoteTool> {
-    let servers: Vec<Arc<Server>> = configs
+    let servers: Vec<(&McpServer, Arc<Server>)> = configs
         .iter()
         .filter(|config| !config.disabled)
-        .map(|config| server(root, config, network))
+        .map(|config| (config, server(root, config, network)))
         .collect();
     let mut tools = Vec::new();
     let deadline = tokio::time::Instant::now() + REQUEST_WAIT;
-    for server in servers {
+    for (config, server) in servers {
         if let Err(error) = server.ready(deadline).await {
             crate::trace::event(
                 || json!({"event":"mcp_unavailable","server":server.config.name,"error":error}),
@@ -122,6 +122,9 @@ pub(crate) async fn connect(
             let Some(name) = tool["name"].as_str().filter(|n| !n.is_empty()) else {
                 continue;
             };
+            if config.disabled_tools.contains(name) {
+                continue;
+            }
             let exposed = exposed_name(&server.config.name, name);
             if tools
                 .iter()
@@ -157,8 +160,13 @@ impl RemoteTool {
 }
 
 /// Stops the servers that are no longer configured, or whose configuration changed.
+/// Turning one of a server's tools off or on leaves it running.
 pub(crate) fn retain(configs: &[McpServer]) {
-    stop(|_, config| config.disabled || !configs.contains(config));
+    stop(|_, config| !wanted(configs, config));
+}
+
+fn wanted(configs: &[McpServer], running: &McpServer) -> bool {
+    !running.disabled && configs.iter().any(|config| config.running() == *running)
 }
 
 /// Stops the servers at `url`, so the next request connects again, after signing in or out.
@@ -195,6 +203,28 @@ pub(crate) fn states() -> HashMap<String, State> {
         .collect()
 }
 
+/// The tools the server named `name` listed when it last started, by name and description,
+/// for the settings page; empty until it has started.
+pub(crate) fn tools(name: &str) -> Vec<(String, String)> {
+    let servers = SERVERS.lock().unwrap();
+    let Some(server) = servers
+        .values()
+        .filter(|server| server.config.name == name)
+        .max_by_key(|server| server.started)
+    else {
+        return Vec::new();
+    };
+    let listed = server.shared.tools.lock().unwrap();
+    listed
+        .iter()
+        .filter_map(|tool| {
+            let name = tool["name"].as_str().filter(|n| !n.is_empty())?;
+            let description = tool["description"].as_str().unwrap_or_default();
+            Some((name.to_owned(), description.trim().to_owned()))
+        })
+        .collect()
+}
+
 /// How the interface shows a call to a server's tool.
 pub(crate) fn behavior(name: &str) -> Option<ToolBehavior> {
     let (server, tool) = name.strip_prefix(PREFIX)?.split_once("__")?;
@@ -211,6 +241,7 @@ pub(crate) fn is_remote(name: &str) -> bool {
 
 fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Server> {
     let mut servers = SERVERS.lock().unwrap();
+    let config = &config.running();
     let key = (root.to_path_buf(), config.clone());
     if let Some(server) = servers.get(&key) {
         let failed = matches!(*server.shared.state.borrow(), State::Failed(_));

@@ -386,3 +386,82 @@ fn a_remote_server_that_asks_offers_to_sign_in_and_one_signed_in_to_offers_to_si
     frame(click(sign_out));
     assert!(oauth::saved(&signed).is_none());
 }
+
+#[test]
+fn a_connected_server_lists_its_tools_to_switch_off_one_by_one() {
+    use crate::agent::mcp;
+    let root = crate::workspace::fixture().canonicalize().unwrap();
+    let server = mcp::tests::fake("switches");
+    let offered = crate::agent::run_request(async {
+        Ok::<_, String>(
+            mcp::connect(&root, std::slice::from_ref(&server), &Default::default()).await,
+        )
+    })
+    .unwrap();
+    assert_eq!(offered.len(), 3);
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let mut draft = Settings {
+        mcp_servers: vec![server],
+        ..Default::default()
+    };
+    let frame = |draft: &mut Settings, events: Vec<egui::Event>| {
+        let mut changed = false;
+        let output = context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700., 2400.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    changed = workspace::show(ui, draft, None);
+                });
+            },
+        );
+        (output, changed)
+    };
+    let find = |output: &egui::FullOutput, label: &str| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text.starts_with(label) => {
+                Some(text.pos + egui::vec2(6., 4.))
+            }
+            _ => None,
+        })
+    };
+    let click = |pos: egui::Pos2| {
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(pos), press(true), press(false)]
+    };
+    let (output, _) = frame(&mut draft, vec![]);
+    assert!(find(&output, "已连接 · 3 个工具").is_some());
+    let header = find(&output, "工具（3）").expect("a connected server lists its tools");
+    assert!(find(&output, "fail").is_none(), "the list starts folded");
+    frame(&mut draft, click(header));
+    let (output, _) = frame(&mut draft, vec![]);
+    let fail = find(&output, "fail").expect("each tool has a switch");
+    let (_, changed) = frame(&mut draft, click(fail));
+    assert!(changed);
+    assert_eq!(
+        draft.mcp_servers[0].disabled_tools,
+        ["fail".to_owned()].into()
+    );
+    let (output, _) = frame(&mut draft, vec![]);
+    assert!(find(&output, "已连接 · 使用 2/3 个工具").is_some());
+    // The configuration text shows it too, so it is saved with the server.
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.job.text.contains("disabledTools"))));
+    let all_on = find(&output, "全部开启").unwrap();
+    let (_, changed) = frame(&mut draft, click(all_on));
+    assert!(changed && draft.mcp_servers[0].disabled_tools.is_empty());
+    mcp::tests::retain_for(&root, &[]);
+    let _ = std::fs::remove_dir_all(&root);
+}

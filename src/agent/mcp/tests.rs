@@ -169,6 +169,22 @@ fn a_server_program_lists_its_tools_page_by_page_and_runs_them() {
     })
     .unwrap();
     assert!(Arc::ptr_eq(&again[0].server, &tools[0].server));
+
+    // A tool switched off is no longer offered, and the server keeps running.
+    let mut fewer = fake("fake");
+    fewer.disabled_tools.insert("fail".into());
+    retain_for(&root, std::slice::from_ref(&fewer));
+    let offered = run_request(async {
+        Ok::<_, String>(connect(&root, std::slice::from_ref(&fewer), &Default::default()).await)
+    })
+    .unwrap();
+    let names: Vec<&str> = offered.iter().map(RemoteTool::name).collect();
+    assert_eq!(names, ["mcp__fake__echo", "mcp__fake__where_am_i"]);
+    assert!(Arc::ptr_eq(&offered[0].server, &tools[0].server));
+    // The settings page still lists every tool, to switch it back on.
+    let listed = super::tools("fake");
+    assert_eq!(listed.len(), 3);
+    assert_eq!(listed[0], ("echo".into(), "Repeats the text.".into()));
     stop(|r, _| r == root);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -240,7 +256,7 @@ fn a_server_that_cannot_start_or_stops_says_why() {
 
 /// `retain`, kept to one workspace so parallel tests keep their servers.
 pub(crate) fn retain_for(root: &Path, configs: &[McpServer]) {
-    stop(|r, config| r == root && (config.disabled || !configs.contains(config)));
+    stop(|r, config| r == root && !wanted(configs, config));
 }
 
 #[test]
