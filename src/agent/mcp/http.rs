@@ -1,10 +1,12 @@
 //! Streamable HTTP: every message is a POST, answered with JSON or with a stream of
 //! server-sent events that may carry the server's own requests before the answer.
-use super::{Outgoing, Shared, State, answer, outcome, stopped};
+use super::{Outgoing, Shared, State, answer, oauth, outcome, stopped};
 use crate::domain::settings::{NetworkSettings, ProxyMode, mcp::McpServer};
 use reqwest::{
     StatusCode,
-    header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue},
+    header::{
+        ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, WWW_AUTHENTICATE,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -25,6 +27,8 @@ struct Endpoint {
     shared: Arc<Shared>,
     session: Mutex<Option<String>>,
     version: Mutex<Option<String>>,
+    /// The tokens from signing in, unless `headers` brings its own credentials.
+    tokens: Mutex<Option<oauth::Tokens>>,
 }
 
 pub(super) async fn serve(
@@ -89,6 +93,11 @@ impl Endpoint {
             value.set_sensitive(true);
             headers.insert(name, value);
         }
+        let tokens = if headers.contains_key(AUTHORIZATION) {
+            None
+        } else {
+            oauth::saved(&config.url)
+        };
         Ok(Self {
             client: client(network, &config.url)?,
             url: config.url.clone(),
@@ -97,6 +106,7 @@ impl Endpoint {
             shared,
             session: Mutex::default(),
             version: Mutex::default(),
+            tokens: Mutex::new(tokens),
         })
     }
 
@@ -112,13 +122,69 @@ impl Endpoint {
         result
     }
 
+    /// The headers every request carries: the configured ones, and the access token from
+    /// signing in, refreshed first when it is about to stop working.
+    async fn headers(&self) -> HeaderMap {
+        let mut headers = self.headers.clone();
+        let tokens = self.tokens.lock().unwrap().clone();
+        if let Some(mut tokens) = tokens {
+            if tokens.expiring() && tokens.refresh_token.is_some() {
+                if let Ok(fresh) = oauth::refresh(&self.client, &self.url, &tokens).await {
+                    *self.tokens.lock().unwrap() = Some(fresh.clone());
+                    tokens = fresh;
+                }
+            }
+            if let Ok(mut value) = HeaderValue::from_str(&format!("Bearer {}", tokens.access_token))
+            {
+                value.set_sensitive(true);
+                headers.insert(AUTHORIZATION, value);
+            }
+        }
+        headers
+    }
+
     async fn post(&self, message: &Value) -> Result<reqwest::Response, String> {
+        let mut refreshed = false;
+        loop {
+            let response = self.send(message).await?;
+            if response.status() != StatusCode::UNAUTHORIZED
+                || self.headers.contains_key(AUTHORIZATION)
+            {
+                return self.answer(response).await;
+            }
+            // Turned away for want of signing in: once more with a fresh token if there
+            // is a refresh token, else the settings page offers to sign in.
+            let tokens = self.tokens.lock().unwrap().clone();
+            if let Some(tokens) =
+                tokens.filter(|tokens| !refreshed && tokens.refresh_token.is_some())
+            {
+                refreshed = true;
+                if let Ok(fresh) = oauth::refresh(&self.client, &self.url, &tokens).await {
+                    *self.tokens.lock().unwrap() = Some(fresh);
+                    continue;
+                }
+            }
+            let challenge = response
+                .headers()
+                .get(WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            oauth::asked(&self.url, challenge);
+            return Err(t!(
+                "需要登录：在设置 → 工作区与工具 → MCP 服务器里点“登录”",
+                "Sign-in needed: click Sign in under Settings → Workspace and tools → MCP servers"
+            )
+            .into());
+        }
+    }
+
+    async fn send(&self, message: &Value) -> Result<reqwest::Response, String> {
         let session = self.session.lock().unwrap().clone();
         let version = self.version.lock().unwrap().clone();
         let mut request = self
             .client
             .post(&self.url)
-            .headers(self.headers.clone())
+            .headers(self.headers().await)
             .header(ACCEPT, "application/json, text/event-stream")
             .header(CONTENT_TYPE, "application/json")
             .body(message.to_string());
@@ -128,7 +194,11 @@ impl Endpoint {
         if let Some(version) = version {
             request = request.header(VERSION, version);
         }
-        let response = request.send().await.map_err(|error| describe(&error))?;
+        request.send().await.map_err(|error| describe(&error))
+    }
+
+    async fn answer(&self, response: reqwest::Response) -> Result<reqwest::Response, String> {
+        let session = self.session.lock().unwrap().clone();
         if let Some(id) = response
             .headers()
             .get(SESSION)
@@ -243,14 +313,14 @@ impl Endpoint {
         let request = self
             .client
             .delete(&self.url)
-            .headers(self.headers.clone())
+            .headers(self.headers().await)
             .header(SESSION, session)
             .send();
         let _ = tokio::time::timeout(Duration::from_secs(2), request).await;
     }
 }
 
-fn client(network: &NetworkSettings, url: &str) -> Result<reqwest::Client, String> {
+pub(super) fn client(network: &NetworkSettings, url: &str) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .user_agent(concat!("Janus/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))

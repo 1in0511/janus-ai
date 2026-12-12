@@ -153,6 +153,11 @@ pub(crate) fn retain(configs: &[McpServer]) {
     stop(|_, config| config.disabled || !configs.contains(config));
 }
 
+/// Stops the servers at `url`, so the next request connects again, after signing in or out.
+pub(crate) fn reconnect(url: &str) {
+    stop(|_, config| config.url == url);
+}
+
 /// Stops every server, when Janus quits.
 pub(crate) fn shutdown() {
     stop(|_, _| true);
@@ -872,5 +877,6 @@ fn login_path() -> Vec<PathBuf> {
 }
 
 mod http;
+pub(crate) mod oauth;
 #[cfg(test)]
 mod tests;

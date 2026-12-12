@@ -173,8 +173,8 @@ fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
         ui,
         t!("MCP 服务器", "MCP servers"),
         t!(
-            "工作区对话可以使用这些服务器提供的工具；粘贴其他客户端文档里的 mcpServers 配置即可：本地程序填 command，远程服务器填 url 和 headers。本地服务器以你的身份在沙箱外运行，只添加你信任的服务器。",
-            "Workspace chats can use the tools these servers offer; paste an mcpServers configuration from any client's documentation: a command for a local program, or a url and headers for a remote server. Local servers run as you, outside the sandbox: add only servers you trust."
+            "工作区对话可以使用这些服务器提供的工具；粘贴其他客户端文档里的 mcpServers 配置即可：本地程序填 command，远程服务器填 url 和 headers；需要登录的远程服务器会出现“登录”按钮。本地服务器以你的身份在沙箱外运行，只添加你信任的服务器。",
+            "Workspace chats can use the tools these servers offer; paste an mcpServers configuration from any client's documentation: a command for a local program, or a url and headers for a remote server; a remote server that asks for a sign-in gets a Sign in button. Local servers run as you, outside the sandbox: add only servers you trust."
         ),
     );
     let id = egui::Id::new("settings-mcp-servers");
@@ -253,10 +253,70 @@ fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
             };
             ui.add(egui::Label::new(status).wrap());
         });
+        if !server.disabled && !server.url.is_empty() {
+            starting |= sign_in(ui, server, &draft.network);
+        }
     }
     if starting {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(500));
     }
     changed
+}
+
+/// Signing in to a remote server that asks for it, and out again; whether it is under way.
+fn sign_in(
+    ui: &mut egui::Ui,
+    server: &crate::domain::settings::mcp::McpServer,
+    network: &crate::domain::settings::NetworkSettings,
+) -> bool {
+    use crate::agent::mcp::oauth::{self, SignIn};
+    if server
+        .headers
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case("authorization"))
+    {
+        return false;
+    }
+    let url = &server.url;
+    if let Some(page) = oauth::take_page(url) {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+    }
+    let progress = oauth::progress(url);
+    let mut under_way = false;
+    ui.horizontal_wrapped(|ui| match progress {
+        Some(SignIn::Preparing | SignIn::Open(_)) => {
+            under_way = true;
+            ui.spinner();
+            ui.weak(t!("正在准备登录…", "Getting ready to sign in…"));
+        }
+        Some(SignIn::Waiting(page)) => {
+            under_way = true;
+            ui.spinner();
+            ui.weak(t!(
+                "请在浏览器中完成登录",
+                "Finish signing in in your browser"
+            ));
+            ui.hyperlink_to(t!("重新打开登录页", "Open the page again"), page);
+        }
+        failed => {
+            if let Some(SignIn::Failed(error)) = &failed {
+                ui.colored_label(theme::palette(ui.ctx()).error_text(), error);
+            }
+            let signed_in = oauth::saved(url).is_some();
+            if oauth::asks_sign_in(url) || failed.is_some() {
+                if ui.button(t!("登录", "Sign in")).clicked() {
+                    oauth::start(url.clone(), network.clone());
+                }
+            } else if signed_in {
+                ui.weak(t!("已登录", "Signed in"));
+            }
+            if signed_in && ui.small_button(t!("退出登录", "Sign out")).clicked() {
+                if let Err(error) = oauth::sign_out(url) {
+                    ui.colored_label(theme::palette(ui.ctx()).error_text(), error);
+                }
+            }
+        }
+    });
+    under_way
 }

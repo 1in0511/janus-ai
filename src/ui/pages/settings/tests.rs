@@ -299,3 +299,90 @@ fn the_api_key_page_is_linked_only_for_the_providers_own_address() {
     draft.base_url.clear();
     assert!(!link(&mut draft));
 }
+
+#[test]
+fn a_remote_server_that_asks_offers_to_sign_in_and_one_signed_in_to_offers_to_sign_out() {
+    use crate::agent::mcp::oauth;
+    let context = egui::Context::default();
+    theme::apply(&context);
+    // Nothing listens at either address, so signing in fails at once.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let asking = format!("http://{}/asking/mcp", closed.local_addr().unwrap());
+    let signed = format!("http://{}/signed/mcp", closed.local_addr().unwrap());
+    drop(closed);
+    let server = |name: &str, url: &str| crate::domain::settings::mcp::McpServer {
+        name: name.into(),
+        url: url.into(),
+        ..Default::default()
+    };
+    let mut draft = Settings {
+        mcp_servers: vec![server("asking", &asking), server("signed", &signed)],
+        ..Default::default()
+    };
+    oauth::asked(&asking, "Bearer");
+    oauth::keep(
+        &signed,
+        Some(&oauth::Tokens {
+            access_token: "a".into(),
+            refresh_token: None,
+            expires_at: None,
+            token_endpoint: "http://127.0.0.1:1/token".into(),
+            client_id: "c".into(),
+            client_secret: None,
+        }),
+    )
+    .unwrap();
+    let mut frame = |events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700., 2400.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    workspace::show(ui, &mut draft, None);
+                });
+            },
+        )
+    };
+    let texts = |output: &egui::FullOutput| -> Vec<(String, egui::Pos2)> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => {
+                    Some((text.galley.job.text.clone(), text.pos + egui::vec2(6., 4.)))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let click = |pos: egui::Pos2| {
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(pos), press(true), press(false)]
+    };
+    frame(vec![]);
+    let shown = texts(&frame(vec![]));
+    let at = |label: &str| {
+        shown
+            .iter()
+            .find(|(text, _)| text == label)
+            .map(|(_, pos)| *pos)
+            .unwrap_or_else(|| panic!("{label} in {shown:?}"))
+    };
+    assert!(shown.iter().any(|(text, _)| text == "已登录"));
+    let (sign_in, sign_out) = (at("登录"), at("退出登录"));
+    frame(click(sign_in));
+    assert!(oauth::progress(&asking).is_some(), "signing in has started");
+    frame(click(sign_out));
+    assert!(oauth::saved(&signed).is_none());
+}
