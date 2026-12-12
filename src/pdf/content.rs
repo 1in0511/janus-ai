@@ -350,11 +350,22 @@ fn tidy(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut blank = 0;
     for line in text.lines() {
-        let line: String = line
-            .chars()
-            .map(|c| if c == '\t' { ' ' } else { unify(c) })
-            .filter(|c| !c.is_control())
-            .collect();
+        let mut letters = String::with_capacity(line.len());
+        for c in line.chars() {
+            // Ligatures as their letters, so that "overflow" is found as typed.
+            match c {
+                '\u{fb00}' => letters.push_str("ff"),
+                '\u{fb01}' => letters.push_str("fi"),
+                '\u{fb02}' => letters.push_str("fl"),
+                '\u{fb03}' => letters.push_str("ffi"),
+                '\u{fb04}' => letters.push_str("ffl"),
+                '\u{fb05}' | '\u{fb06}' => letters.push_str("st"),
+                '\t' => letters.push(' '),
+                c if c.is_control() => {}
+                c => letters.push(unify(c)),
+            }
+        }
+        let line = letters;
         let line = line.trim_end();
         if line.is_empty() {
             blank += 1;

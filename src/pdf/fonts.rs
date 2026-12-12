@@ -197,30 +197,45 @@ impl Font {
                 }
             })
             .collect();
+        // A font program's own encoding is the base when the font names none, as with
+        // TeX's fonts, whose ligatures and dashes sit where no standard encoding has them.
+        if base.is_none()
+            && let Some(descriptor) = descriptor
+        {
+            for (code, name) in builtin(document, descriptor) {
+                self.name(&mut table, code, &name);
+            }
+        }
         let mut code = 0usize;
         for item in differences.unwrap_or_default() {
             match document.resolve(item) {
                 Object::Number(number) => code = number.clamp(0.0, 256.0) as usize,
                 Object::Name(name) => {
-                    if let Some(slot) = table.get_mut(code) {
-                        *slot = glyph(name).and_then(|text| {
-                            let mut chars = text.chars();
-                            let first = chars.next();
-                            if chars.next().is_none() {
-                                first
-                            } else {
-                                // Ligatures such as "fi" keep their letters.
-                                self.unicode.insert(code as u32, text.clone());
-                                None
-                            }
-                        });
-                    }
+                    self.name(&mut table, code, name);
                     code += 1;
                 }
                 _ => {}
             }
         }
         self.simple = Some(table);
+    }
+
+    /// Gives `code` the text of the glyph `name` in a simple font's `table`.
+    fn name(&mut self, table: &mut [Option<char>], code: usize, name: &[u8]) {
+        let Some(slot) = table.get_mut(code) else {
+            return;
+        };
+        *slot = glyph(name).and_then(|text| {
+            let mut chars = text.chars();
+            let first = chars.next();
+            if chars.next().is_none() {
+                first
+            } else {
+                // Ligatures such as "fi" keep their letters.
+                self.unicode.insert(code as u32, text.clone());
+                None
+            }
+        });
     }
 
     /// Reads a CMap: its code space always, and its mappings to Unicode when it is
@@ -418,10 +433,160 @@ fn target_text(target: &Object) -> Option<String> {
     }
 }
 
+/// The codes an embedded Type 1 font program names in its own encoding, by glyph
+/// name: from its `dup 12 /fi put` entries, or Adobe's standard encoding where it
+/// says `StandardEncoding`. Empty for other fonts.
+fn builtin(document: &Document, descriptor: &Dict) -> Vec<(usize, Vec<u8>)> {
+    let Object::Stream(stream, raw) = document.get(descriptor, b"FontFile") else {
+        return Vec::new();
+    };
+    let Some(data) = document.decode(stream, raw) else {
+        return Vec::new();
+    };
+    // The encoding is in the clear part, before the encrypted one.
+    let clear = document
+        .number(stream, b"Length1")
+        .map(|length| length as usize)
+        .filter(|&length| length > 0)
+        .unwrap_or(data.len())
+        .min(data.len());
+    let clear = &data[..clear];
+    let clear = match clear.windows(5).position(|window| window == b"eexec") {
+        Some(end) => &clear[..end],
+        None => clear,
+    };
+    let Some(at) = clear.windows(9).position(|window| window == b"/Encoding") else {
+        return Vec::new();
+    };
+    let words: Vec<&[u8]> = clear[at + 9..]
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|word| !word.is_empty())
+        .take(5_000)
+        .collect();
+    if words.first() == Some(&&b"StandardEncoding"[..]) {
+        return STANDARD
+            .iter()
+            .map(|&(code, name)| (usize::from(code), name.as_bytes().to_vec()))
+            .collect();
+    }
+    let mut names = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        match *word {
+            b"def" | b"readonly" => break,
+            b"dup" => {
+                if let (Some(code), Some(name), Some(&b"put")) =
+                    (words.get(at + 1), words.get(at + 2), words.get(at + 3))
+                    && let Some(code) = std::str::from_utf8(code)
+                        .ok()
+                        .and_then(|code| code.parse::<usize>().ok())
+                        .filter(|&code| code < 256)
+                    && let Some(name) = name.strip_prefix(b"/")
+                {
+                    names.push((code, name.to_vec()));
+                }
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+/// Where Adobe's standard encoding differs from Windows-1252, by glyph name.
+const STANDARD: [(u8, &str); 56] = [
+    (0x27, "quoteright"),
+    (0x60, "quoteleft"),
+    (0xa1, "exclamdown"),
+    (0xa2, "cent"),
+    (0xa3, "sterling"),
+    (0xa4, "fraction"),
+    (0xa5, "yen"),
+    (0xa6, "florin"),
+    (0xa7, "section"),
+    (0xa8, "currency"),
+    (0xa9, "quotesingle"),
+    (0xaa, "quotedblleft"),
+    (0xab, "guillemotleft"),
+    (0xac, "guilsinglleft"),
+    (0xad, "guilsinglright"),
+    (0xae, "fi"),
+    (0xaf, "fl"),
+    (0xb1, "endash"),
+    (0xb2, "dagger"),
+    (0xb3, "daggerdbl"),
+    (0xb4, "periodcentered"),
+    (0xb6, "paragraph"),
+    (0xb7, "bullet"),
+    (0xb8, "quotesinglbase"),
+    (0xb9, "quotedblbase"),
+    (0xba, "quotedblright"),
+    (0xbb, "guillemotright"),
+    (0xbc, "ellipsis"),
+    (0xbd, "perthousand"),
+    (0xbf, "questiondown"),
+    (0xc1, "grave"),
+    (0xc2, "acute"),
+    (0xc3, "circumflex"),
+    (0xc4, "tilde"),
+    (0xc5, "macron"),
+    (0xc6, "breve"),
+    (0xc7, "dotaccent"),
+    (0xc8, "dieresis"),
+    (0xca, "ring"),
+    (0xcb, "cedilla"),
+    (0xcd, "hungarumlaut"),
+    (0xce, "ogonek"),
+    (0xcf, "caron"),
+    (0xd0, "emdash"),
+    (0xe1, "AE"),
+    (0xe3, "ordfeminine"),
+    (0xe8, "Lslash"),
+    (0xe9, "Oslash"),
+    (0xea, "OE"),
+    (0xeb, "ordmasculine"),
+    (0xf1, "ae"),
+    (0xf5, "dotlessi"),
+    (0xf8, "lslash"),
+    (0xf9, "oslash"),
+    (0xfa, "oe"),
+    (0xfb, "germandbls"),
+];
+
+/// Greek letters by glyph name; capitalised names are the capitals.
+const GREEK: [(&str, char); 24] = [
+    ("alpha", 'α'),
+    ("beta", 'β'),
+    ("gamma", 'γ'),
+    ("delta", 'δ'),
+    ("epsilon", 'ε'),
+    ("zeta", 'ζ'),
+    ("eta", 'η'),
+    ("theta", 'θ'),
+    ("iota", 'ι'),
+    ("kappa", 'κ'),
+    ("lambda", 'λ'),
+    ("mu", 'μ'),
+    ("nu", 'ν'),
+    ("xi", 'ξ'),
+    ("omicron", 'ο'),
+    ("pi", 'π'),
+    ("rho", 'ρ'),
+    ("sigma", 'σ'),
+    ("tau", 'τ'),
+    ("upsilon", 'υ'),
+    ("phi", 'φ'),
+    ("chi", 'χ'),
+    ("psi", 'ψ'),
+    ("omega", 'ω'),
+];
+
 /// The text a glyph name stands for: `a`, `uni4E2D`, `u1F600` or a common name.
 fn glyph(name: &[u8]) -> Option<String> {
     let name = std::str::from_utf8(name).ok()?;
     let name = name.split('.').next().unwrap_or(name);
+    // Ligatures named by their parts, as `f_f_i`.
+    if name.contains('_') {
+        return name.split('_').map(|part| glyph(part.as_bytes())).collect();
+    }
     if name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric() {
         return Some(name.into());
     }
@@ -547,9 +712,95 @@ fn glyph(name: &[u8]) -> Option<String> {
         "logicalnot" => "\u{ac}",
         "brokenbar" => "\u{a6}",
         "currency" => "\u{a4}",
-        _ => return accented(name).map(String::from),
+        "fraction" => "\u{2044}",
+        "onehalf" => "\u{bd}",
+        "onequarter" => "\u{bc}",
+        "threequarters" => "\u{be}",
+        "onesuperior" => "\u{b9}",
+        "twosuperior" => "\u{b2}",
+        "threesuperior" => "\u{b3}",
+        "dotlessj" => "\u{237}",
+        "acute" => "\u{b4}",
+        "circumflex" => "\u{2c6}",
+        "tilde" => "\u{2dc}",
+        "macron" => "\u{af}",
+        "breve" => "\u{2d8}",
+        "dotaccent" => "\u{2d9}",
+        "dieresis" => "\u{a8}",
+        "ring" => "\u{2da}",
+        "cedilla" => "\u{b8}",
+        "hungarumlaut" => "\u{2dd}",
+        "ogonek" => "\u{2db}",
+        "caron" => "\u{2c7}",
+        "theta1" => "\u{3d1}",
+        "phi1" => "\u{3d5}",
+        "omega1" => "\u{3d6}",
+        "sigma1" | "sigmafinal" => "\u{3c2}",
+        "epsilon1" => "\u{3f5}",
+        "lessequal" => "\u{2264}",
+        "greaterequal" => "\u{2265}",
+        "notequal" => "\u{2260}",
+        "approxequal" => "\u{2248}",
+        "equivalence" => "\u{2261}",
+        "similar" => "\u{223c}",
+        "proportional" => "\u{221d}",
+        "infinity" => "\u{221e}",
+        "partialdiff" => "\u{2202}",
+        "gradient" | "nabla" => "\u{2207}",
+        "summation" => "\u{2211}",
+        "product" => "\u{220f}",
+        "integral" => "\u{222b}",
+        "radical" => "\u{221a}",
+        "element" => "\u{2208}",
+        "notelement" => "\u{2209}",
+        "universal" => "\u{2200}",
+        "existential" => "\u{2203}",
+        "emptyset" => "\u{2205}",
+        "intersection" => "\u{2229}",
+        "union" => "\u{222a}",
+        "propersubset" => "\u{2282}",
+        "propersuperset" => "\u{2283}",
+        "reflexsubset" => "\u{2286}",
+        "reflexsuperset" => "\u{2287}",
+        "logicaland" => "\u{2227}",
+        "logicalor" => "\u{2228}",
+        "perpendicular" => "\u{22a5}",
+        "circleplus" => "\u{2295}",
+        "circlemultiply" => "\u{2297}",
+        "dotmath" => "\u{22c5}",
+        "asteriskmath" => "\u{2217}",
+        "minute" | "prime" => "\u{2032}",
+        "second" => "\u{2033}",
+        "aleph" => "\u{2135}",
+        "angleleft" => "\u{27e8}",
+        "angleright" => "\u{27e9}",
+        "arrowright" => "\u{2192}",
+        "arrowleft" => "\u{2190}",
+        "arrowup" => "\u{2191}",
+        "arrowdown" => "\u{2193}",
+        "arrowboth" => "\u{2194}",
+        "arrowdblright" => "\u{21d2}",
+        "arrowdblleft" => "\u{21d0}",
+        "arrowdblboth" => "\u{21d4}",
+        _ => {
+            if let Some(letter) = greek(name) {
+                return Some(letter.into());
+            }
+            return accented(name).map(String::from);
+        }
     };
     Some(text.into())
+}
+
+/// A Greek letter by its glyph name, such as `alpha` or `Omega`.
+fn greek(name: &str) -> Option<char> {
+    let lower = name.to_ascii_lowercase();
+    let (_, letter) = GREEK.iter().find(|(greek, _)| *greek == lower)?;
+    if name.starts_with(|c: char| c.is_ascii_uppercase()) {
+        letter.to_uppercase().next()
+    } else {
+        Some(*letter)
+    }
 }
 
 /// A letter with an accent by its glyph name, such as `eacute` or `Udieresis`.

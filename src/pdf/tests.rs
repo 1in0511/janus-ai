@@ -604,3 +604,45 @@ fn text_past_what_one_file_may_decode_is_said_to_be_missing() {
     let small = page(b"BT /F1 12 Tf 72 700 Td (First) Tj ET", "", &[]);
     assert_eq!(text(&small, ALL), Ok("First".to_owned()));
 }
+
+#[test]
+fn embedded_type1_fonts_give_their_own_encoding_and_glyph_names_cover_greek_and_math() {
+    // As TeX embeds Computer Modern: the encoding is the font program's own.
+    let program = |encoding: &str| {
+        format!(
+            "%!PS-AdobeFont-1.0: CMR10\n/FontName /CMR10 def\n{encoding}\ncurrentdict end\ncurrentfile eexec\n"
+        )
+    };
+    let own = program(
+        "/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\n\
+         dup 12 /fi put\ndup 123 /endash put\ndup 92 /quotedblleft put\ndup 34 /quotedblright put\n\
+         readonly def",
+    );
+    let standard = program("/Encoding StandardEncoding def");
+    let font = |file: u32| {
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /CMR10 /FontDescriptor \
+             << /Type /FontDescriptor /FontFile {file} 0 R >> >>"
+        )
+    };
+    let file = page(
+        b"BT /F2 10 Tf 72 700 Td (\\014nd \\173 \\\\quoted\") Tj ET \
+          BT /F3 10 Tf 72 680 Td (it\\047s \\256ne) Tj ET \
+          BT /F4 10 Tf 72 660 Td (abcdef) Tj ET",
+        "/F2 5 0 R /F3 6 0 R /F4 7 0 R",
+        &[
+            object(&font(8)),
+            object(&font(9)),
+            object(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /CMMI10 /Encoding << /Differences \
+                 [97 /alpha /Omega /f_f_i /lessequal /arrowright /uniFB03] >> >>",
+            ),
+            stream(&format!("/Length1 {}", own.len()), own.as_bytes()),
+            compressed(&format!("/Length1 {}", standard.len()), standard.as_bytes()),
+        ],
+    );
+    assert_eq!(
+        text_of(&file),
+        "find \u{2013} \u{201c}quoted\u{201d}\nit\u{2019}s fine\n\u{3b1}\u{3a9}ffi\u{2264}\u{2192}ffi"
+    );
+}

@@ -146,6 +146,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - PDF, Word, Excel and PowerPoint:
   - A small PDF whose object stream names one place many times, or whose fonts share one map naming every code, no longer takes gigabytes of memory; nor does one with a code space of millions of ranges take minutes.
   - A PDF encrypted with AES whose dictionary gives a short key no longer crashes Janus, and AES and RC4 files that give their key length only in the crypt filter open without a password.
+  - PDFs made with LaTeX, whose fonts carry their own encoding, keep their ligatures, dashes and quotes ("find", not "nd"); Greek letters, math symbols and ligatures named in a font's encoding come out as text, and ligature characters are spelled out, so "overflow" is found as typed.
   - What was typed into a PDF form follows the pages, field by field; text in PowerPoint and Word SmartArt comes out in the order it is shown; and PDFs compressed with LZW, as older writers saved them, give their text.
   - A PDF whose text is drawn only with fonts that do not say which characters they are says so, with a picture of the page as the way to read it, instead of passing for a scan; where such fonts carry much of the text, or the file holds more than Janus decodes, the text says what is missing.
   - Excel sheets keep columns past IV, up to Excel's own XFD, and an empty shared string no longer shifts every later text cell to the wrong string.
