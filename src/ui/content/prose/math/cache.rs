@@ -2,26 +2,28 @@ use super::Formula;
 use eframe::egui;
 use latex_rust::{Color, Dim, MathFont, MathStyle, SvgOptions};
 use std::{
-    collections::{VecDeque, hash_map::DefaultHasher},
+    collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     sync::{Arc, LazyLock, Mutex},
 };
 
 static FONT: LazyLock<Result<MathFont, latex_rust::Error>> = LazyLock::new(MathFont::stix_two_math);
-const MAX_ENTRIES: usize = 64;
-const MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Room for every formula of a long, math-heavy reply: all of them are looked up each
+/// frame it is drawn, so a cache smaller than that would render them all again each time.
+const MAX_ENTRIES: usize = 2048;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 type Rendered = Result<Arc<Formula>, ()>;
 struct Entry {
-    source: String,
-    display: bool,
     result: Rendered,
     bytes: usize,
+    used: u64,
 }
 #[derive(Default)]
 struct Cache {
-    entries: VecDeque<Entry>,
+    entries: HashMap<(String, bool), Entry>,
     bytes: usize,
+    clock: u64,
 }
 
 fn render(source: &str, display: bool) -> Rendered {
@@ -72,33 +74,39 @@ pub(super) fn get(context: &egui::Context, source: &str, display: bool) -> Rende
             .clone()
     });
     let mut cache = cache.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(position) = cache
-        .entries
-        .iter()
-        .position(|entry| entry.source == source && entry.display == display)
-    {
-        let entry = cache.entries.remove(position).unwrap();
-        let result = entry.result.clone();
-        cache.entries.push_front(entry);
-        return result;
+    cache.clock += 1;
+    let clock = cache.clock;
+    if let Some(entry) = cache.entries.get_mut(&(source.to_owned(), display)) {
+        entry.used = clock;
+        return entry.result.clone();
     }
     let result = render(source, display);
     let bytes = source.len() + result.as_ref().map_or(0, |formula| formula.svg.len());
     if bytes <= MAX_BYTES {
         while cache.entries.len() >= MAX_ENTRIES || cache.bytes + bytes > MAX_BYTES {
-            let entry = cache.entries.pop_back().unwrap();
+            let Some(oldest) = cache
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            let entry = cache.entries.remove(&oldest).unwrap();
             cache.bytes -= entry.bytes;
             if let Ok(formula) = entry.result {
                 context.forget_image(&formula.uri);
             }
         }
         cache.bytes += bytes;
-        cache.entries.push_front(Entry {
-            source: source.into(),
-            display,
-            result: result.clone(),
-            bytes,
-        });
+        cache.entries.insert(
+            (source.to_owned(), display),
+            Entry {
+                result: result.clone(),
+                bytes,
+                used: clock,
+            },
+        );
     }
     result
 }

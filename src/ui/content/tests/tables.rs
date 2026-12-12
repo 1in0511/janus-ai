@@ -123,3 +123,19 @@ fn appending_streamed_table_rows_does_not_restart_existing_cells() {
     }
     assert_eq!(text(&after, "New row").opacity_factor, 0.);
 }
+
+#[test]
+fn line_breaks_comments_and_formatting_tags_in_cells_read_as_text() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let source = "| Step | Notes |\n|---|---|\n| One | first<br>second<!-- hidden --> |\n| Two | x<sup>2</sup> and <kbd>Ctrl</kbd> with <custom> |\n";
+    frame(&context, source, vec![]);
+    let (output, _) = frame(&context, source, vec![]);
+    let notes = text(&output, "first");
+    assert_eq!(notes.galley.job.text, "first\nsecond");
+    assert!(notes.galley.rows.len() >= 2);
+    assert_eq!(
+        text(&output, "x2").galley.job.text,
+        "x2 and Ctrl with <custom>"
+    );
+}

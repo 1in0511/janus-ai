@@ -1,7 +1,7 @@
 //! The find bar over a conversation: Cmd+F (Ctrl+F) opens it, Enter steps to the
 //! next earlier message that holds the text, Shift+Enter to the next later one.
 use crate::{
-    domain::Chat,
+    domain::{Chat, Role},
     ui::{
         atoms::{self, Icon},
         content, theme,
@@ -77,9 +77,12 @@ impl Find {
                 {
                     continue;
                 }
-                let holds = content::find::occurrences(&message.content, query)
-                    .next()
-                    .is_some();
+                // A reply is looked for in the text it shows, not in its Markdown.
+                let shown = match message.role {
+                    Role::Assistant => content::shown_text(&message.content),
+                    _ => message.content.as_str().into(),
+                };
+                let holds = content::find::occurrences(&shown, query).next().is_some();
                 let entry = (revision, length, holds);
                 match self.checked.get_mut(position) {
                     Some(checked) => *checked = entry,

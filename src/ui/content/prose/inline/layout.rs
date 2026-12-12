@@ -12,10 +12,8 @@ pub(super) fn append(
 ) {
     for node in nodes {
         let text = match &node.event {
-            Event::Text(text)
-            | Event::Html(text)
-            | Event::InlineHtml(text)
-            | Event::DisplayMath(text) => text.to_string(),
+            Event::Text(text) | Event::DisplayMath(text) => text.to_string(),
+            Event::Html(text) | Event::InlineHtml(text) => crate::ui::content::markdown::html(text),
             Event::InlineMath(text) => {
                 let section = job.sections.len();
                 if super::super::math::append(ui, text, style, job, formulas) {

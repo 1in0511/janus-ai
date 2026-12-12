@@ -23,6 +23,40 @@ pub fn show(ui: &mut egui::Ui, source: &str) {
     show_streamed(ui, source, None, &mut None);
 }
 
+/// `source` as the text it shows, one line per block.
+pub(super) fn shown_text(source: &str) -> String {
+    fn walk(nodes: &[Node<'_>], out: &mut String) {
+        for node in nodes {
+            if let Some(details) = &node.details {
+                walk(&details.summary, out);
+                out.push('\n');
+            }
+            match &node.event {
+                Event::Text(value)
+                | Event::Code(value)
+                | Event::InlineMath(value)
+                | Event::DisplayMath(value) => out.push_str(value),
+                Event::Html(value) | Event::InlineHtml(value) => {
+                    out.push_str(&super::markdown::html(value));
+                }
+                Event::SoftBreak => out.push(' '),
+                Event::HardBreak => out.push('\n'),
+                Event::Start(
+                    Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. },
+                ) => walk(&node.children, out),
+                Event::Start(_) => {
+                    walk(&node.children, out);
+                    out.push('\n');
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = String::new();
+    walk(&details::parse(source, 0, 0), &mut out);
+    out
+}
+
 pub(super) fn show_streamed(
     ui: &mut egui::Ui,
     source: &str,
@@ -110,7 +144,9 @@ impl Renderer<'_> {
                 };
                 let source = tree::text(&node.children);
                 let response = ui.scope(|ui| {
-                    if style.stream.is_some() {
+                    // Only while text is still arriving: a reply shown from history, or
+                    // one that has settled, is highlighted whole.
+                    if style.stream.is_some_and(|stream| stream.animate) {
                         super::code_block::streaming_code(ui, &source, language, self.preview)
                     } else {
                         super::code(ui, &source, language, None, self.preview)

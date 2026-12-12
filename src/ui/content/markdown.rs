@@ -7,9 +7,67 @@ use super::{
 use eframe::egui;
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
+/// The Markdown that replies use: tables, footnotes, definition lists, strikethrough,
+/// task lists, math and GitHub's note blocks. Not smart punctuation, which turns
+/// `--release` into a dash and quotes in commands into curly ones; not metadata blocks,
+/// which take a section between two `---` rules for YAML and hide it; nor heading
+/// attributes, which take `{1, 2, 3}` at the end of a heading; nor `~sub~` and `^sup^`,
+/// which take "~5 to ~10" apart.
+pub(crate) fn options() -> Options {
+    Options::ENABLE_DEFINITION_LIST
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
+        | Options::ENABLE_GFM
+}
+
+/// HTML in a reply as it reads: `<br>` as a line break, as tables often have it;
+/// comments and the formatting tags models use, such as `<sup>`, `<kbd>` or `<span>`,
+/// left out; anything else shown as written.
+pub(super) fn html(text: &str) -> String {
+    static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?is)<!--.*?-->|<(/?)([a-z][a-z0-9]*)\b(?:[^<>\x22']|\x22[^\x22]*\x22|'[^']*')*?/?>",
+        )
+        .expect("valid pattern")
+    });
+    const FORMATTING: [&str; 17] = [
+        "b", "i", "u", "s", "em", "strong", "sup", "sub", "kbd", "mark", "span", "small", "big",
+        "font", "center", "ins", "del",
+    ];
+    TAG.replace_all(text, |found: &regex::Captures| {
+        let Some(name) = found.get(2) else {
+            return String::new();
+        };
+        let name = name.as_str().to_ascii_lowercase();
+        if name == "br" {
+            "\n".into()
+        } else if FORMATTING.contains(&name.as_str()) {
+            String::new()
+        } else {
+            found[0].to_owned()
+        }
+    })
+    .into_owned()
+}
+
 pub(super) fn has_code(markdown: &str) -> bool {
-    Parser::new_ext(markdown, Options::all())
+    Parser::new_ext(markdown, options())
         .any(|event| matches!(event, Event::Start(Tag::CodeBlock(_))))
+}
+
+/// The text a reply shows, as the find bar looks for it: without Markdown's marks, link
+/// addresses or fences, one line per block, so what it counts is what it marks.
+pub(crate) fn shown_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if serde_json::from_str::<serde_json::Value>(text)
+        .is_ok_and(|value| value.is_object() || value.is_array())
+        || markup_language(text).is_some_and(|_| !has_code(text))
+    {
+        return text.into();
+    }
+    super::prose::shown_text(text).into()
 }
 
 pub(crate) fn message(ui: &mut egui::Ui, text: &str, preview: &mut Option<PreviewRequest>) {

@@ -83,3 +83,53 @@ fn equations_fit_narrow_pages_follow_the_theme_and_invalid_input_stays_readable(
         }
     }
 }
+
+fn texts(output: &egui::FullOutput) -> String {
+    output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn formulas(output: &egui::FullOutput) -> usize {
+    output
+        .shapes
+        .iter()
+        .filter(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.brush.is_some()))
+        .count()
+}
+
+#[test]
+fn latex_brackets_are_formulas_and_prices_citations_and_code_stay_text() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    egui_extras::install_image_loaders(&context);
+    let source = "It costs $50-$100 a month.\n\n\\[\n\\sum_{k=1}^n k = \\frac{n(n+1)}{2}\n\\]\n\nHere \\( a_1 \\) is the first term, as in \\[1\\].\n\nWrite `\\(x\\)` in a regex.";
+    render(&context, source, 600.);
+    let output = render(&context, source, 600.);
+    assert_eq!(formulas(&output), 2, "{}", texts(&output));
+    let text = texts(&output);
+    assert!(text.contains("It costs $50-$100 a month."), "{text}");
+    assert!(text.contains("as in [1]."), "{text}");
+    assert!(text.contains("\\(x\\)"), "{text}");
+    assert!(!text.contains("sum_"), "{text}");
+}
+
+#[test]
+fn dashes_and_rules_stay_as_written() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let source = "---\ntitle: notes\n---\n\nRun cargo build --release -- \"quoted\" ...";
+    render(&context, source, 600.);
+    let text = texts(&render(&context, source, 600.));
+    assert!(text.contains("title: notes"), "{text}");
+    assert!(
+        text.contains("cargo build --release -- \"quoted\" ..."),
+        "{text}"
+    );
+}

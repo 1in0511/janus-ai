@@ -1,6 +1,6 @@
 use super::Details;
 use crate::ui::content::prose::tree::{self, Node};
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{Event, Parser, Tag};
 use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
 
@@ -49,7 +49,9 @@ fn tags(source: &str) -> Vec<TagRange> {
     let masked = String::from_utf8(masked).unwrap();
     let mut code = Vec::new();
     let mut code_start = None;
-    for (event, range) in Parser::new_ext(&masked, Options::all()).into_offset_iter() {
+    for (event, range) in
+        Parser::new_ext(&masked, crate::ui::content::markdown::options()).into_offset_iter()
+    {
         match event {
             Event::Start(Tag::CodeBlock(_)) => code_start = Some(range.start),
             Event::End(pulldown_cmark::TagEnd::CodeBlock) => {
@@ -129,6 +131,81 @@ fn panels(source: &str) -> Vec<Panel> {
     result
 }
 
+/// `source` with LaTeX's `\[ … \]` and `\( … \)`, which DeepSeek, Qwen and GPT write
+/// formulas in, as `$$ … $$` and `$ … $`, outside code; every byte keeps its place, so
+/// offsets stay as they were. Markdown would otherwise read the backslashes as escapes
+/// and show the formula as bracketed text, with `\{` and `\\` in it changed.
+/// `\[1\]`, an escaped citation mark, stays as it is.
+pub(in crate::ui::content::prose) fn latex_delimiters(source: &str) -> String {
+    if !source.contains("\\[") && !source.contains("\\(") {
+        return source.to_owned();
+    }
+    let mut code = Vec::new();
+    let mut code_start = None;
+    for (event, range) in
+        Parser::new_ext(source, crate::ui::content::markdown::options()).into_offset_iter()
+    {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => code_start = Some(range.start),
+            Event::End(pulldown_cmark::TagEnd::CodeBlock) => {
+                if let Some(start) = code_start.take() {
+                    code.push(start..range.end);
+                }
+            }
+            Event::Code(_) | Event::InlineMath(_) | Event::DisplayMath(_) => code.push(range),
+            _ => {}
+        }
+    }
+    // A block still being written runs to the end.
+    if let Some(start) = code_start {
+        code.push(start..source.len());
+    }
+    let in_code = |at: usize| code.iter().any(|range| range.contains(&at));
+    let mut out = source.as_bytes().to_vec();
+    let mut at = 0;
+    while let Some(found) = source[at..].find('\\') {
+        let start = at + found;
+        at = start + 1;
+        let (display, close) = match source.as_bytes().get(start + 1) {
+            Some(b'[') => (true, "\\]"),
+            Some(b'(') => (false, "\\)"),
+            // An escaped backslash is not an opening one.
+            Some(b'\\') => {
+                at = start + 2;
+                continue;
+            }
+            _ => continue,
+        };
+        if in_code(start) {
+            continue;
+        }
+        let Some(length) = source[start + 2..].find(close) else {
+            continue;
+        };
+        let end = start + 2 + length;
+        let inner = &source[start + 2..end];
+        let latex = inner.contains(['\\', '^', '_', '=', '{', '\n']);
+        // A blank line ends a paragraph, and with it any formula.
+        if inner.trim().is_empty() || inner.contains("\n\n") || display && !latex {
+            continue;
+        }
+        if display {
+            out[start..start + 2].copy_from_slice(b"$$");
+            out[end..end + 2].copy_from_slice(b"$$");
+        } else {
+            // `$` must touch the formula: the spaces inside go outside it.
+            let leading = inner.len() - inner.trim_start().len();
+            let trailing = inner.len() - inner.trim_end().len();
+            out[start..start + 2 + leading].fill(b' ');
+            out[start + 1 + leading] = b'$';
+            out[end - trailing..end + 2].fill(b' ');
+            out[end - trailing] = b'$';
+        }
+        at = end + 2;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| source.to_owned())
+}
+
 pub(in crate::ui::content::prose) fn parse(
     source: &str,
     base: usize,
@@ -147,11 +224,26 @@ pub(in crate::ui::content::prose) fn parse(
         masked[panel.range.start + 8] = b'\n';
         masked[panel.range.end - 1] = b'\n';
     }
-    let masked = String::from_utf8(masked).unwrap();
+    let masked = latex_delimiters(&String::from_utf8(masked).unwrap());
     let events: Vec<_> = pulldown_cmark::TextMergeWithOffset::new(
-        Parser::new_ext(&masked, Options::all()).into_offset_iter(),
+        Parser::new_ext(&masked, crate::ui::content::markdown::options()).into_offset_iter(),
     )
-    .map(|(event, range)| (event.into_static(), base + range.start))
+    .map(|(event, range)| {
+        // A price range such as `$50-$100` is not a formula: one never ends right
+        // before a digit.
+        let event = match event {
+            Event::InlineMath(_)
+                if masked
+                    .as_bytes()
+                    .get(range.end)
+                    .is_some_and(u8::is_ascii_digit) =>
+            {
+                Event::Text(masked[range.clone()].to_owned().into())
+            }
+            event => event,
+        };
+        (event.into_static(), base + range.start)
+    })
     .collect();
     let mut nodes = tree::parse(&events, &mut 0);
     fn hydrate(

@@ -144,3 +144,20 @@ fn deeply_nested_markdown_renders_without_exhausting_the_stack() {
         assert!(shown, "{end} is not shown");
     }
 }
+
+#[test]
+fn find_looks_for_the_text_a_reply_shows_not_its_markdown() {
+    let shown = shown_text(
+        "## Plan\n\n**Bold** text with [a link](https://example.com/hidden) and `code`.\n\n| A | B |\n|---|---|\n| x<br>y | z |\n\n```rust\nfn main() {}\n```",
+    );
+    assert!(shown.contains("Plan\n"), "{shown}");
+    assert!(shown.contains("Bold text with a link and code."), "{shown}");
+    assert!(!shown.contains("example.com"), "{shown}");
+    assert!(!shown.contains("**") && !shown.contains("```"), "{shown}");
+    assert!(
+        shown.contains("x\ny") && shown.contains("fn main() {}"),
+        "{shown}"
+    );
+    let json = "{\"a\": \"**raw**\"}";
+    assert_eq!(shown_text(json), json);
+}
