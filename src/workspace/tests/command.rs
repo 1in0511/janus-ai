@@ -222,13 +222,16 @@ fn a_kept_home_cannot_be_swapped_for_a_link_to_somewhere_else() {
     let mut workspace = Workspace::open(&root).unwrap();
     workspace.guest = Some(kept.join("guest"));
     // Neither the home nor the workspace itself can be moved or removed to leave a link
-    // in its place.
+    // in its place. (GNU mv, refused the move, copies instead.)
     let swap = command(
         &workspace,
-        json!({"command":"mv \"$HOME\" moved-home; rmdir \"$XDG_CACHE_HOME\"; rmdir \"$PWD\"; test -d \"$HOME\" && test -d \"$XDG_CACHE_HOME\" && test -d \"$PWD\" && test ! -e moved-home"}),
+        json!({"command":"mv \"$HOME\" moved-home; rmdir \"$XDG_CACHE_HOME\"; rmdir \"$PWD\"; test -d \"$HOME\" && test -d \"$XDG_CACHE_HOME\" && test -d \"$PWD\""}),
     );
     assert_eq!(swap["exit_code"], 0, "{swap}");
     assert!(root.is_dir());
+    for kept in ["guest/home", "guest/cache"].map(|folder| kept.join(folder)) {
+        assert!(fs::symlink_metadata(&kept).unwrap().is_dir(), "{kept:?}");
+    }
     // A link left there all the same is replaced, not followed.
     let home = kept.join("guest/home");
     fs::remove_dir_all(&home).unwrap();
