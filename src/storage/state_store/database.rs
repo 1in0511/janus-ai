@@ -43,7 +43,20 @@ const MIGRATIONS: &[(i64, &str)] = &[
 ];
 
 fn error(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
-    io::Error::other(e)
+    use rusqlite::ErrorCode::*;
+    // A file another program holds, or one that cannot be opened, read or written now,
+    // is not a damaged one: setting it aside would only hide the history.
+    let code = (&e as &(dyn std::error::Error + 'static))
+        .downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code);
+    let kind = match code {
+        Some(
+            DatabaseBusy | DatabaseLocked | CannotOpen | SystemIoFailure | PermissionDenied
+            | ReadOnly | DiskFull,
+        ) => io::ErrorKind::ResourceBusy,
+        _ => io::ErrorKind::Other,
+    };
+    io::Error::new(kind, e)
 }
 fn json<T: serde::Serialize>(value: &T) -> io::Result<String> {
     serde_json::to_string(value).map_err(error)
@@ -142,6 +155,15 @@ pub(super) fn save(path: &Path, batch: &Batch) -> io::Result<()> {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(error)?;
     if version == 0 {
+        // The file went away after chats were saved to it (moved, cleaned up, replaced
+        // by a sync tool): only what changed since would go into a new one. Failing
+        // makes the next save write everything.
+        if !batch.full {
+            return Err(io::Error::other(t!(
+                "保存的数据文件不见了，将重新完整保存",
+                "The saved data file is gone; everything will be saved again"
+            )));
+        }
         transaction.execute_batch(SCHEMA).map_err(error)?;
     }
     transaction.execute("INSERT INTO app VALUES(1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET settings=excluded.settings, selected=excluded.selected, sidebar=excluded.sidebar WHERE settings IS NOT excluded.settings OR selected IS NOT excluded.selected OR sidebar IS NOT excluded.sidebar",

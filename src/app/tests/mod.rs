@@ -80,7 +80,7 @@ fn app() -> JanusApp {
         dirty: false,
         last_save: Instant::now(),
         save_failures: 0,
-        newer_data: false,
+        data_kept: false,
     }
 }
 

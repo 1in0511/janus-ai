@@ -71,6 +71,40 @@ fn imported_conversations_receive_new_ids_and_stop_running_traces_without_replac
 }
 
 #[test]
+fn imported_chats_with_impossible_times_or_positions_still_save() {
+    let mut app = app();
+    let directory = attach_store(&mut app);
+    let mut chat = Chat::new(1);
+    chat.begin("Imported".into());
+    chat.updated_at = u64::MAX;
+    chat.start_trace(1);
+    chat.traces[0].message = 9;
+    chat.commands.insert(
+        9,
+        crate::domain::CommandInvocation {
+            id: "c".into(),
+            name: "c".into(),
+            prompt: "p".into(),
+        },
+    );
+    chat.versions.insert(
+        9,
+        crate::domain::ReplyVersions {
+            others: Vec::new(),
+            shown: 0,
+        },
+    );
+    app.import_chats(vec![chat]);
+    let imported = app.state.chats.last().unwrap();
+    assert!(imported.updated_at <= crate::domain::now());
+    assert!(imported.traces.is_empty());
+    assert!(imported.commands.is_empty() && imported.versions.is_empty());
+    app.save_state().unwrap();
+    assert_eq!(app.store.as_ref().unwrap().load().unwrap().chats.len(), 2);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn saves_that_keep_failing_are_tried_less_often() {
     let mut app = app();
     let blocker = std::env::temp_dir().join(format!(

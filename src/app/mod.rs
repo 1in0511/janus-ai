@@ -146,8 +146,9 @@ pub(crate) struct JanusApp {
     /// The store whose database could not be read at startup, kept until the user
     /// sets it aside; nothing is saved meanwhile, so the original file stays intact.
     unreadable: Option<Store>,
-    /// The history was saved by a newer Janus: it waits for an upgrade, not to be set aside.
-    newer_data: bool,
+    /// The history could not be read for a reason other than damage (saved by a newer
+    /// Janus, held by another program, no permission): it waits rather than being set aside.
+    data_kept: bool,
     notice: Option<String>,
     /// Crash reports written since the last start, pointed out until dismissed.
     crashes: usize,

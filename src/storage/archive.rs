@@ -35,22 +35,42 @@ struct Archive {
 }
 
 /// Writes the chats and their attachments to `path`, and returns how many attachments
-/// were left out: those that could no longer be read, and those past `MAX_ASSET_BYTES`.
+/// were left out: those that could no longer be read, and those past `MAX_ASSET_BYTES`
+/// or the room the chats leave in `MAX_BYTES`.
 /// They come back from the backup as attachments that are no longer available.
 pub(crate) fn export(path: &Path, mut chats: Vec<Chat>) -> Result<usize, String> {
     let mut assets = BTreeMap::new();
     let mut left_out = std::collections::BTreeSet::new();
     let mut asset_bytes = 0;
+    // The attachments take only the room the chats leave: many long chats with many
+    // pictures still export, with the pictures past it left out.
+    let chat_bytes = serde_json::to_vec(&chats)
+        .map_err(|_| t!("无法序列化对话", "Could not serialize the chats"))?
+        .len();
+    let room = (MAX_BYTES as usize).saturating_sub(chat_bytes + 1024);
+    // Each asset as written: its base64 text, its id and the quotes around both.
+    let written = |id: &str, bytes: usize| bytes.div_ceil(3) * 4 + id.len() + 8;
+    let mut written_bytes = 0;
     for attachment in all_attachments(&mut chats) {
         if assets.contains_key(&attachment.id) || left_out.contains(&attachment.id) {
             continue;
         }
         let mut file = attachment.clone();
-        let fits = asset_bytes + attachment.byte_len as usize <= MAX_ASSET_BYTES;
+        let size = attachment.byte_len as usize;
+        let fits = asset_bytes + size <= MAX_ASSET_BYTES
+            && written_bytes + written(&attachment.id, size) <= room;
         match fits.then(|| crate::storage::attachments::hydrate(&mut file)) {
-            Some(Ok(())) => {
+            Some(Ok(()))
+                if written_bytes
+                    + written(
+                        &attachment.id,
+                        file.data.as_deref().unwrap_or_default().len(),
+                    )
+                    <= room =>
+            {
                 let bytes = file.data.as_deref().unwrap_or_default();
                 asset_bytes += bytes.len();
+                written_bytes += written(&attachment.id, bytes.len());
                 assets.insert(attachment.id.clone(), STANDARD.encode(bytes));
             }
             _ => {
@@ -205,14 +225,9 @@ pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, Str
                 "The backup attachment encoding is invalid"
             )
         })?;
+        // Kept as an attachment added now would be: a picture saved by an older Janus
+        // larger than a service takes comes back smaller, with its new size and type.
         let owned = repository.add_bytes(&attachment.name, &bytes)?;
-        if owned.byte_len != attachment.byte_len || owned.media_type != attachment.media_type {
-            return Err(t!(
-                "备份附件信息与内容不一致",
-                "The backup attachment info doesn't match its content"
-            )
-            .into());
-        }
         imported.insert(attachment.id.clone(), owned.clone());
         *attachment = owned;
     }

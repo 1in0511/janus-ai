@@ -13,21 +13,26 @@ impl JanusApp {
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let store = Store::new(Store::default_path());
-        let mut newer_data = false;
+        let mut data_kept = false;
         let (mut state, store, unreadable, notice) = match store.load() {
             Ok(state) => (state, Some(store), None, None),
-            Err(error) => (
-                {
-                    newer_data = error.kind() == std::io::ErrorKind::Unsupported;
-                    SavedState::default()
-                },
-                None,
-                Some(store),
-                Some(tf!(
-                    "历史记录读取失败，本次暂停保存以保护原文件：{error}",
-                    "Could not read the history. Saving is paused to protect the original file: {error}"
-                )),
-            ),
+            Err(error) => {
+                // Only a damaged file is offered to be set aside: one from a newer Janus
+                // waits for an upgrade, and one held by another program or that cannot
+                // be opened now is read again on the next start.
+                data_kept = error.kind() != std::io::ErrorKind::Other;
+                let notice = match error.kind() {
+                    std::io::ErrorKind::Other | std::io::ErrorKind::Unsupported => tf!(
+                        "历史记录读取失败，本次暂停保存以保护原文件：{error}",
+                        "Could not read the history. Saving is paused to protect the original file: {error}"
+                    ),
+                    _ => tf!(
+                        "历史记录暂时打不开（可能被别的程序占用，或没有读写权限），本次暂停保存。关闭占用它的程序或修好权限后，重新打开 Janus：{error}",
+                        "The history can't be opened right now (another program may be using it, or it can't be read or written). Saving is paused. Close that program or fix the permissions, then reopen Janus: {error}"
+                    ),
+                };
+                (SavedState::default(), None, Some(store), Some(notice))
+            }
         };
         if let Some(store) = &store {
             // Snapshots of workspaces not used for a while take room for nothing.
@@ -115,7 +120,7 @@ impl JanusApp {
             confirm: None,
             quit_confirmed: false,
             unreadable,
-            newer_data,
+            data_kept,
             notice,
             crashes: crate::crash::take_unseen(&crate::crash::directory()),
             window: crate::storage::window::WindowState::load(&janus::paths::data_directory()),

@@ -94,6 +94,14 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 - Regenerating, or editing and resending, a workspace reply that changed files asks first: Restore the files and regenerate, or Keep the changes and regenerate. It used to drop the reply's undo for good and leave the new reply to start from files it did not know were changed. Restarting further back says when the turns it deletes changed files.
 - A regeneration stopped, failed or cut off by closing the app before it said or did anything puts the reply it replaced back, instead of leaving the question unanswered and the earlier replies out of reach.
+- History and backups:
+  - A backup holding a picture saved by an earlier Janus larger than services take imports, with the picture made smaller, instead of failing as a whole with "The backup attachment info doesn't match its content".
+  - An attachment whose stored id names no file (as a hand-edited backup can leave) shows as no longer available, instead of keeping the whole history from opening.
+  - Imported chats with a time in the future or too large to store, or with steps, saved prompts or earlier replies of messages they do not hold, no longer stop every later save.
+  - Exporting many long chats with many attachments leaves attachments out to fit, instead of failing with "The export exceeds 256 MiB".
+  - A history file another program holds, or that cannot be opened or written now, is no longer offered to be set aside as if damaged; Janus says to close that program or fix the permissions and reopen.
+  - If the data file goes away while Janus runs, the next save writes everything again instead of only what changed since, which used to leave a new file with fragments of chats.
+  - A data folder whose permissions cannot be changed (FAT, exFAT) still takes attachments.
 - File tools:
   - A folder that cannot be read no longer makes the whole search fail; it is left out and counted.
   - Files in GBK and the other encodings `read_file` reads are searched too.

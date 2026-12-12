@@ -33,7 +33,12 @@ pub(super) fn load(transaction: &Transaction<'_>, chat: &mut Chat, path: &Path) 
     while let Some(row) = rows.next().map_err(error)? {
         let position: i64 = row.get(0).map_err(error)?;
         let mut attachment: Attachment = decode(&row.get::<_, String>(1).map_err(error)?)?;
-        repository.bind(&mut attachment).map_err(io::Error::other)?;
+        // One that names no file of ours, as a hand-made backup may hold, is shown as no
+        // longer available rather than keeping the whole history from opening.
+        if repository.bind(&mut attachment).is_err() {
+            attachment.path = None;
+            attachment.data = None;
+        }
         if position == -1 {
             chat.draft_attachments.push(attachment);
         } else if let Some(message) = usize::try_from(position)

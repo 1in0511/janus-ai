@@ -25,6 +25,8 @@ pub(super) struct Batch {
     sidebar_open: bool,
     ids: Vec<u64>,
     chats: Vec<ChatUpdate>,
+    /// Every chat is written whole, as into a new file: none was saved before.
+    full: bool,
 }
 
 impl Store {
@@ -158,6 +160,7 @@ impl Store {
         let mut revisions = self.revisions.borrow_mut();
         let ids: std::collections::HashSet<_> = state.chats.iter().map(|chat| chat.id).collect();
         revisions.retain(|id, _| ids.contains(id));
+        let full = revisions.is_empty();
         let mut chats = Vec::new();
         for chat in &state.chats {
             let previous = revisions.get(&chat.id).copied();
@@ -173,6 +176,7 @@ impl Store {
             sidebar_open: state.sidebar_open,
             ids: state.chats.iter().map(|c| c.id).collect(),
             chats,
+            full,
         }
     }
 

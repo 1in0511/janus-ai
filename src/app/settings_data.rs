@@ -263,6 +263,15 @@ impl JanusApp {
                 trace.request = self.next_request;
             }
             chat.error = None;
+            // A time from the future, or one too large to save, would keep the chat on
+            // top for good or every later save from going through; steps, commands and
+            // earlier replies of a message the chat does not hold belong to nothing, and
+            // the database refuses the last two.
+            chat.updated_at = chat.updated_at.min(crate::domain::now());
+            let count = chat.messages.len();
+            chat.traces.retain(|trace| trace.message < count);
+            chat.commands.retain(|position, _| *position < count);
+            chat.versions.retain(|position, _| *position < count);
             chat.touch();
             self.state.chats.push(chat);
         }

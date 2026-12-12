@@ -216,13 +216,13 @@ impl JanusApp {
         self.sidebar(context, sidebar_openness);
         if let Some(notice) = self.notice.clone() {
             let unreadable = self.unreadable.is_some();
-            let newer = self.newer_data;
+            let kept = self.data_kept;
             let (mut set_aside, mut open) = (false, false);
             egui::TopBottomPanel::bottom("notice").show(context, |ui| {
                 ui.add(egui::Label::new(notice).wrap());
                 if unreadable {
                     ui.horizontal(|ui| {
-                        set_aside = !newer
+                        set_aside = !kept
                             && ui
                             .button(t!("备份原数据并新建", "Back up old data and start fresh"))
                             .on_hover_text(

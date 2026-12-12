@@ -97,24 +97,22 @@ impl Repository {
             }
             None => (bytes, media_type),
         };
+        let made = !self.directory.exists();
         fs::create_dir_all(&self.directory).map_err(|_| {
             t!(
                 "无法创建附件目录",
                 "Could not create the attachments folder"
             )
         })?;
+        // Kept to you where the file system can say so; a drive that takes no
+        // permissions (FAT, exFAT) still holds attachments.
         #[cfg(unix)]
-        {
+        if made {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o700)).map_err(
-                |_| {
-                    t!(
-                        "无法设置附件目录权限",
-                        "Could not set permissions on the attachments folder"
-                    )
-                },
-            )?;
+            let _ = fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o700));
         }
+        #[cfg(not(unix))]
+        let _ = made;
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = format!(
             "{:032x}{:08x}{:08x}",
