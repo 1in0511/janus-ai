@@ -114,6 +114,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 ### Release
 
 - Releases ship the licenses of every bundled crate and SHA-256 checksums.
+- Linux releases add a portable `.tar.gz` beside the `.deb`, for distributions without dpkg: its `install.sh` installs Janus for the current user under `~/.local`, with its icon and app menu entry, and `--uninstall` removes it.
 - Saved data moves to version 9 (pinned chats, suggested titles and chat instructions) on first start. Earlier versions of Janus then refuse to open it and leave it unchanged.
 
 ## 1.0.2

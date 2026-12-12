@@ -6,12 +6,38 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DESKTOP_ID = "local.janus.desktop"
 MAINTAINER = "huey1in <204129337+1in0511@users.noreply.github.com>"
+# Installs the portable Linux build for the current user, or removes it with --uninstall.
+INSTALL_SH = """#!/bin/sh
+# Install Janus for this user: the program in ~/.local/bin, its icon and its entry in
+# the app menu. Run ./install.sh --uninstall to remove them. PREFIX picks another place.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+prefix=${PREFIX:-$HOME/.local}
+entry="$prefix/share/applications/@DESKTOP_ID@.desktop"
+files="$prefix/bin/janus $prefix/share/icons/hicolor/scalable/apps/janus.svg $prefix/share/icons/hicolor/256x256/apps/janus.png $entry"
+if [ "${1:-}" = "--uninstall" ]; then
+    rm -f $files
+    echo "Removed Janus from $prefix. Its data stays in ${XDG_DATA_HOME:-$HOME/.local/share}/janus."
+    exit 0
+fi
+install -Dm755 "$here/janus" "$prefix/bin/janus"
+install -Dm644 "$here/janus.svg" "$prefix/share/icons/hicolor/scalable/apps/janus.svg"
+install -Dm644 "$here/janus.png" "$prefix/share/icons/hicolor/256x256/apps/janus.png"
+mkdir -p "$prefix/share/applications"
+sed "s|^Exec=.*|Exec=$prefix/bin/janus|" "$here/@DESKTOP_ID@.desktop" > "$entry"
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$prefix/share/applications" || true
+fi
+echo "Installed Janus to $prefix/bin/janus; it is in the app menu as Janus."
+command -v bwrap >/dev/null 2>&1 || echo "Workspace commands need Bubblewrap: install the bubblewrap package."
+"""
 
 
 def copy_licenses(destination, license_name="LICENSE"):
@@ -134,6 +160,31 @@ def package_linux(stage, binary_dir, version, output):
         encoding="utf-8",
     )
     subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(root), str(output)], check=True)
+    package_linux_portable(root, stage, output.with_name(output.name.removesuffix(".deb") + ".tar.gz"))
+
+
+def package_linux_portable(root, stage, output):
+    """A tarball for distributions without dpkg: the files the .deb installs, with a
+    script that installs them for the current user."""
+    name = output.name.removesuffix(".tar.gz")
+    folder = stage / "portable" / name
+    folder.mkdir(parents=True)
+    shutil.copy2(root / "usr/bin/janus", folder)
+    shutil.copy2(root / "usr/share/icons/hicolor/scalable/apps/janus.svg", folder)
+    shutil.copy2(root / "usr/share/icons/hicolor/256x256/apps/janus.png", folder)
+    shutil.copy2(root / f"usr/share/applications/{DESKTOP_ID}.desktop", folder)
+    shutil.copytree(root / "usr/share/doc/janus", folder / "doc")
+    script = folder / "install.sh"
+    script.write_text(INSTALL_SH.replace("@DESKTOP_ID@", DESKTOP_ID), encoding="utf-8")
+    script.chmod(0o755)
+
+    def owned_by_root(info):
+        info.uid = info.gid = 0
+        info.uname = info.gname = "root"
+        return info
+
+    with tarfile.open(output, "w:gz") as archive:
+        archive.add(folder, arcname=name, filter=owned_by_root)
 
 
 def main():
@@ -162,8 +213,10 @@ def main():
     with tempfile.TemporaryDirectory(dir=output) as directory:
         stage = Path(directory)
         package(stage, (args.binary_dir or ROOT / 'target/release').resolve(), version, stage / filename)
-        (stage / filename).replace(output / filename)
-    print(output / filename)
+        # The installer, and on Linux a portable tarball beside it.
+        for built in sorted(stage.glob(f"Janus-{version}-*")):
+            built.replace(output / built.name)
+            print(output / built.name)
 
 
 if __name__ == "__main__":

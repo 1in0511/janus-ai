@@ -453,7 +453,7 @@ impl SessionTools {
                         "git_settings_disabled".into(),
                         json!({
                             "items": disabled,
-                            "reason": "Git runs these outside the sandbox when the user or an editor runs git here, so Janus commented them out or renamed them. Tell the user if the task needed them; they can re-enable them by hand.",
+                            "reason": "Git would run these whenever the user or an editor runs git here, outside Janus and without asking, so Janus commented them out or renamed them. Tell the user if the task needed them; they can re-enable them by hand.",
                         }),
                     );
                     result.output = Value::Object(output).to_string();
