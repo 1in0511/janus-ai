@@ -319,3 +319,74 @@ fn without_tools_earlier_rounds_go_out_as_their_text() {
     let body = inference::request_body(&settings, &plain);
     assert!(!body.to_string().contains("tool"), "{body}");
 }
+
+#[test]
+fn only_a_refusal_of_tools_themselves_drops_them() {
+    let http = |status: u16, detail: &str| {
+        format!(
+            "The model service returned HTTP {status}: The service rejected the request parameters: {detail}"
+        )
+    };
+    for refusal in [
+        http(
+            400,
+            "registry.ollama.ai/library/gemma3:4b does not support tools",
+        ),
+        http(400, "deepseek-reasoner does not support Function Calling"),
+        http(404, "No endpoints found that support tool use."),
+        http(
+            400,
+            "Function calling is not enabled for models/gemma-3-27b-it",
+        ),
+    ] {
+        assert!(tools_refused(&refusal), "{refusal}");
+    }
+    for other in [
+        http(400, "Invalid 'tools': array too long. Expected at most 128"),
+        http(
+            400,
+            "messages with role 'tool' must be a response to a preceding message with 'tool_calls'",
+        ),
+        http(400, "context length exceeded"),
+        http(404, "The model `gpt-9` does not exist"),
+        http(500, "tools are not supported right now"),
+    ] {
+        assert!(!tools_refused(&other), "{other}");
+    }
+}
+
+#[test]
+fn the_newest_round_gives_up_its_pictures_but_keeps_its_results() {
+    let mut newest = vec![
+        Message {
+            replay: Some(Replay {
+                turn: RecordedTurn {
+                    origin: None,
+                    text: String::new(),
+                    calls: Vec::new(),
+                    output: Vec::new(),
+                    reasoning: None,
+                },
+                results: vec!["short result".into()],
+            }),
+            ..Message::text(Role::Assistant, "")
+        },
+        Message {
+            attachments: vec![crate::domain::attachment::Attachment {
+                id: "p".into(),
+                name: "p".into(),
+                media_type: "image/png".into(),
+                byte_len: 1,
+                path: None,
+                data: Some(std::sync::Arc::from(vec![0u8])),
+            }],
+            ..Message::text(Role::User, "The images these tools returned")
+        },
+    ];
+    assert!(shorten(&mut newest));
+    assert!(newest[1].attachments.is_empty());
+    assert!(newest[1].content.ends_with(LEFT_OUT));
+    // Nothing else can give way: the result stays, and the request fails instead.
+    assert!(!shorten(&mut newest));
+    assert_eq!(newest[0].replay.as_ref().unwrap().results, ["short result"]);
+}

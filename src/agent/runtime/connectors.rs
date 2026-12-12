@@ -182,14 +182,23 @@ fn remember_refusal(settings: &Settings) {
     REFUSED.lock().unwrap().insert(refusal_key(settings));
 }
 
-/// Whether a service refused the request for its tools, as Ollama does for a model
-/// without tool support ("does not support tools") and others do for function calling.
+/// Whether a service refused the request because the model takes no tools, as Ollama
+/// says ("does not support tools"), DeepSeek ("does not support Function Calling") or
+/// OpenRouter ("No endpoints found that support tool use"). Other complaints about the
+/// tools, such as too many of them or a malformed tool message, are not a refusal.
 fn tools_refused(error: &str) -> bool {
     let error = error.to_lowercase();
-    (error.contains("http 400") || error.contains("http 422"))
-        && ["tool", "function call", "function_call", "functions"]
-            .iter()
-            .any(|word| error.contains(word))
+    let any = |words: &[&str]| words.iter().any(|word| error.contains(word));
+    any(&["http 400", "http 404", "http 422"])
+        && any(&["tool", "function"])
+        && any(&[
+            "not support",
+            "not supported",
+            "unsupported",
+            "not enabled",
+            "not available",
+            "no endpoints found",
+        ])
 }
 
 /// Makes the request smaller when it no longer fits the window, in this order: the
@@ -241,7 +250,7 @@ fn drop_earlier_exchange(messages: &mut Vec<Message>, first: &mut usize) -> bool
 const LEFT_OUT_HISTORY: &str = " earlier messages of this conversation are not included";
 
 /// Cuts the longest result of the newest round to half, or drops its pictures once every
-/// result is short. Whether anything gave way.
+/// result is short; its results are never left out. Whether anything gave way.
 fn shorten(newest: &mut [Message]) -> bool {
     const SHORTEST: usize = 512;
     if let Some(result) = newest
@@ -254,7 +263,14 @@ fn shorten(newest: &mut [Message]) -> bool {
         *result = clipped_to(result, result.len() / 2);
         return true;
     }
-    leave_out_oldest(newest)
+    let Some(message) = newest.iter_mut().find(|m| !m.attachments.is_empty()) else {
+        return false;
+    };
+    message.attachments.clear();
+    if !message.content.contains(LEFT_OUT) {
+        message.content.push_str(LEFT_OUT);
+    }
+    true
 }
 
 /// What a result that no longer fits is sent as.
