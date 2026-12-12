@@ -24,12 +24,27 @@ pub(crate) enum Problem {
 
 /// How many pages the PDF has, if it can be read.
 pub(crate) fn page_count(data: &[u8]) -> Option<usize> {
+    summary(data)
+        .map(|(pages, _)| pages)
+        .filter(|&pages| pages > 0)
+}
+
+/// Whether the PDF is encrypted, even if it opens without a password, as files
+/// restricted against copying or printing are; some services refuse such files.
+pub(crate) fn protected(data: &[u8]) -> bool {
+    summary(data).is_some_and(|(_, protected)| protected)
+}
+
+/// A PDF's page count and whether it is encrypted, if it can be read.
+fn summary(data: &[u8]) -> Option<(usize, bool)> {
     use std::{
         collections::HashMap,
         hash::{Hash, Hasher},
         sync::{Mutex, OnceLock},
     };
-    static PAGES: OnceLock<Mutex<HashMap<u64, Option<usize>>>> = OnceLock::new();
+    /// Page count and encryption by a hash of the file.
+    type Summaries = HashMap<u64, Option<(usize, bool)>>;
+    static PAGES: OnceLock<Mutex<Summaries>> = OnceLock::new();
     let head = &data[..data.len().min(1024)];
     if !head.windows(5).any(|window| window == b"%PDF-") {
         return None;
@@ -46,7 +61,8 @@ pub(crate) fn page_count(data: &[u8]) -> Option<usize> {
     if let Some(pages) = cache.lock().unwrap().get(&key) {
         return *pages;
     }
-    let pages = Some(document::Document::parse(data).pages().len()).filter(|&pages| pages > 0);
+    let document = document::Document::parse(data);
+    let pages = Some((document.pages().len(), document.protected()));
     let mut cache = cache.lock().unwrap();
     if cache.len() >= 256 {
         cache.clear();

@@ -50,17 +50,25 @@ fn prepare_groups<'a>(
                 }
                 Err(error) => return Err(error),
             }
-            if file.is_pdf() && !(reads_pdf && fits_as_pdf(file, settings)) {
-                *file = match pdf_as_text(file, limit) {
-                    Ok(text) => text,
+            let as_file = file.is_pdf() && reads_pdf && fits_as_pdf(file, settings);
+            // Claude refuses encrypted PDFs, even ones that open without a password, so
+            // those go as their text where they have any.
+            let protected =
+                as_file && crate::pdf::protected(file.data.as_deref().unwrap_or_default());
+            if file.is_pdf() && (!as_file || protected) {
+                match pdf_as_text(file, limit) {
+                    Ok(text) => *file = text,
+                    Err(_) if protected => {}
                     // A PDF sent before goes as a note, so it does not stop the chat.
-                    Err(error) if earlier => text_attachment(
-                        file,
-                        format!("(Janus could not send this PDF to the model: {error})")
-                            .into_bytes(),
-                    ),
+                    Err(error) if earlier => {
+                        *file = text_attachment(
+                            file,
+                            format!("(Janus could not send this PDF to the model: {error})")
+                                .into_bytes(),
+                        );
+                    }
                     Err(error) => return Err(error),
-                };
+                }
             }
             has_pdf |= file.is_pdf();
         }
@@ -94,7 +102,7 @@ fn pdf_as_text(file: &Attachment, limit: usize) -> Result<Attachment, String> {
         let text = crate::pdf::text(file.data.as_deref().unwrap_or_default(), limit).map(|text| {
             Arc::from(
                 format!(
-                    "(Text taken from the PDF by Janus, as this service cannot read PDFs: \
+                    "(Text taken from the PDF by Janus, which sends it in place of the file: \
                      pictures, scanned pages and layout are not included.)\n\n{text}"
                 )
                 .into_bytes(),

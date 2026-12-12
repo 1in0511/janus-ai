@@ -26,6 +26,8 @@ pub(super) struct Document {
     decoded: Cell<usize>,
     /// Encrypted in a way that needs a password, or that this reader does not know.
     locked: bool,
+    /// Encrypted at all, even if it opens without a password.
+    protected: bool,
 }
 
 pub(super) struct Page<'d> {
@@ -44,6 +46,7 @@ impl Document {
             trailers: Vec::new(),
             decoded: Cell::new(0),
             locked: false,
+            protected: false,
         };
         let mut generations = HashMap::new();
         let pattern = regex::bytes::Regex::new(
@@ -106,6 +109,7 @@ impl Document {
         else {
             return;
         };
+        self.protected = true;
         let id = match self.get(trailer, b"ID").array().and_then(|ids| ids.first()) {
             Some(Object::String(id)) => id.clone(),
             _ => Vec::new(),
@@ -230,6 +234,11 @@ impl Document {
     /// Whether the file is encrypted in a way that needs a password to open.
     pub(super) fn encrypted(&self) -> bool {
         self.locked
+    }
+
+    /// Whether the file is encrypted, even if it opens without a password.
+    pub(super) fn protected(&self) -> bool {
+        self.protected
     }
 
     /// Follows references, to `Null` for one that names no object.

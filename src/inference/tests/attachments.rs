@@ -132,7 +132,7 @@ fn services_that_cannot_read_pdfs_get_their_text() {
         );
         let text = file.text().unwrap();
         assert!(text.ends_with("\n\nQuarterly revenue rose 12%."), "{text}");
-        assert!(text.contains("cannot read PDFs"), "{text}");
+        assert!(text.contains("in place of the file"), "{text}");
         // A PDF with no text stops the message it is sent with, and goes as a note once
         // it is further back, so the chat can go on.
         let scan = |content: &str| Message {
@@ -291,4 +291,10 @@ fn a_pdf_too_long_for_the_service_goes_as_its_text() {
         1,
     );
     assert!(send(short.as_bytes()).is_pdf());
+    // Claude refuses encrypted PDFs, even ones that open without a password: those go
+    // as their text, and one that needs a password goes as it is.
+    let locked = send(include_bytes!("../../pdf/fixtures/locked-aes-128.pdf"));
+    assert_eq!(locked.media_type, "text/plain");
+    assert!(locked.text().unwrap().contains("Locked Hello"));
+    assert!(send(include_bytes!("../../pdf/fixtures/password-aes-128.pdf")).is_pdf());
 }
