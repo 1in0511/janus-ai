@@ -23,6 +23,8 @@
               <Shortcut Id="DesktopJanus" Directory="DesktopFolder" Name="Janus"
                         WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="Janus.exe" IconIndex="0" />
             </File>
+            <!-- Janus reads it to offer the next .msi, rather than the zip, wherever it was installed. -->
+            <RegistryValue Root="HKLM" Key="Software\Janus" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" />
           </Component>
           <Component Id="ProjectLicense" Guid="*" Win64="yes">
             <File Id="License" Source="$(var.Payload)\LICENSE" KeyPath="yes" />

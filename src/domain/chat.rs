@@ -481,18 +481,47 @@ impl Chat {
     /// messages: earlier replies kept for a message that is not a question answered by
     /// the next one, a reply shown past those kept, and steps or saved prompts of
     /// messages that are not there.
+    ///
+    /// What changed is marked for the next save, so the file holds the chat as mended:
+    /// traces are saved by position, and those after one taken out move up.
     pub(crate) fn mend(&mut self) {
         let messages = &self.messages;
         let role = |at: usize| messages.get(at).map(|message| &message.role);
+        let mut mended = Vec::new();
         self.versions.retain(|&asked, _| {
-            role(asked) == Some(&Role::User)
-                && role(asked.saturating_add(1)) == Some(&Role::Assistant)
+            let fits = role(asked) == Some(&Role::User)
+                && role(asked.saturating_add(1)) == Some(&Role::Assistant);
+            if !fits {
+                mended.push(asked);
+            }
+            fits
         });
-        for versions in self.versions.values_mut() {
-            versions.shown = versions.shown.min(versions.others.len());
+        for (&asked, versions) in &mut self.versions {
+            let shown = versions.shown.min(versions.others.len());
+            if shown != versions.shown {
+                versions.shown = shown;
+                mended.push(asked);
+            }
         }
+        let first_trace = self
+            .traces
+            .iter()
+            .position(|trace| trace.message >= messages.len());
         self.traces.retain(|trace| trace.message < messages.len());
+        let commands = self.commands.len();
         self.commands.retain(|&at, _| at < messages.len());
+        let count = self.messages.len();
+        for position in &mended {
+            if *position < count {
+                self.revisions.message(*position);
+            }
+        }
+        if let Some(first) = first_trace {
+            self.traces_changed_from(first);
+        }
+        if !mended.is_empty() || first_trace.is_some() || commands != self.commands.len() {
+            self.revisions.touch();
+        }
     }
 
     /// Closes what a reply left running when the app closed or crashed under it, and

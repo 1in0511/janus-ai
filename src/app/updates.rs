@@ -165,36 +165,103 @@ pub(super) fn installer(version: &str) -> Option<String> {
         version,
         std::env::consts::OS,
         std::env::consts::ARCH,
-        program.as_deref(),
-        std::env::var_os("ProgramFiles").as_deref(),
+        program.as_deref().is_some_and(installed_by_package),
     )
 }
 
-fn installer_for(
-    version: &str,
-    system: &str,
-    arch: &str,
-    program: Option<&std::path::Path>,
-    program_files: Option<&std::ffi::OsStr>,
-) -> Option<String> {
+/// `packaged`: Janus runs from where its Windows installer or Debian package put it,
+/// rather than from a zip or tarball unpacked wherever.
+fn installer_for(version: &str, system: &str, arch: &str, packaged: bool) -> Option<String> {
     let arch = match arch {
         "aarch64" => "arm64",
         "x86_64" => "x86_64",
         _ => return None,
     };
-    let within =
-        |folder: &std::ffi::OsStr| program.is_some_and(|program| program.starts_with(folder));
     let (system, kind) = match system {
         "macos" => ("macos", "dmg"),
-        // The installer puts it in Program Files; the zip goes wherever it was unpacked.
-        "windows" if program_files.is_some_and(within) => ("windows", "msi"),
+        "windows" if packaged => ("windows", "msi"),
         "windows" => ("windows", "zip"),
-        // The package puts it in /usr/bin; the tarball goes wherever it was unpacked.
-        "linux" if within("/usr".as_ref()) => ("linux", "deb"),
+        "linux" if packaged => ("linux", "deb"),
         "linux" => ("linux", "tar.gz"),
         _ => return None,
     };
     Some(format!("Janus-{version}-{system}-{arch}.{kind}"))
+}
+
+/// Whether `program` is where the Windows installer put Janus, in the folder it records
+/// (any folder can be chosen) or in Program Files, or a file the Debian package
+/// installed, as dpkg lists them: an install to `/usr` from the tarball is not one.
+fn installed_by_package(program: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        [
+            windows_installer_folder(),
+            std::env::var_os("ProgramFiles").map(std::path::PathBuf::from),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|folder| within_folder(program, &folder))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        ["janus.list", "janus:amd64.list", "janus:arm64.list"]
+            .iter()
+            .filter_map(|name| std::fs::read_to_string(format!("/var/lib/dpkg/info/{name}")).ok())
+            .any(|list| listed_by_dpkg(program, &list))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = program;
+        false
+    }
+}
+
+/// Whether `program` is inside `folder`, letters compared in either case, as Windows
+/// paths are.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn within_folder(program: &std::path::Path, folder: &std::path::Path) -> bool {
+    let lower =
+        |path: &std::path::Path| std::path::PathBuf::from(path.to_string_lossy().to_lowercase());
+    !folder.as_os_str().is_empty() && lower(program).starts_with(lower(folder))
+}
+
+/// Whether dpkg's list of a package's files holds `program`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn listed_by_dpkg(program: &std::path::Path, list: &str) -> bool {
+    list.lines()
+        .any(|line| std::path::Path::new(line.trim_end()) == program)
+}
+
+/// The folder the Windows installer put Janus in, as it records it in the registry.
+#[cfg(windows)]
+fn windows_installer_folder() -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, name) = (wide("Software\\Janus"), wide("InstallFolder"));
+    let mut buffer = vec![0u16; 2048];
+    let mut size = (buffer.len() * 2) as u32;
+    // SAFETY: both names end in NUL, and `size` is the buffer's length in bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let written = (size as usize / 2).min(buffer.len());
+    let end = buffer[..written]
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(written);
+    (end > 0).then(|| std::ffi::OsString::from_wide(&buffer[..end]).into())
 }
 
 /// The longest release notes shown, in characters.

@@ -13,24 +13,25 @@ use eframe::egui::{self, Event, ImeEvent};
 /// the input method committing or closing its composition. `composing` carries
 /// whether a composition was still showing at the end of the last frame.
 pub(crate) fn hold_input_method_keys(events: &mut Vec<Event>, composing: &mut bool) {
-    if events
-        .iter()
-        .any(|event| matches!(event, Event::WindowFocused(false)))
-    {
-        *composing = false;
-    }
-    // Whether the next key or input method event after each one ends a composition.
+    // Whether the next key or input method event after each one ends a composition,
+    // and whether it starts or shows one. On X11 a composition starts with what egui
+    // reports as `Disabled`, followed by `Enabled` and the text: that `Disabled` ends
+    // nothing.
     let mut ends_next = false;
+    let mut starts_next = false;
     let mut ended = vec![false; events.len()];
     for (at, event) in events.iter().enumerate().rev() {
         match event {
-            Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) => ends_next = true,
-            Event::Ime(ImeEvent::Preedit(_) | ImeEvent::Enabled) | Event::Text(_) => {
-                ends_next = false;
+            Event::Ime(ImeEvent::Commit(_)) => (ends_next, starts_next) = (true, false),
+            Event::Ime(ImeEvent::Disabled) => ends_next = !starts_next,
+            Event::Ime(ImeEvent::Enabled) => (ends_next, starts_next) = (false, true),
+            Event::Ime(ImeEvent::Preedit(text)) => {
+                (ends_next, starts_next) = (false, !text.is_empty());
             }
+            Event::Text(_) => (ends_next, starts_next) = (false, false),
             Event::Key { pressed: true, .. } => {
                 ended[at] = ends_next;
-                ends_next = false;
+                (ends_next, starts_next) = (false, false);
             }
             _ => {}
         }
@@ -45,7 +46,7 @@ pub(crate) fn hold_input_method_keys(events: &mut Vec<Event>, composing: &mut bo
                 showing = !text.is_empty();
                 true
             }
-            Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) => {
+            Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) | Event::WindowFocused(false) => {
                 showing = false;
                 true
             }
@@ -192,6 +193,36 @@ mod tests {
             &mut composing,
         );
         assert_eq!(presses(&events), [Key::Enter]);
+        // X11: a composition starts with an empty preedit, which egui reports as
+        // `Disabled`, then `Enabled` and the text.
+        for start in [
+            vec![
+                ime(ImeEvent::Disabled),
+                ime(ImeEvent::Enabled),
+                ime(ImeEvent::Preedit("n".into())),
+            ],
+            vec![ime(ImeEvent::Disabled), ime(ImeEvent::Preedit("n".into()))],
+        ] {
+            let mut composing = false;
+            let mut events = vec![press(Key::Enter)];
+            events.extend(start);
+            let events = frame(events, &mut composing);
+            assert_eq!(presses(&events), [Key::Enter]);
+            assert!(composing);
+        }
+        // A commit followed at once by the next composition still ends the first.
+        let mut composing = false;
+        let events = frame(
+            vec![
+                press(Key::Enter),
+                ime(ImeEvent::Commit("你".into())),
+                ime(ImeEvent::Disabled),
+                ime(ImeEvent::Enabled),
+                ime(ImeEvent::Preedit("h".into())),
+            ],
+            &mut composing,
+        );
+        assert!(presses(&events).is_empty());
     }
 
     #[test]
@@ -224,6 +255,20 @@ mod tests {
             let events = frame(vec![press(Key::Enter)], &mut composing);
             assert_eq!(presses(&events), [Key::Enter], "{end:?}");
         }
+        // A key pressed while the composition showed, before the window was left in
+        // the same frame, is still the input method's.
+        let mut composing = false;
+        frame(vec![ime(ImeEvent::Preedit("ni".into()))], &mut composing);
+        let events = frame(
+            vec![
+                press(Key::Enter),
+                Event::WindowFocused(false),
+                press(Key::Escape),
+            ],
+            &mut composing,
+        );
+        assert_eq!(presses(&events), [Key::Escape]);
+        assert!(!composing);
     }
 
     #[test]

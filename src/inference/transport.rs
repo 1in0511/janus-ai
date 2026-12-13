@@ -102,14 +102,35 @@ pub(super) fn loopback(target: &str) -> bool {
     })
 }
 
-/// How long to wait for a response to begin. A model run on the user's own computer, as
-/// Ollama's are, answers only once it has loaded and read the whole prompt, which on a
+/// Whether `target` is on a private or link-local network, a Tailscale address
+/// (100.64.0.0/10), a `.local` name, or a name with no dots, as intranet names are.
+fn on_local_network(target: &str) -> bool {
+    Url::parse(target).ok().is_some_and(|url| match url.host() {
+        Some(url::Host::Ipv4(ip)) => {
+            let [first, second, ..] = ip.octets();
+            ip.is_private() || ip.is_link_local() || first == 100 && second & 0xc0 == 64
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            let first = ip.segments()[0];
+            first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
+        }
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name.ends_with(".local") || !name.contains('.')
+        }
+        None => false,
+    })
+}
+
+/// How long to wait for a response to begin. A model run on the user's own computer or
+/// local network, as Ollama's are, answers only once it has loaded and read the whole prompt, which on a
 /// first request with a large model can take minutes; a service elsewhere answers at
 /// once and streams the rest. A reply asked for `whole` begins only once it is written,
 /// which a model that thinks first takes minutes for, wherever it runs.
 fn response_wait(settings: &Settings, whole: bool) -> Duration {
     let local = settings.provider == crate::domain::settings::Provider::Ollama
-        || loopback(&settings.base_url);
+        || loopback(&settings.base_url)
+        || on_local_network(&settings.base_url);
     let seconds = settings.requests.response_seconds;
     Duration::from_secs(match local || whole {
         true => seconds.max(settings.requests.total_seconds),
@@ -126,7 +147,11 @@ pub(crate) fn client_for(settings: &Settings, target: &str) -> Result<Client> {
     let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(settings.requests.connect_seconds))
         .redirect(reqwest::redirect::Policy::none());
-    if loopback(target) {
+    // A model server on the computer or the local network is reached directly when the
+    // proxy is found on its own: a proxy set for the internet, in a shell profile or the
+    // system settings, may not reach a server at home or in the office.
+    let auto = settings.network.for_model() == ProxyMode::Auto;
+    if loopback(target) || auto && on_local_network(target) {
         builder = builder.no_proxy();
     } else {
         builder = match settings.network.for_model() {
@@ -260,7 +285,10 @@ impl Unreachable {
 /// What a failed connection to the service adds when Auto found only a SOCKS proxy,
 /// which Janus cannot use, so the request went direct.
 pub(super) fn proxy_note(settings: &Settings) -> String {
-    if loopback(&settings.base_url) || settings.network.for_model() != ProxyMode::Auto {
+    if loopback(&settings.base_url)
+        || on_local_network(&settings.base_url)
+        || settings.network.for_model() != ProxyMode::Auto
+    {
         return String::new();
     }
     match crate::domain::settings::unusable_proxy() {
@@ -547,5 +575,32 @@ mod wait_tests {
         assert_eq!(upload_time(20_000), Duration::ZERO);
         // About 27 MB of attachments, as base64 makes 20 MB: several minutes more.
         assert!(upload_time(27 << 20) >= Duration::from_secs(400));
+    }
+
+    #[test]
+    fn model_servers_on_the_local_network_are_told_apart() {
+        for local in [
+            "http://192.168.1.5:11434",
+            "http://10.0.0.2:8000/v1",
+            "http://172.20.3.4:1234/v1",
+            "http://169.254.10.1:11434",
+            "http://100.101.102.103:11434",
+            "http://[fd12:3456::1]:8000/v1",
+            "http://[fe80::1]:8000/v1",
+            "http://gpu-box.local:11434",
+            "http://gpu-box:11434",
+        ] {
+            assert!(on_local_network(local), "{local}");
+        }
+        for remote in [
+            "https://api.openai.com/v1",
+            "http://8.8.8.8:8000",
+            "http://172.32.0.1:8000",
+            "http://100.128.0.1:8000",
+            "http://[2001:db8::1]:8000",
+            "not a url",
+        ] {
+            assert!(!on_local_network(remote), "{remote}");
+        }
     }
 }

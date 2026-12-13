@@ -239,57 +239,60 @@ fn a_check_asked_for_while_the_one_on_start_runs_shows_its_failure() {
 
 #[test]
 fn the_installer_offered_is_the_kind_janus_was_installed_from() {
-    use std::{ffi::OsStr, path::Path};
-    let name = |system, arch, program: &str, program_files: Option<&str>| {
-        installer_for(
-            "2.0.0",
-            system,
-            arch,
-            Some(Path::new(program)),
-            program_files.map(OsStr::new),
-        )
-    };
+    use std::path::Path;
     assert_eq!(
-        name(
-            "macos",
-            "aarch64",
-            "/Applications/Janus.app/Contents/MacOS/janus",
-            None
-        )
-        .as_deref(),
+        installer_for("2.0.0", "macos", "aarch64", false).as_deref(),
         Some("Janus-2.0.0-macos-arm64.dmg")
     );
     assert_eq!(
-        name("linux", "x86_64", "/usr/bin/janus", None).as_deref(),
+        installer_for("2.0.0", "linux", "x86_64", true).as_deref(),
         Some("Janus-2.0.0-linux-x86_64.deb")
     );
     assert_eq!(
-        name("linux", "x86_64", "/home/me/janus/usr/bin/janus", None).as_deref(),
+        installer_for("2.0.0", "linux", "x86_64", false).as_deref(),
         Some("Janus-2.0.0-linux-x86_64.tar.gz")
     );
     assert_eq!(
-        name("linux", "riscv64", "/usr/bin/janus", None),
+        installer_for("2.0.0", "windows", "x86_64", true).as_deref(),
+        Some("Janus-2.0.0-windows-x86_64.msi")
+    );
+    assert_eq!(
+        installer_for("2.0.0", "windows", "x86_64", false).as_deref(),
+        Some("Janus-2.0.0-windows-x86_64.zip")
+    );
+    assert_eq!(
+        installer_for("2.0.0", "linux", "riscv64", true),
         None,
         "no build for it"
     );
-    assert_eq!(name("freebsd", "x86_64", "/usr/bin/janus", None), None);
+    assert_eq!(installer_for("2.0.0", "freebsd", "x86_64", false), None);
+
+    // The Debian package's files, as dpkg lists them; the tarball's install.sh can put
+    // Janus in /usr too.
+    let list = "/.\n/usr\n/usr/bin\n/usr/bin/janus\n/usr/share/applications/local.janus.desktop\n";
+    assert!(listed_by_dpkg(Path::new("/usr/bin/janus"), list));
+    assert!(!listed_by_dpkg(Path::new("/usr/local/bin/janus"), list));
+    assert!(!listed_by_dpkg(Path::new("/usr/bin/janus"), ""));
+
+    assert!(within_folder(
+        Path::new("/opt/Janus/janus"),
+        Path::new("/opt/janus")
+    ));
+    assert!(!within_folder(Path::new("/opt/Janus/janus"), Path::new("")));
+    assert!(!within_folder(
+        Path::new("/opt/Janus2/janus"),
+        Path::new("/opt/Janus")
+    ));
     #[cfg(windows)]
     {
-        let files = Some(r"C:\Program Files");
-        assert_eq!(
-            name(
-                "windows",
-                "x86_64",
-                r"C:\Program Files\Janus\janus.exe",
-                files
-            )
-            .as_deref(),
-            Some("Janus-2.0.0-windows-x86_64.msi")
-        );
-        assert_eq!(
-            name("windows", "x86_64", r"D:\tools\Janus\janus.exe", files).as_deref(),
-            Some("Janus-2.0.0-windows-x86_64.zip")
-        );
+        assert!(within_folder(
+            Path::new(r"D:\Apps\Janus\janus.exe"),
+            Path::new(r"d:\apps\janus\")
+        ));
+        assert!(!within_folder(
+            Path::new(r"D:\tools\Janus\janus.exe"),
+            Path::new(r"C:\Program Files")
+        ));
     }
 }
 

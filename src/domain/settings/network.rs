@@ -252,14 +252,33 @@ pub(crate) fn unusable_proxy() -> Option<String> {
     ))
 }
 
+/// Named without its user name and password: the note is shown and kept with the
+/// failed reply.
 pub(super) fn socks_only(variables: &[(OsString, OsString)]) -> Option<String> {
     if client_proxies(variables).is_some() {
         return None;
     }
     variables.iter().find_map(|(name, value)| {
         let (name, value) = (name.to_string_lossy(), value.to_string_lossy());
-        (name.ends_with("_proxy") && value.trim().to_ascii_lowercase().starts_with("socks"))
-            .then(|| format!("{name}={}", value.trim()))
+        let value = value.trim();
+        (name.ends_with("_proxy") && value.to_ascii_lowercase().starts_with("socks")).then(|| {
+            let shown = url::Url::parse(value)
+                .ok()
+                .and_then(|url| {
+                    let host = url.host_str()?;
+                    Some(match url.port() {
+                        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+                        None => format!("{}://{host}", url.scheme()),
+                    })
+                })
+                .unwrap_or_else(|| {
+                    let scheme = value.split("://").next().unwrap_or("socks");
+                    let host = value.rsplit('@').next().unwrap_or_default();
+                    let host = host.split("://").last().unwrap_or_default();
+                    format!("{scheme}://{host}")
+                });
+            format!("{name}={shown}")
+        })
     })
 }
 

@@ -270,3 +270,59 @@ fn each_workspace_keeps_its_command_home_beside_a_separate_data_directory() {
     assert!(name.starts_with("网站app-"), "{name}");
     assert_eq!(name.len(), "网站app-".len() + 16);
 }
+
+#[test]
+fn a_chat_mended_as_it_loads_is_saved_mended_and_keeps_the_traces_after_the_damage() {
+    let store = store();
+    let mut state = SavedState::default();
+    let mut chat = Chat::new(7);
+    for request in 1..=3 {
+        chat.begin(format!("第 {request} 个问题"));
+        chat.start_trace(request);
+        let mut step = Step::new(format!("read-{request}"), StepKind::Tool, "读取文件".into());
+        step.output = format!("output {request}");
+        step.finish(StepStatus::Completed, "完成");
+        chat.update_step(request, step);
+    }
+    state.chats.push(chat);
+    store.save(&state).unwrap();
+    // A damaged file: the second trace names a message that is not there.
+    Connection::open(&store.path)
+        .unwrap()
+        .execute(
+            "UPDATE traces SET message = 99 WHERE chat = 7 AND position = 1",
+            [],
+        )
+        .unwrap();
+
+    let mut loaded = store.load().unwrap();
+    for chat in &mut loaded.chats {
+        chat.mend();
+    }
+    // The next request adds a trace where the third one was.
+    let chat = &mut loaded.chats[0];
+    chat.begin("第 4 个问题".into());
+    chat.start_trace(4);
+    chat.update_step(
+        4,
+        Step::new("read-4".into(), StepKind::Tool, "读取文件".into()),
+    );
+    store.save(&loaded).unwrap();
+
+    let reloaded = store.load().unwrap();
+    let traces: Vec<_> = reloaded.chats[0]
+        .traces
+        .iter()
+        .map(|trace| (trace.request, trace.steps[0].id.clone()))
+        .collect();
+    assert_eq!(
+        traces,
+        [
+            (1, "read-1".to_owned()),
+            (3, "read-3".to_owned()),
+            (4, "read-4".to_owned())
+        ]
+    );
+    assert_eq!(reloaded.chats[0].traces[1].steps[0].output, "output 3");
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}

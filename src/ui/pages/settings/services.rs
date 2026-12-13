@@ -216,13 +216,25 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
             t!("PEM 或 DER 证书文件的路径", "Path to a PEM or DER certificate file"),
             false,
         );
-        if !draft.network.ca_certificates.trim().is_empty() {
+        // The file chosen, or else the one a variable names, read as requests will.
+        let environment = draft.network.certificates_from_environment(false);
+        if let Some((variable, path)) = &environment {
+            ui.label(RichText::new(tf!("留空，因此使用 {variable} 指定的证书文件：{path}", "Empty, so the certificate file {variable} names is used: {path}")).weak());
+        }
+        let checked_file = match &environment {
+            Some((_, path)) => Some(crate::domain::settings::NetworkSettings {
+                ca_certificates: path.clone(),
+                ..Default::default()
+            }),
+            None => (!draft.network.ca_certificates.trim().is_empty()).then(|| draft.network.clone()),
+        };
+        if let Some(network) = checked_file {
             // Read again only when the path or the file changes, not on every frame.
             let id = ui.id().with("ca-certificates");
-            let modified = std::fs::metadata(draft.network.ca_certificates.trim())
+            let modified = std::fs::metadata(network.ca_certificates.trim())
                 .and_then(|metadata| metadata.modified())
                 .ok();
-            let path = (draft.network.ca_certificates.clone(), modified);
+            let path = (network.ca_certificates.clone(), modified);
             let checked = ui
                 .data(|data| {
                     data.get_temp::<((String, Option<std::time::SystemTime>), Result<usize, String>)>(id)
@@ -230,7 +242,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
                 .filter(|(checked, _)| *checked == path)
                 .map(|(_, result)| result)
                 .unwrap_or_else(|| {
-                    let result = draft.network.certificates().map(|found| found.len());
+                    let result = network.certificates().map(|found| found.len());
                     ui.data_mut(|data| data.insert_temp(id, (path, result.clone())));
                     result
                 });
@@ -241,8 +253,6 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
                 ),
                 Err(error) => ui.colored_label(theme::palette(ui.ctx()).error_text(), error),
             };
-        } else if let Some((variable, path)) = draft.network.certificates_from_environment(false) {
-            ui.label(RichText::new(tf!("留空，因此使用 {variable} 指定的证书文件：{path}", "Empty, so the certificate file {variable} names is used: {path}")).weak());
         }
         ui.label(RichText::new(t!("公司网络会检查 HTTPS 流量，或自建网关使用自己的证书机构时填写。模型请求、网页工具、工作区命令、MCP 服务器和更新检查都会信任这些证书。留空时，模型请求、网页工具、MCP 服务器和更新检查会信任环境变量 NODE_EXTRA_CA_CERTS 或 SSL_CERT_FILE 指定的文件。", "For a company network that inspects HTTPS, or a gateway with its own certificate authority. Model requests, web tools, workspace commands, MCP servers and update checks all trust these certificates. Left empty, model requests, web tools, MCP servers and update checks trust the file the NODE_EXTRA_CA_CERTS or SSL_CERT_FILE variable names.")).weak());
     });

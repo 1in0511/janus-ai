@@ -515,4 +515,18 @@ fn a_socks_proxy_alone_is_named_as_why_a_direct_connection_may_have_failed() {
     };
     assert!(socks_only(&auto_variables_from(&none, &both, nothing)).is_none());
     assert!(socks_only(&auto_variables_from(&none, &none, nothing)).is_none());
+    // Its user name and password are never shown.
+    for value in [
+        "socks5://alice:s3cret@proxy.example:1080",
+        "socks5h://alice:s3cret@[::1]:1080/",
+        "socks5://alice:s3cret@proxy example:1080",
+    ] {
+        let named = |key: &str| (key == "all_proxy").then(|| value.to_owned());
+        let shown = socks_only(&auto_variables_from(&none, &named, nothing)).unwrap();
+        assert!(
+            !shown.contains("alice") && !shown.contains("s3cret"),
+            "{shown}"
+        );
+        assert!(shown.starts_with("all_proxy=socks5"), "{shown}");
+    }
 }
