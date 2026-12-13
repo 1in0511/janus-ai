@@ -128,6 +128,7 @@ impl JanusApp {
             crashes: crate::crash::take_unseen(&crate::crash::directory()),
             window: crate::storage::window::WindowState::load(&janus::paths::data_directory()),
             toast: None,
+            deleted: None,
             dirty: false,
             last_save: Instant::now(),
             save_failures: 0,

@@ -45,6 +45,66 @@ fn deleting_a_chat_waits_for_confirmation_and_escape_cancels_it() {
 }
 
 #[test]
+fn a_deleted_chat_comes_back_from_the_notice_while_it_is_up() {
+    let mut app = app();
+    exchanges(&mut app, 1);
+    app.state.chats[0].title = "季度报告".into();
+    app.request_delete(1);
+    app.confirm_pending();
+    assert!(app.state.chats.iter().all(|chat| chat.id != 1));
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.toast(context, 0.),
+        )
+    };
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    let text = |output: &egui::FullOutput, wanted: &str| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == wanted => {
+                Some(text.pos + text.galley.size() / 2.)
+            }
+            _ => None,
+        })
+    };
+    assert!(text(&output, "已删除“季度报告”").is_some());
+    let pos = text(&output, "撤销").expect("undo button");
+    let click = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(
+        &mut app,
+        vec![egui::Event::PointerMoved(pos), click(true), click(false)],
+    );
+    let chat = app.state.chats.iter().find(|chat| chat.id == 1).unwrap();
+    assert_eq!(chat.messages.len(), 2);
+    assert_eq!(app.state.selected, Some(1));
+    assert!(app.toast.is_none() && app.deleted.is_none());
+
+    // Once the notice has gone, so has the chance to undo.
+    app.request_delete(1);
+    app.confirm_pending();
+    assert!(app.deleted.is_some());
+    app.toast.as_mut().unwrap().expires_at = std::time::Instant::now();
+    frame(&mut app, vec![]);
+    assert!(app.toast.is_none() && app.deleted.is_none());
+    assert!(app.state.chats.iter().all(|chat| chat.id != 1));
+}
+
+#[test]
 fn restarting_before_later_exchanges_waits_for_confirmation() {
     let mut app = app();
     exchanges(&mut app, 3);

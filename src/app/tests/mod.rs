@@ -79,6 +79,7 @@ fn app() -> JanusApp {
         crashes: 0,
         window: Default::default(),
         toast: None,
+        deleted: None,
         dirty: false,
         last_save: Instant::now(),
         save_failures: 0,

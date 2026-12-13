@@ -283,8 +283,8 @@ impl JanusApp {
                 (
                     t!("删除对话？", "Delete chat?").to_owned(),
                     tf!(
-                        "“{}”的全部消息和工具记录都会被永久删除，无法恢复。",
-                        "All messages and tool records in “{}” will be permanently deleted. This can't be undone.",
+                        "“{}”的全部消息和工具记录都会被删除，之后只能在几秒内撤销。",
+                        "All messages and tool records in “{}” will be deleted. Undo is offered for a few seconds afterwards.",
                         chat.title
                     ),
                     t!("删除", "Delete"),

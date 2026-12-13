@@ -713,12 +713,21 @@ impl JanusApp {
     }
 
     pub(super) fn toast(&mut self, context: &egui::Context, openness: f32) {
-        if self
+        match self
             .toast
             .as_ref()
-            .is_some_and(|toast| toast::show(context, openness, toast))
+            .map(|toast| toast::show(context, openness, toast))
         {
-            self.toast = None;
+            Some(toast::Shown::Gone) => self.toast = None,
+            Some(toast::Shown::Undo) => {
+                self.toast = None;
+                self.undo_delete();
+            }
+            _ => {}
+        }
+        // A deleted chat can be brought back only while its notice is up.
+        if !self.toast.as_ref().is_some_and(|toast| toast.undo) {
+            self.deleted = None;
         }
     }
 }

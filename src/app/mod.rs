@@ -160,6 +160,8 @@ pub(crate) struct JanusApp {
     /// The window's size and state, saved on exit for the next start.
     window: crate::storage::window::WindowState,
     toast: Option<Toast>,
+    /// The chat deleted last, with its place, while the notice offering to undo it is up.
+    deleted: Option<(crate::domain::Chat, usize)>,
     dirty: bool,
     last_save: Instant,
     /// Background saves that failed in a row; later tries wait longer.

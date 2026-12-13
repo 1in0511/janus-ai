@@ -13,7 +13,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - **Web pages and search**: `fetch_url` and `web_search` in workspace chats, linked pages and an optional search in other chats.
 - **Chat tools**: find with Cmd+F (Ctrl+F), pinned chats, branches, earlier replies kept, chat instructions, saved prompts with `/`, `@` file mentions, usage and cost.
 - **Easier setup**: presets for StepFun, Fireworks, NVIDIA NIM, Hugging Face and ModelScope, keys from environment variables such as `OPENAI_API_KEY`, one-click Ollama or LM Studio, custom models and headers, the other region's address tried by itself, and imports from ChatGPT and Claude.
-- **Your data kept**: a copy of the history each day, the 1.0 file kept before the upgrade, and confirmation before deleting a chat or later messages.
+- **Your data kept**: a copy of the history each day, the 1.0 file kept before the upgrade, and confirmation before deleting a chat or later messages, with a deleted chat brought back by Undo for a few seconds.
 
 ### Added
 
@@ -118,7 +118,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Earlier requests stay in the index from both ends, so rules given at the start remain in force.
 - Overloaded services (529 and overload errors inside a stream) are retried, and Claude's reply keeps room beside its thinking.
 - Messages about an unreachable service say whether the connection was refused, the host was not found or its certificate was rejected.
-- Regenerating or editing an earlier message, deleting a chat and removing a service ask for confirmation first.
+- Regenerating or editing an earlier message, deleting a chat and removing a service ask for confirmation first. A deleted chat can also be brought back for eight seconds with Undo in the notice that says it was deleted.
 - `edit_file` and `apply_patch` no longer fail over spaces at the ends of lines or line numbers copied from `read_file`; when the text is in the file with other indentation, or only its first line is, the error shows how those lines really read, so the model can try again without reading the file.
 - On Windows, the message about a missing WSL2 or Bubblewrap gives the commands that install them.
 - `write_file` creates the folders a new file goes in, instead of failing until `create_directory` is called.

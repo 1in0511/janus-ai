@@ -1,5 +1,6 @@
 use super::JanusApp;
 use crate::domain::Chat;
+use crate::ui::components::toast::Toast;
 
 impl JanusApp {
     pub(super) fn current_index(&self) -> Option<usize> {
@@ -85,11 +86,26 @@ impl JanusApp {
         self.attachments_loading.remove(&id);
         self.links_reading.remove(&id);
         self.links_read.remove(&id);
-        self.state.chats.remove(index);
+        let chat = self.state.chats.remove(index);
+        let message = tf!("已删除“{}”", "Deleted “{}”", chat.title);
+        self.deleted = Some((chat, index));
+        self.toast = Some(Toast::undoable(message));
         if self.state.selected == Some(id) {
             self.state.selected = None;
             self.new_chat();
         }
         self.dirty = true;
+    }
+
+    /// Puts back the chat deleted last, while its notice is still up, and opens it.
+    pub(super) fn undo_delete(&mut self) {
+        let Some((chat, index)) = self.deleted.take() else {
+            return;
+        };
+        let id = chat.id;
+        self.state
+            .chats
+            .insert(index.min(self.state.chats.len()), chat);
+        self.select_chat(id);
     }
 }
