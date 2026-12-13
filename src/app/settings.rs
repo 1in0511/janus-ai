@@ -109,13 +109,41 @@ impl JanusApp {
     /// Sets up the local model server the first start found, in the empty service if
     /// there is one, and loads its models.
     pub(super) fn use_local_server(&mut self, server: crate::domain::settings::LocalServer) {
+        self.use_preset(
+            server.provider(),
+            server.base_url(),
+            server.label(),
+            server.protocol(),
+        );
+    }
+
+    /// Sets up the provider whose key the first start found in the environment, where
+    /// the key stays: the service is saved without one and reads it from there.
+    pub(super) fn use_environment_key(&mut self, provider: crate::domain::settings::Provider) {
+        self.use_preset(
+            provider,
+            provider.base_url(),
+            provider.label(),
+            crate::domain::settings::ApiProtocol::Auto,
+        );
+    }
+
+    fn use_preset(
+        &mut self,
+        provider: crate::domain::settings::Provider,
+        base_url: &str,
+        name: &str,
+        protocol: crate::domain::settings::ApiProtocol,
+    ) {
         let mut draft = self.state.settings.clone();
-        // One set up before and turned off is turned back on, not added twice.
+        // One set up before and turned off is turned back on, not added twice; one with
+        // a key of its own is left as it is.
         let earlier = draft
             .services()
             .find(|service| {
-                service.provider == server.provider()
-                    && service.base_url.trim_end_matches('/') == server.base_url()
+                service.provider == provider
+                    && service.base_url.trim_end_matches('/') == base_url
+                    && service.api_key.trim().is_empty()
             })
             .map(|service| service.id);
         if let Some(id) = earlier {
@@ -123,11 +151,11 @@ impl JanusApp {
         } else if draft.connection.configured() {
             draft.add_service();
         }
-        draft.provider = server.provider();
-        draft.base_url = server.base_url().into();
-        draft.name = server.label().into();
+        draft.provider = provider;
+        draft.base_url = base_url.into();
+        draft.name = name.into();
         draft.api_key.clear();
-        draft.protocol = server.protocol();
+        draft.protocol = protocol;
         draft.enabled = true;
         draft.connection.clear_models();
         self.settings_draft = draft;
@@ -136,6 +164,7 @@ impl JanusApp {
         self.settings_changed_at = Some(Instant::now());
         self.save_settings();
         self.local_server = None;
+        self.environment_key = None;
     }
 
     pub(super) fn settings_edited(&mut self) {

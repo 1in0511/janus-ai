@@ -287,13 +287,24 @@ impl JanusApp {
                         let has_workspace = self
                             .current_index()
                             .is_some_and(|index| self.state.chats[index].workspace.is_some());
-                        let local_server = self.local_server;
-                        match welcome::show(ui, needs_service, local_server, has_workspace, |ui| {
+                        // A key the user keeps for a provider comes before a local model.
+                        let offer = self
+                            .environment_key
+                            .map(|(provider, variable)| {
+                                welcome::Offer::Environment(provider, variable)
+                            })
+                            .or(self
+                                .local_server
+                                .map(|(server, models)| welcome::Offer::Local(server, models)));
+                        match welcome::show(ui, needs_service, offer, has_workspace, |ui| {
                             self.composer(ui)
                         }) {
                             Some(welcome::Action::AddService) => self.open_settings(),
                             Some(welcome::Action::UseLocalServer(server)) => {
                                 self.use_local_server(server)
+                            }
+                            Some(welcome::Action::UseEnvironmentKey(provider)) => {
+                                self.use_environment_key(provider)
                             }
                             Some(welcome::Action::ImportSettings) => self.data_action(
                                 ui.ctx(),

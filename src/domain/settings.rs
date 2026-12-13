@@ -13,6 +13,7 @@ pub(crate) use reasoning::{
 };
 #[cfg(test)]
 pub(crate) use routing::VARIABLES;
+pub(crate) use routing::environment_provider;
 use serde::{Deserialize, Serialize};
 use std::ops::{Deref, DerefMut};
 

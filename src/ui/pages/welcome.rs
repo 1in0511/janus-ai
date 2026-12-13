@@ -1,21 +1,32 @@
+use crate::domain::settings::{LocalServer, Provider};
 use crate::ui::theme;
 use eframe::egui::{self, Align, RichText};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     AddService,
-    UseLocalServer(crate::domain::settings::LocalServer),
+    UseLocalServer(LocalServer),
+    UseEnvironmentKey(Provider),
     /// Read settings exported from Janus on another computer.
     ImportSettings,
 }
 
+/// A model service found on this computer, which a first start offers to set up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Offer {
+    /// A provider whose API key this environment variable holds.
+    Environment(Provider, &'static str),
+    /// A model server running here, with this many models.
+    Local(LocalServer, usize),
+}
+
 /// The empty chat: a greeting above the composer and, until a model service can be
-/// used, a way to add one (or to use the Ollama found on this computer, with this many
-/// models); once one can, what choosing a workspace adds.
+/// used, a way to add one (or to use one found on this computer); once one can, what
+/// choosing a workspace adds.
 pub(crate) fn show(
     ui: &mut egui::Ui,
     needs_service: bool,
-    local_server: Option<(crate::domain::settings::LocalServer, usize)>,
+    offer: Option<Offer>,
     has_workspace: bool,
     composer: impl FnOnce(&mut egui::Ui),
 ) -> Option<Action> {
@@ -43,18 +54,34 @@ pub(crate) fn show(
     if needs_service {
         ui.add_space(16.);
         ui.vertical_centered(|ui| {
-            if let Some((server, models)) = local_server {
-                let name = server.label();
-                ui.label(
-                    RichText::new(tf!(
-                        "这台电脑上的 {name} 正在运行，有 {models} 个模型可用。",
-                        "{name} is running on this computer with {models} models."
-                    ))
-                    .weak(),
-                );
+            if let Some(offer) = offer {
+                let (line, local, chosen) = match offer {
+                    Offer::Local(server, models) => {
+                        let name = server.label();
+                        (
+                            tf!(
+                                "这台电脑上的 {name} 正在运行，有 {models} 个模型可用。",
+                                "{name} is running on this computer with {models} models."
+                            ),
+                            tf!("使用本机 {name}", "Use local {name}"),
+                            Action::UseLocalServer(server),
+                        )
+                    }
+                    Offer::Environment(provider, variable) => {
+                        let name = provider.label();
+                        (
+                            tf!(
+                                "环境变量 {variable} 里有 {name} 的 API Key。",
+                                "Found an API key for {name} in the {variable} environment variable."
+                            ),
+                            tf!("使用 {name}", "Use {name}"),
+                            Action::UseEnvironmentKey(provider),
+                        )
+                    }
+                };
+                ui.label(RichText::new(line).weak());
                 ui.add_space(6.);
                 ui.horizontal(|ui| {
-                    let local = tf!("使用本机 {name}", "Use local {name}");
                     let other = t!("添加其他服务", "Add another service");
                     // Centre the pair of buttons under the line above them.
                     let font = egui::TextStyle::Button.resolve(ui.style());
@@ -74,7 +101,7 @@ pub(crate) fn show(
                         + ui.spacing().item_spacing.x;
                     ui.add_space(((ui.available_width() - width) / 2.).max(0.));
                     if ui.button(&local).clicked() {
-                        action = Some(Action::UseLocalServer(server));
+                        action = Some(chosen);
                     }
                     if ui.button(other).clicked() {
                         action = Some(Action::AddService);

@@ -919,6 +919,84 @@ fn a_first_start_offers_the_local_ollama_and_sets_it_up_in_one_click() {
 }
 
 #[test]
+fn a_first_start_offers_a_providers_key_from_the_environment_before_a_local_model() {
+    use crate::domain::settings::{LocalServer, Provider};
+    let mut app = app();
+    app.state.settings.base_url.clear();
+    app.settings_draft = app.state.settings.clone();
+    let path = attach_store(&mut app);
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let texts = |output: &egui::FullOutput| {
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    crate::domain::settings::VARIABLES.with_borrow_mut(|variables| {
+        variables.insert("DEEPSEEK_API_KEY".into(), "sk-deepseek-environment".into())
+    });
+    app.emit.as_ref()(crate::agent::Event::LocalServer {
+        server: LocalServer::Ollama,
+        models: 3,
+    });
+    app.emit.as_ref()(crate::agent::Event::EnvironmentKey {
+        provider: Provider::DeepSeek,
+        variable: "DEEPSEEK_API_KEY",
+    });
+    app.events();
+    let output = frame(&mut app, vec![]);
+    let shown = texts(&output);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "环境变量 DEEPSEEK_API_KEY 里有 DeepSeek 的 API Key。"),
+        "{shown:?}"
+    );
+    assert!(!shown.iter().any(|text| text == "使用本机 Ollama"));
+    frame(&mut app, click(&output, "使用 DeepSeek"));
+    let settings = &app.state.settings;
+    assert_eq!(settings.provider, Provider::DeepSeek);
+    assert_eq!(settings.base_url, Provider::DeepSeek.base_url());
+    assert_eq!(settings.name, "DeepSeek");
+    // The key stays in the environment, out of the settings.
+    assert!(settings.api_key.is_empty());
+    assert_eq!(settings.key(), "sk-deepseek-environment");
+    assert_eq!(settings.services().count(), 1);
+    assert!(!app.needs_service());
+    assert_eq!((app.environment_key, app.local_server), (None, None));
+    assert!(app.models_loading);
+    let saved = Store::new(path.join("state.sqlite3")).load().unwrap();
+    assert_eq!(saved.settings.base_url, Provider::DeepSeek.base_url());
+    assert!(saved.settings.api_key.is_empty());
+    // Found after a service was set up, it offers nothing.
+    app.emit.as_ref()(crate::agent::Event::EnvironmentKey {
+        provider: Provider::DeepSeek,
+        variable: "DEEPSEEK_API_KEY",
+    });
+    app.events();
+    assert_eq!(app.environment_key, None);
+    crate::domain::settings::VARIABLES.with_borrow_mut(|variables| variables.clear());
+}
+
+#[test]
 fn the_local_ollama_goes_beside_a_service_that_was_turned_off() {
     use crate::domain::settings::LocalServer;
     let mut app = app();

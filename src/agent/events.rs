@@ -68,6 +68,11 @@ pub(crate) enum Event {
         question: String,
         title: String,
     },
+    /// A preset provider's usual environment variable holds an API key.
+    EnvironmentKey {
+        provider: crate::domain::settings::Provider,
+        variable: &'static str,
+    },
     /// A model server answered on its usual local address with this many models.
     LocalServer {
         server: crate::domain::settings::LocalServer,

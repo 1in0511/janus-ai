@@ -104,6 +104,7 @@ impl JanusApp {
             updates: Default::default(),
             connection_generation: 0,
             local_server: None,
+            environment_key: None,
             background_requests: Vec::new(),
             focus_input: true,
             editing: None,

@@ -76,11 +76,14 @@ pub(crate) fn spawn_models_from(
     });
 }
 
-/// Looks for Ollama, then LM Studio, on their usual local addresses, so a first start
-/// without a model service can offer the first that has models. Nothing is reported
-/// when neither is there.
+/// Looks for a preset provider's key in the environment, and for Ollama, then LM
+/// Studio, on their usual local addresses, so a first start without a model service can
+/// offer one. Nothing is reported when none is there.
 pub(crate) fn spawn_local_servers(emit: Emit) {
     std::thread::spawn(move || {
+        if let Some((provider, variable)) = crate::domain::settings::environment_provider() {
+            emit(Event::EnvironmentKey { provider, variable });
+        }
         for server in crate::domain::settings::LocalServer::ALL {
             let settings = Settings {
                 connection: crate::domain::settings::ModelService {

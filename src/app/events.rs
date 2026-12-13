@@ -223,6 +223,9 @@ impl JanusApp {
                 Event::LocalServer { server, models } if self.needs_service() => {
                     self.local_server = Some((server, models));
                 }
+                Event::EnvironmentKey { provider, variable } if self.needs_service() => {
+                    self.environment_key = Some((provider, variable));
+                }
                 Event::ConnectionTest { generation, result }
                     if self.page == Page::Settings && generation == self.connection_generation =>
                 {

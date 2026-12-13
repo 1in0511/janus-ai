@@ -74,7 +74,7 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 
 ### クイックスタート
 
-1. スタートページの「Add model service」を押すか、「Settings → Model services」を開きます。プロバイダーを選んで API キーを貼り付け（「Get an API key」でプロバイダーのページが開きます）、「Test connection」を押します。キーがプロバイダーの通常の環境変数（`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`DEEPSEEK_API_KEY` など）にすでにあれば、キー欄を空のままにすると使われます。送られるのはプロバイダー自身のアドレスだけです。このコンピューターで Ollama か LM Studio が動いていれば、スタートページの「Use local Ollama」（または LM Studio）でワンクリックで接続できます。
+1. スタートページの「Add model service」を押すか、「Settings → Model services」を開きます。プロバイダーを選んで API キーを貼り付け（「Get an API key」でプロバイダーのページが開きます）、「Test connection」を押します。キーがプロバイダーの通常の環境変数（`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`DEEPSEEK_API_KEY` など）にすでにあれば、キー欄を空のままにすると使われます。送られるのはプロバイダー自身のアドレスだけで、スタートページからワンクリックで使えます。このコンピューターで Ollama か LM Studio が動いていれば、スタートページの「Use local Ollama」（または LM Studio）でワンクリックで接続できます。
 2. 入力欄でモデルを選んでメッセージを送れば、通常のチャットになります。
 3. プロジェクトの作業には、入力欄の横のワークスペースボタン（「Select workspace」）を押してフォルダーを選びます。モデルはそのファイルを読み、検索し、編集し、コマンドを実行します。詳しくは下の[ワークスペースのコマンド](#ワークスペースのコマンド)を参照してください。
 

@@ -330,3 +330,26 @@ fn pasted_api_keys_lose_a_bearer_prefix_quotes_and_line_breaks() {
     settings.normalize();
     assert_eq!(settings.api_key, "sk-abc123");
 }
+
+#[test]
+fn a_first_start_finds_the_first_provider_whose_variable_holds_a_key() {
+    assert_eq!(environment_provider(), None);
+    VARIABLES.with_borrow_mut(|variables| {
+        variables.insert("OPENROUTER_API_KEY".into(), "sk-or-environment".into());
+        variables.insert("GOOGLE_API_KEY".into(), "  ".into());
+    });
+    assert_eq!(
+        environment_provider(),
+        Some((Provider::OpenRouter, "OPENROUTER_API_KEY"))
+    );
+    // Providers come in the order Settings lists them, and a provider's second
+    // variable counts too.
+    VARIABLES.with_borrow_mut(|variables| {
+        variables.insert("GOOGLE_API_KEY".into(), "AIza-environment".into())
+    });
+    assert_eq!(
+        environment_provider(),
+        Some((Provider::Gemini, "GOOGLE_API_KEY"))
+    );
+    VARIABLES.with_borrow_mut(|variables| variables.clear());
+}

@@ -1,4 +1,4 @@
-use super::{ModelService, ReasoningProfile, Settings};
+use super::{ModelService, Provider, ReasoningProfile, Settings};
 use std::{borrow::Cow, collections::BTreeSet};
 
 impl Settings {
@@ -148,6 +148,19 @@ impl ModelService {
             (!key.is_empty()).then_some((name, key))
         })
     }
+}
+
+/// The first preset provider whose usual environment variable holds a key, and the
+/// variable, for a first start to offer. Waits for the login shell's environment.
+pub(crate) fn environment_provider() -> Option<(Provider, &'static str)> {
+    Provider::ALL.into_iter().find_map(|provider| {
+        let service = ModelService {
+            provider,
+            base_url: provider.base_url().into(),
+            ..Default::default()
+        };
+        Some((provider, service.environment_key(true)?.0))
+    })
 }
 
 /// A variable of Janus's own environment or, as an app opened from the Finder or a

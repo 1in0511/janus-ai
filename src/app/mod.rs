@@ -119,6 +119,9 @@ pub(crate) struct JanusApp {
     connection_generation: u64,
     /// How many models a local Ollama offered while no service could be used.
     local_server: Option<(crate::domain::settings::LocalServer, usize)>,
+    /// A preset provider whose key an environment variable held while no service could
+    /// be used, and the variable.
+    environment_key: Option<(crate::domain::settings::Provider, &'static str)>,
     background_requests: Vec<BackgroundRequest>,
     focus_input: bool,
     editing: Option<MessageEdit>,
