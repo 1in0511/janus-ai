@@ -2133,3 +2133,146 @@ fn long_files_and_names_in_archives_are_given_in_part_and_pdfs_are_known_by_thei
         "{read}"
     );
 }
+
+/// Changes a few bytes, cuts, repeats or drops a stretch, or writes a large number in,
+/// the same way on every run.
+fn damage(data: &mut Vec<u8>, seed: &mut u64) {
+    let mut next = || {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed
+    };
+    for _ in 0..1 + next() % 3 {
+        if data.is_empty() {
+            data.push(b'<');
+        }
+        let at = (next() as usize) % data.len();
+        match next() % 6 {
+            0 => data[at] ^= 1 << (next() % 8),
+            1 => data.truncate(at.max(1)),
+            2 => {
+                let end = (at + (next() % 64) as usize).min(data.len());
+                let repeated = data[at..end].repeat(1 + (next() % 50) as usize);
+                data.splice(at..at, repeated);
+            }
+            3 => {
+                let end = (at + (next() % 32) as usize).min(data.len());
+                data.drain(at..end);
+            }
+            4 => {
+                let number = [0xffff_ffff_u32, 0x7fff_ffff, 0x8000_0000, 0][(next() % 4) as usize];
+                for (offset, byte) in number.to_le_bytes().into_iter().enumerate() {
+                    if let Some(place) = data.get_mut(at + offset) {
+                        *place = byte;
+                    }
+                }
+            }
+            _ => data[at] = (next() & 0xff) as u8,
+        }
+    }
+}
+
+#[test]
+fn damaged_files_of_every_kind_never_panic() {
+    let word = [(
+        "word/document.xml",
+        format!(
+            r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
+            <w:r><w:t>Hello</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#
+        ),
+    )];
+    let excel = [
+        (
+            "xl/workbook.xml",
+            r#"<workbook xmlns:r="r"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#.to_owned(),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            r#"<Relationships><Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#.to_owned(),
+        ),
+        ("xl/sharedStrings.xml", "<sst><si><t>Region</t></si><si><r><t>Sa</t></r></si></sst>".to_owned()),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="XFD1" t="s"><v>1</v></c></row>
+            <row r="1048576"><c r="B2" s="1"><v>45366.5</v></c><c r="C2" t="inlineStr"><is><t>x</t></is></c></row></sheetData></worksheet>"#.to_owned(),
+        ),
+    ];
+    let slides = [(
+        "ppt/slides/slide1.xml",
+        r#"<p:sld xmlns:a="a" xmlns:p="p"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Intro</a:t></a:r><a:br/></a:p></p:txBody></p:sp>
+        <p:graphicFrame><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>t</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></p:graphicFrame></p:spTree></p:cSld></p:sld>"#.to_owned(),
+    )];
+    let open = [
+        (
+            "mimetype",
+            "application/vnd.oasis.opendocument.text".to_owned(),
+        ),
+        (
+            "content.xml",
+            format!(
+                r#"<office:document-content {ODF}><office:body><office:text><text:h text:outline-level="2">Plan</text:h>
+                <text:p>Two<text:s text:c="2"/>spaces<text:note><text:note-body><text:p>note</text:p></text:note-body></text:note></text:p>
+                <text:list><text:list-item><text:p>First</text:p></text:list-item></text:list>
+                <table:table><table:table-row table:number-rows-repeated="3"><table:table-cell table:number-columns-repeated="4"><text:p>a</text:p></table:table-cell></table:table-row></table:table>
+                </office:text></office:body></office:document-content>"#
+            ),
+        ),
+    ];
+    let zipped = |entries: &[(&str, String)]| {
+        let entries: Vec<(&str, &str)> = entries
+            .iter()
+            .map(|(name, text)| (*name, text.as_str()))
+            .collect();
+        let names: Vec<&str> = entries.iter().map(|(name, _)| *name).collect();
+        zip(&entries, &names)
+    };
+    let mut seed = 0x9E37_79B9_7F4A_7C15;
+    // The XML inside is damaged as well as the archive around it.
+    for (name, entries) in [
+        ("a.docx", &word[..]),
+        ("a.xlsx", &excel[..]),
+        ("a.pptx", &slides[..]),
+        ("a.odt", &open[..]),
+    ] {
+        let kind = kind(name).unwrap();
+        assert!(text(kind, &zipped(entries), 1 << 20).is_ok(), "{name}");
+        for _ in 0..60 {
+            let mut entries = entries.to_vec();
+            let index = (seed as usize) % entries.len();
+            let mut xml = entries[index].1.clone().into_bytes();
+            damage(&mut xml, &mut seed);
+            entries[index].1 = String::from_utf8_lossy(&xml).into_owned();
+            let _ = text(kind, &zipped(&entries), 1 << 20);
+        }
+    }
+    let rtf = br"{\rtf1\ansi\ansicpg936{\fonttbl\f0\fcharset134 SimSun;}\f0 \'d6\'d0 \u20013? {\*\ignored x}\par\cell\row}".to_vec();
+    let email = b"From: a@example.com\r\nSubject: =?utf-8?B?5Lit5paH?=\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain; charset=gbk\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nhi=20there\r\n--b\r\nContent-Type: text/html\r\n\r\n<p>x</p>\r\n--b--\r\n".to_vec();
+    for (name, file) in [
+        ("a.docx", zipped(&word)),
+        ("a.xlsx", zipped(&excel)),
+        ("a.pptx", zipped(&slides)),
+        ("a.odt", zipped(&open)),
+        ("a.rtf", rtf),
+        ("a.eml", email),
+        (
+            "a.doc",
+            include_bytes!("fixtures/textedit-table.doc").to_vec(),
+        ),
+        ("a.xls", excel_97(false)),
+        ("a.ppt", powerpoint_97(0, false)),
+        (
+            "a.zip",
+            zip(&[("inner/a.txt", "text"), ("b.docx", "PK")], &[]),
+        ),
+    ] {
+        let kind = kind(name).unwrap();
+        assert!(text(kind, &file, 1 << 20).is_ok(), "{name}");
+        for _ in 0..80 {
+            let mut broken = file.clone();
+            damage(&mut broken, &mut seed);
+            let _ = text(kind, &broken, 1 << 20);
+        }
+    }
+}
