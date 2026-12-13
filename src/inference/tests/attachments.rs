@@ -298,3 +298,66 @@ fn a_pdf_too_long_for_the_service_goes_as_its_text() {
     assert!(locked.text().unwrap().contains("Locked Hello"));
     assert!(send(include_bytes!("../../pdf/fixtures/password-aes-128.pdf")).is_pdf());
 }
+
+#[test]
+fn text_too_long_for_the_window_goes_as_its_start_and_end() {
+    let settings = |window: u32| Settings {
+        connection: crate::domain::settings::ModelService {
+            provider: Provider::OpenAi,
+            base_url: "https://api.openai.com/v1".into(),
+            context_window_tokens: window,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let log: String = (1..=20_000)
+        .map(|line| format!("line {line} ok\n"))
+        .collect();
+    let send = |window: u32, text: &str| {
+        let mut messages = vec![Message {
+            replay: None,
+            role: Role::User,
+            content: "why did it fail?".into(),
+            reasoning_content: None,
+            attachments: vec![attachment("app.log", "text/plain", text.as_bytes())],
+        }];
+        crate::inference::prepare_attachments(&settings(window), &mut messages).unwrap();
+        messages.remove(0).attachments.remove(0)
+    };
+    // It fits a large window whole.
+    assert_eq!(send(1_000_000, &log).text().unwrap(), log);
+    // In a 32K window, a quarter of it each from the start and the end, at line ends.
+    let file = send(32_000, &log);
+    let text = file.text().unwrap();
+    assert!(text.starts_with("line 1 ok\n"), "{}", &text[..40]);
+    assert!(text.ends_with("line 20000 ok\n"));
+    let (start, rest) = text.split_once("\n[… ").unwrap();
+    let (note, end) = rest.split_once("]\n").unwrap();
+    assert!(
+        start.len() <= 32_000 && start.len() > 30_000,
+        "{}",
+        start.len()
+    );
+    assert!(end.len() <= 32_000 && end.len() > 30_000, "{}", end.len());
+    assert!(
+        start.ends_with(" ok") && end.starts_with("line "),
+        "{start:?}"
+    );
+    assert!(
+        note.contains("KB in the middle of this file are left out"),
+        "{note}"
+    );
+    // Chinese takes more of the window for its bytes.
+    let chinese = "日志内容".repeat(20_000);
+    let file = send(32_000, &chinese);
+    let text = file.text().unwrap();
+    let (start, rest) = text.split_once("\n[… ").unwrap();
+    let end = rest.split_once("]\n").unwrap().1;
+    let count = |text: &str| text.len().div_ceil(4) + text.chars().count();
+    assert!(
+        count(start) <= 8_000 && count(start) > 7_900,
+        "{}",
+        count(start)
+    );
+    assert!(count(end) <= 8_000 && count(end) > 7_900, "{}", count(end));
+}

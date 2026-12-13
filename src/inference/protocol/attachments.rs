@@ -71,9 +71,79 @@ fn prepare_groups<'a>(
                 }
             }
             has_pdf |= file.is_pdf();
+            // Text that would take most of the window, such as a long log, goes as its
+            // start and end.
+            if let Some(text) = file.text()
+                && let Some(shorter) = shortened(text, settings.context_window() as usize)
+            {
+                *file = text_attachment(file, shorter.into_bytes());
+            }
         }
     }
     codec.validate_attachments(has_pdf)
+}
+
+/// About the tokens text takes: a quarter of a token a byte, and one more for each
+/// character outside ASCII, as Chinese takes.
+fn tokens(bytes: usize, wide: usize) -> usize {
+    bytes.div_ceil(4) + wide
+}
+
+/// The start and end of a text that would take over three quarters of a `window`-token
+/// window, a quarter of the window each, cut at line ends where one is near, with a note
+/// between them; `None` if it fits.
+fn shortened(text: &str, window: usize) -> Option<String> {
+    let wide = text.chars().filter(|c| !c.is_ascii()).count();
+    if tokens(text.len(), wide) <= window * 3 / 4 {
+        return None;
+    }
+    let quota = window / 4;
+    // The longest start, and end, within the quota.
+    let mut head = 0;
+    let mut wide = 0;
+    for (at, c) in text.char_indices() {
+        let end = at + c.len_utf8();
+        if tokens(end, wide + usize::from(!c.is_ascii())) > quota {
+            break;
+        }
+        wide += usize::from(!c.is_ascii());
+        head = end;
+    }
+    // The end starts after the start, so the two never overlap.
+    let mut tail = text.len();
+    let mut wide = 0;
+    for (at, c) in text.char_indices().rev() {
+        if at < head || tokens(text.len() - at, wide + usize::from(!c.is_ascii())) > quota {
+            break;
+        }
+        wide += usize::from(!c.is_ascii());
+        tail = at;
+    }
+    if let Some(line) = text[..head].rfind('\n')
+        && line >= head / 2
+    {
+        head = line + 1;
+    }
+    if let Some(line) = text[tail..].find('\n')
+        && line <= (text.len() - tail) / 2
+    {
+        tail += line + 1;
+    }
+    let start = &text[..head];
+    Some(format!(
+        "{start}{}[… {} in the middle of this file are left out by Janus: the whole file does not fit the model's context window. Tell the user if the answer may be there.]\n{}",
+        if start.ends_with('\n') { "" } else { "\n" },
+        size_text(tail - head),
+        &text[tail..]
+    ))
+}
+
+fn size_text(bytes: usize) -> String {
+    if bytes < 1024 * 1024 {
+        format!("{} KB", bytes.div_ceil(1024))
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    }
 }
 
 /// Whether a PDF can go as it is to a service that reads PDFs: OpenAI and Anthropic take
