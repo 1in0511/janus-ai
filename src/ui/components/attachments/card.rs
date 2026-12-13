@@ -99,7 +99,8 @@ fn text(ui: &mut egui::Ui, rect: Rect, text: RichText) -> egui::Response {
             .max_rect(rect)
             .layout(egui::Layout::top_down(Align::Min)),
     )
-    .add(egui::Label::new(text).truncate())
+    // Not selectable, so a click on the name or size reaches the card and shows it.
+    .add(egui::Label::new(text).truncate().selectable(false))
 }
 
 fn preview(ui: &mut egui::Ui, attachment: &Attachment, rect: Rect) {

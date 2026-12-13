@@ -22,6 +22,7 @@ impl JanusApp {
         } else if self.chat_instructions.take().is_some() {
             self.focus_input = true;
         } else if self.attachment_preview.take().is_some() {
+            self.focus_current_input();
         } else if context.memory(|memory| memory.any_popup_open()) {
             context.memory_mut(|memory| memory.close_popup());
         } else if self.page == Page::Chat

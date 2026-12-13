@@ -7,6 +7,8 @@ pub(crate) enum Event {
     AttachmentsAdded {
         chat: u64,
         result: Result<Vec<crate::domain::attachment::Attachment>, String>,
+        /// Text pasted to go as a file: put back in the message field if it cannot.
+        pasted: Vec<String>,
     },
     /// The pages a message links to, read before it is sent.
     LinksRead {

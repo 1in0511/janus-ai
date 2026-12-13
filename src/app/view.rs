@@ -695,12 +695,16 @@ impl JanusApp {
     pub(super) fn attachment_preview_window(&mut self, context: &egui::Context) {
         use crate::ui::components::attachment_preview;
         if let Some(attachment) = attachment_preview::requested(context) {
-            self.attachment_preview = Some(attachment_preview::Preview::new(context, attachment));
+            let window = self.state.settings.context_window() as usize;
+            self.attachment_preview = Some(attachment_preview::Preview::new(
+                context, attachment, window,
+            ));
         }
         if let Some(preview) = &mut self.attachment_preview
             && !attachment_preview::show(context, preview)
         {
             self.attachment_preview = None;
+            self.focus_current_input();
         }
     }
 

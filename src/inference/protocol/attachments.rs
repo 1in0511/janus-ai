@@ -96,6 +96,12 @@ fn tokens(bytes: usize, wide: usize) -> usize {
     bytes.div_ceil(3) + wide.div_ceil(2)
 }
 
+/// Whether a text attachment goes whole in a `window`-token window, on its own: one
+/// that does not goes as its start and end.
+pub(crate) fn fits_window(text: &str, window: usize) -> bool {
+    tokens(text.len(), wide(text)) <= window * 3 / 4
+}
+
 /// How many characters of a text are outside ASCII.
 fn wide(text: &str) -> usize {
     text.chars().filter(|c| !c.is_ascii()).count()

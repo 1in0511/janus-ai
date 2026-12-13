@@ -11,10 +11,47 @@ use std::path::PathBuf;
 pub(super) enum Input {
     File(PathBuf),
     Bytes(String, Vec<u8>),
+    /// Text pasted that is too long for the message field.
+    Pasted(String),
     Clipboard(arboard::ImageData<'static>),
     /// The picture on the pasteboard, read by the worker: turning a large one into
     /// pixels takes a while.
     Pasteboard,
+}
+
+/// Pasted text as a file keeps: without terminal colour codes and other control
+/// characters, which a copied log often has and a text file may not.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next_if(char::is_ascii_graphic) {
+                // CSI: parameters, then one final character from @ to ~.
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // OSC, as a terminal title or link: up to BEL or ESC \.
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                // Any other escape is the one character after it.
+                _ => {}
+            },
+            '\n' | '\r' | '\t' | '\u{c}' => out.push(c),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The picture on the pasteboard, if there is one.
@@ -48,12 +85,23 @@ impl JanusApp {
         self.add_attachments(vec![Input::Pasteboard]);
     }
 
-    /// Pasted text too long for the message field, attached as a text file.
+    /// Pasted text too long for the message field, attached as a text file; where it
+    /// cannot be, it goes back into the field.
     pub(super) fn paste_text(&mut self, text: String) {
-        self.add_attachments(vec![Input::Bytes(
-            t!("粘贴的文本.txt", "Pasted text.txt").to_owned(),
-            text.into_bytes(),
-        )]);
+        self.add_attachments(vec![Input::Pasted(text)]);
+    }
+
+    /// Puts text that was pasted to go as a file into chat `id`'s message field
+    /// instead, so it is not lost.
+    fn return_pasted(&mut self, id: u64, pasted: Vec<String>) {
+        let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) else {
+            return;
+        };
+        for text in pasted {
+            chat.draft.push_str(&text);
+        }
+        chat.touch();
+        self.dirty = true;
     }
 
     pub(super) fn dropped_attachments(&mut self, context: &egui::Context) {
@@ -132,6 +180,13 @@ impl JanusApp {
             .unwrap_or_else(crate::storage::Store::default_path);
         let emit = self.emit.clone();
         std::thread::spawn(move || {
+            let pasted: Vec<String> = inputs
+                .iter()
+                .filter_map(|input| match input {
+                    Input::Pasted(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
             let inputs: Vec<Input> = inputs
                 .into_iter()
                 .filter_map(|input| match input {
@@ -155,6 +210,10 @@ impl JanusApp {
                         let attachment = match input {
                             Input::File(path) => repository.add_file(&path)?,
                             Input::Bytes(name, bytes) => repository.add_bytes(&name, &bytes)?,
+                            Input::Pasted(text) => repository.add_bytes(
+                                t!("粘贴的文本.txt", "Pasted text.txt"),
+                                plain(&text).as_bytes(),
+                            )?,
                             // Read above.
                             Input::Pasteboard => continue,
                             Input::Clipboard(image) => {
@@ -206,6 +265,7 @@ impl JanusApp {
             emit(Event::AttachmentsAdded {
                 chat,
                 result: result.map(|_| added),
+                pasted,
             });
         });
     }
@@ -217,29 +277,52 @@ impl JanusApp {
         }
     }
 
-    pub(super) fn attachments_added(&mut self, id: u64, result: Result<Vec<Attachment>, String>) {
+    pub(super) fn attachments_added(
+        &mut self,
+        id: u64,
+        result: Result<Vec<Attachment>, String>,
+        pasted: Vec<String>,
+    ) {
         self.attachments_loading.remove(&id);
-        self.add_loaded(id, result);
+        if !self.add_loaded(id, result) && !pasted.is_empty() {
+            self.return_pasted(id, pasted);
+            let why = self
+                .toast
+                .as_ref()
+                .map(|toast| format!("{}\n", toast.message))
+                .unwrap_or_default();
+            self.show_toast(
+                format!(
+                    "{why}{}",
+                    t!(
+                        "粘贴的文字已放回输入框",
+                        "The pasted text is back in the message field"
+                    )
+                ),
+                true,
+            );
+        }
         self.add_waiting_attachments(id);
         // A message waiting for the reply that finished meanwhile goes now.
         self.send_waiting(id);
     }
 
-    fn add_loaded(&mut self, id: u64, result: Result<Vec<Attachment>, String>) {
+    /// Adds what was read to chat `id`'s draft; false when it could not be.
+    fn add_loaded(&mut self, id: u64, result: Result<Vec<Attachment>, String>) -> bool {
         match result {
             Ok(added) => {
                 if added.is_empty() {
-                    return;
+                    return true;
                 }
                 let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) else {
                     // The chat was deleted while they were read.
                     super::links::discard(&added);
-                    return;
+                    return true;
                 };
                 if let Err(error) = attachments::check_count(&chat.draft_attachments, &added) {
                     super::links::discard(&added);
                     self.show_toast(error, true);
-                    return;
+                    return false;
                 }
                 chat.draft_attachments.extend(added);
                 chat.touch();
@@ -247,8 +330,12 @@ impl JanusApp {
                 if self.state.selected == Some(id) {
                     self.focus_current_input();
                 }
+                true
             }
-            Err(error) => self.show_toast(error, true),
+            Err(error) => {
+                self.show_toast(error, true);
+                false
+            }
         }
     }
 }

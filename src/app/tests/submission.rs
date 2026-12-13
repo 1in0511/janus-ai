@@ -353,7 +353,7 @@ fn a_waiting_message_goes_once_the_attachments_added_meanwhile_are_in() {
     app.events();
     assert!(!app.active.contains_key(&1));
     assert!(app.send_after.contains(&1));
-    app.attachments_added(1, Ok(Vec::new()));
+    app.attachments_added(1, Ok(Vec::new()), Vec::new());
     assert!(app.send_after.is_empty());
     assert_eq!(app.active[&1].request, 10);
     assert_eq!(
@@ -1050,6 +1050,37 @@ fn long_pasted_text_is_attached_as_a_text_file() {
     let mut file = attached[0].clone();
     crate::storage::attachments::hydrate(&mut file).unwrap();
     assert_eq!(file.text(), Some(log.as_str()));
+    let wait = |app: &mut JanusApp| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.attachments_loading.contains(&1) && std::time::Instant::now() < until {
+            app.events();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    // A copied terminal log goes without its colour codes and other control characters.
+    let colored: String = (1..=600)
+        .map(|line| format!("\u{1b}[31mERROR\u{1b}[0m line {line}\u{8}\0\u{1b}]0;title\u{7}\n"))
+        .collect();
+    app.state.chats[0].draft_attachments.clear();
+    app.paste_text(colored);
+    wait(&mut app);
+    let mut file = app.state.chats[0].draft_attachments[0].clone();
+    crate::storage::attachments::hydrate(&mut file).unwrap();
+    assert!(
+        file.text()
+            .unwrap()
+            .starts_with("ERROR line 1\nERROR line 2\n")
+    );
+    // Text that cannot go as a file, here past the eighth attachment, goes back into the
+    // field instead of being lost.
+    let attached = app.state.chats[0].draft_attachments[0].clone();
+    app.state.chats[0].draft_attachments = vec![attached; 8];
+    app.state.chats[0].draft = "see: ".into();
+    app.paste_text(log.clone());
+    wait(&mut app);
+    assert_eq!(app.state.chats[0].draft, format!("see: {log}"));
+    let toast = &app.toast.as_ref().expect("the user is told").message;
+    assert!(toast.contains("8") && toast.contains("输入框"), "{toast}");
     std::fs::remove_dir_all(directory).unwrap();
 }
 
@@ -1070,6 +1101,7 @@ fn an_attachment_card_clicked_opens_its_preview_and_escape_closes_it() {
         app.attachment_preview_window(context);
     });
     assert!(app.attachment_preview.is_some() && app.dialog_open());
+    app.focus_input = false;
     let _ = context.run(
         egui::RawInput {
             events: vec![egui::Event::Key {
@@ -1084,4 +1116,5 @@ fn an_attachment_card_clicked_opens_its_preview_and_escape_closes_it() {
         |context| app.escape(context),
     );
     assert!(app.attachment_preview.is_none());
+    assert!(app.focus_input, "the message field takes the keys again");
 }

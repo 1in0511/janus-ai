@@ -34,6 +34,8 @@ struct Text {
     /// Bytes of text after what is shown.
     left_out: usize,
     pages: Option<usize>,
+    /// Too long for the model's window: only its start and end are sent.
+    cut_to_fit: bool,
 }
 
 enum Content {
@@ -45,7 +47,8 @@ enum Content {
 
 impl Preview {
     /// Starts reading the attachment's text off the UI thread: a PDF takes a moment.
-    pub(crate) fn new(context: &egui::Context, attachment: Attachment) -> Self {
+    /// `window` is the model's context window in tokens.
+    pub(crate) fn new(context: &egui::Context, attachment: Attachment, window: usize) -> Self {
         let content = if attachment.is_image() {
             Content::Picture
         } else {
@@ -53,7 +56,7 @@ impl Preview {
             let mut file = attachment.clone();
             let context = context.clone();
             std::thread::spawn(move || {
-                let _ = send.send(read(&mut file));
+                let _ = send.send(read(&mut file, window));
                 context.request_repaint();
             });
             Content::Loading(receive)
@@ -62,6 +65,12 @@ impl Preview {
             attachment,
             content,
         }
+    }
+
+    /// Whether the text is said to be too long for the model's window.
+    #[cfg(test)]
+    pub(crate) fn cut_to_fit(&self) -> bool {
+        matches!(&self.content, Content::Text(text) if text.cut_to_fit)
     }
 
     /// The text shown, once it is read.
@@ -76,11 +85,12 @@ impl Preview {
 }
 
 /// The text of an attachment, as far as it is shown.
-fn read(file: &mut Attachment) -> Result<Text, String> {
+fn read(file: &mut Attachment, window: usize) -> Result<Text, String> {
     crate::storage::attachments::hydrate(file)?;
     let bytes = file.data.as_deref().unwrap_or_default();
     let (text, pages) = if file.is_pdf() {
-        let text = crate::pdf::text(bytes, SHOWN_BYTES + 1).map_err(|problem| match problem {
+        // The reader stops at the limit and says on which page.
+        let text = crate::pdf::text(bytes, SHOWN_BYTES).map_err(|problem| match problem {
             crate::pdf::Problem::NotPdf => t!("不是有效的 PDF", "Not a valid PDF"),
             crate::pdf::Problem::Encrypted => t!(
                 "需要密码才能打开，Janus 无法取出其中的文字",
@@ -99,9 +109,10 @@ fn read(file: &mut Attachment) -> Result<Text, String> {
     } else {
         (String::from_utf8_lossy(bytes).into_owned(), None)
     };
+    let cut_to_fit = !crate::inference::text_fits_window(&text, window);
     let mut text = text;
     let mut left_out = 0;
-    if text.len() > SHOWN_BYTES {
+    if !file.is_pdf() && text.len() > SHOWN_BYTES {
         let mut cut = SHOWN_BYTES;
         while !text.is_char_boundary(cut) {
             cut -= 1;
@@ -113,6 +124,7 @@ fn read(file: &mut Attachment) -> Result<Text, String> {
         text,
         left_out,
         pages,
+        cut_to_fit,
     })
 }
 
@@ -185,6 +197,13 @@ pub(crate) fn show(context: &egui::Context, preview: &mut Preview) -> bool {
                     ui.label(RichText::new(error).color(theme::palette(ui.ctx()).error_text()));
                 }
                 Content::Text(text) => {
+                    if text.cut_to_fit {
+                        ui.label(RichText::new(t!(
+                            "当前模型的上下文窗口放不下全文：发送时只保留开头和结尾，中间部分省略。",
+                            "The current model's context window cannot hold all of it: only its start and end are sent, and the middle is left out."
+                        )).color(theme::palette(ui.ctx()).error_text()));
+                        ui.add_space(6.);
+                    }
                     egui::ScrollArea::vertical()
                         .max_height(height)
                         .auto_shrink([false, true])

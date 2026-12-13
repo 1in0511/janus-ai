@@ -24,6 +24,7 @@ pub(crate) use models::{fetch_models, test_connection};
 #[cfg(test)]
 pub(crate) use protocol::Api;
 pub(crate) use protocol::prepare_attachments;
+pub(crate) use protocol::text_fits_window;
 pub(crate) use protocol::{cache_key, request_body};
 
 pub(crate) use transport::endpoint;

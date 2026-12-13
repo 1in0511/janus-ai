@@ -83,51 +83,51 @@ impl JanusApp {
                 added: Vec::new(),
                 failed: vec![crate::crash::internal_error()],
             };
-            let event = crate::crash::guarded(
-                move || {
-                    let (searched_for, found, pages) = crate::agent::run_request(async {
-                        let mut searched_for = query.clone();
-                        if let (Some(raw), Some((settings, conversation))) = (&query, rewrite) {
-                            let asked =
-                                crate::agent::search_query(&settings, &conversation, &message);
-                            searched_for = tokio::time::timeout(QUERY_TIMEOUT, asked)
+            // Pages saved before such a bug are removed again.
+            let mut added = Vec::new();
+            let event = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let (searched_for, found, pages) = crate::agent::run_request(async {
+                    let mut searched_for = query.clone();
+                    if let (Some(raw), Some((settings, conversation))) = (&query, rewrite) {
+                        let asked = crate::agent::search_query(&settings, &conversation, &message);
+                        searched_for = tokio::time::timeout(QUERY_TIMEOUT, asked)
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .or_else(|| Some(raw.clone()));
+                    }
+                    let found = match &searched_for {
+                        Some(query) => Some(
+                            tokio::time::timeout(TIMEOUT, find(&network, query))
                                 .await
-                                .ok()
-                                .and_then(Result::ok)
-                                .or_else(|| Some(raw.clone()));
-                        }
-                        let found = match &searched_for {
-                            Some(query) => Some(
-                                tokio::time::timeout(TIMEOUT, find(&network, query))
-                                    .await
-                                    .unwrap_or_else(|_| {
-                                        Err(t!("搜索超时", "The search took too long").into())
-                                    }),
-                            ),
-                            None => None,
-                        };
-                        // The links first, then the top results not among them.
-                        let mut targets = links.clone();
-                        if let Some(Ok(results)) = &found {
-                            targets.extend(
-                                results
-                                    .iter()
-                                    .map(|result| result.url.clone())
-                                    .filter(|url| Url::parse(url).is_ok_and(|url| public(&url)))
-                                    .filter(|url| !links.contains(url))
-                                    .take(SEARCH_PAGES),
-                            );
-                        }
-                        Ok((searched_for, found, read_all(&network, &targets).await))
-                    })
-                    .unwrap_or_default();
-                    let repository = Repository::new(&database);
-                    let mut added = Vec::new();
-                    let mut failed = Vec::new();
-                    let mut pages = pages.into_iter();
-                    for link in &links {
-                        let host = host(link);
-                        let attachment = pages
+                                .unwrap_or_else(|_| {
+                                    Err(t!("搜索超时", "The search took too long").into())
+                                }),
+                        ),
+                        None => None,
+                    };
+                    // The links first, then the top results not among them.
+                    let mut targets = links.clone();
+                    if let Some(Ok(results)) = &found {
+                        targets.extend(
+                            results
+                                .iter()
+                                .map(|result| result.url.clone())
+                                .filter(|url| Url::parse(url).is_ok_and(|url| public(&url)))
+                                .filter(|url| !links.contains(url))
+                                .take(SEARCH_PAGES),
+                        );
+                    }
+                    Ok((searched_for, found, read_all(&network, &targets).await))
+                })
+                .unwrap_or_default();
+                let repository = Repository::new(&database);
+                let mut failed = Vec::new();
+                let mut pages = pages.into_iter();
+                for link in &links {
+                    let host = host(link);
+                    let attachment =
+                        pages
                             .next()
                             .unwrap_or_else(|| Err(String::new()))
                             .and_then(|page| {
@@ -143,48 +143,47 @@ impl JanusApp {
                                     document(&page).as_bytes(),
                                 )
                             });
-                        match attachment {
-                            Ok(attachment) => added.push(attachment),
-                            Err(error) => failed.push(format!("{host}: {error}")),
-                        }
+                    match attachment {
+                        Ok(attachment) => added.push(attachment),
+                        Err(error) => failed.push(format!("{host}: {error}")),
                     }
-                    let mut keys = links;
-                    if let Some(query) = query {
-                        let searched_for = searched_for.unwrap_or_else(|| query.clone());
-                        let found =
-                            found
-                                .unwrap_or_else(|| Err(String::new()))
-                                .and_then(|results| {
-                                    if results.is_empty() {
-                                        return Err(t!("没有找到结果", "Nothing was found").into());
-                                    }
-                                    let read: Vec<Page> = pages.filter_map(Result::ok).collect();
-                                    let name = file_name(
-                                        &tf!("搜索 {}", "Search {}", searched_for),
-                                        "search",
-                                    );
-                                    repository.add_bytes(
-                                        &name,
-                                        search_document(&searched_for, &results, &read).as_bytes(),
-                                    )
-                                });
-                        match found {
-                            Ok(attachment) => added.push(attachment),
-                            Err(error) => {
-                                failed.push(format!("{}: {error}", t!("网页搜索", "Web search")))
+                }
+                let mut keys = links;
+                if let Some(query) = query {
+                    let searched_for = searched_for.unwrap_or_else(|| query.clone());
+                    let found = found
+                        .unwrap_or_else(|| Err(String::new()))
+                        .and_then(|results| {
+                            if results.is_empty() {
+                                return Err(t!("没有找到结果", "Nothing was found").into());
                             }
+                            let read: Vec<Page> = pages.filter_map(Result::ok).collect();
+                            let name =
+                                file_name(&tf!("搜索 {}", "Search {}", searched_for), "search");
+                            repository.add_bytes(
+                                &name,
+                                search_document(&searched_for, &results, &read).as_bytes(),
+                            )
+                        });
+                    match found {
+                        Ok(attachment) => added.push(attachment),
+                        Err(error) => {
+                            failed.push(format!("{}: {error}", t!("网页搜索", "Web search")))
                         }
-                        keys.push(searched(&query));
                     }
-                    Event::LinksRead {
-                        chat: id,
-                        links: keys,
-                        added,
-                        failed,
-                    }
-                },
-                || lost,
-            );
+                    keys.push(searched(&query));
+                }
+                Event::LinksRead {
+                    chat: id,
+                    links: keys,
+                    added: std::mem::take(&mut added),
+                    failed,
+                }
+            }))
+            .unwrap_or_else(|_| {
+                discard(&added);
+                lost
+            });
             emit(event);
         });
         true

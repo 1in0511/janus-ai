@@ -15,7 +15,11 @@ impl JanusApp {
     pub(super) fn events(&mut self) {
         while let Ok(event) = self.receiver.try_recv() {
             match event {
-                Event::AttachmentsAdded { chat, result } => self.attachments_added(chat, result),
+                Event::AttachmentsAdded {
+                    chat,
+                    result,
+                    pasted,
+                } => self.attachments_added(chat, result, pasted),
                 Event::LinksRead {
                     chat,
                     links,

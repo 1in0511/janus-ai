@@ -330,25 +330,29 @@ fn a_click_on_a_card_shows_the_attachment_and_its_text_as_the_model_gets_it() {
     theme::apply(&context);
     let (output, _) = frame(&context, &files, vec![], 900.);
     let card = cards(&output)[0];
-    // A click on the card asks to show it; one on its remove button does not.
-    let (_, removed) = frame(&context, &files, click(card.center()), 900.);
-    assert_eq!(removed, None);
-    assert_eq!(
-        requested(&context).map(|file| file.name),
-        Some("notes.txt".into())
-    );
-    frame(&context, &files, vec![], 900.);
+    // A click on the card, its name or its size asks to show it; one on its remove
+    // button does not.
+    for at in [
+        card.center(),
+        egui::pos2(card.left() + 64., card.center().y - 7.),
+        egui::pos2(card.left() + 64., card.center().y + 8.),
+    ] {
+        let (_, removed) = frame(&context, &files, click(at), 900.);
+        assert_eq!(removed, None);
+        assert_eq!(
+            requested(&context).map(|file| file.name),
+            Some("notes.txt".into()),
+            "{at:?}"
+        );
+        frame(&context, &files, vec![], 900.);
+    }
     let close = egui::pos2(card.right() - 16., card.center().y);
     let (_, removed) = frame(&context, &files, click(close), 900.);
     assert_eq!(removed, Some(0));
     assert!(requested(&context).is_none());
     // The preview reads the text off the UI thread: a PDF's as Janus takes it out.
-    for (file, expected) in [
-        (&files[0], "first line\nsecond line"),
-        (&files[1], "Quarterly revenue rose"),
-        (&files[2], "扫描件"),
-    ] {
-        let mut shown = Preview::new(&context, file.clone());
+    let read = |file: &Attachment, window: usize| {
+        let mut shown = Preview::new(&context, file.clone(), window);
         let until = Instant::now() + Duration::from_secs(5);
         while shown.text().is_none() && Instant::now() < until {
             let _ = context.run(egui::RawInput::default(), |context| {
@@ -356,8 +360,34 @@ fn a_click_on_a_card_shows_the_attachment_and_its_text_as_the_model_gets_it() {
             });
             std::thread::sleep(Duration::from_millis(5));
         }
+        shown
+    };
+    for (file, expected) in [
+        (&files[0], "first line\nsecond line"),
+        (&files[1], "Quarterly revenue rose"),
+        (&files[2], "扫描件"),
+    ] {
+        let shown = read(file, 1_000_000);
         let text = shown.text().unwrap_or_default();
         assert!(text.contains(expected), "{text}");
+        assert!(!shown.cut_to_fit());
     }
+    // Text too long for the model's window is said to go as its start and end.
+    let log: String = (1..=4_000)
+        .map(|line| format!("line {line} ok\n"))
+        .collect();
+    let long = repository.add_bytes("app.log", log.as_bytes()).unwrap();
+    assert!(read(&long, 8_000).cut_to_fit());
+    assert!(!read(&long, 1_000_000).cut_to_fit());
+    // A long PDF keeps the reader's note of where its text stops.
+    let pdf = crate::office::tests::pdf_saying(&"Revenue rose. ".repeat(20_000));
+    let book = repository.add_bytes("book.pdf", pdf.as_bytes()).unwrap();
+    let shown = read(&book, 1_000_000);
+    let text = shown.text().unwrap_or_default();
+    assert!(
+        text.contains("[The text stops here, on page 1 of 1"),
+        "{}",
+        &text[text.len().saturating_sub(300)..]
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
