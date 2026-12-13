@@ -267,8 +267,8 @@ pub(crate) fn validate(name: &str, bytes: &[u8]) -> Result<&'static str, String>
     }
     if crate::office::legacy(name) {
         return Err(tf!(
-            "{name} 是旧版 Office 格式，无法读取；请在 Office 中另存为 .docx、.xlsx、.pptx 或 PDF 后再添加",
-            "{name} is in an old Office format that cannot be read; save it as .docx, .xlsx, .pptx or PDF in Office and add that"
+            "{name} 是旧版 Excel 或 PowerPoint 格式，无法读取；请在 Office 中另存为 .xlsx、.pptx 或 PDF 后再添加",
+            "{name} is in an old Excel or PowerPoint format that cannot be read; save it as .xlsx, .pptx or PDF in Office and add that"
         ));
     }
     text_type(name, bytes)

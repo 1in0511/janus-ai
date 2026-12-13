@@ -135,8 +135,19 @@ fn office_files_are_kept_as_their_text() {
     assert_eq!(file.text(), Some("会议纪要\nPagetwo"));
     let damaged = repository.add_bytes("broken.xlsx", b"PK\x03\x04 cut short");
     assert!(damaged.unwrap_err().starts_with("broken.xlsx："));
-    let legacy = repository.add_bytes("old.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1");
-    assert!(legacy.unwrap_err().contains("旧版 Office"));
+    let legacy = repository.add_bytes("old.xls", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1");
+    assert!(legacy.unwrap_err().contains("旧版 Excel"));
+    // Word 97–2003 documents are read; a damaged one says so.
+    let damaged = repository.add_bytes("old.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1");
+    assert!(damaged.unwrap_err().contains("损坏"));
+    let mut old = repository
+        .add_bytes(
+            "old.doc",
+            include_bytes!("../../office/fixtures/textedit-english.doc"),
+        )
+        .unwrap();
+    hydrate(&mut old).unwrap();
+    assert!(old.text().unwrap().starts_with("Plain English line."));
     // Restoring a backup adds the text kept before, under the file's own name.
     let mut restored = repository
         .add_bytes("纪要.docx", "会议纪要".as_bytes())

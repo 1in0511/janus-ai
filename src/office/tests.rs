@@ -300,7 +300,7 @@ fn files_are_told_apart_and_damaged_ones_refused() {
     assert_eq!(kind("budget.xlsm"), Some(Kind::Excel));
     assert_eq!(kind("deck.pptx"), Some(Kind::PowerPoint));
     assert_eq!(kind("notes.txt"), None);
-    assert!(legacy("old.DOC") && legacy("old.xls") && !legacy("new.docx"));
+    assert!(legacy("old.PPT") && legacy("old.xls") && !legacy("old.doc") && !legacy("new.docx"));
     assert!(text(Kind::Word, b"\xd0\xcf\x11\xe0 not a zip", usize::MAX).is_err());
     let file = zip(&[("word/document.xml", "<w:document/>")], &[]);
     assert!(text(Kind::Word, &file, usize::MAX).is_err(), "no text");
@@ -667,4 +667,61 @@ fn rtf_files_give_their_text_in_each_font_s_code_page() {
 \\u8364?x\\par\r\n}";
     assert_eq!(read(wordpad), "中文 ok\n\nlink\na | b |\n€x");
     assert!(text(kind("plain.rtf").unwrap(), b"just text", usize::MAX).is_err());
+}
+
+#[test]
+fn word_97_documents_give_their_text() {
+    // Saved by macOS TextEdit: Chinese text in Unicode pieces, English in one-byte ones.
+    let chinese = include_bytes!("fixtures/textedit-chinese.doc");
+    let english = include_bytes!("fixtures/textedit-english.doc");
+    let read = |bytes: &[u8]| text(kind("报告.doc").unwrap(), bytes, usize::MAX);
+    assert_eq!(
+        read(chinese).unwrap(),
+        "季度报告\n第一段：收入增长 12%。\n\t•\t要点一\n\t•\t要点二\n名称 | 数值 |\nA | 1 |"
+    );
+    assert_eq!(
+        read(english).unwrap(),
+        "Plain English line.\nSecond line with \u{201c}quotes\u{201d} and café."
+    );
+    // A document saved with a password says so.
+    let mut locked = chinese.to_vec();
+    let fib = (0..locked.len())
+        .step_by(64)
+        .find(|&at| locked[at..].starts_with(&[0xec, 0xa5]))
+        .unwrap();
+    locked[fib + 0x0b] |= 0x01;
+    assert!(read(&locked).unwrap_err().contains("密码"));
+    // RTF saved under the name `.doc` is read as RTF.
+    assert_eq!(read(b"{\\rtf1\\ansi Hello\\par}").unwrap(), "Hello");
+    // So is a newer Word document renamed `.doc`.
+    let renamed = zip(
+        &[(
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:r><w:t>Renamed</w:t></w:r></w:p></w:body></w:document>",
+        )],
+        &[],
+    );
+    assert_eq!(read(&renamed).unwrap(), "Renamed");
+    // And so are the web pages and plain text Word saves under that name.
+    let page =
+        b"<html xmlns:w=\"urn:schemas-microsoft-com:office:word\"><head><style>p {}</style></head>\
+        <body><h1>Minutes</h1><p>First point</p></body></html>";
+    let read_page = read(page).unwrap();
+    assert!(read_page.contains("Minutes") && read_page.contains("First point"));
+    assert!(!read_page.contains("<") && !read_page.contains("p {}"));
+    assert_eq!(read("会议纪要".as_bytes()).unwrap(), "会议纪要");
+    // Damaged files never panic.
+    for cut in (0..chinese.len()).step_by(97) {
+        let _ = read(&chinese[..cut]);
+    }
+    let mut seed = 1u32;
+    for _ in 0..300 {
+        let mut damaged = chinese.to_vec();
+        for _ in 0..8 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let at = (seed >> 8) as usize % damaged.len();
+            damaged[at] = (seed >> 3) as u8;
+        }
+        let _ = read(&damaged);
+    }
 }

@@ -9,6 +9,7 @@
 //! files as TextEdit and WordPad save them.
 
 mod dates;
+mod doc;
 mod open;
 mod rtf;
 #[cfg(test)]
@@ -31,6 +32,8 @@ pub(crate) enum Kind {
     OpenSlides,
     Epub,
     Rtf,
+    /// Word 97–2003.
+    Doc,
 }
 
 impl Kind {
@@ -38,6 +41,12 @@ impl Kind {
     pub(crate) fn holds(self, bytes: &[u8]) -> bool {
         match self {
             Kind::Rtf => bytes.starts_with(b"{\\rtf"),
+            // Word saves RTF under `.doc` too, and some sites name a `.docx` file `.doc`.
+            Kind::Doc => {
+                doc::compound(bytes)
+                    || bytes.starts_with(b"{\\rtf")
+                    || bytes.starts_with(b"PK\x03\x04")
+            }
             _ => bytes.starts_with(b"PK\x03\x04"),
         }
     }
@@ -55,18 +64,31 @@ pub(crate) fn kind(name: &str) -> Option<Kind> {
         "odp" | "otp" => Some(Kind::OpenSlides),
         "epub" => Some(Kind::Epub),
         "rtf" => Some(Kind::Rtf),
+        "doc" | "dot" => Some(Kind::Doc),
         _ => None,
     }
 }
 
-/// Whether `name` is an Office file from before 2007, which only Office itself reads.
+/// Whether `name` is an Excel or PowerPoint file from before 2007, which only Office
+/// itself reads.
 pub(crate) fn legacy(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, extension)| {
-        matches!(
-            extension.to_ascii_lowercase().as_str(),
-            "doc" | "xls" | "ppt"
-        )
+        matches!(extension.to_ascii_lowercase().as_str(), "xls" | "ppt")
     })
+}
+
+/// The text of a web page or plain text file named `.doc`.
+fn web_page(bytes: &[u8]) -> Option<String> {
+    let page = match std::str::from_utf8(bytes) {
+        Ok(page) => page.to_owned(),
+        Err(_) => crate::platform::encoding::decode(bytes)?.0,
+    };
+    let head: String = page.chars().take(2048).collect();
+    if head.to_ascii_lowercase().contains("<html") {
+        Some(crate::workspace::tools::html_text(&page))
+    } else {
+        Some(page)
+    }
 }
 
 /// The text of an Office file, at most `limit` bytes, with a note where it stops.
@@ -83,6 +105,21 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
     let budget = limit.saturating_add(64 << 10);
     let text = match kind {
         Kind::Rtf => rtf::text(bytes, budget),
+        Kind::Doc if bytes.starts_with(b"{\\rtf") => rtf::text(bytes, budget),
+        // A Word document renamed `.doc`.
+        Kind::Doc if bytes.starts_with(b"PK\x03\x04") => return text(Kind::Word, bytes, limit),
+        // Word also saves web pages and plain text under `.doc`.
+        Kind::Doc if !doc::compound(bytes) => web_page(bytes),
+        Kind::Doc => Some(doc::text(bytes, budget).map_err(|problem| {
+            match problem {
+                doc::Problem::Encrypted => t!(
+                    "这个 Word 文档有密码保护，无法读取",
+                    "This Word document is protected with a password and cannot be read"
+                )
+                .to_owned(),
+                doc::Problem::Unreadable => unreadable(),
+            }
+        })?),
         _ => {
             let archive = Archive::open(bytes).ok_or_else(unreadable)?;
             match kind {
@@ -93,7 +130,7 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
                 Kind::OpenSheet => open::spreadsheet(&archive, budget),
                 Kind::OpenSlides => open::document(&archive, budget, true),
                 Kind::Epub => open::book(&archive, budget),
-                Kind::Rtf => None,
+                Kind::Rtf | Kind::Doc => None,
             }
         }
     }

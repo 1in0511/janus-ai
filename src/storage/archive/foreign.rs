@@ -415,7 +415,8 @@ mod tests {
                  "attachments": [{"file_name": "notes", "extracted_content": "Line one\nLine two"},
                                  {"file_name": "report.pdf", "extracted_content": "Quarterly report"},
                                  {"file_name": "plan.docx", "extracted_content": "Plan"},
-                                 {"file_name": "old.doc", "extracted_content": "Old"}]},
+                                 {"file_name": "old.doc", "extracted_content": "Old"},
+                                 {"file_name": "old.xls", "extracted_content": "Older"}]},
                 {"sender": "assistant", "text": "", "content": [{"type": "text", "text": "Part one."},
                     {"type": "tool_use", "name": "x"}, {"type": "text", "text": "Part two."}]},
                 {"sender": "assistant", "text": "And more.", "content": []}
@@ -434,7 +435,13 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["notes.txt", "report.pdf.txt", "plan.docx", "old.doc.txt"]
+            [
+                "notes.txt",
+                "report.pdf.txt",
+                "plan.docx",
+                "old.doc",
+                "old.xls.txt"
+            ]
         );
         assert_eq!(
             chat.messages[1].content,

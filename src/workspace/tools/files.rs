@@ -276,7 +276,9 @@ fn document(path: &Path) -> Option<&'static str> {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
     match crate::office::kind(&name) {
         _ if pdf => Some(t!("PDF 文件", "PDF file")),
-        Some(crate::office::Kind::Word) => Some(t!("Word 文档", "Word document")),
+        Some(crate::office::Kind::Word | crate::office::Kind::Doc) => {
+            Some(t!("Word 文档", "Word document"))
+        }
         Some(crate::office::Kind::Excel) => Some(t!("Excel 工作簿", "Excel workbook")),
         Some(crate::office::Kind::PowerPoint) => {
             Some(t!("PowerPoint 演示文稿", "PowerPoint presentation"))
