@@ -33,6 +33,22 @@ pub(crate) fn install() {
     }));
 }
 
+/// Runs `work`, or gives `fallback()` if it panics, as a bug reading a damaged file may:
+/// the hook saves a report all the same, and the thread that ran it still says it is
+/// done, so nothing waits for it forever.
+pub(crate) fn guarded<T>(work: impl FnOnce() -> T, fallback: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| fallback())
+}
+
+/// What a guarded piece of work that panicked says.
+pub(crate) fn internal_error() -> String {
+    t!(
+        "Janus 内部出错，没有完成；崩溃报告已保存在数据目录的 crash-reports 中",
+        "Janus ran into an internal error and did not finish; a crash report was saved in crash-reports in the data folder"
+    )
+    .to_owned()
+}
+
 /// Saves why the window could not open: that is no panic, and an app opened from the
 /// Finder or a launcher has nowhere to print it.
 pub(crate) fn startup_failed(error: &str) -> io::Result<PathBuf> {
@@ -169,5 +185,16 @@ mod tests {
         assert_eq!(kept[0].0, 1010, "the oldest go first");
         assert_eq!(take_unseen(&directory), KEEP);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn guarded_work_that_panics_gives_its_fallback() {
+        assert_eq!(
+            guarded(|| Ok::<_, String>(2), || Err(internal_error())),
+            Ok(2)
+        );
+        let lost: Result<u8, String> =
+            guarded(|| panic!("a reader's bug"), || Err(internal_error()));
+        assert!(lost.unwrap_err().contains("crash-reports"));
     }
 }

@@ -163,7 +163,10 @@ impl JanusApp {
                 let chats = self.state.chats.clone();
                 std::thread::spawn(move || {
                     emit(Event::DataExported {
-                        result: crate::storage::archive::export(&path, chats),
+                        result: crate::crash::guarded(
+                            || crate::storage::archive::export(&path, chats),
+                            || Err(crate::crash::internal_error()),
+                        ),
                     })
                 });
             }
@@ -175,8 +178,13 @@ impl JanusApp {
                     .unwrap_or_else(crate::storage::Store::default_path);
                 std::thread::spawn(move || {
                     emit(Event::DataImported {
-                        result: crate::storage::archive::import_into(&path, &database)
-                            .map(crate::storage::archive::ImportedChats),
+                        result: crate::crash::guarded(
+                            || {
+                                crate::storage::archive::import_into(&path, &database)
+                                    .map(crate::storage::archive::ImportedChats)
+                            },
+                            || Err(crate::crash::internal_error()),
+                        ),
                     })
                 });
             }

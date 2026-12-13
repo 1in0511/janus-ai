@@ -141,54 +141,61 @@ impl JanusApp {
                 .collect();
             let repository = Repository::new(&database);
             let mut added = Vec::new();
-            let result = (|| {
-                if existing.len() + inputs.len() > crate::domain::attachment::MAX_ATTACHMENTS {
-                    return Err(t!(
-                        "每条消息最多添加 8 个附件",
-                        "You can add up to 8 attachments per message"
-                    )
-                    .into());
-                }
-                for input in inputs {
-                    let attachment = match input {
-                        Input::File(path) => repository.add_file(&path)?,
-                        Input::Bytes(name, bytes) => repository.add_bytes(&name, &bytes)?,
-                        // Read above.
-                        Input::Pasteboard => continue,
-                        Input::Clipboard(image) => {
-                            if image.width.saturating_mul(image.height) > 40_000_000 {
-                                return Err(t!(
-                                    "粘贴图片过大，最多 4000 万像素",
-                                    "The pasted image is too large (40 megapixels at most)"
+            // A file that trips a bug in a reader still ends the wait for it.
+            let result = crate::crash::guarded(
+                || {
+                    if existing.len() + inputs.len() > crate::domain::attachment::MAX_ATTACHMENTS {
+                        return Err(t!(
+                            "每条消息最多添加 8 个附件",
+                            "You can add up to 8 attachments per message"
+                        )
+                        .into());
+                    }
+                    for input in inputs {
+                        let attachment = match input {
+                            Input::File(path) => repository.add_file(&path)?,
+                            Input::Bytes(name, bytes) => repository.add_bytes(&name, &bytes)?,
+                            // Read above.
+                            Input::Pasteboard => continue,
+                            Input::Clipboard(image) => {
+                                if image.width.saturating_mul(image.height) > 40_000_000 {
+                                    return Err(t!(
+                                        "粘贴图片过大，最多 4000 万像素",
+                                        "The pasted image is too large (40 megapixels at most)"
+                                    )
+                                    .into());
+                                }
+                                let image = image::RgbaImage::from_raw(
+                                    image.width as u32,
+                                    image.height as u32,
+                                    image.bytes.into_owned(),
                                 )
-                                .into());
+                                .ok_or(t!(
+                                    "无法读取剪贴板图片",
+                                    "Could not read the clipboard image"
+                                ))?;
+                                let mut bytes = std::io::Cursor::new(Vec::new());
+                                image
+                                    .write_to(&mut bytes, image::ImageFormat::Png)
+                                    .map_err(|_| {
+                                        t!(
+                                            "无法编码剪贴板图片",
+                                            "Could not encode the clipboard image"
+                                        )
+                                    })?;
+                                repository.add_bytes(
+                                    t!("粘贴的图片.png", "Pasted image.png"),
+                                    bytes.get_ref(),
+                                )?
                             }
-                            let image = image::RgbaImage::from_raw(
-                                image.width as u32,
-                                image.height as u32,
-                                image.bytes.into_owned(),
-                            )
-                            .ok_or(t!(
-                                "无法读取剪贴板图片",
-                                "Could not read the clipboard image"
-                            ))?;
-                            let mut bytes = std::io::Cursor::new(Vec::new());
-                            image
-                                .write_to(&mut bytes, image::ImageFormat::Png)
-                                .map_err(|_| {
-                                    t!("无法编码剪贴板图片", "Could not encode the clipboard image")
-                                })?;
-                            repository.add_bytes(
-                                t!("粘贴的图片.png", "Pasted image.png"),
-                                bytes.get_ref(),
-                            )?
-                        }
-                    };
-                    added.push(attachment);
-                    attachments::check_count(&existing, &added)?;
-                }
-                Ok(())
-            })();
+                        };
+                        added.push(attachment);
+                        attachments::check_count(&existing, &added)?;
+                    }
+                    Ok(())
+                },
+                || Err(crate::crash::internal_error()),
+            );
             if result.is_err() {
                 for attachment in &added {
                     if let Some(path) = &attachment.path {
