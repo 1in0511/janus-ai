@@ -74,7 +74,7 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 
 ### Quick start
 
-1. Click Add model service on the start page, or open Settings → Model services; choose the provider, paste its API key (Get an API key opens the provider's page) and click Test connection. With Ollama or LM Studio running on the computer, Use local Ollama (or LM Studio) on the start page sets it up in one click.
+1. Click Add model service on the start page, or open Settings → Model services; choose the provider, paste its API key (Get an API key opens the provider's page) and click Test connection. A key already in the provider's usual environment variable, such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `DEEPSEEK_API_KEY`, is used while the field is empty, and only at the provider's own address. With Ollama or LM Studio running on the computer, Use local Ollama (or LM Studio) on the start page sets it up in one click.
 2. Pick a model in the message field and send a message: that is a plain chat.
 3. To work on a project, click the workspace button beside the message field (Select workspace) and choose its folder. The model then reads, searches and edits its files and runs commands, as [Workspace commands](#workspace-commands) describes.
 

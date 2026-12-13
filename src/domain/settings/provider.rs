@@ -108,6 +108,30 @@ impl Provider {
         })
     }
 
+    /// The environment variables the provider's own SDKs and tools read an API key
+    /// from, the usual one first; none for local services.
+    pub(crate) fn key_variables(self) -> &'static [&'static str] {
+        match self {
+            Self::OpenAi => &["OPENAI_API_KEY"],
+            Self::Anthropic => &["ANTHROPIC_API_KEY"],
+            Self::Gemini => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+            Self::DeepSeek => &["DEEPSEEK_API_KEY"],
+            Self::Qwen => &["DASHSCOPE_API_KEY"],
+            Self::Moonshot => &["MOONSHOT_API_KEY"],
+            Self::Zhipu => &["ZHIPUAI_API_KEY"],
+            Self::Zai => &["ZAI_API_KEY"],
+            Self::MiniMax => &["MINIMAX_API_KEY"],
+            Self::Doubao => &["ARK_API_KEY"],
+            Self::Xai => &["XAI_API_KEY"],
+            Self::Mistral => &["MISTRAL_API_KEY"],
+            Self::Groq => &["GROQ_API_KEY"],
+            Self::Together => &["TOGETHER_API_KEY"],
+            Self::OpenRouter => &["OPENROUTER_API_KEY"],
+            Self::SiliconFlow => &["SILICONFLOW_API_KEY"],
+            Self::Ollama => &[],
+        }
+    }
+
     /// Where an account at the provider gets an API key; none for local services.
     pub(crate) fn key_page(self) -> Option<&'static str> {
         Some(match self {

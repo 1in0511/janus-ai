@@ -11,6 +11,8 @@ pub(crate) use provider::{LocalServer, Provider};
 pub(crate) use reasoning::{
     ReasoningBudget, ReasoningControl, ReasoningEffort, ReasoningKind, ReasoningProfile,
 };
+#[cfg(test)]
+pub(crate) use routing::VARIABLES;
 use serde::{Deserialize, Serialize};
 use std::ops::{Deref, DerefMut};
 

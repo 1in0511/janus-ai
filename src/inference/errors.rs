@@ -95,7 +95,7 @@ pub(super) struct Secrets(Vec<String>);
 
 impl Secrets {
     pub(super) fn of(service: &crate::domain::settings::ModelService) -> Self {
-        let mut secrets = vec![service.api_key.trim().to_owned()];
+        let mut secrets = vec![service.key().trim().to_owned()];
         if let Ok(serde_json::Value::Object(fields)) =
             serde_json::from_str::<Value>(&service.headers)
         {

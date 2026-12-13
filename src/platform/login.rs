@@ -53,6 +53,12 @@ pub(crate) fn environment() -> &'static HashMap<String, String> {
     EMPTY.get_or_init(HashMap::new)
 }
 
+/// The login shell's environment if it has been read, without waiting for it.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn environment_if_read() -> Option<&'static HashMap<String, String>> {
+    ENVIRONMENT.get()
+}
+
 /// The variables of the login shell that this process lacks, as when it was opened from
 /// the Finder or a desktop launcher, for programs it starts as the user's own, such as
 /// MCP servers; not those that only describe the shell itself.

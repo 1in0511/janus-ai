@@ -55,16 +55,16 @@ pub(super) fn authenticate(
         }
         request = request.header(name, value);
     }
-    if !settings.api_key.is_empty() {
-        let mut value =
-            reqwest::header::HeaderValue::from_str(&format!("{}{}", auth.prefix, settings.api_key))
-                .map_err(|_| {
-                    t!(
-                        "认证请求头的值无效",
-                        "The authentication header value is not valid"
-                    )
-                    .to_string()
-                })?;
+    let key = settings.key();
+    if !key.is_empty() {
+        let mut value = reqwest::header::HeaderValue::from_str(&format!("{}{}", auth.prefix, key))
+            .map_err(|_| {
+                t!(
+                    "认证请求头的值无效",
+                    "The authentication header value is not valid"
+                )
+                .to_string()
+            })?;
         value.set_sensitive(true);
         request = request.header(&auth.header, value);
     }
@@ -416,6 +416,60 @@ pub(super) fn validate_header(key: &str) -> Result<()> {
         .into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use crate::domain::settings::{Provider, VARIABLES};
+    use crate::inference::{errors::Secrets, wire_types::Auth};
+
+    fn sent_key(settings: &Settings) -> Option<String> {
+        let request = Client::new().get("https://api.openai.com/v1/models");
+        let request = authenticate(request, &Auth::default(), settings)
+            .unwrap()
+            .build()
+            .unwrap();
+        let value = request.headers().get("authorization")?;
+        Some(value.to_str().unwrap().to_owned())
+    }
+
+    #[test]
+    fn an_empty_key_comes_from_the_providers_variable_only_at_its_own_address() {
+        VARIABLES.with_borrow_mut(|variables| {
+            variables.insert("OPENAI_API_KEY".into(), " sk-environment-key\n".into());
+            variables.insert("MOONSHOT_API_KEY".into(), "sk-moonshot-environment".into());
+        });
+        let mut settings = Settings::default();
+        settings.connection.provider = Provider::OpenAi;
+        settings.connection.base_url = "https://api.openai.com/v1/".into();
+        assert_eq!(
+            sent_key(&settings).as_deref(),
+            Some("Bearer sk-environment-key")
+        );
+        // An error quoting it back hides it like a typed key.
+        let hidden = Secrets::of(&settings.connection).hide("key sk-environment-key refused");
+        assert!(!hidden.contains("sk-environment-key"), "{hidden}");
+        // A typed key wins.
+        settings.connection.api_key = "sk-typed-key".into();
+        assert_eq!(sent_key(&settings).as_deref(), Some("Bearer sk-typed-key"));
+        // A gateway or proxy at another address is never sent the environment's key.
+        settings.connection.api_key.clear();
+        settings.connection.base_url = "https://gateway.example.com/v1".into();
+        assert_eq!(sent_key(&settings), None);
+        settings.connection.provider = Provider::Ollama;
+        settings.connection.base_url = Provider::Ollama.base_url().into();
+        assert_eq!(sent_key(&settings), None);
+        // The same provider's address in its other region is its own.
+        settings.connection.provider = Provider::Moonshot;
+        settings.connection.base_url = Provider::Moonshot.other_region().unwrap().into();
+        assert_eq!(
+            sent_key(&settings).as_deref(),
+            Some("Bearer sk-moonshot-environment")
+        );
+        VARIABLES.with_borrow_mut(|variables| variables.clear());
+        assert_eq!(sent_key(&settings), None);
+    }
 }
 
 #[cfg(test)]

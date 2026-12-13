@@ -32,7 +32,7 @@ impl Codec {
         let session_key = format!(
             "{}:{:x}",
             metadata,
-            Sha256::digest(settings.api_key.as_bytes())
+            Sha256::digest(settings.key_now().as_bytes())
         );
         let api = sessions()
             .lock()

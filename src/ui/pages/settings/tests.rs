@@ -374,6 +374,53 @@ fn the_api_key_page_is_linked_only_for_the_providers_own_address() {
 }
 
 #[test]
+fn an_empty_key_field_says_which_environment_variable_supplies_the_key() {
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let info = DataInfo {
+        path: None,
+        database_bytes: 0,
+        image_bytes: 0,
+        conversations: 0,
+        busy: false,
+        usage: Vec::new(),
+    };
+    let noted = |draft: &mut Settings| {
+        context.data_mut(|data| data.insert_temp(egui::Id::new("settings-tab"), Tab::Services));
+        let output = context.run(egui::RawInput::default(), |context| {
+            show(
+                context,
+                draft,
+                &ConnectionStatus::Idle,
+                None,
+                &info,
+                &UpdateStatus::Idle,
+            );
+        });
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text)
+                if text.galley.job.text == "正在使用环境变量 ANTHROPIC_API_KEY 中的 Key。")
+        })
+    };
+    let mut draft = Settings::default();
+    draft.connection.provider = crate::domain::settings::Provider::Anthropic;
+    draft.connection.base_url = crate::domain::settings::Provider::Anthropic
+        .base_url()
+        .into();
+    assert!(!noted(&mut draft));
+    crate::domain::settings::VARIABLES.with_borrow_mut(|variables| {
+        variables.insert("ANTHROPIC_API_KEY".into(), "sk-ant-environment".into())
+    });
+    assert!(noted(&mut draft));
+    draft.api_key = "sk-ant-typed".into();
+    assert!(!noted(&mut draft));
+    draft.api_key.clear();
+    draft.base_url = "https://gateway.example.com/v1".into();
+    assert!(!noted(&mut draft));
+    crate::domain::settings::VARIABLES.with_borrow_mut(|variables| variables.clear());
+}
+
+#[test]
 fn a_remote_server_that_asks_offers_to_sign_in_and_one_signed_in_to_offers_to_sign_out() {
     use crate::agent::mcp::oauth;
     let context = egui::Context::default();

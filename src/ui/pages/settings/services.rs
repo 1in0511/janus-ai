@@ -129,6 +129,17 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
         t!("输入 API Key", "Enter API key"),
         true,
     );
+    // An empty key at the provider's own address is taken from its usual variable.
+    if let Some((variable, _)) = draft.environment_key(false) {
+        ui.label(
+            RichText::new(tf!(
+                "正在使用环境变量 {} 中的 Key。",
+                "Using the key in the {} environment variable.",
+                variable
+            ))
+            .weak(),
+        );
+    }
     ui.label(RichText::new(t!("密钥保存在本机配置中，本地免密服务可留空。", "The API key is stored in local settings. Leave it empty for local services without one.")).weak());
     ui.add_space(8.);
     ui.horizontal(|ui| {

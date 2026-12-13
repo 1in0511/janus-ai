@@ -1,5 +1,5 @@
 use super::{ModelService, ReasoningProfile, Settings};
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeSet};
 
 impl Settings {
     pub(crate) fn service_available(&self, service: &ModelService) -> bool {
@@ -111,4 +111,70 @@ impl ModelService {
         reqwest::Url::parse(self.base_url.trim())
             .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
     }
+
+    /// The API key requests carry: the one typed in or, while the address is the
+    /// provider's own, the one in the environment variable its own tools read. The
+    /// first time, waits for the login shell's environment to be read.
+    pub(crate) fn key(&self) -> Cow<'_, str> {
+        self.key_with(true)
+    }
+
+    /// The same key without waiting for the login shell's environment.
+    pub(crate) fn key_now(&self) -> Cow<'_, str> {
+        self.key_with(false)
+    }
+
+    fn key_with(&self, wait: bool) -> Cow<'_, str> {
+        if !self.api_key.trim().is_empty() {
+            return Cow::Borrowed(&self.api_key);
+        }
+        self.environment_key(wait)
+            .map_or(Cow::Borrowed(""), |(_, key)| Cow::Owned(key))
+    }
+
+    /// The environment variable the key is taken from, and the key, when none is typed
+    /// in. Only at the provider's own address, in either region: a gateway, proxy or
+    /// any other address never gets a key it was not given.
+    pub(crate) fn environment_key(&self, wait: bool) -> Option<(&'static str, String)> {
+        if !self.api_key.trim().is_empty() {
+            return None;
+        }
+        let address = self.base_url.trim().trim_end_matches('/');
+        if address != self.provider.base_url() && Some(address) != self.provider.other_region() {
+            return None;
+        }
+        self.provider.key_variables().iter().find_map(|&name| {
+            let key = super::clean_key(&variable(name, wait)?);
+            (!key.is_empty()).then_some((name, key))
+        })
+    }
+}
+
+/// A variable of Janus's own environment or, as an app opened from the Finder or a
+/// desktop launcher lacks those a shell profile sets, of the login shell's.
+#[cfg(not(test))]
+fn variable(name: &str, wait: bool) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            let login = match wait {
+                true => Some(crate::platform::login::environment()),
+                false => crate::platform::login::environment_if_read(),
+            };
+            login?.get(name).cloned()
+        })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The environment variables a test sets: tests never read the real environment,
+    /// which may hold the developer's own keys.
+    pub(crate) static VARIABLES: std::cell::RefCell<std::collections::HashMap<String, String>> =
+        Default::default();
+}
+
+#[cfg(test)]
+fn variable(name: &str, _wait: bool) -> Option<String> {
+    VARIABLES.with_borrow(|variables| variables.get(name).cloned())
 }

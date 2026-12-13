@@ -27,7 +27,7 @@ pub(crate) fn origin(settings: &Settings) -> String {
         settings.base_url,
         settings.provider,
         settings.protocol,
-        settings.api_key
+        settings.key()
     ]);
     format!("{:x}", Sha256::digest(identity.to_string().as_bytes()))
 }
