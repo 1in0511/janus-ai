@@ -87,10 +87,12 @@ pub(super) async fn run(
     let timeout = args
         .get("timeout_ms")
         .map(|x| {
-            x.as_u64().filter(|x| (100..=600_000).contains(x)).ok_or(t!(
-                "timeout_ms 必须在 100 到 600000 之间",
-                "timeout_ms must be between 100 and 600000"
-            ))
+            crate::workspace::tools::whole_number(x)
+                .filter(|x| (100..=600_000).contains(x))
+                .ok_or(t!(
+                    "timeout_ms 必须在 100 到 600000 之间",
+                    "timeout_ms must be between 100 and 600000"
+                ))
         })
         .transpose()?
         .unwrap_or(120_000);

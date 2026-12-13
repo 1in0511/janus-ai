@@ -859,14 +859,8 @@ pub(super) fn execute(
                 None => text(bytes)?,
             }
         };
-        let start = args
-            .get("start_line")
-            .and_then(Value::as_u64)
-            .unwrap_or(1)
-            .max(1);
-        let count = args
-            .get("line_count")
-            .and_then(Value::as_u64)
+        let start = super::number(args, "start_line").unwrap_or(1).max(1);
+        let count = super::number(args, "line_count")
             .unwrap_or(200)
             .clamp(1, 400);
         let mut left_out = 0;

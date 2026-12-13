@@ -102,11 +102,7 @@ pub(super) fn execute(
         return Ok(json!({"path":relative,"created":true}));
     }
     let mut all = Vec::new();
-    let offset = args
-        .get("offset")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .min(100_000) as usize;
+    let offset = super::number(args, "offset").unwrap_or(0).min(100_000) as usize;
     let path = workspace.locate(&dir, relative, false)?;
     for entry in dir
         .read_dir(&path)

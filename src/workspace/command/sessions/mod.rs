@@ -211,7 +211,7 @@ impl TerminalManager {
                 let close = args
                     .get("close_stdin")
                     .map(|v| {
-                        v.as_bool().ok_or(t!(
+                        crate::workspace::tools::boolean(v).ok_or(t!(
                             "close_stdin 必须为布尔值",
                             "close_stdin must be a boolean"
                         ))

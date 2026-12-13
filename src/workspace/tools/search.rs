@@ -131,16 +131,8 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     if pattern.len() > 4096 {
         return Err(t!("搜索表达式过长", "The search expression is too long").into());
     }
-    let limit = args
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(100)
-        .clamp(1, 500) as usize;
-    let context = args
-        .get("context_lines")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .min(10) as usize;
+    let limit = super::number(args, "limit").unwrap_or(100).clamp(1, 500) as usize;
+    let context = super::number(args, "context_lines").unwrap_or(0).min(10) as usize;
     let glob_source = if name == "glob_files" {
         pattern
     } else {

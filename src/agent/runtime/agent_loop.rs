@@ -821,7 +821,7 @@ fn recall(
 ) -> String {
     let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
     let reference = args["ref"].as_str().unwrap_or("");
-    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+    let offset = crate::workspace::tools::number(&args, "offset").unwrap_or(0) as usize;
     if let Some(query) = args["query"].as_str().filter(|q| !q.trim().is_empty()) {
         return search(query, offset, frame, rounds, pending, page);
     }
@@ -852,7 +852,7 @@ fn recall(
             let args: Value = serde_json::from_str(&e.call.arguments).unwrap_or(Value::Null);
             args["ref"] == reference
                 && args.get("query").is_none_or(Value::is_null)
-                && args["offset"].as_u64().unwrap_or(0) as usize == offset
+                && crate::workspace::tools::number(&args, "offset").unwrap_or(0) as usize == offset
         })
         .count();
     if before > 0 {

@@ -1104,3 +1104,42 @@ fn notebooks_are_read_without_their_pictures_and_edited_whole() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn numbers_and_yes_or_no_written_as_text_are_read_as_meant() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let lines: String = (1..=10).map(|line| format!("line {line}\n")).collect();
+    fs::write(root.join("notes.txt"), &lines).unwrap();
+    // As smaller models write them: a number in a string, or with a zero fraction.
+    for (start, count) in [(json!("4"), json!("2")), (json!(4.0), json!(2))] {
+        let read = ok(
+            &workspace,
+            "read_file",
+            json!({"path":"notes.txt","start_line":start,"line_count":count}),
+        );
+        let value: serde_json::Value = serde_json::from_str(&read.output).unwrap();
+        assert_eq!(value["content"], "4: line 4\n5: line 5", "{}", read.output);
+    }
+    // "append": "true" adds to the file rather than replacing it.
+    ok(
+        &workspace,
+        "write_file",
+        json!({"path":"notes.txt","content":"line 11\n","append":"true"}),
+    );
+    let written = fs::read_to_string(root.join("notes.txt")).unwrap();
+    assert!(
+        written.starts_with("line 1\n") && written.ends_with("line 10\nline 11\n"),
+        "{written}"
+    );
+
+    use crate::workspace::tools::{boolean, whole_number};
+    assert_eq!(whole_number(&json!(" 12 ")), Some(12));
+    assert_eq!(whole_number(&json!(-1)), None);
+    assert_eq!(whole_number(&json!(2.5)), None);
+    assert_eq!(whole_number(&json!("ten")), None);
+    assert_eq!(boolean(&json!("False")), Some(false));
+    assert_eq!(boolean(&json!("yes please")), None);
+    assert_eq!(boolean(&json!(1)), None);
+    fs::remove_dir_all(root).unwrap();
+}

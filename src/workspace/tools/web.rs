@@ -122,7 +122,7 @@ async fn fetch_from(
             "url 应为完整的 http:// 或 https:// 地址",
             "url should be a full http:// or https:// address"
         ))?;
-    let start = args.get("start").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let start = super::number(args, "start").unwrap_or(0) as usize;
     if start > 0
         && let Some(document) = remembered(url.as_str())
     {

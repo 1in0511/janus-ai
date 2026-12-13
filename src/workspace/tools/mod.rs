@@ -79,7 +79,41 @@ pub(super) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, String>
 }
 
 pub(super) fn flag(value: &Value, key: &str) -> bool {
-    value.get(key).and_then(Value::as_bool).unwrap_or(false)
+    value.get(key).and_then(boolean).unwrap_or(false)
+}
+
+/// A whole-number argument named `key`; see [`whole_number`].
+pub(crate) fn number(value: &Value, key: &str) -> Option<u64> {
+    value.get(key).and_then(whole_number)
+}
+
+/// A whole number, also as smaller models write one: in a string, as `"50"`, or with a
+/// zero fraction, as `50.0`. Ignoring it instead would read from the wrong line.
+pub(crate) fn whole_number(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(number) => number.as_u64().or_else(|| {
+            number
+                .as_f64()
+                .filter(|n| n.fract() == 0.0 && (0.0..9.0e15).contains(n))
+                .map(|n| n as u64)
+        }),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// A yes or no, also as smaller models write one: `"true"` or `"false"` in a string.
+/// Ignoring `"append": "true"` would overwrite a file meant to be added to.
+pub(crate) fn boolean(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(yes) => Some(*yes),
+        Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 impl Workspace {
