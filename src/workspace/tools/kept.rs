@@ -14,6 +14,8 @@ pub(crate) const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const MAX_FILE: u64 = 256 << 20;
 const MAX_CALL: u64 = 1 << 30;
 const MAX_COPIES: usize = 2000;
+/// The most all copies take together: past it, the oldest go first.
+const MAX_TOTAL: u64 = 2 << 30;
 /// Folders of installed packages, build output and caches, which are made again rather
 /// than kept.
 const REBUILT: &[&str] = &[
@@ -38,22 +40,63 @@ pub(crate) fn folder() -> PathBuf {
     janus::paths::data_directory().join("deleted-files")
 }
 
-/// Removes what was kept longer ago than `KEPT_FOR`.
+/// Removes what was kept longer ago than `KEPT_FOR`, and the oldest of the rest while
+/// they take more than `MAX_TOTAL` together.
 pub(crate) fn prune() {
-    let Ok(entries) = std::fs::read_dir(folder()) else {
+    prune_in(&folder(), MAX_TOTAL);
+}
+
+fn prune_in(base: &Path, most: u64) {
+    let Ok(entries) = std::fs::read_dir(base) else {
         return;
     };
+    let mut left = Vec::new();
     for entry in entries.flatten() {
-        let old = entry
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let modified = entry
             .metadata()
             .and_then(|metadata| metadata.modified())
-            .ok()
+            .ok();
+        let old = modified
             .and_then(|at| at.elapsed().ok())
             .is_some_and(|age| age > KEPT_FOR);
-        if old && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        if old {
             let _ = std::fs::remove_dir_all(entry.path());
+        } else {
+            let path = entry.path();
+            left.push((modified, size_of(&path), path));
         }
     }
+    left.sort();
+    let mut total: u64 = left.iter().map(|(_, size, _)| size).sum();
+    for (_, size, path) in left {
+        if total <= most {
+            break;
+        }
+        if std::fs::remove_dir_all(path).is_ok() {
+            total -= size;
+        }
+    }
+}
+
+/// What the files in a folder take, its folders' included; links are not followed.
+fn size_of(path: &Path) -> u64 {
+    let mut total = 0;
+    let mut folders = vec![path.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(entry.path()),
+                Ok(kind) if kind.is_file() => {
+                    total += entry.metadata().map_or(0, |metadata| metadata.len());
+                }
+                _ => {}
+            }
+        }
+    }
+    total
 }
 
 /// The copies one tool call keeps, in a folder named for when and in which workspace.
@@ -265,6 +308,30 @@ mod tests {
         assert!(!old.exists());
         assert!(new.exists());
         std::fs::remove_dir_all(new).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_oldest_copies_go_first_once_all_take_too_much() {
+        let base = crate::workspace::fixture();
+        let hour = Duration::from_secs(60 * 60);
+        for (name, hours, size) in [("a", 3, 400), ("b", 2, 400), ("c", 1, 400)] {
+            let place = base.join(name).join("deep");
+            std::fs::create_dir_all(&place).unwrap();
+            std::fs::write(place.join("file"), vec![0u8; size]).unwrap();
+            let at = std::time::SystemTime::now() - hour * hours;
+            std::fs::File::open(base.join(name))
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        std::fs::write(base.join(".DS_Store"), [0u8; 4000]).unwrap();
+        prune_in(&base, 1000);
+        assert!(!base.join("a").exists(), "the oldest went");
+        assert!(base.join("b/deep/file").exists() && base.join("c/deep/file").exists());
+        prune_in(&base, 1000);
+        assert!(base.join("b").exists(), "nothing more once they fit");
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
