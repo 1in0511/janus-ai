@@ -116,7 +116,9 @@ impl Workspace {
     /// Models often copy a path in full, from the workspace's location they are told or
     /// from a command's output, so a path under that location, under the location on
     /// disk, or under /workspace, where the shell sees it, is taken as meant; `None` for
-    /// a relative path or one elsewhere.
+    /// a relative path or one elsewhere. Its parts are joined with `/` on every system,
+    /// as a relative path given to a tool is written, so a change is recorded the same
+    /// way however its path was given.
     pub(crate) fn inside(&self, raw: &str) -> Option<String> {
         let path = Path::new(raw);
         if !path.has_root() {
@@ -126,12 +128,15 @@ impl Workspace {
             .strip_prefix(self.shown_root())
             .or_else(|_| path.strip_prefix(&self.root))
             .or_else(|_| path.strip_prefix("/workspace"))
-            .ok()?
-            .to_string_lossy();
-        Some(if rest.is_empty() {
+            .ok()?;
+        let parts: Vec<_> = rest
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect();
+        Some(if parts.is_empty() {
             ".".into()
         } else {
-            rest.into_owned()
+            parts.join("/")
         })
     }
 
