@@ -207,7 +207,7 @@ fn remember_refusal(settings: &Settings) {
 /// says ("does not support tools"), DeepSeek ("does not support Function Calling") or
 /// OpenRouter ("No endpoints found that support tool use"). Other complaints about the
 /// tools, such as too many of them or a malformed tool message, are not a refusal.
-fn tools_refused(error: &str) -> bool {
+pub(super) fn tools_refused(error: &str) -> bool {
     let error = error.to_lowercase();
     let any = |words: &[&str]| words.iter().any(|word| error.contains(word));
     any(&["http 400", "http 404", "http 422"])

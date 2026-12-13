@@ -1238,7 +1238,20 @@ pub(super) async fn run(
                 result = stream_round(settings, &body, reporter, reply, false).await;
             }
         }
-        let mut turn = result?;
+        let mut turn = result.map_err(|error| {
+            if super::connectors::tools_refused(&error) {
+                // A chat without a workspace goes on without tools; this one cannot.
+                format!(
+                    "{error}\n\n{}",
+                    t!(
+                        "这个模型不能调用工具，而工作区对话要靠工具读文件、改文件和运行命令。请换一个支持工具调用的模型，或移除工作区，改为普通对话。",
+                        "This model cannot call tools, and a workspace chat works through them to read and change files and run commands. Pick a model that supports tool calls, or remove the workspace to chat without one."
+                    )
+                )
+            } else {
+                error
+            }
+        })?;
         if let Some(actual) = turn.usage.input_tokens().filter(|&n| n > 0) {
             super::super::context::calibrate(settings, estimate, actual as usize);
             scale = super::super::context::calibration(settings);

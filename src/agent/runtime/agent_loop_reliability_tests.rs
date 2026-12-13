@@ -795,3 +795,27 @@ fn a_search_match_says_where_to_read_on_from_it() {
         "{read}"
     );
 }
+
+#[test]
+fn a_model_that_takes_no_tools_says_what_a_workspace_chat_needs() {
+    let refused = r#"400:{"error":{"message":"registry.ollama.ai/library/gemma3:4b does not support tools"}}"#;
+    let (result, bodies) = drive_with(
+        |_| {},
+        vec![refused.to_string()],
+        vec![Message::text(Role::User, "看看这个项目")],
+    );
+    let error = result.unwrap_err();
+    assert!(error.contains("does not support tools"), "{error}");
+    assert!(error.contains("支持工具调用的模型"), "{error}");
+    assert_eq!(bodies.len(), 1);
+
+    // Other refusals keep their own words.
+    let other = r#"400:{"error":{"message":"Invalid value for temperature"}}"#;
+    let (result, _) = drive_with(
+        |_| {},
+        vec![other.to_string()],
+        vec![Message::text(Role::User, "看看这个项目")],
+    );
+    let error = result.unwrap_err();
+    assert!(!error.contains("支持工具调用的模型"), "{error}");
+}
