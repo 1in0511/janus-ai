@@ -69,7 +69,7 @@ impl JanusApp {
         }
         self.connection_status = ConnectionStatus::Testing;
         let mut settings = self.settings_draft.clone();
-        settings.api_key = settings.api_key.trim().to_owned();
+        settings.api_key = crate::domain::settings::clean_key(&settings.api_key);
         self.background_requests
             .push(BackgroundRequest::ConnectionTest {
                 settings,

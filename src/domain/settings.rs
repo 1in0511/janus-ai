@@ -26,6 +26,28 @@ pub(crate) enum ApiProtocol {
     Ollama,
 }
 
+/// An API key as pasted, without what often comes with it: a `Bearer ` in front, quotes
+/// around it, or spaces and line breaks from the page it was copied from. No key has
+/// them, and in a request header they make it fail.
+pub(crate) fn clean_key(key: &str) -> String {
+    let mut key = key.trim();
+    if key
+        .get(..7)
+        .is_some_and(|start| start.eq_ignore_ascii_case("bearer "))
+    {
+        key = key[7..].trim();
+    }
+    for quote in ['"', '\'', '`'] {
+        if let Some(inner) = key
+            .strip_prefix(quote)
+            .and_then(|key| key.strip_suffix(quote))
+        {
+            key = inner;
+        }
+    }
+    key.split_whitespace().collect()
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct ModelService {
@@ -395,7 +417,7 @@ impl Settings {
     pub(crate) fn normalize(&mut self) {
         for service in std::iter::once(&mut self.connection).chain(&mut self.other_services) {
             service.base_url = service.base_url.trim().trim_end_matches('/').to_owned();
-            service.api_key = service.api_key.trim().to_owned();
+            service.api_key = clean_key(&service.api_key);
             service.max_output_tokens = service
                 .max_output_tokens
                 .map(|tokens| tokens.clamp(1, 262_144));

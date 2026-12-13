@@ -309,3 +309,24 @@ fn the_system_proxy_reaches_commands_with_its_exceptions() {
     let (proxies, _) = super::network::system_proxy_from(&six);
     assert_eq!(proxies[2].1, "http://[::1]:7891");
 }
+
+#[test]
+fn pasted_api_keys_lose_a_bearer_prefix_quotes_and_line_breaks() {
+    for (pasted, key) in [
+        ("  sk-abc123  ", "sk-abc123"),
+        ("Bearer sk-abc123", "sk-abc123"),
+        ("bearer  sk-abc123\n", "sk-abc123"),
+        ("\"sk-abc123\"", "sk-abc123"),
+        ("'sk-abc123'", "sk-abc123"),
+        ("sk-abc\n123", "sk-abc123"),
+        ("Bearer", "Bearer"),
+        ("", ""),
+        ("密钥 ", "密钥"),
+    ] {
+        assert_eq!(clean_key(pasted), key, "{pasted:?}");
+    }
+    let mut settings = Settings::default();
+    settings.connection.api_key = "Bearer \"sk-abc123\"".into();
+    settings.normalize();
+    assert_eq!(settings.api_key, "sk-abc123");
+}

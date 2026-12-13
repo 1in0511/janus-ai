@@ -6,6 +6,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Added
 
+- An API key pasted with a `Bearer ` in front, quotes around it, or a line break from the page it was copied from is saved without them, instead of failing every request.
 - A service address given as a full endpoint copied from a provider's example, such as `…/v1/chat/completions`, `/messages`, `/responses` or `/models`, is read as the address before it; and one that names a server alone, such as `https://api.example.com`, is tried at `/v1` when testing the connection finds nothing there, and changed to it, with a note, if the service answers.
 - An API key for Kimi (Moonshot), Qwen, MiniMax or SiliconFlow from the provider's other region works with the same preset: these providers keep accounts in mainland China and elsewhere apart, so when the preset's address refuses the key or cannot be reached, loading the models or testing the connection tries the other region's address, and moves the service there, with a note, if the key works there. An address of your own is left alone.
 - Release builds can be signed: with a Developer ID certificate and an Apple ID among the repository's secrets, the macOS app and disk image are signed and notarized, so macOS opens them without asking; with a code-signing certificate, the Windows program, in the installer and the portable zip, and the installer itself are signed. Without those secrets the installers are built as before. CONTRIBUTING.md lists them.
