@@ -1,5 +1,8 @@
 use super::{code_block::code, *};
-use super::{code_block::diff::*, preview::preview_request};
+use super::{
+    code_block::diff::*,
+    preview::{browser_page, preview_request},
+};
 use crate::domain::changes::FileChange;
 use crate::ui::theme::CODE_FONT_SIZE;
 use eframe::egui;

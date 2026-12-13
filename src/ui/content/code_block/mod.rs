@@ -2,7 +2,7 @@ pub(super) mod diff;
 
 use super::{
     language::{language_for_path, normalize_language},
-    preview::{PreviewRegion, PreviewRequest, preview_request},
+    preview::{PreviewRegion, PreviewRequest, browser_page, preview_request},
 };
 use crate::{
     domain::changes::{Diff, FileChange, LineKind},
@@ -255,19 +255,35 @@ fn code_block(
                         });
                         ui.ctx().request_repaint();
                     }
-                    if let Some(request) = &request
+                    // A Mermaid diagram is drawn only in the browser, which may load
+                    // the library; the preview here reaches no network.
+                    let diagram = request.is_none() && language == "mermaid";
+                    if (request.is_some() || diagram)
                         && ui
                             .small_button(
                                 RichText::new(t!("浏览器", "Browser"))
                                     .size(code_font_size(ui.ctx())),
                             )
-                            .on_hover_text(t!(
-                                "在浏览器中打开：页面可以联网，加载它引用的脚本和样式",
-                                "Open in the browser, where the page can reach the network for the scripts and styles it uses"
-                            ))
+                            .on_hover_text(if diagram {
+                                t!(
+                                    "在浏览器中画出这张图：页面会从 jsDelivr、unpkg 或 npmmirror 加载 Mermaid",
+                                    "Draw this diagram in the browser, which loads Mermaid from jsDelivr, unpkg or npmmirror"
+                                )
+                            } else {
+                                t!(
+                                    "在浏览器中打开：页面可以联网，加载它引用的脚本和样式",
+                                    "Open in the browser, where the page can reach the network for the scripts and styles it uses"
+                                )
+                            })
                             .clicked()
                     {
-                        open_in_browser(ui.ctx(), &request.html);
+                        let page = match &request {
+                            Some(request) => Some(request.html.clone()),
+                            None => browser_page(language, source),
+                        };
+                        if let Some(page) = page {
+                            open_in_browser(ui.ctx(), &page);
+                        }
                     }
                     if let Some(diff) = diff {
                         ui.label(
