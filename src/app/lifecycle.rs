@@ -231,7 +231,7 @@ impl JanusApp {
             egui::TopBottomPanel::bottom("notice").show(context, |ui| {
                 ui.add(egui::Label::new(notice).wrap());
                 if unreadable {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if let Some(backup) = &backup {
                             restore = ui
                                 .button(tf!(
