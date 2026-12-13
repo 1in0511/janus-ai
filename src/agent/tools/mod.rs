@@ -531,10 +531,14 @@ impl SessionTools {
         if !self.allowed(name) {
             return unavailable();
         }
-        let args = match crate::workspace::tools::arguments(source) {
+        let mut args = match crate::workspace::tools::arguments(source) {
             Ok(args) => args,
             Err(error) => return ToolResult::new(Err(error), Vec::new()),
         };
+        // Fitted before it is shown for approval, so what is approved is what runs.
+        if let Some(tool) = catalog::get(name) {
+            catalog::fit(&tool.parameters, &mut args);
+        }
         if let Err(error) = self.approve(name, &args, interaction).await {
             return ToolResult::new(Err(error), Vec::new());
         }

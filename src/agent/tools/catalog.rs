@@ -145,6 +145,150 @@ pub(crate) fn counterpart(name: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+/// Names other agents' tools give an argument, by the name a built-in tool gives it.
+const SYNONYMS: &[(&str, &[&str])] = &[
+    (
+        "path",
+        &[
+            "file_path",
+            "filepath",
+            "file",
+            "filename",
+            "file_name",
+            "absolute_path",
+            "relative_path",
+            "target_file",
+            "dir_path",
+            "directory",
+            "directory_path",
+            "dir",
+            "folder",
+            "target_directory",
+        ],
+    ),
+    (
+        "old_text",
+        &[
+            "old_string",
+            "old_str",
+            "old",
+            "old_content",
+            "search",
+            "find",
+        ],
+    ),
+    (
+        "new_text",
+        &[
+            "new_string",
+            "new_str",
+            "new",
+            "new_content",
+            "replace",
+            "replacement",
+        ],
+    ),
+    (
+        "content",
+        &[
+            "contents",
+            "file_text",
+            "text",
+            "data",
+            "body",
+            "new_content",
+        ],
+    ),
+    (
+        "command",
+        &[
+            "cmd",
+            "script",
+            "command_line",
+            "commandline",
+            "shell_command",
+        ],
+    ),
+    (
+        "working_directory",
+        &["cwd", "workdir", "working_dir", "directory", "dir"],
+    ),
+    (
+        "source",
+        &["src", "from", "source_path", "old_path", "from_path"],
+    ),
+    (
+        "destination",
+        &[
+            "dst",
+            "dest",
+            "to",
+            "destination_path",
+            "new_path",
+            "target",
+            "target_path",
+        ],
+    ),
+    (
+        "pattern",
+        &[
+            "glob_pattern",
+            "query",
+            "search",
+            "search_term",
+            "regex_pattern",
+        ],
+    ),
+    (
+        "query",
+        &["q", "search_query", "search", "search_term", "keywords"],
+    ),
+    ("url", &["uri", "link", "href", "website"]),
+    (
+        "start_line",
+        &["offset", "start", "line", "from_line", "line_start"],
+    ),
+    ("line_count", &["limit", "lines", "num_lines", "max_lines"]),
+    ("session_id", &["session", "id", "process_id"]),
+    ("input", &["text", "data", "stdin"]),
+    ("case_insensitive", &["ignore_case"]),
+    ("include_hidden", &["hidden"]),
+    ("context_lines", &["context"]),
+];
+/// Arguments as smaller models write them, made into what the tool's schema asks for: a
+/// number or yes-or-no written as text (`"50"`, `"true"`), and an argument under the
+/// name another agent's tool gives it (`file_path`, `old_string`) where the tool takes no
+/// such argument and only one such name was used. The schema turns away anything else.
+pub(crate) fn fit(parameters: &Value, args: &mut Value) {
+    let (Some(properties), Some(args)) =
+        (parameters["properties"].as_object(), args.as_object_mut())
+    else {
+        return;
+    };
+    for (wanted, others) in SYNONYMS {
+        if !properties.contains_key(*wanted) || args.contains_key(*wanted) {
+            continue;
+        }
+        let mut used = others
+            .iter()
+            .filter(|other| args.contains_key(**other) && !properties.contains_key(**other));
+        if let (Some(other), None) = (used.next(), used.next())
+            && let Some(value) = args.remove(*other)
+        {
+            args.insert((*wanted).to_owned(), value);
+        }
+    }
+    for (key, value) in args.iter_mut() {
+        let fitted = match properties.get(key).and_then(|p| p["type"].as_str()) {
+            Some("integer") => crate::workspace::tools::whole_number(value).map(Value::from),
+            Some("boolean") => crate::workspace::tools::boolean(value).map(Value::from),
+            _ => None,
+        };
+        if let Some(fitted) = fitted {
+            *value = fitted;
+        }
+    }
+}
 pub(crate) fn group(name: &str) -> Option<&str> {
     if matches!(name, "load_skill" | "load_project_instructions") {
         Some("workspace-browser")

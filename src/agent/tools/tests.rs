@@ -556,3 +556,55 @@ async fn a_tool_name_is_taken_as_meant_only_where_one_offered_tool_fits_it() {
     );
     session.shutdown();
 }
+
+#[tokio::test]
+async fn arguments_as_smaller_models_and_other_agents_write_them_run_as_meant() {
+    let fixture = Fixture::new();
+    let root = fixture.session.workspace().root.clone();
+    let text = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+    fs::write(root.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    // Numbers and yes-or-no written as text pass the tool's schema as meant.
+    let out = fixture
+        .call(
+            "read_file",
+            json!({"path":"a.txt","start_line":"2","line_count":"1"}),
+        )
+        .await
+        .to_string();
+    assert!(out.contains("two") && !out.contains("three"), "{out}");
+    let out = fixture
+        .call(
+            "write_file",
+            json!({"path":"a.txt","content":"four\n","append":"true"}),
+        )
+        .await;
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(text("a.txt"), "one\ntwo\nthree\nfour\n");
+    // The names Claude Code's tools give these arguments.
+    let out = fixture
+        .call(
+            "edit_file",
+            json!({"file_path":"a.txt","old_string":"four","new_string":"five"}),
+        )
+        .await;
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(text("a.txt"), "one\ntwo\nthree\nfive\n");
+    let out = fixture
+        .call(
+            "read_file",
+            json!({"file_path":"a.txt","offset":3,"limit":1}),
+        )
+        .await
+        .to_string();
+    assert!(out.contains("three") && !out.contains("five"), "{out}");
+    // Two names for one argument are not chosen between, and text that is no number
+    // is still turned away.
+    for args in [
+        json!({"file_path":"a.txt","filename":"b.txt"}),
+        json!({"path":"a.txt","start_line":"two"}),
+        json!({"path":"a.txt","start_line":"-1"}),
+    ] {
+        let out = fixture.call("read_file", args.clone()).await;
+        assert!(out["error"].is_string(), "{args}: {out}");
+    }
+}
