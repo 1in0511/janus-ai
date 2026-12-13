@@ -120,6 +120,12 @@ jobs:
     needs: package
     runs-on: ubuntu-latest
     steps:
+      # Only for the release notes, which come from CHANGELOG.md.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -137,9 +143,20 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           ls -l dist
+          # The notes are the CHANGELOG section headed with this version, such as
+          # "## 1.2.0", up to the next version's heading.
+          version="${GITHUB_REF_NAME#v}"
+          awk -v heading="## $version" '
+            $0 == heading { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "Release notes pending: CHANGELOG.md has no section headed \"## $version\"." > "$RUNNER_TEMP/notes.md"
+          fi
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else
             gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
-              --title "Janus ${GITHUB_REF_NAME#v}" --notes "Release notes pending."
+              --title "Janus $version" --notes-file "$RUNNER_TEMP/notes.md"
           fi

@@ -54,8 +54,8 @@ Add a test with each fix or feature. Interface code is tested too: the tests dri
 
 ## Releasing
 
-1. Raise `version` in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and move the notes under Unreleased in `CHANGELOG.md` to a heading for the new version.
-2. Push a tag for it, such as `v1.2.0`. The Release workflow builds the installers on macOS (Apple silicon and Intel), Windows and Linux and attaches them, with `SHA256SUMS`, to a draft release. Check the draft, then publish it.
+1. Raise `version` in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and move the notes under Unreleased in `CHANGELOG.md` to a heading for the new version, such as `## 1.2.0`.
+2. Push a tag for it, such as `v1.2.0`. The Release workflow builds the installers on macOS (Apple silicon and Intel), Windows and Linux and attaches them, with `SHA256SUMS`, to a draft release whose notes are that CHANGELOG section. Check the draft, then publish it.
 
 Signing is optional. Without it the macOS app is signed ad hoc and the Windows installer is unsigned, so macOS and SmartScreen ask before the first start, as the README explains. To sign, add these repository secrets under Settings → Secrets and variables → Actions:
 
