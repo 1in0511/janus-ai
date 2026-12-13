@@ -1271,6 +1271,7 @@ pub(super) async fn run(
                 usage: super::super::context::turn_usage(settings, &turn, estimate, false),
             });
         }
+        tools.resolve_names(&mut turn.calls);
         if turn.calls.is_empty() {
             if let Err(error) = turn.validate_tool_text() {
                 // Tool markup printed as prose is not a reply; it leaves nothing behind.

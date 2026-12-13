@@ -836,3 +836,40 @@ fn a_local_server_with_a_short_context_is_named_and_the_window_setting_shown() {
         "{error}"
     );
 }
+
+#[test]
+fn a_tool_name_written_with_a_namespace_runs_the_tool_meant_and_an_unknown_one_is_pointed_at_it() {
+    // Some servers pass a namespace or a format's markers on with the name; some models
+    // call the tools of the agent they were trained on.
+    let (result, sent) = drive_model(
+        "fixture",
+        vec![
+            call("functions.read_file", json!({"path":"notes.txt"})),
+            call(
+                "read_file<|channel|>commentary",
+                json!({"path":"notes.txt"}),
+            ),
+            call("Bash", json!({"command":"cat notes.txt"})),
+            answer("done"),
+        ],
+        vec![Message::text(Role::User, "读一下笔记")],
+        &[("notes.txt", "第一行笔记")],
+    );
+    assert_eq!(result.unwrap(), "done");
+    for round in [1, 2] {
+        let shown = tool_results(&sent[round]).pop().unwrap();
+        assert!(shown.contains("第一行笔记"), "{shown}");
+    }
+    // It is replayed under the name of the tool that ran.
+    let replayed: Vec<String> = messages_of(&sent[1])
+        .iter()
+        .filter_map(|m| m["tool_calls"][0]["function"]["name"].as_str())
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(replayed, ["read_file"]);
+    let told = tool_results(&sent[3]).pop().unwrap();
+    assert!(
+        told.contains("Bash") && told.contains("请改用 run_command") && told.contains("read_file"),
+        "{told}"
+    );
+}

@@ -491,3 +491,68 @@ fn an_approval_shows_a_long_command_whole_or_its_end_at_least() {
         "the cut is said"
     );
 }
+
+#[tokio::test]
+async fn a_tool_name_is_taken_as_meant_only_where_one_offered_tool_fits_it() {
+    let fixture = Fixture::new();
+    let mut calls: Vec<crate::inference::ToolCall> = [
+        "functions.read_file",
+        "default_api:list_directory",
+        "read_file<|channel|>commentary json",
+        "ReadFile",
+        " `write-file` ",
+        "run_command",
+        "Bash",
+        "read",
+        "functions.",
+    ]
+    .into_iter()
+    .map(|name| crate::inference::ToolCall {
+        name: name.into(),
+        ..Default::default()
+    })
+    .collect();
+    fixture.session.resolve_names(&mut calls);
+    let names: Vec<&str> = calls.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "read_file",
+            "list_directory",
+            "read_file",
+            "read_file",
+            "write_file",
+            "run_command",
+            "Bash",
+            "read",
+            "functions.",
+        ]
+    );
+    let told = fixture.call("Read", json!({"file_path":"a.txt"})).await;
+    let told = told["error"].as_str().unwrap();
+    assert!(
+        told.contains("请改用 read_file") && told.contains("glob_files"),
+        "{told}"
+    );
+    let told = fixture.call("TodoWrite", json!({})).await;
+    let told = told["error"].as_str().unwrap();
+    assert!(
+        !told.contains("请改用") && told.contains("read_file"),
+        "{told}"
+    );
+
+    // A chat without a workspace offers none of them, and says so.
+    let session = SessionTools::connectors().unwrap();
+    let mut calls = vec![crate::inference::ToolCall {
+        name: "functions.read_file".into(),
+        ..Default::default()
+    }];
+    session.resolve_names(&mut calls);
+    assert_eq!(calls[0].name, "functions.read_file");
+    let told = session.execute("Bash", "{}", None, |_| {}).await.output;
+    assert!(
+        told.contains("这个对话不提供工具") && !told.contains("run_command"),
+        "{told}"
+    );
+    session.shutdown();
+}

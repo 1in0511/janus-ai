@@ -80,6 +80,71 @@ pub(crate) fn groups() -> [(&'static str, &'static str); 9] {
         ("mcp", t!("MCP 服务器工具", "MCP server tools")),
     ]
 }
+/// A tool name reduced to what tells it apart, so `read_file`, `ReadFile` and
+/// `read-file` are one name.
+pub(crate) fn key(name: &str) -> String {
+    name.chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+/// The name a model wrote, without what some servers pass on around it: a namespace
+/// (`functions.read_file`, `default_api:read_file`) or a format's markers
+/// (`read_file<|channel|>commentary`).
+pub(crate) fn bare(name: &str) -> &str {
+    let mut name = name.trim();
+    if let Some(at) = name.find("<|") {
+        name = &name[..at];
+    }
+    name = name.split_whitespace().next().unwrap_or("");
+    loop {
+        let rest = ["functions", "function", "default_api", "tools", "tool"]
+            .iter()
+            .find_map(|space| {
+                let rest = name.strip_prefix(space)?;
+                rest.strip_prefix(['.', ':', '/'])
+            });
+        match rest {
+            Some(rest) => name = rest,
+            None => return name.trim_matches(['"', '\'', '`']),
+        }
+    }
+}
+/// The built-in tool that does what a tool of another agent, called by its name, does:
+/// models trained on those agents call them here too.
+pub(crate) fn counterpart(name: &str) -> Option<&'static str> {
+    Some(match key(bare(name)).as_str() {
+        "read" | "view" | "cat" | "open" | "openfile" | "readtextfile" | "readfiles" => "read_file",
+        "bash" | "shell" | "sh" | "zsh" | "powershell" | "terminal" | "exec" | "execute"
+        | "executecommand" | "runshellcommand" | "runterminalcmd" | "runterminalcommand"
+        | "localshell" | "runcmd" | "cmd" | "command" | "runbash" => "run_command",
+        "edit"
+        | "multiedit"
+        | "strreplace"
+        | "strreplaceeditor"
+        | "strreplacebasededittool"
+        | "replace"
+        | "replaceinfile"
+        | "searchreplace"
+        | "editfiles" => "edit_file",
+        "write" | "create" | "createfile" | "writetofile" | "newfile" => "write_file",
+        "glob" | "find" | "findfiles" | "filesearch" | "findbyname" => "glob_files",
+        "grep" | "rg" | "ripgrep" | "search" | "grepsearch" | "codebasesearch" | "searchcode"
+        | "searchfile" => "search_files",
+        "ls" | "dir" | "listdir" | "listfiles" | "listfolder" => "list_directory",
+        "webfetch" | "fetch" | "browse" | "openurl" | "readurl" | "fetchwebpage" | "curl" => {
+            "fetch_url"
+        }
+        "searchweb" | "googlesearch" | "bingsearch" | "internetsearch" => "web_search",
+        "applydiff" | "patch" | "diff" => "apply_patch",
+        "mkdir" | "createfolder" => "create_directory",
+        "rm" | "delete" | "remove" | "deletepath" => "delete_file",
+        "mv" | "move" | "rename" | "renamefile" | "movefile" => "move_path",
+        "cp" | "copy" => "copy_file",
+        "askfollowupquestion" | "askquestion" | "question" | "ask" => "ask_user",
+        _ => return None,
+    })
+}
 pub(crate) fn group(name: &str) -> Option<&str> {
     if matches!(name, "load_skill" | "load_project_instructions") {
         Some("workspace-browser")

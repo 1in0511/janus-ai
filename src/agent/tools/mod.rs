@@ -296,6 +296,68 @@ impl SessionTools {
         }
         catalog::group(name).is_some_and(|group| !self.0.disabled.locked().contains(group))
     }
+    /// The names of the tools this session offers, built-in, skill and MCP.
+    fn offered_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = catalog::TOOLS.iter().map(|t| t.name.clone()).collect();
+        names.extend(
+            self.0
+                .knowledge
+                .locked()
+                .definitions()
+                .iter()
+                .filter_map(|d| d["name"].as_str().map(str::to_owned)),
+        );
+        names.extend(self.0.remote.locked().iter().map(|t| t.name().to_owned()));
+        names.retain(|name| self.offered(name));
+        names
+    }
+    /// Gives each call the name of the offered tool its model meant, where a server
+    /// passed a namespace or a format's markers on with the name, or the model changed
+    /// its case: such a call runs as meant and is replayed under the right name.
+    pub(crate) fn resolve_names(&self, calls: &mut [crate::inference::ToolCall]) {
+        let mut names = None;
+        for call in calls {
+            if self.offered(&call.name) {
+                continue;
+            }
+            let names = names.get_or_insert_with(|| self.offered_names());
+            let wanted = catalog::key(catalog::bare(&call.name));
+            let mut meant = names.iter().filter(|name| catalog::key(name) == wanted);
+            if let (Some(meant), None) = (meant.next(), meant.next()) {
+                crate::trace::event(
+                    || json!({"event":"tool_name_resolved","written":call.name,"meant":meant}),
+                );
+                call.name = meant.clone();
+            }
+        }
+    }
+    /// What a call to a tool this session does not offer is told: the tool it may have
+    /// meant, and the tools there are.
+    fn not_offered(&self, name: &str) -> String {
+        let names = self.offered_names();
+        let mut message = tf!(
+            "这个对话没有名为 {name} 的工具。",
+            "This chat has no tool named {name}."
+        );
+        if let Some(meant) = catalog::counterpart(name).filter(|m| names.iter().any(|n| n == m)) {
+            message += &tf!("请改用 {meant}。", " Use {meant} instead.");
+        }
+        const SHOWN: usize = 40;
+        let mut listed = names
+            .iter()
+            .take(SHOWN)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if names.len() > SHOWN {
+            listed += &tf!(" 等另外 {} 个", " and {} more", names.len() - SHOWN);
+        }
+        message += &match names.is_empty() {
+            true => t!("这个对话不提供工具。", " This chat offers no tools.").to_owned(),
+            false => tf!("可用的工具：{listed}", " Tools available: {listed}"),
+        };
+        message
+    }
     /// Disable git settings and hooks that commands added since the first one; a
     /// background process may have written them after its tool call returned.
     fn sweep_git(&self) -> Vec<String> {
@@ -449,7 +511,7 @@ impl SessionTools {
             )
         };
         if !self.offered(name) {
-            return unavailable();
+            return ToolResult::new(Err(self.not_offered(name)), Vec::new());
         }
         if COMMAND_TOOLS.contains(&name) {
             self.0

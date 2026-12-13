@@ -57,7 +57,7 @@ pub(super) async fn run(
     let mut pictures: Vec<usize> = Vec::new();
     for round in 1..=MAX_ROUNDS {
         let mut refitted = false;
-        let (turn, estimate) = loop {
+        let (mut turn, estimate) = loop {
             let (body, estimate) = loop {
                 let mut body = inference::request_body(settings, &messages);
                 body["tools"] = specs.clone();
@@ -109,6 +109,7 @@ pub(super) async fn run(
                 usage: super::super::context::turn_usage(settings, &turn, estimate, false),
             });
         }
+        tools.resolve_names(&mut turn.calls);
         if turn.calls.is_empty() {
             if let Err(error) = turn.validate_tool_text() {
                 // Tool markup printed as prose is not a reply; it leaves nothing behind.
