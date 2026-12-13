@@ -1,4 +1,5 @@
 pub(crate) mod catalog;
+mod patch_text;
 
 use super::{Emit, Event};
 use crate::{
@@ -533,8 +534,17 @@ impl SessionTools {
         }
         let mut args = match crate::workspace::tools::arguments(source) {
             Ok(args) => args,
+            // A patch given as the whole arguments, with no JSON around it.
+            Err(_) if name == "apply_patch" && patch_text::looks_like(source) => {
+                json!({ "patch": source })
+            }
             Err(error) => return ToolResult::new(Err(error), Vec::new()),
         };
+        if name == "apply_patch"
+            && let Err(error) = patch_text::adopt(&mut args)
+        {
+            return ToolResult::new(Err(error), Vec::new());
+        }
         // Fitted before it is shown for approval, so what is approved is what runs.
         if let Some(tool) = catalog::get(name) {
             catalog::fit(&tool.parameters, &mut args);

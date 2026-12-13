@@ -1,0 +1,171 @@
+//! Patches written as text for `apply_patch`, as models trained on other agents write
+//! them: Codex's `*** Begin Patch` format and unified diffs. Each hunk becomes an exact
+//! replacement of its context and removed lines by its context and added lines, which
+//! `apply_patch` checks against the files before it writes any.
+
+use serde_json::{Value, json};
+
+/// Whether a text is a patch in one of the formats taken.
+pub(super) fn looks_like(text: &str) -> bool {
+    let text = text.trim_start();
+    text.starts_with("*** Begin Patch")
+        || text.starts_with("*** Update File:")
+        || text.starts_with("diff --git")
+        || (text.starts_with("--- ") && text.contains("\n+++ "))
+}
+
+/// The arguments of an `apply_patch` call that gave a patch as text in place of edits:
+/// the whole arguments, `edits` or the one text argument there is, under any name.
+pub(super) fn adopt(args: &mut Value) -> Result<(), String> {
+    let text = match args.get("edits") {
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => None,
+        None => {
+            let texts: Vec<&str> = args
+                .as_object()
+                .into_iter()
+                .flat_map(|object| object.values())
+                .filter_map(Value::as_str)
+                .collect();
+            match texts.as_slice() {
+                [text] => Some((*text).to_owned()),
+                _ => None,
+            }
+        }
+    };
+    if let Some(text) = text.filter(|text| looks_like(text)) {
+        *args = json!({ "edits": edits(&text)? });
+    }
+    Ok(())
+}
+
+fn edits(text: &str) -> Result<Vec<Value>, String> {
+    let other_tool = |tool: &str, path: &str| {
+        tf!(
+            "补丁要对 {path} 做的事 apply_patch 做不了；请用 {tool}，并把其余改动作为 edits 传给 apply_patch",
+            "apply_patch cannot do what the patch does to {path}; use {tool} for it, and pass the other changes to apply_patch as edits"
+        )
+    };
+    let codex = text.trim_start().starts_with("*** ");
+    let mut edits = Vec::new();
+    let mut hunk = Hunk::default();
+    let mut path: Option<String> = None;
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if codex {
+            if let Some(name) = line.strip_prefix("*** Update File:") {
+                hunk.close(path.as_deref(), &mut edits)?;
+                path = Some(name.trim().to_owned());
+                continue;
+            }
+            for (mark, tool) in [
+                ("*** Add File:", "write_file"),
+                ("*** Delete File:", "delete_file"),
+                ("*** Move to:", "move_path"),
+            ] {
+                if let Some(name) = line.strip_prefix(mark) {
+                    return Err(other_tool(tool, name.trim()));
+                }
+            }
+            if line.starts_with("*** ") {
+                hunk.close(path.as_deref(), &mut edits)?;
+                continue;
+            }
+        } else {
+            if line.starts_with("diff --git")
+                || line.starts_with("index ")
+                || line.starts_with("similarity index")
+                || line.starts_with("rename ")
+                || line.contains(" file mode ")
+            {
+                hunk.close(path.as_deref(), &mut edits)?;
+                continue;
+            }
+            // A header pair; a removed line that starts with `--` has no `+++` after it.
+            if let Some(from) = line.strip_prefix("--- ")
+                && let Some(to) = lines.peek().and_then(|next| next.strip_prefix("+++ "))
+            {
+                hunk.close(path.as_deref(), &mut edits)?;
+                let (from, to) = (file_name(from), file_name(to));
+                lines.next();
+                match (from, to) {
+                    (None, Some(to)) => return Err(other_tool("write_file", &to)),
+                    (Some(from), None) => return Err(other_tool("delete_file", &from)),
+                    (Some(from), Some(to)) if from != to => {
+                        return Err(other_tool("move_path", &from));
+                    }
+                    (_, to) => path = to,
+                }
+                continue;
+            }
+        }
+        if line.starts_with("@@") {
+            hunk.close(path.as_deref(), &mut edits)?;
+            continue;
+        }
+        match line.chars().next() {
+            Some('+') => hunk.new.push(&line[1..]),
+            Some('-') => hunk.old.push(&line[1..]),
+            Some('\\') => {}
+            // A context line, as written or with its leading space left out.
+            _ => {
+                let line = line.strip_prefix(' ').unwrap_or(line);
+                hunk.old.push(line);
+                hunk.new.push(line);
+            }
+        }
+    }
+    hunk.close(path.as_deref(), &mut edits)?;
+    if edits.is_empty() {
+        return Err(t!("补丁里没有要做的改动", "The patch holds no changes to make").into());
+    }
+    Ok(edits)
+}
+
+/// A unified diff's file name without its `a/` or `b/`, or none for `/dev/null`.
+fn file_name(header: &str) -> Option<String> {
+    // A date may follow the name after a tab.
+    let name = header.split('\t').next().unwrap_or(header).trim();
+    if name == "/dev/null" {
+        return None;
+    }
+    let name = name
+        .strip_prefix("a/")
+        .or_else(|| name.strip_prefix("b/"))
+        .unwrap_or(name);
+    Some(name.to_owned())
+}
+
+#[derive(Default)]
+struct Hunk<'a> {
+    old: Vec<&'a str>,
+    new: Vec<&'a str>,
+}
+
+impl Hunk<'_> {
+    fn close(&mut self, path: Option<&str>, edits: &mut Vec<Value>) -> Result<(), String> {
+        let (old, new) = (std::mem::take(&mut self.old), std::mem::take(&mut self.new));
+        if old == new {
+            return Ok(());
+        }
+        let Some(path) = path else {
+            return Err(t!(
+                "补丁没有说明要改哪个文件",
+                "The patch does not say which file it changes"
+            )
+            .into());
+        };
+        if old.iter().all(|line| line.trim().is_empty()) {
+            return Err(tf!(
+                "补丁中对 {path} 的一段只有新增的行，没有上下文，无法确定位置；请带上它前后的几行",
+                "A hunk for {path} only adds lines and has no context to place them by; include a few lines around it"
+            ));
+        }
+        edits.push(json!({
+            "path": path,
+            "old_text": old.join("\n"),
+            "new_text": new.join("\n"),
+        }));
+        Ok(())
+    }
+}

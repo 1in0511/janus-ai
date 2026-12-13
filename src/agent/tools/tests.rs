@@ -702,3 +702,54 @@ fn a_command_given_as_a_list_of_arguments_runs_as_one_line() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_patch_given_as_text_is_applied_as_its_edits() {
+    let fixture = Fixture::new();
+    let root = fixture.session.workspace().root.clone();
+    let text = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/app.py"),
+        "def main():\n    print('hi')\n\n-- query\nSELECT 1;\n",
+    )
+    .unwrap();
+    fs::write(root.join("notes.md"), "# Notes\n\nold line\n").unwrap();
+    // Codex's format, with a removed line that starts with `--`, and two files.
+    let codex = "*** Begin Patch\n*** Update File: src/app.py\n@@ def main():\n def main():\n-    print('hi')\n+    print('hello')\n@@\n \n--- query\n+-- the query\n SELECT 1;\n*** Update File: notes.md\n # Notes\n \n-old line\n+new line\n*** End Patch\n";
+    let out = fixture.call("apply_patch", json!({ "input": codex })).await;
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(
+        text("src/app.py"),
+        "def main():\n    print('hello')\n\n-- the query\nSELECT 1;\n"
+    );
+    assert_eq!(text("notes.md"), "# Notes\n\nnew line\n");
+    // A unified diff, given as the whole arguments with no JSON around it.
+    let diff = "diff --git a/notes.md b/notes.md\nindex 1..2 100644\n--- a/notes.md\n+++ b/notes.md\n@@ -1,3 +1,3 @@\n # Notes\n \n-new line\n+newer line\n";
+    let out = fixture
+        .session
+        .execute("apply_patch", diff, None, |_| {})
+        .await
+        .output;
+    assert!(!out.contains("error"), "{out}");
+    assert_eq!(text("notes.md"), "# Notes\n\nnewer line\n");
+    // What apply_patch cannot do is said, and nothing is written.
+    let new_file = "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hello\n";
+    let out = fixture
+        .call("apply_patch", json!({ "patch": new_file }))
+        .await;
+    assert!(
+        out["error"].as_str().unwrap().contains("write_file"),
+        "{out}"
+    );
+    let codex_add = "*** Begin Patch\n*** Update File: notes.md\n-newer line\n+x\n*** Add File: b.txt\n+b\n*** End Patch";
+    let out = fixture
+        .call("apply_patch", json!({ "patch": codex_add }))
+        .await;
+    assert!(
+        out["error"].as_str().unwrap().contains("write_file"),
+        "{out}"
+    );
+    assert_eq!(text("notes.md"), "# Notes\n\nnewer line\n");
+    assert!(!root.join("b.txt").exists() && !root.join("new.txt").exists());
+}
