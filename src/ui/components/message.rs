@@ -309,7 +309,7 @@ pub(crate) fn assistant_actions(
                 });
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(format!("{} / {count}", shown + 1))
+                        egui::RichText::new(format!("{} / {count}", shown.saturating_add(1)))
                             .small()
                             .weak(),
                     )
@@ -319,7 +319,7 @@ pub(crate) fn assistant_actions(
                     "这条消息的几次回复，重新生成时保留",
                     "This message's replies, kept when it is written again"
                 ));
-                ui.add_enabled_ui(!busy && shown + 1 < count, |ui| {
+                ui.add_enabled_ui(!busy && shown.saturating_add(1) < count, |ui| {
                     if atoms::action_button(
                         ui,
                         Icon::ChevronRight,

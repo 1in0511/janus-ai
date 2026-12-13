@@ -50,6 +50,7 @@ impl JanusApp {
             state.settings.chat_model = state.settings.model.clone();
         }
         for chat in &mut state.chats {
+            chat.mend();
             chat.recover_after_close();
         }
         let next_chat = state.chats.iter().map(|c| c.id).max().unwrap_or(0) + 1;

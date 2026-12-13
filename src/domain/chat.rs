@@ -477,6 +477,24 @@ impl Chat {
         }
     }
 
+    /// Drops what a damaged or hand-edited file can hold that does not fit the
+    /// messages: earlier replies kept for a message that is not a question answered by
+    /// the next one, a reply shown past those kept, and steps or saved prompts of
+    /// messages that are not there.
+    pub(crate) fn mend(&mut self) {
+        let messages = &self.messages;
+        let role = |at: usize| messages.get(at).map(|message| &message.role);
+        self.versions.retain(|&asked, _| {
+            role(asked) == Some(&Role::User)
+                && role(asked.saturating_add(1)) == Some(&Role::Assistant)
+        });
+        for versions in self.versions.values_mut() {
+            versions.shown = versions.shown.min(versions.others.len());
+        }
+        self.traces.retain(|trace| trace.message < messages.len());
+        self.commands.retain(|&at, _| at < messages.len());
+    }
+
     /// Closes what a reply left running when the app closed or crashed under it, and
     /// says so where Continue can pick the work up.
     pub(crate) fn recover_after_close(&mut self) {

@@ -271,6 +271,7 @@ impl JanusApp {
         // Attachments a backup left out come with neither a file nor their bytes.
         let mut missing = std::collections::BTreeSet::new();
         for mut chat in chats {
+            chat.mend();
             if let Some(first) = opening(&chat) {
                 let candidates = here.entry(first).or_default();
                 if candidates

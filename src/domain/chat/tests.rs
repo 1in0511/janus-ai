@@ -711,3 +711,69 @@ fn a_reply_the_app_closed_under_is_stopped_and_offered_to_continue() {
     failed.recover_after_close();
     assert_eq!(failed.error.as_deref(), Some("HTTP 500"));
 }
+
+#[test]
+fn what_a_damaged_file_holds_that_does_not_fit_the_messages_is_dropped() {
+    use crate::domain::{
+        CommandInvocation, ReplyVersion, ReplyVersions,
+        execution::{Step, StepKind, Trace},
+    };
+    let mut chat = Chat::new(1);
+    for (role, text) in [
+        (Role::User, "q1"),
+        (Role::Assistant, "a1"),
+        (Role::User, "q2"),
+        (Role::Assistant, "a2"),
+    ] {
+        chat.messages.push(Message::text(role, text));
+    }
+    let kept = |shown| ReplyVersions {
+        others: vec![ReplyVersion {
+            content: "older".into(),
+            ..Default::default()
+        }],
+        shown,
+    };
+    // Kept for the first question; one shown far past what is kept; one for a reply,
+    // one for a question with no reply after it, one past the end.
+    chat.versions.insert(0, kept(1));
+    chat.versions.insert(2, kept(usize::MAX));
+    chat.versions.insert(1, kept(0));
+    chat.versions.insert(usize::MAX, kept(0));
+    let trace = |message| Trace {
+        message,
+        request: 1,
+        steps: vec![Step::new(
+            "tool:1:0".into(),
+            StepKind::Tool,
+            "读取文件".into(),
+        )],
+    };
+    chat.traces = vec![trace(3), trace(4), trace(999)];
+    let command = CommandInvocation {
+        id: "c".into(),
+        name: "review".into(),
+        prompt: "{{input}}".into(),
+    };
+    chat.commands.insert(2, command.clone());
+    chat.commands.insert(7, command);
+    chat.mend();
+    assert_eq!(chat.versions.keys().copied().collect::<Vec<_>>(), [0, 2]);
+    assert_eq!(chat.versions[&0].shown, 1);
+    assert_eq!(
+        chat.versions[&2].shown, 1,
+        "the reply shown is the last kept"
+    );
+    assert_eq!(
+        chat.traces
+            .iter()
+            .map(|trace| trace.message)
+            .collect::<Vec<_>>(),
+        [3]
+    );
+    assert_eq!(chat.commands.keys().copied().collect::<Vec<_>>(), [2]);
+    // A chat that holds nothing out of place is left as it is.
+    chat.versions.insert(2, kept(0));
+    chat.mend();
+    assert_eq!(chat.versions[&2].shown, 0);
+}

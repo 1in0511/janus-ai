@@ -106,6 +106,44 @@ fn an_imported_chat_gets_no_folder_and_none_of_its_recorded_changes_are_undone()
 }
 
 #[test]
+fn a_damaged_chat_is_imported_and_drawn_with_what_does_not_fit_left_out() {
+    use crate::domain::{ReplyVersion, ReplyVersions, Role, execution::Trace};
+    let mut app = app();
+    let mut chat = Chat::new(1);
+    for (role, text) in [(Role::User, "问题"), (Role::Assistant, "回答")] {
+        chat.messages.push(crate::domain::Message::text(role, text));
+    }
+    chat.versions.insert(
+        0,
+        ReplyVersions {
+            others: vec![ReplyVersion {
+                content: "older".into(),
+                ..Default::default()
+            }],
+            shown: usize::MAX,
+        },
+    );
+    chat.traces.push(Trace {
+        message: 999,
+        request: 1,
+        steps: Vec::new(),
+    });
+    app.import_chats(vec![chat]);
+    let imported = app.state.chats.last().unwrap();
+    assert!(imported.traces.is_empty());
+    app.state.selected = Some(imported.id);
+    let context = egui::Context::default();
+    theme::apply(&context);
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, vec![]);
+    assert!(
+        output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.job.text == "2 / 2")),
+        "the reply shown is the last of two"
+    );
+}
+
+#[test]
 fn chats_already_here_are_not_imported_again() {
     let mut app = app();
     let said = |lines: &[&str]| {
@@ -164,7 +202,7 @@ fn chats_already_here_are_not_imported_again() {
         });
     let mut retried = said(&["hi", "hello"]);
     retried.versions.insert(
-        1,
+        0,
         crate::domain::ReplyVersions {
             others: vec![Default::default()],
             shown: 0,
