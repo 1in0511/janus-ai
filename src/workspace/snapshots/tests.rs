@@ -23,6 +23,7 @@ fn changes_between_snapshots_are_text_file_changes_byte_for_byte() {
     fs::write(root.join("same.txt"), "same").unwrap();
     fs::write(root.join("picture.bin"), [0xff, 0x00, 0xfe]).unwrap();
     fs::write(root.join("zeros.txt"), "plain").unwrap();
+    fs::write(root.join("moved.bin"), [1, 2, 0]).unwrap();
     // The workspace's own attributes do not change what is kept.
     fs::write(root.join(".gitattributes"), "* text eol=lf\n").unwrap();
     fs::write(root.join(".gitignore"), "ignored.log\n").unwrap();
@@ -34,6 +35,7 @@ fn changes_between_snapshots_are_text_file_changes_byte_for_byte() {
     fs::write(root.join("ignored.log"), "noise").unwrap();
     fs::write(root.join("picture.bin"), [0xff, 0x00, 0xfd]).unwrap();
     fs::write(root.join("zeros.txt"), "pla\0in").unwrap();
+    fs::rename(root.join("moved.bin"), root.join("renamed.bin")).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -66,10 +68,20 @@ fn changes_between_snapshots_are_text_file_changes_byte_for_byte() {
         ]
     );
     // New files are named, not undone; only the mode of same.txt changed.
-    assert_eq!(changed.created, ["src/新文件.rs"]);
+    assert_eq!(changed.created, ["renamed.bin", "src/新文件.rs"]);
     assert_eq!(
-        changed.untracked, 2,
-        "the binary file and the one with a NUL byte"
+        changed.untracked, 3,
+        "the binary files and the one with a NUL byte"
+    );
+    // What those held is there for a copy, but for the moved file's, which is still here.
+    let mut lost = changed.lost.clone();
+    lost.sort();
+    assert_eq!(
+        lost,
+        [
+            ("picture.bin".to_owned(), vec![0xff, 0x00, 0xfe]),
+            ("zeros.txt".to_owned(), b"plain".to_vec()),
+        ]
     );
     // Nothing changed, nothing found.
     let again = snapshots.take().unwrap();
@@ -145,7 +157,9 @@ fn a_command_reports_the_files_it_changed_and_they_can_be_undone() {
     let root = workspace.root.clone();
     fs::write(root.join("notes.txt"), "first\n").unwrap();
     fs::write(root.join("old.txt"), "old\n").unwrap();
-    let args = json_args("printf 'second\\n' >> notes.txt; rm old.txt; printf 'made' > made.txt");
+    fs::write(root.join("logo.png"), [0x89, b'P', b'N', b'G', 0]).unwrap();
+    let args =
+        json_args("printf 'second\\n' >> notes.txt; rm old.txt logo.png; printf 'made' > made.txt");
 
     let result = crate::agent::run_request(async {
         Ok(workspace.execute_async("run_command", &args, |_| {}).await)
@@ -153,9 +167,20 @@ fn a_command_reports_the_files_it_changed_and_they_can_be_undone() {
     .unwrap();
     let output: serde_json::Value = serde_json::from_str(&result.output).unwrap();
     assert_eq!(output["exit_code"], 0, "{output}");
-    assert_eq!(output["files_changed"], 3);
+    assert_eq!(output["files_changed"], 4);
     assert_eq!(output["files_created"], serde_json::json!(["made.txt"]));
-    assert_eq!(output["not_undoable"], 1, "undo keeps the new file");
+    assert_eq!(
+        output["not_undoable"], 2,
+        "undo keeps the new file, and not the picture"
+    );
+    // The picture undo cannot put back was copied from the snapshot before the command.
+    assert_eq!(output["kept_copies"], 1, "{output}");
+    let place = PathBuf::from(output["kept_in"].as_str().unwrap());
+    assert_eq!(
+        fs::read(place.join("logo.png")).unwrap(),
+        [0x89, b'P', b'N', b'G', 0]
+    );
+    fs::remove_dir_all(place).unwrap();
     let changes: Vec<_> = result
         .change
         .into_iter()

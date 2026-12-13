@@ -98,25 +98,35 @@ impl<'a> Keeper<'a> {
         self.missed = 0;
     }
 
+    /// Keeps `bytes`, what the file at `path` held before a command deleted or changed
+    /// it; whether it was.
+    pub(crate) fn keep_bytes(&mut self, path: &Path, bytes: &[u8]) -> bool {
+        let kept = relative(path).is_some_and(|relative| {
+            self.write(&relative, bytes.len() as u64, &mut &*bytes)
+                .unwrap_or(false)
+        });
+        if !kept {
+            self.missed += 1;
+        }
+        kept
+    }
+
     fn copy(&mut self, dir: &Dir, path: &Path) -> io::Result<bool> {
-        // Where it goes among the copies: its place in the workspace, nothing above it.
-        let mut relative = PathBuf::new();
-        for part in path.components() {
-            match part {
-                Component::Normal(part) if REBUILT.iter().any(|name| part == *name) => {
-                    return Ok(false);
-                }
-                Component::Normal(part) => relative.push(part),
-                Component::CurDir => {}
-                _ => return Ok(false),
-            }
-        }
-        if relative.as_os_str().is_empty() || self.copies_left == 0 {
+        let Some(relative) = relative(path) else {
             return Ok(false);
-        }
+        };
         let mut source = dir.open(path)?;
         let size = source.metadata()?.len();
-        if size > MAX_FILE || size > self.room {
+        self.write(&relative, size, &mut source)
+    }
+
+    fn write(
+        &mut self,
+        relative: &Path,
+        size: u64,
+        source: &mut impl io::Read,
+    ) -> io::Result<bool> {
+        if self.copies_left == 0 || size > MAX_FILE || size > self.room {
             return Ok(false);
         }
         let place = match &self.place {
@@ -133,7 +143,7 @@ impl<'a> Keeper<'a> {
         let mut file = private_file(&target)?;
         // Not synced file by file: on macOS that is a full flush each, and a folder of
         // many files would hold the call up for minutes.
-        let copied = io::copy(&mut io::Read::take(&mut source, MAX_FILE + 1), &mut file);
+        let copied = io::copy(&mut io::Read::take(source, MAX_FILE + 1), &mut file);
         match copied {
             Ok(copied) if copied <= MAX_FILE.min(self.room) => {
                 self.room -= copied;
@@ -162,6 +172,21 @@ impl Drop for Keeper<'_> {
             self.discard();
         }
     }
+}
+
+/// Where a file goes among the copies: its place in the workspace, nothing above it,
+/// and nothing in a folder that is made again rather than kept.
+fn relative(path: &Path) -> Option<PathBuf> {
+    let mut relative = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(part) if REBUILT.iter().any(|name| part == *name) => return None,
+            Component::Normal(part) => relative.push(part),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!relative.as_os_str().is_empty()).then_some(relative)
 }
 
 /// A new folder for one call's copies: the local date and time, then the workspace's name.

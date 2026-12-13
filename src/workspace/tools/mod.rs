@@ -175,11 +175,19 @@ impl Workspace {
             .flatten();
             let mut result = super::command::run(self, &args, progress).await;
             let mut changes = Vec::new();
+            let root = self.root.clone();
             let changed = match before {
                 Some((snapshots, before)) => tokio::task::spawn_blocking(move || {
-                    snapshots
-                        .take()
-                        .map(|after| snapshots.changes(&before, &after))
+                    let after = snapshots.take()?;
+                    let mut changed = snapshots.changes(&before, &after);
+                    // What undo cannot put back is copied from the snapshot before it.
+                    let mut keeper = kept::Keeper::new(&root);
+                    for (path, bytes) in std::mem::take(&mut changed.lost) {
+                        keeper.keep_bytes(Path::new(&path), &bytes);
+                    }
+                    let mut note = json!({});
+                    files::kept_note(&mut note, &keeper);
+                    Some((changed, note))
                 })
                 .await
                 .ok()
@@ -187,7 +195,10 @@ impl Workspace {
                 None => None,
             };
             match (changed, &mut result) {
-                (Some(changed), Ok(output)) => {
+                (Some((changed, note)), Ok(output)) => {
+                    if let (Value::Object(output), Value::Object(note)) = (&mut *output, note) {
+                        output.extend(note);
+                    }
                     let count = changed.changes.len() + changed.created.len() + changed.untracked;
                     if count > 0 {
                         output["files_changed"] = json!(count);
@@ -202,7 +213,7 @@ impl Workspace {
                     }
                     changes = changed.changes;
                 }
-                (Some(changed), Err(_)) => changes = changed.changes,
+                (Some((changed, _)), Err(_)) => changes = changed.changes,
                 // Too many files, too slow to read or no Git: what the command changed is
                 // not known, so undo cannot put it back.
                 (None, Ok(output)) => output["changes_unrecorded"] = json!(true),

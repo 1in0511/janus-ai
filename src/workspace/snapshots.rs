@@ -57,6 +57,9 @@ pub(crate) struct Changed {
     pub created: Vec<String>,
     /// Changed files that could not be kept: binary, too large or past the limits.
     pub untracked: usize,
+    /// What those of them that were read held before the command, when no file in the
+    /// workspace holds it now, for a copy to be kept.
+    pub lost: Vec<(String, Vec<u8>)>,
 }
 
 /// Held while stores are opened, started over or pruned, which is quick; taking a
@@ -339,6 +342,8 @@ impl Snapshots {
         // Each entry is `:old-mode new-mode old-id new-id status`, then the path.
         let mut fields = raw.split(|byte| *byte == 0);
         let mut entries = Vec::new();
+        // Contents still in the workspace after the command, such as a moved file's.
+        let mut present = std::collections::HashSet::new();
         while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
             let meta = String::from_utf8_lossy(meta);
             let parts: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
@@ -346,6 +351,9 @@ impl Snapshots {
                 break;
             };
             let kept = |mode: &str| matches!(mode, "100644" | "100755" | "000000");
+            if new_mode != "000000" {
+                present.insert(new_id.to_owned());
+            }
             match std::str::from_utf8(path) {
                 // Only the mode changed: there is nothing to show or put back.
                 Ok(_) if old_id == new_id => {}
@@ -415,7 +423,12 @@ impl Snapshots {
                         after,
                     });
                 }
-                _ => changed.untracked += 1,
+                _ => {
+                    changed.untracked += 1;
+                    if let Some(bytes) = contents.get(&old).filter(|_| !present.contains(&old)) {
+                        changed.lost.push((path, bytes.clone()));
+                    }
+                }
             }
         }
         changed
