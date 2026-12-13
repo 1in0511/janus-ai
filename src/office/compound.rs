@@ -31,8 +31,11 @@ pub(super) struct Compound<'a> {
     mini_fat: Vec<u32>,
     mini_stream: Vec<u8>,
     cutoff: u32,
-    /// Each stream's name, first sector and size.
+    /// Each stream's path, first sector and size: its name, after the names of the
+    /// storages it is in and `/`.
     entries: Vec<(String, u32, u64)>,
+    /// The paths of the storages, a few levels deep.
+    storages: Vec<String>,
 }
 
 impl<'a> Compound<'a> {
@@ -86,6 +89,7 @@ impl<'a> Compound<'a> {
             mini_stream: Vec::new(),
             cutoff: u32_at(data, 0x38)?,
             entries: Vec::new(),
+            storages: Vec::new(),
         };
         let directory = file.chain(u32_at(data, 0x30)?, u64::MAX);
         let entries: Vec<&[u8]> = directory.chunks_exact(128).collect();
@@ -93,30 +97,38 @@ impl<'a> Compound<'a> {
         if root[0x42] == 5 {
             file.mini_stream = file.chain(u32_at(root, 0x74)?, u64::from(u32_at(root, 0x78)?));
         }
-        // The root's own streams, a tree of siblings under its child: objects embedded
-        // in the file keep streams of the same names in storages of their own.
-        let mut waiting = vec![u32_at(root, 0x4c)?];
+        // Each storage's streams and storages are a tree of siblings under its child.
+        // Objects embedded in the file keep streams of the same names as the root's in
+        // storages of their own, so a stream is known by its path.
+        let mut waiting = vec![(u32_at(root, 0x4c)?, String::new(), 0)];
         let mut seen = HashSet::new();
-        while let Some(id) = waiting.pop() {
+        while let Some((id, prefix, depth)) = waiting.pop() {
             let Some(entry) = entries.get(id as usize) else {
                 continue;
             };
             if !seen.insert(id) {
                 continue;
             }
-            waiting.push(u32_at(entry, 0x44)?);
-            waiting.push(u32_at(entry, 0x48)?);
+            waiting.push((u32_at(entry, 0x44)?, prefix.clone(), depth));
+            waiting.push((u32_at(entry, 0x48)?, prefix.clone(), depth));
             let length = usize::from(u16_at(entry, 0x40)?).min(64);
             let units: Vec<u16> = entry[..length]
                 .chunks_exact(2)
                 .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
                 .take_while(|&unit| unit != 0)
                 .collect();
-            if entry[0x42] == 2 {
-                let name = String::from_utf16_lossy(&units);
-                let start = u32_at(entry, 0x74)?;
-                let size = u64::from(u32_at(entry, 0x78)?);
-                file.entries.push((name, start, size));
+            let name = format!("{prefix}{}", String::from_utf16_lossy(&units));
+            match entry[0x42] {
+                2 => {
+                    let start = u32_at(entry, 0x74)?;
+                    let size = u64::from(u32_at(entry, 0x78)?);
+                    file.entries.push((name, start, size));
+                }
+                1 if depth < 4 => {
+                    waiting.push((u32_at(entry, 0x4c)?, format!("{name}/"), depth + 1));
+                    file.storages.push(name);
+                }
+                _ => {}
             }
         }
         let mini_fat = file.chain(u32_at(data, 0x3c)?, u64::MAX);
@@ -150,7 +162,21 @@ impl<'a> Compound<'a> {
         out
     }
 
-    /// The bytes of the stream `name`, from the small-stream area when it is small.
+    /// The storages directly in the one at `path`, `""` for the root, by their paths.
+    pub(super) fn storages(&self, path: &str) -> Vec<&str> {
+        self.storages
+            .iter()
+            .map(String::as_str)
+            .filter(|storage| {
+                storage.strip_prefix(path).is_some_and(|rest| {
+                    !rest.is_empty() && !rest.trim_start_matches('/').contains('/')
+                }) && (path.is_empty() || storage.as_bytes().get(path.len()) == Some(&b'/'))
+            })
+            .collect()
+    }
+
+    /// The bytes of the stream at `name`, its path, from the small-stream area when it
+    /// is small.
     pub(super) fn stream(&self, name: &str) -> Option<Vec<u8>> {
         let &(_, start, size) = self
             .entries

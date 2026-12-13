@@ -294,6 +294,7 @@ fn charset(label: &str) -> Option<(&'static std::ffi::CStr, u32)> {
         "windows-1256" | "cp1256" => (c"CP1256", 1256),
         "windows-1257" | "cp1257" => (c"CP1257", 1257),
         "windows-1258" | "cp1258" => (c"CP1258", 1258),
+        "iso-2022-jp" | "csiso2022jp" => (c"ISO-2022-JP", 50220),
         "iso-8859-2" | "latin2" => (c"ISO-8859-2", 28592),
         "iso-8859-5" => (c"ISO-8859-5", 28595),
         "iso-8859-7" => (c"ISO-8859-7", 28597),

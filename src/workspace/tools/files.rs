@@ -294,6 +294,8 @@ fn document(path: &Path) -> Option<&'static str> {
         }
         Some(crate::office::Kind::Epub) => Some(t!("EPUB 电子书", "EPUB book")),
         Some(crate::office::Kind::Rtf) => Some(t!("RTF 文档", "RTF document")),
+        Some(crate::office::Kind::Email) => Some(t!("电子邮件", "Email message")),
+        Some(crate::office::Kind::Outlook) => Some(t!("Outlook 邮件", "Outlook message")),
         None => None,
     }
 }

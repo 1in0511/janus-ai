@@ -12,6 +12,7 @@
 mod compound;
 mod dates;
 mod doc;
+mod mail;
 mod open;
 mod ppt;
 mod rtf;
@@ -42,6 +43,10 @@ pub(crate) enum Kind {
     Xls,
     /// PowerPoint 97–2003.
     Ppt,
+    /// An email message as mail programs save it (`.eml`).
+    Email,
+    /// An Outlook message (`.msg`).
+    Outlook,
 }
 
 impl Kind {
@@ -58,6 +63,8 @@ impl Kind {
                     || markup(bytes)
             }
             Kind::Ppt => compound::compound(bytes) || bytes.starts_with(b"PK\x03\x04"),
+            Kind::Outlook => compound::compound(bytes),
+            Kind::Email => mail::message_like(bytes),
             _ => bytes.starts_with(b"PK\x03\x04"),
         }
     }
@@ -78,6 +85,8 @@ pub(crate) fn kind(name: &str) -> Option<Kind> {
         "doc" | "dot" => Some(Kind::Doc),
         "xls" | "xlt" => Some(Kind::Xls),
         "ppt" | "pps" | "pot" => Some(Kind::Ppt),
+        "eml" => Some(Kind::Email),
+        "msg" => Some(Kind::Outlook),
         _ => None,
     }
 }
@@ -161,6 +170,8 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
             }
             Err(ppt::Problem::Unreadable) => None,
         },
+        Kind::Email => mail::eml(bytes, budget).or_else(|| web_page(bytes, budget)),
+        Kind::Outlook => mail::msg(bytes, budget),
         Kind::Doc => Some(doc::text(bytes, budget).map_err(|problem| {
             match problem {
                 doc::Problem::Encrypted => t!(
@@ -181,7 +192,7 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
                 Kind::OpenSheet => open::spreadsheet(&archive, budget),
                 Kind::OpenSlides => open::document(&archive, budget, true),
                 Kind::Epub => open::book(&archive, budget),
-                Kind::Rtf | Kind::Doc | Kind::Xls | Kind::Ppt => None,
+                Kind::Rtf | Kind::Doc | Kind::Xls | Kind::Ppt | Kind::Email | Kind::Outlook => None,
             }
         }
     }

@@ -295,8 +295,8 @@ fn text_type(name: &str, bytes: &[u8]) -> Result<&'static str, String> {
             .any(|b| *b < 0x20 && !matches!(b, b'\n' | b'\r' | b'\t' | 0x0c))
     {
         return Err(t!(
-            "目前支持图片、PDF、Word、Excel、PowerPoint、OpenDocument、EPUB、RTF 以及 UTF-8 文本和代码文件",
-            "Images, PDFs, Word, Excel, PowerPoint, OpenDocument, EPUB and RTF files, and UTF-8 text and code files are supported"
+            "目前支持图片、PDF、Word、Excel、PowerPoint、OpenDocument、EPUB、RTF、邮件（.eml、.msg）以及 UTF-8 文本和代码文件",
+            "Images, PDFs, Word, Excel, PowerPoint, OpenDocument, EPUB and RTF files, emails (.eml, .msg), and UTF-8 text and code files are supported"
         )
         .into());
     }

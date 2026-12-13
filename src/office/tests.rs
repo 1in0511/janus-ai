@@ -730,7 +730,34 @@ fn word_97_documents_give_their_text() {
 pub(crate) fn compound_file(streams: &[(&str, Vec<u8>)]) -> Vec<u8> {
     const END: u32 = 0xffff_fffe;
     const NONE: u32 = 0xffff_ffff;
-    let directory_sectors = (streams.len() + 1).div_ceil(4);
+    // The directory: the root, then each storage and stream a `/` in their paths names,
+    // each with its kind, its stream and the entries in it.
+    let mut nodes: Vec<(String, u8, Option<usize>, Vec<usize>)> =
+        vec![("Root Entry".into(), 5, None, Vec::new())];
+    for (index, (path, _)) in streams.iter().enumerate() {
+        let parts: Vec<&str> = path.split('/').collect();
+        let mut parent = 0;
+        for (depth, part) in parts.iter().enumerate() {
+            let last = depth + 1 == parts.len();
+            let found = nodes[parent]
+                .3
+                .iter()
+                .copied()
+                .find(|&child| nodes[child].0 == *part);
+            parent = found.unwrap_or_else(|| {
+                nodes.push((
+                    (*part).into(),
+                    if last { 2 } else { 1 },
+                    last.then_some(index),
+                    Vec::new(),
+                ));
+                let id = nodes.len() - 1;
+                nodes[parent].3.push(id);
+                id
+            });
+        }
+    }
+    let directory_sectors = nodes.len().div_ceil(4);
     let used = directory_sectors
         + streams
             .iter()
@@ -792,33 +819,29 @@ pub(crate) fn compound_file(streams: &[(&str, Vec<u8>)]) -> Vec<u8> {
     for entry in &fat {
         file.extend_from_slice(&entry.to_le_bytes());
     }
+    let mut right = vec![NONE; nodes.len()];
+    for (_, _, _, children) in &nodes {
+        for pair in children.windows(2) {
+            right[pair[0]] = pair[1] as u32;
+        }
+    }
     let mut directory = Vec::new();
-    let names = std::iter::once("Root Entry").chain(streams.iter().map(|(name, _)| *name));
-    for (index, name) in names.enumerate() {
+    for (index, (name, kind, stream, children)) in nodes.iter().enumerate() {
         let mut entry = vec![0u8; 128];
         let units: Vec<u16> = name.encode_utf16().chain([0]).collect();
         for (at, unit) in units.iter().enumerate() {
             entry[at * 2..at * 2 + 2].copy_from_slice(&unit.to_le_bytes());
         }
         entry[0x40..0x42].copy_from_slice(&((units.len() * 2) as u16).to_le_bytes());
-        entry[0x42] = if index == 0 { 5 } else { 2 };
+        entry[0x42] = *kind;
         entry[0x43] = 1;
-        let right = if index > 0 && index < streams.len() {
-            index as u32 + 1
-        } else {
-            NONE
-        };
-        let child = if index == 0 && !streams.is_empty() {
-            1
-        } else {
-            NONE
-        };
+        let child = children.first().map_or(NONE, |&child| child as u32);
         entry[0x44..0x48].copy_from_slice(&NONE.to_le_bytes());
-        entry[0x48..0x4c].copy_from_slice(&right.to_le_bytes());
+        entry[0x48..0x4c].copy_from_slice(&right[index].to_le_bytes());
         entry[0x4c..0x50].copy_from_slice(&child.to_le_bytes());
-        let (start, size) = match index {
-            0 => (END, 0),
-            _ => (starts[index - 1], streams[index - 1].1.len() as u32),
+        let (start, size) = match stream {
+            Some(stream) => (starts[*stream], streams[*stream].1.len() as u32),
+            None => (END, 0),
         };
         entry[0x74..0x78].copy_from_slice(&start.to_le_bytes());
         entry[0x78..0x7c].copy_from_slice(&size.to_le_bytes());
@@ -1362,5 +1385,178 @@ fn powerpoint_97_presentations_give_their_slides_in_order_with_notes() {
             damaged[at] = (seed >> 3) as u8;
         }
         let _ = read(&damaged);
+    }
+}
+
+#[test]
+fn emails_give_their_headers_text_and_attachments() {
+    use base64::Engine;
+    let docx = zip(
+        &[(
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:r><w:t>附件正文</w:t></w:r></w:p></w:body></w:document>",
+        )],
+        &[],
+    );
+    let docx = base64::engine::general_purpose::STANDARD.encode(docx);
+    let docx: Vec<&str> = docx
+        .as_bytes()
+        .chunks(76)
+        .map(|line| std::str::from_utf8(line).unwrap())
+        .collect();
+    let message = format!(
+        "Return-Path: <zhang@example.com>\r\n\
+         Subject: =?UTF-8?B?5a2j5bqm5oql5Lu3?=\r\n =?gb2312?Q?=C8=B7=C8=CF?=\r\n\
+         From: =?UTF-8?B?5byg5LiJ?= <zhang@example.com>\r\n\
+         To: li@example.com,\r\n\twang@example.com\r\n\
+         Date: Fri, 15 Mar 2024 13:30:00 +0800\r\n\
+         MIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"outer\"\r\n\
+         \r\n\
+         This is a multi-part message in MIME format.\r\n\
+         --outer\r\n\
+         Content-Type: multipart/alternative; boundary=alt\r\n\
+         \r\n\
+         --alt\r\n\
+         Content-Type: text/plain; charset=gbk\r\n\
+         Content-Transfer-Encoding: base64\r\n\
+         \r\n\
+         xPq6w6OsDQrH67LpytWxqLzbtaWhow==\r\n\
+         --alt\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\
+         Content-Transfer-Encoding: quoted-printable\r\n\
+         \r\n\
+         <p>HTML version</p>\r\n\
+         --alt--\r\n\
+         --outer\r\n\
+         Content-Type: text/csv; name=\"prices.csv\"\r\n\
+         Content-Disposition: attachment;\r\n filename*=UTF-8''%E6%8A%A5%E4%BB%B7.csv\r\n\
+         Content-Transfer-Encoding: quoted-printable\r\n\
+         \r\n\
+         item,pri=\r\nce\r\nA,=3D10\r\n\
+         --outer\r\n\
+         Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\n\
+         Content-Disposition: attachment; filename=\"附件.docx\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\
+         \r\n\
+         {}\r\n\
+         --outer\r\n\
+         Content-Type: image/png\r\n\
+         Content-Disposition: inline; filename=\"logo.png\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\
+         \r\n\
+         iVBORw0KGgo=\r\n\
+         --outer\r\n\
+         Content-Type: message/rfc822\r\n\
+         \r\n\
+         Subject: Earlier\r\n\
+         From: a@b.c\r\n\
+         \r\n\
+         Old text\r\n\
+         --outer--\r\n",
+        docx.join("\r\n")
+    );
+    let read = |bytes: &[u8]| text(kind("报价.EML").unwrap(), bytes, usize::MAX);
+    assert_eq!(
+        read(message.as_bytes()).unwrap(),
+        "Subject: 季度报价确认\nFrom: 张三 <zhang@example.com>\nTo: li@example.com, wang@example.com\n\
+         Date: Fri, 15 Mar 2024 13:30:00 +0800\n\n您好，\n请查收报价单。\n\n\
+         ## Attachment: 报价.csv\nitem,price\nA,=10\n\n## Attachment: 附件.docx\n附件正文\n\n\
+         ## Attachment: logo.png\n(not read)\n\n\
+         ## Attachment: Earlier.eml\nSubject: Earlier\nFrom: a@b.c\n\nOld text"
+    );
+    // A message in HTML only, cut short before its closing boundary.
+    let html = "From: a@b.c\nSubject: Hi\nContent-Type: multipart/related; boundary=b\n\n--b\n\
+                Content-Type: text/html\n\n<html><body><h1>Title</h1><p>Body &amp; more</p></body></html>";
+    let read_html = read(html.as_bytes()).unwrap();
+    assert!(
+        read_html.starts_with("Subject: Hi\nFrom: a@b.c\n\n"),
+        "{read_html}"
+    );
+    assert!(
+        read_html.contains("Title") && read_html.contains("Body & more"),
+        "{read_html}"
+    );
+    assert!(!read_html.contains('<'), "{read_html}");
+    // A mailbox file's first line comes before the headers.
+    let mbox = "From zhang@example.com Fri Mar 15 13:30:00 2024\nFrom: zhang@example.com\nSubject: Box\n\nHello";
+    assert!(kind("box.eml").unwrap().holds(mbox.as_bytes()));
+    assert_eq!(
+        read(mbox.as_bytes()).unwrap(),
+        "Subject: Box\nFrom: zhang@example.com\n\nHello"
+    );
+    // Text that is not a message is read as it is.
+    assert_eq!(
+        read("Just some notes".as_bytes()).unwrap(),
+        "Just some notes"
+    );
+    // Damaged and deeply nested messages never panic.
+    for cut in (0..message.len()).step_by(37) {
+        let _ = read(&message.as_bytes()[..cut]);
+    }
+    let nested = "Content-Type: message/rfc822\n\n".repeat(5000) + "Subject: x\n\nend";
+    let _ = read(format!("Subject: top\n{nested}").as_bytes());
+}
+
+#[test]
+fn outlook_messages_give_their_headers_text_and_attachments() {
+    let wide = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let mut properties = vec![0u8; 32];
+    for (tag, value) in [
+        (0x0039_0040u32, 133_549_542_000_000_000u64),
+        (0x3ffd_0003, 950),
+    ] {
+        properties.extend_from_slice(&tag.to_le_bytes());
+        properties.extend_from_slice(&[6, 0, 0, 0]);
+        properties.extend_from_slice(&value.to_le_bytes());
+    }
+    let embedded = "__attach_version1.0_#00000001/__substg1.0_3701000D";
+    let file = compound_file(&[
+        ("__substg1.0_0037001F", wide("周会纪要")),
+        ("__substg1.0_0C1A001F", wide("王五")),
+        ("__substg1.0_5D01001F", wide("wang@example.com")),
+        // 張毓倫 in Big5, the message's code page.
+        (
+            "__substg1.0_0E04001E",
+            vec![0xb1, 0x69, 0xb7, 0xb6, 0xad, 0xdb, 0],
+        ),
+        ("__substg1.0_1000001F", wide("会议决定：\r\n下周发布。\0")),
+        ("__properties_version1.0", properties),
+        (
+            "__attach_version1.0_#00000000/__substg1.0_3707001F",
+            wide("notes.txt"),
+        ),
+        (
+            "__attach_version1.0_#00000000/__substg1.0_37010102",
+            b"plain notes".to_vec(),
+        ),
+        (
+            "__attach_version1.0_#00000001/__substg1.0_3707001F",
+            wide("Fwd.msg"),
+        ),
+        (&format!("{embedded}/__substg1.0_0037001F"), wide("Inner")),
+        (
+            &format!("{embedded}/__substg1.0_1000001F"),
+            wide("Inner body"),
+        ),
+        (&format!("{embedded}/__properties_version1.0"), vec![0; 24]),
+        (
+            "__attach_version1.0_#00000002/__substg1.0_3707001F",
+            wide("pic.png"),
+        ),
+        (
+            "__attach_version1.0_#00000002/__substg1.0_37010102",
+            b"\x89PNG\r\n".to_vec(),
+        ),
+    ]);
+    let read = |bytes: &[u8]| text(kind("周会.msg").unwrap(), bytes, usize::MAX);
+    assert_eq!(
+        read(&file).unwrap(),
+        "Subject: 周会纪要\nFrom: 王五 <wang@example.com>\nTo: 張毓倫\nDate: 2024-03-15 05:30 UTC\n\n\
+         会议决定：\n下周发布。\n\n## Attachment: notes.txt\nplain notes\n\n\
+         ## Attachment: Fwd.msg\nSubject: Inner\n\nInner body\n\n## Attachment: pic.png\n(not read)"
+    );
+    for cut in (0..file.len()).step_by(97) {
+        let _ = read(&file[..cut]);
     }
 }
