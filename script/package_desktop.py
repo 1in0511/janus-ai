@@ -265,7 +265,14 @@ def package_linux(stage, binary_dir, version, output):
     applications = root / "usr/share/applications"
     applications.mkdir()
     (applications / f"{DESKTOP_ID}.desktop").write_text(
-        "[Desktop Entry]\nType=Application\nName=Janus\nExec=/usr/bin/janus\nIcon=janus\n"
+        "[Desktop Entry]\nType=Application\nName=Janus\n"
+        # What launchers show under the name and find it by, as "AI" or "聊天".
+        "GenericName=AI Agent\nGenericName[zh_CN]=AI 智能体\nGenericName[zh_TW]=AI 智慧體\n"
+        "Comment=A desktop agent for your workspace\n"
+        "Comment[zh_CN]=工作区桌面 Agent\nComment[zh_TW]=工作區桌面 Agent\n"
+        "Keywords=AI;agent;assistant;chat;LLM;GPT;Claude;Gemini;DeepSeek;\n"
+        "Keywords[zh_CN]=AI;智能体;助手;聊天;大模型;\nKeywords[zh_TW]=AI;智慧體;助理;聊天;大模型;\n"
+        "Exec=/usr/bin/janus\nIcon=janus\n"
         f"StartupWMClass={DESKTOP_ID}\nCategories=Development;\nTerminal=false\n", encoding="utf-8",
     )
 

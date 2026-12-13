@@ -17,6 +17,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Added
 
+- On Linux, app launchers show what Janus is under its name and find it by a search for "AI", "agent", "chat" or "聊天", in English and Chinese.
 - With no file of extra root certificates chosen, the one `NODE_EXTRA_CA_CERTS` or `SSL_CERT_FILE` names, as a company that inspects HTTPS sets for Node, Claude Code, curl or Python, is trusted for model requests, web tools, MCP servers and the update check, from the login shell too when Janus is opened from the Finder or a launcher. One that cannot be read is passed over rather than stopping requests; Settings → Model services → Network proxy says which is in use.
 - Presets for Tencent TokenHub (Hunyuan), Baidu Qianfan (ERNIE), StepFun, Fireworks AI, NVIDIA NIM, Hugging Face and ModelScope, with their logos, key pages, the key variables their tools read (`TENCENT_TOKENHUB_API_KEY`, `QIANFAN_API_KEY`, `STEPFUN_API_KEY`, `FIREWORKS_API_KEY`, `NVIDIA_API_KEY`, `HF_TOKEN`, `MODELSCOPE_API_KEY`) and, except for Qianfan, model details from models.dev; a StepFun key from the international platform is tried at its address. Nemotron models show NVIDIA's logo.
 - Mermaid diagrams in replies are drawn in the browser with one click: the page loads a pinned Mermaid from jsDelivr, unpkg or npmmirror in turn, checked against its hash, and shows the diagram's source if none can be reached.
