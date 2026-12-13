@@ -32,18 +32,33 @@ fn main() -> eframe::Result<()> {
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?
     else {
         // `janus <folder>` while Janus runs opens it there.
+        let mut running = t!("Janus 已在运行。", "Janus is already running.").to_owned();
         if let Some(folder) = &folder {
             match platform::open_folder::send(&janus::paths::data_directory(), folder) {
-                Ok(()) => return Ok(()),
+                Ok(request)
+                    if platform::open_folder::taken(
+                        &request,
+                        std::time::Duration::from_secs(3),
+                    ) =>
+                {
+                    return Ok(());
+                }
+                // Its window is not being drawn, as a minimized one on Windows is not.
+                Ok(_) => {
+                    let folder = folder.display();
+                    running = tf!(
+                        "Janus 已在运行。显示它的窗口后，会在其中打开 {folder}。",
+                        "Janus is already running. {folder} opens in it once its window is shown."
+                    );
+                }
                 Err(error) => eprintln!("janus: {error}"),
             }
         }
-        let running = t!("Janus 已在运行。", "Janus is already running.");
         eprintln!("{running}");
         // macOS brings the running app forward itself; a launcher elsewhere starts a
         // second copy, which would otherwise end without a word.
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        platform::dialogs::alert(ui::identity::NAME, running);
+        platform::dialogs::alert(ui::identity::NAME, &running);
         return Ok(());
     };
     let smoke = std::env::args_os().skip(1).any(|arg| arg == "--smoke-ui");

@@ -269,3 +269,32 @@ fn a_folder_named_on_the_command_line_opens_in_a_workspace_chat_of_its_own() {
     assert!(app.toast.as_ref().unwrap().error);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_folder_asked_for_while_a_dialog_is_open_waits_for_it_to_close() {
+    let mut app = app();
+    let data = crate::workspace::fixture();
+    let project = data.join("Project");
+    std::fs::create_dir(&project).unwrap();
+    let context = egui::Context::default();
+    app.folders = Some(crate::platform::open_folder::Inbox::listen(
+        data.clone(),
+        context.clone(),
+    ));
+    crate::platform::open_folder::send(&data, &project).unwrap();
+    // Renaming chat 1: what the dialog does belongs to the chat shown.
+    app.rename = Some((1, "新名字".into()));
+    app.open_asked_folders(&context);
+    assert_eq!(app.state.selected, Some(1));
+    assert_eq!(app.state.chats.len(), 1);
+    app.rename = None;
+    app.open_asked_folders(&context);
+    assert_eq!(app.state.chats.len(), 2);
+    assert_ne!(app.state.selected, Some(1));
+    assert_eq!(
+        app.state.chats[1].workspace.as_deref(),
+        Some(std::fs::canonicalize(&project).unwrap().as_path())
+    );
+    app.folders = None;
+    std::fs::remove_dir_all(data).unwrap();
+}

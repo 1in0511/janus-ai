@@ -65,8 +65,12 @@ impl JanusApp {
         ));
     }
 
-    /// Opens the folders later launches asked for, and brings the window forward.
+    /// Opens the folders later launches asked for, and brings the window forward. They
+    /// wait while a dialog is open: what it asks about belongs to the chat shown.
     pub(super) fn open_asked_folders(&mut self, context: &eframe::egui::Context) {
+        if self.dialog_open() {
+            return;
+        }
         let Some(folders) = self.folders.as_ref().map(|inbox| inbox.take()) else {
             return;
         };
