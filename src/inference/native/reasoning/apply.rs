@@ -178,7 +178,15 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
                 body["reasoning_effort"] = json!(effort.value());
             }
         }
-        QwenToggle => body["enable_thinking"] = json!(!off),
+        QwenToggle => {
+            body["enable_thinking"] = json!(!off);
+            // A server of one's own takes it for the chat template, as vLLM, SGLang and
+            // llama.cpp do; the field beside the messages is DashScope's, which a gateway
+            // run on this computer may pass on to it.
+            if crate::inference::transport::self_hosted(&settings.base_url) {
+                body["chat_template_kwargs"] = json!({"enable_thinking": !off});
+            }
+        }
         QwenBudget => {
             let model = settings.model.to_ascii_lowercase();
             if !model.contains("deepseek-r1")

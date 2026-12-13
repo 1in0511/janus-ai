@@ -102,6 +102,12 @@ pub(super) fn loopback(target: &str) -> bool {
     })
 }
 
+/// Whether `target` is a server of the user's own, on this computer or the local network,
+/// such as vLLM, SGLang or llama.cpp: a server that renders the model's chat template.
+pub(in crate::inference) fn self_hosted(target: &str) -> bool {
+    loopback(target) || on_local_network(target)
+}
+
 /// Whether `target` is on a private or link-local network, a Tailscale address
 /// (100.64.0.0/10), a `.local` name, or a name with no dots, as intranet names are.
 fn on_local_network(target: &str) -> bool {

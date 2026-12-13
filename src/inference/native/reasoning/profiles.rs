@@ -66,6 +66,35 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
     // Hosted copies can expose different controls from the original vendor.
     // DashScope documents enable_thinking/thinking_budget for these models.
     let dashscope = service.provider == Provider::Qwen || service.base_url.contains("dashscope.");
+    // A server of one's own, such as vLLM, SGLang or llama.cpp, turns the thinking of
+    // Qwen3 and GLM 4.5 to 4.7 on or off through their chat templates' `enable_thinking`,
+    // and takes no budget or level. Qwen3's 2507 Instruct models never think and its
+    // Thinking models always do.
+    if !dashscope && crate::inference::transport::self_hosted(&service.base_url) {
+        if model.contains("qwen3") || model.contains("qwen4") {
+            let fixed = [
+                "instruct",
+                "thinking",
+                "coder",
+                "embedding",
+                "reranker",
+                "omni",
+            ]
+            .iter()
+            .any(|name| model.contains(name));
+            return if fixed {
+                None
+            } else {
+                profile(QwenToggle, &[Off, On])
+            };
+        }
+        if ["glm-4.5", "glm-4.6", "glm-4.7"]
+            .iter()
+            .any(|name| model.contains(name))
+        {
+            return profile(QwenToggle, &[Off, On]);
+        }
+    }
     if dashscope {
         if model.contains("kimi-k3") {
             return if model.starts_with("kimi/") {

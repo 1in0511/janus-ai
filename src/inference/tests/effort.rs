@@ -282,6 +282,62 @@ fn an_ollama_model_is_told_to_think_as_ollama_says_it_does() {
 }
 
 #[test]
+fn a_server_of_ones_own_turns_thinking_on_or_off_through_the_chat_template() {
+    // vLLM, SGLang and llama.cpp on the local network or this computer.
+    for (address, model, effort, on) in [
+        (
+            "http://192.168.1.20:8000/v1",
+            "Qwen/Qwen3-8B",
+            Effort::Off,
+            false,
+        ),
+        (
+            "http://localhost:30000/v1",
+            "Qwen/Qwen3-30B-A3B",
+            Effort::On,
+            true,
+        ),
+        (
+            "http://gpu-box:8080/v1",
+            "zai-org/GLM-4.5-Air",
+            Effort::Off,
+            false,
+        ),
+    ] {
+        let mut settings = configured(Provider::OpenAi, model, effort);
+        settings.base_url = address.into();
+        let profile = ReasoningProfile::for_service(&settings).unwrap();
+        assert_eq!(profile.levels, [Effort::Off, Effort::On], "{model}");
+        let body = request_body(&settings, &[], Api::Chat);
+        assert_eq!(
+            body["chat_template_kwargs"]["enable_thinking"], on,
+            "{model}: {body}"
+        );
+        // A gateway run on this computer may pass the field on to DashScope.
+        assert_eq!(body["enable_thinking"], on, "{body}");
+    }
+    // Models that cannot be switched get no setting.
+    for model in [
+        "Qwen/Qwen3-30B-A3B-Instruct-2507",
+        "Qwen/Qwen3-235B-A22B-Thinking-2507",
+        "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+    ] {
+        let mut settings = configured(Provider::OpenAi, model, Effort::On);
+        settings.base_url = "http://127.0.0.1:8000/v1".into();
+        assert!(
+            ReasoningProfile::for_service(&settings).is_none(),
+            "{model}"
+        );
+    }
+    // A hosted service keeps its own controls.
+    let mut settings = configured(Provider::OpenAi, "Qwen/Qwen3-8B", Effort::Off);
+    settings.base_url = "https://api.siliconflow.cn/v1".into();
+    let body = request_body(&settings, &[], Api::Chat);
+    assert!(body.get("chat_template_kwargs").is_none(), "{body}");
+    assert_eq!(body["enable_thinking"], false, "{body}");
+}
+
+#[test]
 fn lm_studio_is_told_to_think_in_the_one_form_it_honours() {
     for (levels, effort, sent) in [
         (&[Effort::Off, Effort::On][..], Effort::On, "medium"),
