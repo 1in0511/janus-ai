@@ -23,6 +23,9 @@ pub(crate) struct ModelContext {
     /// Whether the model takes images, where the catalog says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<bool>,
+    /// The most tokens it writes in one reply, where the service or catalog says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u32>,
 }
 
 /// US dollars per million tokens.
@@ -73,7 +76,15 @@ impl ModelContext {
             source,
             price: None,
             images: None,
+            output: None,
         })
+    }
+
+    /// An output limit as a service or catalog gives it, when it is one.
+    pub(crate) fn output_limit(tokens: Option<u64>) -> Option<u32> {
+        tokens
+            .filter(|tokens| (1..=16_777_216).contains(tokens))
+            .map(|tokens| tokens as u32)
     }
 
     pub(crate) fn valid(&self) -> bool {

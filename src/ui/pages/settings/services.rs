@@ -307,7 +307,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
             action.edited = true;
         }
         ui.label(
-            RichText::new(t!("0 使用服务默认值；Claude Messages 默认 8192。超时不限制工具循环轮数。", "0 uses the service default; Claude Messages defaults to 8192. Timeouts do not limit tool-loop rounds."))
+            RichText::new(t!("0 表示按模型自身的输出上限（取自服务或 Models.dev，不超过窗口的四分之一和 32K）；不知道时用服务默认值，Claude Messages 为 8192。超时不限制工具循环轮数。", "0 asks for the model's own output limit, from the service or Models.dev, within a quarter of the window and 32K; where it is not known, the service default, 8192 for Claude Messages. Timeouts do not limit tool-loop rounds."))
                 .weak(),
         );
         ui.add_space(4.);

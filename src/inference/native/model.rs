@@ -19,6 +19,8 @@ pub(crate) struct ModelService {
     pub base_url: String,
     pub model: String,
     pub max_output_tokens: Option<u32>,
+    /// What to ask for where no limit is set and the service's own default may be short.
+    pub default_output: Option<u32>,
     pub reasoning: BTreeMap<String, ReasoningEffort>,
     pub reasoning_profiles: BTreeMap<String, ReasoningProfile>,
 }
@@ -31,6 +33,7 @@ impl From<&crate::domain::settings::ModelService> for ModelService {
             base_url: source.base_url.clone(),
             model: source.model.clone(),
             max_output_tokens: source.max_output_tokens,
+            default_output: source.default_output(),
             reasoning: source
                 .reasoning
                 .get_key_value(&source.model)

@@ -100,7 +100,13 @@ pub(crate) fn response(service: &ModelService, api: Api, value: Value) -> Result
             .pointer("/architecture/input_modalities")
             .and_then(Value::as_array)
             .map(|kinds| kinds.iter().any(|kind| kind == "image"));
-        models.push(json!({"id":name,"context_length":window,"max_input_tokens":input,"janus_price":price,"janus_images":images,"janus_reasoning_profile":profile.map(|p|reasoning::present(p,&connection))}));
+        // Gemini, OpenRouter and gateways like it list how long a reply may be.
+        let output = item
+            .get("outputTokenLimit")
+            .or_else(|| item.get("max_output_tokens"))
+            .or_else(|| item.pointer("/top_provider/max_completion_tokens"))
+            .and_then(Value::as_u64);
+        models.push(json!({"id":name,"context_length":window,"max_input_tokens":input,"janus_output":output,"janus_price":price,"janus_images":images,"janus_reasoning_profile":profile.map(|p|reasoning::present(p,&connection))}));
     }
     let cursor = match api {
         Api::Anthropic if value["has_more"] == true => Some(

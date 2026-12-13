@@ -403,7 +403,10 @@ pub(crate) fn request(
             {
                 b["modalities"] = json!(["image", "text"]);
             }
-            if let Some(tokens) = service.max_output_tokens {
+            if let Some(tokens) = service
+                .max_output_tokens
+                .or_else(|| default_output(service, Api::Chat))
+            {
                 // OpenAI's own API wants the newer field, and so does any address that
                 // passes OpenAI's reasoning models through, such as Azure OpenAI, which
                 // refuses the old one for them. Other gateways take the long-standing one.
@@ -426,7 +429,7 @@ pub(crate) fn request(
             b
         }
         Api::Anthropic => {
-            let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"max_tokens":service.max_output_tokens.unwrap_or(8192)});
+            let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"max_tokens":service.max_output_tokens.or(service.default_output).unwrap_or(8192)});
             if !system.is_empty() {
                 // Claude caches only up to explicit breakpoints. One closes the stable
                 // tools + system prefix, so every request of the conversation reads it.
@@ -580,6 +583,17 @@ pub(crate) fn validate(service: &ModelService, api: Api, has_pdf: bool) -> Resul
         .into());
     }
     Ok(())
+}
+
+/// The output limit asked for where none is set, for the APIs whose services may
+/// otherwise stop a reply short: OpenAI's own API needs none, as its default is the
+/// model's limit, with its thinking counted toward it.
+pub(crate) fn default_output(service: &ModelService, api: Api) -> Option<u32> {
+    match api {
+        Api::Chat if !service.official_openai() => service.default_output,
+        Api::Anthropic => service.default_output,
+        _ => None,
+    }
 }
 
 /// OpenAI's reasoning models, by name, wherever they are served: they take

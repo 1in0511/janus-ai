@@ -205,6 +205,7 @@ pub(super) fn native_context(model: &Value) -> Option<ModelContext> {
     let mut context = ModelContext::new(window, input, ContextSource::Service)?;
     context.price = crate::domain::model::Price::from_catalog(&model["janus_price"]);
     context.images = model["janus_images"].as_bool();
+    context.output = ModelContext::output_limit(model["janus_output"].as_u64());
     Some(context)
 }
 

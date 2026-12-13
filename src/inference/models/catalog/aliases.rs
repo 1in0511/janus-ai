@@ -19,6 +19,7 @@ pub(super) fn conservative<'a>(
     let mut price = None;
     // Images are taken only when every match takes them.
     let mut images = None;
+    let mut output = None;
     for context in contexts {
         price = match window {
             None => context.price,
@@ -34,6 +35,9 @@ pub(super) fn conservative<'a>(
         if let Some(limit) = context.input {
             input = Some(input.map_or(limit, |n: u32| n.min(limit)));
         }
+        if let Some(limit) = context.output {
+            output = Some(output.map_or(limit, |n: u32| n.min(limit)));
+        }
     }
     let mut context = ModelContext::new(
         window? as u64,
@@ -42,6 +46,7 @@ pub(super) fn conservative<'a>(
     )?;
     context.price = price;
     context.images = images;
+    context.output = output;
     Some(context)
 }
 

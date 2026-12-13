@@ -52,6 +52,7 @@ impl Catalog {
                         ContextSource::ModelsDev,
                     )?;
                     context.price = Price::from_catalog(&value["cost"]);
+                    context.output = ModelContext::output_limit(limit["output"].as_u64());
                     context.images = value["modalities"]["input"]
                         .as_array()
                         .map(|kinds| kinds.iter().any(|kind| kind == "image"));
@@ -188,11 +189,16 @@ async fn enrich_contexts(
     downloaded: Option<Arc<Catalog>>,
 ) -> (ModelContexts, u64) {
     let mut contexts = cached_contexts(settings, names, native);
-    // A service's own list rarely says whether a model takes images; the catalog does.
+    // A service's own list rarely says whether a model takes images, or how long a
+    // reply it writes; the catalog does.
     if let Some(catalog) = &downloaded {
         for (name, context) in contexts.iter_mut() {
-            if context.source == ContextSource::Service && context.images.is_none() {
-                context.images = catalog.lookup(name).and_then(|found| found.images);
+            if context.source == ContextSource::Service
+                && (context.images.is_none() || context.output.is_none())
+                && let Some(found) = catalog.lookup(name)
+            {
+                context.images = context.images.or(found.images);
+                context.output = context.output.or(found.output);
             }
         }
     }

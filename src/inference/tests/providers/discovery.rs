@@ -9,7 +9,7 @@ fn native_model_discovery_uses_vendor_headers_pagination_and_model_filters() {
                 r#"{"data":[{"id":"claude-a"}],"has_more":false}"#,
             ],
             Api::Gemini => vec![
-                r#"{"models":[{"name":"models/gemini-b","inputTokenLimit":1048576,"supportedGenerationMethods":["generateContent"]},{"name":"models/embedding","supportedGenerationMethods":["embedContent"]},{"name":"models/unknown"}],"nextPageToken":"page-2"}"#,
+                r#"{"models":[{"name":"models/gemini-b","inputTokenLimit":1048576,"outputTokenLimit":65536,"supportedGenerationMethods":["generateContent"]},{"name":"models/embedding","supportedGenerationMethods":["embedContent"]},{"name":"models/unknown"}],"nextPageToken":"page-2"}"#,
                 r#"{"models":[{"name":"models/gemini-a","supportedGenerationMethods":["generateContent"]}]}"#,
             ],
             _ => vec![r#"{"models":[{"name":"local:b"},{"model":"local:a"},{"name":"local:b"}]}"#],
@@ -33,6 +33,7 @@ fn native_model_discovery_uses_vendor_headers_pagination_and_model_filters() {
         assert_eq!(names.models, expected);
         if api == Api::Gemini {
             assert_eq!(names.contexts["gemini-b"].window, 1048576);
+            assert_eq!(names.contexts["gemini-b"].output, Some(65536));
             assert_eq!(
                 names.contexts["gemini-b"].source,
                 crate::domain::model::ContextSource::Service

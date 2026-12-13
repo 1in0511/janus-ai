@@ -27,7 +27,7 @@ pub(super) struct Codec {
 impl Codec {
     pub(super) fn new(settings: &Settings) -> Result<Self> {
         use sha2::{Digest, Sha256};
-        let connection = ModelService::from(&settings.connection);
+        let mut connection = ModelService::from(&settings.connection);
         let metadata = serde_json::to_string(&connection).map_err(|e| e.to_string())?;
         let session_key = format!(
             "{}:{:x}",
@@ -44,6 +44,9 @@ impl Codec {
             .ok()
             .and_then(|refusals| refusals.get(&session_key).copied())
             .unwrap_or_default();
+        if refused.output {
+            connection.default_output = None;
+        }
         Ok(Self {
             api,
             retried: false,
@@ -152,9 +155,26 @@ impl Codec {
             summary: self.refused.summary
                 || detail.contains("reasoning summar")
                 || detail.contains("reasoning.summary"),
+            // A limit the service will not take, one that with the request exceeds the
+            // model's window, a rate limit counting it or a balance that cannot cover
+            // it, is left to the service's own default.
+            output: self.refused.output
+                || self.connection.default_output.is_some()
+                    && [
+                        "max_tokens",
+                        "max_completion_tokens",
+                        "max_output_tokens",
+                        "in the completion",
+                        "tokens per minute",
+                    ]
+                    .iter()
+                    .any(|field| detail.contains(field)),
         };
-        if status == 400 && refused != self.refused {
+        if matches!(status, 400 | 402 | 413 | 422) && refused != self.refused {
             self.refused = refused;
+            if refused.output {
+                self.connection.default_output = None;
+            }
             if let Ok(mut refusals) = refusals().lock() {
                 if refusals.len() >= 256 {
                     refusals.clear();
@@ -308,6 +328,8 @@ pub(crate) fn provider_profile(
 struct Refused {
     stream: bool,
     summary: bool,
+    /// The output limit Janus asks for where none is set.
+    output: bool,
 }
 
 /// What services refused, by session key: a service, model and account.

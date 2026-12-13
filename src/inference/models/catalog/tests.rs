@@ -36,14 +36,20 @@ fn matching_uses_model_ids_across_all_catalog_categories() {
 #[test]
 fn prices_come_from_the_catalog_and_aliases_keep_only_one_they_agree_on() {
     let catalog = Catalog::parse(&json!({
-        "anthropic":{"models":{"claude-fixture":{"limit":{"context":200000},"cost":{"input":3,"output":15,"cache_read":0.3}}}},
-        "bedrock":{"models":{"claude-fixture":{"limit":{"context":200000},"cost":{"input":3,"output":15,"cache_read":0.3}}}},
+        "anthropic":{"models":{"claude-fixture":{"limit":{"context":200000,"output":64000},"cost":{"input":3,"output":15,"cache_read":0.3}}}},
+        "bedrock":{"models":{"claude-fixture":{"limit":{"context":200000,"output":32000},"cost":{"input":3,"output":15,"cache_read":0.3}}}},
         "openai":{"models":{"gpt-fixture":{"limit":{"context":400000},"cost":{"input":1.25,"output":10}}}},
         "azure":{"models":{"gpt-fixture":{"limit":{"context":400000},"cost":{"input":2.5,"output":10}}}},
         "free":{"models":{"free-fixture":{"limit":{"context":32000},"cost":{"input":0,"output":0}}}}
     }))
     .unwrap();
     let price = catalog.lookup("claude-fixture").unwrap().price.unwrap();
+    // How long a reply may be: the shorter where listings differ.
+    assert_eq!(
+        catalog.lookup("claude-fixture").unwrap().output,
+        Some(32000)
+    );
+    assert_eq!(catalog.lookup("gpt-fixture").unwrap().output, None);
     assert_eq!(
         (price.input, price.output, price.cache_read),
         (3., 15., Some(0.3))

@@ -321,6 +321,85 @@ fn adaptive_claude_thinking_has_room_beside_the_reply() {
 }
 
 #[test]
+fn a_reply_may_be_as_long_as_the_model_writes_where_the_service_would_stop_it_short() {
+    use crate::domain::model::{ContextSource, ModelContext};
+    let listed = |provider: Provider, model: &str, effort: Effort, window: u64, output: u32| {
+        let mut settings = configured(provider, model, effort);
+        let mut context = ModelContext::new(window, None, ContextSource::ModelsDev).unwrap();
+        context.output = Some(output);
+        settings.model_contexts.insert(model.into(), context);
+        settings
+    };
+    // A service default of a few thousand tokens, or 1024, would cut off a file
+    // written in one tool call.
+    let mut deepseek = listed(
+        Provider::DeepSeek,
+        "deepseek-chat",
+        Effort::Off,
+        131_072,
+        8192,
+    );
+    set_protocol(&mut deepseek, Api::Chat);
+    assert_eq!(request_body(&deepseek, &[], Api::Chat)["max_tokens"], 8192);
+    // The context check leaves the window that much room.
+    assert_eq!(
+        crate::inference::requested_output(&deepseek.connection),
+        Some(8192)
+    );
+    // Within a quarter of the window, and 32K.
+    for (window, output, asked) in [(131_072, 65_536, 32_000), (16_384, 16_384, 4096)] {
+        let mut kimi = listed(
+            Provider::Moonshot,
+            "kimi-fixture",
+            Effort::Off,
+            window,
+            output,
+        );
+        set_protocol(&mut kimi, Api::Chat);
+        assert_eq!(request_body(&kimi, &[], Api::Chat)["max_tokens"], asked);
+    }
+    // A limit the user set is kept.
+    deepseek.max_output_tokens = Some(2000);
+    assert_eq!(request_body(&deepseek, &[], Api::Chat)["max_tokens"], 2000);
+    // A model the service and catalog say nothing about is left to the service.
+    let unknown = configured(Provider::DeepSeek, "deepseek-unlisted", Effort::Off);
+    let body = request_body(&unknown, &[], Api::Chat);
+    assert!(body.get("max_tokens").is_none(), "{body}");
+    // OpenAI's own API needs none: its default is the model's limit.
+    let mut openai = listed(Provider::OpenAi, "gpt-4.1", Effort::Off, 1_047_576, 32_768);
+    openai.base_url = Provider::OpenAi.base_url().into();
+    for api in [Api::Chat, Api::Responses] {
+        let body = request_body(&openai, &[], api);
+        for field in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+            assert!(body.get(field).is_none(), "{body}");
+        }
+    }
+    // Claude without thinking writes as long as it may, instead of 8192 tokens.
+    let claude = listed(
+        Provider::Anthropic,
+        "claude-opus-4-6",
+        Effort::Off,
+        200_000,
+        128_000,
+    );
+    assert_eq!(
+        request_body(&claude, &[], Api::Anthropic)["max_tokens"],
+        32_000
+    );
+    let haiku = listed(
+        Provider::Anthropic,
+        "claude-3-haiku-20240307",
+        Effort::Off,
+        200_000,
+        4096,
+    );
+    assert_eq!(
+        request_body(&haiku, &[], Api::Anthropic)["max_tokens"],
+        4096
+    );
+}
+
+#[test]
 fn openai_reasoning_models_get_their_output_limit_field_at_any_address() {
     let field = |provider: Provider, model: &str| {
         let mut settings = configured(provider, model, Effort::Low);

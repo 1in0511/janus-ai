@@ -201,6 +201,64 @@ fn a_service_that_refuses_one_thing_after_another_is_asked_without_each() {
 }
 
 #[test]
+fn an_output_limit_the_service_refuses_is_left_to_its_own_default() {
+    use crate::domain::model::{ContextSource, ModelContext};
+    let reply = r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"answered"},"finish_reason":"stop"}]}"#;
+    let refusals = [
+        (
+            "400 Bad Request",
+            r#"{"error":{"message":"Invalid max_tokens value, the valid range of max_tokens is [1, 8192]","type":"invalid_request_error"}}"#,
+        ),
+        (
+            "413 Payload Too Large",
+            r#"{"error":{"message":"Request too large for model on tokens per minute (TPM): Limit 12000, Requested 32150, please reduce your message size and try again.","type":"tokens"}}"#,
+        ),
+    ];
+    for (index, (status, refusal)) in refusals.into_iter().enumerate() {
+        let (mut settings, server) = scripted_service(vec![
+            (status, "application/json", refusal),
+            ("200 OK", "application/json", reply),
+            ("200 OK", "application/json", reply),
+        ]);
+        settings.model = format!("long-output-fixture-{index}");
+        let mut context = ModelContext::new(131_072, None, ContextSource::ModelsDev).unwrap();
+        context.output = Some(65_536);
+        let model = settings.model.clone();
+        settings.model_contexts.insert(model, context);
+        let ask = || {
+            let mut answer = String::new();
+            run_request(stream_chat(
+                &settings,
+                &[Message {
+                    replay: None,
+                    attachments: Vec::new(),
+                    reasoning_content: None,
+                    role: Role::User,
+                    content: "question".into(),
+                }],
+                |text| answer.push_str(&text),
+                |_| {},
+            ))
+            .unwrap();
+            answer
+        };
+        assert_eq!(ask(), "answered");
+        // The next request goes without it from the start.
+        assert_eq!(ask(), "answered");
+        let received = server.join().unwrap();
+        assert_eq!(received.len(), 3);
+        assert!(
+            received[0].contains(r#""max_tokens":32000"#),
+            "{}",
+            received[0]
+        );
+        for request in &received[1..] {
+            assert!(!request.contains("max_tokens"), "{request}");
+        }
+    }
+}
+
+#[test]
 fn unsupported_chat_endpoint_falls_back_once_and_remembers_responses_for_followups() {
     let stream = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\",\"output_index\":0}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
     let (mut settings, server) = scripted_service(vec![
