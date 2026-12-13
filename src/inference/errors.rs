@@ -344,6 +344,15 @@ pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> R
         message.push('\n');
         message.push_str(&detail);
     }
+    // Shown only when fitting the request again did not help, which is when the
+    // service takes less than the window Janus knows for the model.
+    if value["context_limit"] == true {
+        message.push('\n');
+        message.push_str(t!(
+            "如果模型服务接受的上下文比 Janus 识别的窗口小，请在“设置 → 模型服务 → 高级连接 → 上下文窗口”选择“手动设置”并填写；LM Studio 和 llama.cpp 要用更长的上下文长度加载模型。",
+            "If the service takes less than the window Janus detected, choose Set manually under Settings → Model services → Advanced connection → Context window and enter it; LM Studio and llama.cpp need the model loaded with a longer context length."
+        ));
+    }
     Refusal {
         message,
         quota: value["quota"] == true,

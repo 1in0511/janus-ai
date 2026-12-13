@@ -251,6 +251,9 @@ fn a_request_too_long_said_inside_the_stream_is_marked_for_refitting() {
         "Invalid request: Your request exceeded model token limit: 131072",
         "Range of input length should be [1, 98304]",
         "Prompt exceeds max length",
+        "exceed_context_size_error the request exceeds the available context size, try increasing it",
+        "Trying to keep the first 9120 tokens when context the overflows. However, the model is loaded with context length of only 4096 tokens, which is not enough. Try to load the model with a larger context length, or provide a shorter input",
+        "The input (40000 tokens) is longer than the model's context length (32768 tokens).",
     ] {
         assert!(
             crate::inference::native::decode::mentions_context_limit(text),

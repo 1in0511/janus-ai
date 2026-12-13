@@ -819,3 +819,20 @@ fn a_model_that_takes_no_tools_says_what_a_workspace_chat_needs() {
     let error = result.unwrap_err();
     assert!(!error.contains("支持工具调用的模型"), "{error}");
 }
+
+#[test]
+fn a_local_server_with_a_short_context_is_named_and_the_window_setting_shown() {
+    // llama.cpp's server: the type says it, the code is a number.
+    let refused = r#"400:{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error","n_prompt_tokens":9120,"n_ctx":4096}}"#;
+    let (result, _) = drive_with(
+        |_| {},
+        vec![refused.to_string()],
+        vec![Message::text(Role::User, "看看这个项目")],
+    );
+    let error = result.unwrap_err();
+    assert!(error.contains(inference::CONTEXT_LIMIT_TAG), "{error}");
+    assert!(
+        error.contains("手动设置") && error.contains("上下文长度加载模型"),
+        "{error}"
+    );
+}

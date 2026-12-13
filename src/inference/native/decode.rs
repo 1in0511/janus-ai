@@ -822,12 +822,12 @@ pub(crate) fn http_error(args: &Value) -> Value {
         .pointer("/error/code")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let limit = mentions_context_limit(&format!("{code} {detail}"));
     // Out of credit, or a day's quota used up: no retry soon will go through.
     let kind = body
         .pointer("/error/type")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let limit = mentions_context_limit(&format!("{code} {kind} {detail}"));
     let details = body
         .pointer("/error/details")
         .and_then(Value::as_array)
@@ -911,6 +911,15 @@ pub(crate) fn mentions_context_limit(text: &str) -> bool {
         "maximum prompt length",
         "上下文长度超",
         "上下文窗口超",
+        // llama.cpp's server, now and before.
+        "exceed_context_size_error",
+        "exceeds the available context size",
+        "larger than the max context size",
+        // LM Studio, with the model loaded with a shorter context than the request.
+        "context length of only",
+        "greater than the context length",
+        // SGLang.
+        "longer than the model's context length",
     ]
     .iter()
     .any(|s| text.contains(s))
