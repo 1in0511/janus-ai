@@ -39,6 +39,18 @@ struct Archive {
 /// or the room the chats leave in `MAX_BYTES`.
 /// They come back from the backup as attachments that are no longer available.
 pub(crate) fn export(path: &Path, mut chats: Vec<Chat>) -> Result<usize, String> {
+    // What binds a recorded turn to its connection is derived from the API key, and a
+    // file passed around should not let anyone test a guessed key against it. Without
+    // it, signed thinking is simply not handed back after a restore.
+    for step in chats
+        .iter_mut()
+        .flat_map(|chat| &mut chat.traces)
+        .flat_map(|trace| &mut trace.steps)
+    {
+        if let Some(turn) = &mut step.turn {
+            turn.origin = None;
+        }
+    }
     let mut assets = BTreeMap::new();
     let mut left_out = std::collections::BTreeSet::new();
     let mut asset_bytes = 0;
@@ -219,15 +231,19 @@ pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, Str
             attachment.data = None;
             continue;
         };
-        let bytes = STANDARD.decode(encoded).map_err(|_| {
-            t!(
-                "备份附件编码无效",
-                "The backup attachment encoding is invalid"
-            )
-        })?;
         // Kept as an attachment added now would be: a picture saved by an older Janus
         // larger than a service takes comes back smaller, with its new size and type.
-        let owned = repository.add_bytes(&attachment.name, &bytes)?;
+        // One that is damaged comes back as no longer available, like one left out,
+        // rather than keeping every chat from coming back.
+        let Some(owned) = STANDARD
+            .decode(encoded)
+            .ok()
+            .and_then(|bytes| repository.add_bytes(&attachment.name, &bytes).ok())
+        else {
+            attachment.path = None;
+            attachment.data = None;
+            continue;
+        };
         imported.insert(attachment.id.clone(), owned.clone());
         *attachment = owned;
     }
@@ -254,6 +270,52 @@ fn import(path: &Path) -> Result<Vec<Chat>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backup_carries_no_key_derived_origin_and_a_damaged_attachment_does_not_stop_it() {
+        let directory = std::env::temp_dir().join(format!(
+            "janus-backup-origin-{}",
+            crate::domain::execution::timestamp()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let database = directory.join("state.sqlite3");
+        let repository = crate::storage::attachments::Repository::new(&database);
+        let mut chat = Chat::new(1);
+        chat.begin("question".into());
+        chat.messages[0]
+            .attachments
+            .push(repository.add_bytes("notes.txt", b"kept notes").unwrap());
+        chat.start_trace(1);
+        let mut step = crate::domain::execution::Step::new(
+            "model:1".into(),
+            crate::domain::execution::StepKind::Model,
+            "Model".into(),
+        );
+        step.turn = Some(crate::domain::transcript::RecordedTurn {
+            origin: Some("origin-from-the-key".into()),
+            text: "answer".into(),
+            calls: Vec::new(),
+            output: Vec::new(),
+            reasoning: None,
+        });
+        chat.update_step(1, step);
+        let path = directory.join("backup.json");
+        assert_eq!(export(&path, vec![chat]).unwrap(), 0);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("origin-from-the-key"));
+        assert!(text.contains("\"answer\""));
+        // A damaged attachment comes back as no longer available; the chat still does.
+        let mut archive: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for asset in archive["assets"].as_object_mut().unwrap().values_mut() {
+            *asset = "not base64 at all!".into();
+        }
+        fs::write(&path, archive.to_string()).unwrap();
+        let chats = import_into(&path, &directory.join("other").join("state.sqlite3")).unwrap();
+        let attachment = &chats[0].messages[0].attachments[0];
+        assert_eq!(attachment.name, "notes.txt");
+        assert!(attachment.path.is_none() && attachment.data.is_none());
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn chatgpt_exports_import_from_their_zip_file() {

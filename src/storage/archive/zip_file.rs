@@ -39,8 +39,8 @@ fn read_at(file: &mut (impl Read + Seek), offset: u64, length: u64) -> Option<Ve
     (bytes.len() as u64 == length).then_some(bytes)
 }
 
-/// Where the central directory is and how many entries it lists.
-fn directory(file: &mut (impl Read + Seek)) -> Option<(u64, u64, u64)> {
+/// Where the central directory is and how long it is.
+fn directory(file: &mut (impl Read + Seek)) -> Option<(u64, u64)> {
     let length = file.seek(SeekFrom::End(0)).ok()?;
     let tail_length = length.min(22 + 65_535 + 20);
     let tail_start = length - tail_length;
@@ -52,7 +52,7 @@ fn directory(file: &mut (impl Read + Seek)) -> Option<(u64, u64, u64)> {
     let size = u64::from(u32_at(&tail, end + 12)?);
     let offset = u64::from(u32_at(&tail, end + 16)?);
     if count != 0xffff && size != 0xffff_ffff && offset != 0xffff_ffff {
-        return Some((offset, size, count));
+        return Some((offset, size));
     }
     // ZIP64: a locator just before the end record points at the larger record. Without
     // one the values are what they say: an archive of exactly 65,535 files is written
@@ -63,26 +63,23 @@ fn directory(file: &mut (impl Read + Seek)) -> Option<(u64, u64, u64)> {
         .and_then(|locator| read_at(file, u64_at(&tail, locator + 8)?, 56))
         .filter(|record| record[..4] == *b"PK\x06\x06");
     match zip64 {
-        Some(record) => Some((
-            u64_at(&record, 48)?,
-            u64_at(&record, 40)?,
-            u64_at(&record, 32)?,
-        )),
-        None => Some((offset, size, count)),
+        Some(record) => Some((u64_at(&record, 48)?, u64_at(&record, 40)?)),
+        None => Some((offset, size)),
     }
 }
 
 /// The entry whose name `wanted` picks, the shortest such name if there are several.
 fn find(file: &mut (impl Read + Seek), wanted: impl Fn(&str) -> bool) -> Option<Option<Entry>> {
-    let (offset, size, count) = directory(file)?;
+    let (offset, size) = directory(file)?;
     if size > MAX_DIRECTORY_BYTES {
         return None;
     }
     let data = read_at(file, offset, size)?;
     let mut found: Option<Entry> = None;
     let mut at = 0;
-    for _ in 0..count {
-        // A count of 65,535 may be a lower bound; the records themselves say where they end.
+    // The entry count is not trusted: one of 65,535 may be a lower bound, and a writer
+    // that wraps it records fewer. The records themselves say where they end.
+    while at < data.len() {
         if u32_at(&data, at) != Some(0x0201_4b50) {
             break;
         }
@@ -252,6 +249,21 @@ mod tests {
         assert_eq!(
             read(&mut Cursor::new(full), wanted, 100),
             Ok(Some(b"[4]".to_vec()))
+        );
+        // A writer that wraps the count past 65,535 records fewer entries than there are.
+        let mut wrapped = crate::office::tests::zip(
+            &[
+                ("a.txt", "a"),
+                ("b.txt", "b"),
+                ("conversations.json", "[5]"),
+            ],
+            &[],
+        );
+        let end = wrapped.len() - 22;
+        wrapped[end + 8..end + 12].copy_from_slice(&[1, 0, 1, 0]);
+        assert_eq!(
+            read(&mut Cursor::new(wrapped), wanted, 100),
+            Ok(Some(b"[5]".to_vec()))
         );
     }
 }

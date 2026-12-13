@@ -274,6 +274,15 @@ impl JanusApp {
                 trace.request = self.next_request;
             }
             chat.error = None;
+            // A folder named in a file is not one the user chose here: the chat asks for
+            // its workspace again, and the file changes it records are never undone.
+            chat.workspace = None;
+            for step in chat.traces.iter_mut().flat_map(|trace| &mut trace.steps) {
+                step.imported = true;
+            }
+            if chat.title.chars().count() > 200 {
+                chat.title = chat.title.chars().take(200).collect();
+            }
             // A time from the future, or one too large to save, would keep the chat on
             // top for good or every later save from going through; steps, commands and
             // earlier replies of a message the chat does not hold belong to nothing, and

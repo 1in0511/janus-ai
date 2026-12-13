@@ -276,6 +276,10 @@ pub(crate) struct Step {
     pub change: Option<FileChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<FileChange>,
+    /// It came from an imported file, whose file changes are shown but never undone:
+    /// nothing shows they were made here, and undoing writes what they say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub imported: bool,
     pub started_at: u64,
     pub finished_at: Option<u64>,
 }
@@ -301,6 +305,7 @@ impl Step {
             thinking_finished_at: None,
             change: None,
             changes: Vec::new(),
+            imported: false,
             started_at: timestamp(),
             finished_at: None,
         }

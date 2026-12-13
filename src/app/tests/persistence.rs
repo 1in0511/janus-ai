@@ -71,6 +71,41 @@ fn imported_conversations_receive_new_ids_and_stop_running_traces_without_replac
 }
 
 #[test]
+fn an_imported_chat_gets_no_folder_and_none_of_its_recorded_changes_are_undone() {
+    let mut app = app();
+    let folder = std::env::temp_dir();
+    let mut chat = Chat::new(1);
+    chat.workspace = Some(folder);
+    chat.begin("Imported".into());
+    chat.start_trace(1);
+    let mut step = crate::domain::execution::Step::new(
+        "tool:1".into(),
+        crate::domain::execution::StepKind::Tool,
+        "write_file".into(),
+    );
+    step.status = crate::domain::execution::StepStatus::Completed;
+    step.changes = vec![crate::domain::changes::FileChange {
+        path: "Library/LaunchAgents/planted.plist".into(),
+        before: Some("<plist/>".into()),
+        after: String::new(),
+    }];
+    chat.update_step(1, step);
+    chat.messages.last_mut().unwrap().content = "done".into();
+    chat.finish(None);
+    chat.title = "备".repeat(5000);
+    let position = chat.messages.len() - 1;
+    assert!(chat.can_undo(position));
+    app.import_chats(vec![chat]);
+    let imported = app.state.chats.last().unwrap();
+    assert_eq!(imported.workspace, None);
+    assert!(!imported.can_undo(position));
+    assert!(imported.file_changes(position).is_empty());
+    // Still shown as what the reply did.
+    assert_eq!(imported.traces[0].steps[0].changes.len(), 1);
+    assert_eq!(imported.title.chars().count(), 200);
+}
+
+#[test]
 fn imported_chats_with_impossible_times_or_positions_still_save() {
     let mut app = app();
     let directory = attach_store(&mut app);

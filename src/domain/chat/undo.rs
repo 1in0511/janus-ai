@@ -31,7 +31,7 @@ impl Chat {
             .iter()
             .filter(|trace| trace.message == position)
             .flat_map(|trace| &trace.steps)
-            .filter(|step| !step.id.starts_with(UNDO_STEP))
+            .filter(|step| !step.id.starts_with(UNDO_STEP) && !step.imported)
             .flat_map(|step| step.change.iter().chain(&step.changes))
             .cloned()
             .collect()
@@ -92,7 +92,7 @@ impl Chat {
                 .iter()
                 .filter(|trace| trace.message == position)
                 .flat_map(|trace| &trace.steps)
-                .filter(|step| !step.id.starts_with(UNDO_STEP))
+                .filter(|step| !step.id.starts_with(UNDO_STEP) && !step.imported)
                 .any(|step| step.change.is_some() || !step.changes.is_empty())
     }
 
