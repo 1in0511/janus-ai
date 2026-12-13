@@ -1032,3 +1032,23 @@ fn the_stop_button_beside_reading_from_the_web_stops_waiting() {
     assert_eq!(app.state.chats[0].draft, draft);
     assert_eq!(app.links_read[&1], ["https://example.com/slow"]);
 }
+
+#[test]
+fn long_pasted_text_is_attached_as_a_text_file() {
+    let mut app = app();
+    let directory = attach_store(&mut app);
+    let log: String = (1..=600).map(|line| format!("line {line}\n")).collect();
+    app.paste_text(log.clone());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.state.chats[0].draft_attachments.is_empty() && std::time::Instant::now() < until {
+        app.events();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let attached = &app.state.chats[0].draft_attachments;
+    assert_eq!(attached.len(), 1);
+    assert_eq!(attached[0].name, "粘贴的文本.txt");
+    let mut file = attached[0].clone();
+    crate::storage::attachments::hydrate(&mut file).unwrap();
+    assert_eq!(file.text(), Some(log.as_str()));
+    std::fs::remove_dir_all(directory).unwrap();
+}

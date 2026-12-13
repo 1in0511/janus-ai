@@ -559,3 +559,26 @@ fn a_picture_that_comes_with_pasted_text_is_not_attached() {
     let (action, ..) = run(&mut text, vec![release()]);
     assert!(action.paste_image, "a picture alone is attached");
 }
+
+#[test]
+fn long_pasted_text_goes_as_a_file_and_short_text_into_the_field() {
+    let context = egui::Context::default();
+    let settings = Settings::default();
+    let mut focus = true;
+    let mut run = |text: &mut String, events| {
+        frame_in(&context, &settings, text, &mut focus, events, None, None)
+    };
+    let mut text = "see:".to_owned();
+    run(&mut text, vec![]);
+    run(&mut text, vec![]);
+    let log: String = (1..=600).map(|line| format!("line {line}\n")).collect();
+    let (action, ..) = run(&mut text, vec![egui::Event::Paste(log.clone())]);
+    assert_eq!(action.paste_text.as_deref(), Some(log.as_str()));
+    assert_eq!(text, "see:");
+    let one_line = "x".repeat(20_001);
+    let (action, ..) = run(&mut text, vec![egui::Event::Paste(one_line.clone())]);
+    assert_eq!(action.paste_text, Some(one_line));
+    let (action, ..) = run(&mut text, vec![egui::Event::Paste(" a short note".into())]);
+    assert_eq!(action.paste_text, None);
+    assert_eq!(text, "see: a short note");
+}

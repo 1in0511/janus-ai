@@ -6,6 +6,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Added
 
+- Pasting a long text into the message field, over 20,000 characters or 500 lines such as a log, attaches it as a text file instead, so the field stays quick and the text is cut to fit the model's window where it must be; shorter text goes into the field as before.
 - Custom models for a service, under its Advanced connection: models it does not list, such as Azure OpenAI deployment names or a gateway's aliases, are offered after the listed ones, and still when the service lists none, with no error in the model menu; the connection test then tries the first of them. Choosing another provider clears them.
 - Request headers for a service, under its Advanced connection: a JSON object sent with every request to it, model listing included, for gateways that ask for their own, such as Cloudflare AI Gateway, Portkey or Helicone. A header of the same name replaces the one Janus would send, the API key's included. Their values are hidden from error messages, as the API key is, and choosing another provider clears them.
 - English interface, following the system language, alongside Simplified Chinese.

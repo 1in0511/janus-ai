@@ -384,6 +384,9 @@ impl JanusApp {
         if action.paste_image {
             self.paste_image();
         }
+        if let Some(text) = action.paste_text {
+            self.paste_text(text);
+        }
         if action.model.opened
             && !self.models_loading
             && (self.models_error.is_some()

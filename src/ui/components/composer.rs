@@ -85,6 +85,8 @@ pub(crate) struct Action {
     pub toggle_queue: bool,
     pub attach: bool,
     pub paste_image: bool,
+    /// Text pasted that is too long for the field, to go as a text file instead.
+    pub paste_text: Option<String>,
     pub remove_attachment: Option<usize>,
     pub stop: bool,
     /// Stop waiting for the pages the message links to.
@@ -108,6 +110,16 @@ pub(crate) struct Action {
     /// A file from the `@` list was written into the message.
     pub picked_file: bool,
     pub model: model_picker::Action,
+}
+
+/// Pasted text longer than this many characters, or lines, goes as a text file instead
+/// of into the field: a long log would slow the field down and could take more of the
+/// model's window than it has, where a file is cut to fit.
+const LONG_PASTE_CHARS: usize = 20_000;
+const LONG_PASTE_LINES: usize = 500;
+
+fn long_paste(text: &str) -> bool {
+    text.lines().nth(LONG_PASTE_LINES).is_some() || text.chars().nth(LONG_PASTE_CHARS).is_some()
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
@@ -219,6 +231,19 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                     }) {
                         let now = ui.input(|input| input.time);
                         ui.data_mut(|data| data.insert_temp(pasted_text_id, now));
+                    }
+                    // Taken before the field sees it; with no room for another file, it
+                    // goes into the field as before.
+                    if props.attachments.len() < crate::domain::attachment::MAX_ATTACHMENTS {
+                        action.paste_text = ui.input_mut(|input| {
+                            let at = input.events.iter().position(|event| {
+                                matches!(event, egui::Event::Paste(text) if long_paste(text))
+                            })?;
+                            match input.events.remove(at) {
+                                egui::Event::Paste(text) => Some(text),
+                                _ => None,
+                            }
+                        });
                     }
                     let released = ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::V, pressed: false, modifiers, .. } if modifiers.command)));
                     if released {

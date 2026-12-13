@@ -48,6 +48,14 @@ impl JanusApp {
         self.add_attachments(vec![Input::Pasteboard]);
     }
 
+    /// Pasted text too long for the message field, attached as a text file.
+    pub(super) fn paste_text(&mut self, text: String) {
+        self.add_attachments(vec![Input::Bytes(
+            t!("粘贴的文本.txt", "Pasted text.txt").to_owned(),
+            text.into_bytes(),
+        )]);
+    }
+
     pub(super) fn dropped_attachments(&mut self, context: &egui::Context) {
         let dropped = context.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
         if dropped.is_empty() {
