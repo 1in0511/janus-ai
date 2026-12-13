@@ -279,14 +279,50 @@ pub(crate) fn fit(parameters: &Value, args: &mut Value) {
         }
     }
     for (key, value) in args.iter_mut() {
-        let fitted = match properties.get(key).and_then(|p| p["type"].as_str()) {
-            Some("integer") => crate::workspace::tools::whole_number(value).map(Value::from),
-            Some("boolean") => crate::workspace::tools::boolean(value).map(Value::from),
-            _ => None,
+        let Some(property) = properties.get(key) else {
+            continue;
+        };
+        // A type may be one name or several, as `["integer", "null"]`.
+        let types: Vec<&str> = match &property["type"] {
+            Value::String(name) => vec![name],
+            Value::Array(names) => names.iter().filter_map(Value::as_str).collect(),
+            _ => continue,
+        };
+        let text = value.as_str().map(str::trim);
+        let fitted = if types.contains(&"string") || types.contains(&value_type(value)) {
+            None
+        } else if types.contains(&"integer") {
+            match value {
+                Value::Number(n) => n
+                    .as_f64()
+                    .filter(|n| n.fract() == 0.0 && n.abs() < 9.0e15)
+                    .map(|n| Value::from(n as i64)),
+                _ => text.and_then(|t| t.parse::<i64>().ok()).map(Value::from),
+            }
+        } else if types.contains(&"number") {
+            text.and_then(|t| t.parse::<f64>().ok())
+                .filter(|n| n.is_finite())
+                .map(Value::from)
+        } else if types.contains(&"boolean") {
+            crate::workspace::tools::boolean(value).map(Value::from)
+        } else {
+            None
         };
         if let Some(fitted) = fitted {
             *value = fitted;
         }
+    }
+}
+/// The JSON Schema type of a value; a whole number is an `integer`.
+fn value_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
     }
 }
 pub(crate) fn group(name: &str) -> Option<&str> {

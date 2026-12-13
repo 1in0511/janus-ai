@@ -538,6 +538,8 @@ impl SessionTools {
         // Fitted before it is shown for approval, so what is approved is what runs.
         if let Some(tool) = catalog::get(name) {
             catalog::fit(&tool.parameters, &mut args);
+        } else if let Some(tool) = self.remote(name) {
+            catalog::fit(&tool.definition["parameters"], &mut args);
         }
         if let Err(error) = self.approve(name, &args, interaction).await {
             return ToolResult::new(Err(error), Vec::new());

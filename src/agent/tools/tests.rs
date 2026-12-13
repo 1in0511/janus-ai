@@ -608,3 +608,25 @@ async fn arguments_as_smaller_models_and_other_agents_write_them_run_as_meant() 
         assert!(out["error"].is_string(), "{args}: {out}");
     }
 }
+
+#[test]
+fn arguments_are_fitted_to_any_tools_schema_by_the_types_it_names() {
+    // As an MCP server may describe its tool.
+    let schema = json!({"type":"object","properties":{
+        "count":{"type":["integer","null"]},
+        "ratio":{"type":"number"},
+        "label":{"type":["string","number"]},
+        "on":{"type":"boolean"},
+        "path":{"type":"string"},
+    }});
+    let mut args = json!({"count":"-3","ratio":" 0.5 ","label":"7","on":"FALSE","file_path":"a"});
+    catalog::fit(&schema, &mut args);
+    assert_eq!(
+        args,
+        json!({"count":-3,"ratio":0.5,"label":"7","on":false,"path":"a"})
+    );
+    let untouched = json!({"count":"x","ratio":"inf","on":"yes","path":"a","file":"b"});
+    let mut args = untouched.clone();
+    catalog::fit(&schema, &mut args);
+    assert_eq!(args, untouched);
+}
