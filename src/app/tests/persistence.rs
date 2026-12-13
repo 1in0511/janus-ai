@@ -106,6 +106,51 @@ fn an_imported_chat_gets_no_folder_and_none_of_its_recorded_changes_are_undone()
 }
 
 #[test]
+fn chats_already_here_are_not_imported_again() {
+    let mut app = app();
+    let said = |lines: &[&str]| {
+        let mut chat = Chat::new(1);
+        for (at, line) in lines.iter().enumerate() {
+            let role = match at % 2 {
+                0 => crate::domain::Role::User,
+                _ => crate::domain::Role::Assistant,
+            };
+            chat.messages
+                .push(crate::domain::Message::text(role, *line));
+        }
+        chat
+    };
+    let toast = |app: &JanusApp| app.toast.as_ref().unwrap().message.clone();
+    // A file that holds the same chat twice adds it once.
+    app.import_chats(vec![said(&["hi", "hello"]), said(&["hi", "hello"])]);
+    assert_eq!(app.state.chats.len(), 2);
+    assert!(toast(&app).contains("1 个对话"), "{}", toast(&app));
+    // The chat went on here, then the backup was imported again: nothing comes back.
+    app.state.chats[1]
+        .messages
+        .push(crate::domain::Message::text(
+            crate::domain::Role::User,
+            "more",
+        ));
+    app.import_chats(vec![said(&["hi", "hello"])]);
+    assert_eq!(app.state.chats.len(), 2);
+    assert!(toast(&app).contains("都已经在"), "{}", toast(&app));
+    // A chat that says something else, or the same opening said by the other side, is
+    // added.
+    app.import_chats(vec![
+        said(&["hi", "hello"]),
+        said(&["hi", "bye"]),
+        said(&["hi", "hello", "more", "and more"]),
+    ]);
+    assert_eq!(app.state.chats.len(), 4);
+    assert!(toast(&app).contains("1 个已经在这里"), "{}", toast(&app));
+    let mut other = said(&["hi"]);
+    other.messages[0].role = crate::domain::Role::Assistant;
+    app.import_chats(vec![other]);
+    assert_eq!(app.state.chats.len(), 5);
+}
+
+#[test]
 fn imported_chats_with_impossible_times_or_positions_still_save() {
     let mut app = app();
     let directory = attach_store(&mut app);

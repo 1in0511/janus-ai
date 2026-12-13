@@ -244,21 +244,38 @@ impl JanusApp {
     }
 
     pub(super) fn import_chats(&mut self, chats: Vec<crate::domain::Chat>) {
-        let count = chats.len();
+        // A chat whose messages are all in one already here, as when a backup is imported
+        // twice or after its chats went on, is not added again; nor one a file holds twice.
+        let mut here: std::collections::HashMap<u64, Vec<usize>> = Default::default();
+        for (index, chat) in self.state.chats.iter().enumerate() {
+            if let Some(first) = opening(chat) {
+                here.entry(first).or_default().push(index);
+            }
+        }
+        let (mut count, mut skipped) = (0, 0);
         // Attachments a backup left out come with neither a file nor their bytes.
-        let missing: std::collections::BTreeSet<&str> = chats
-            .iter()
-            .flat_map(|chat| {
+        let mut missing = std::collections::BTreeSet::new();
+        for mut chat in chats {
+            if let Some(first) = opening(&chat) {
+                let candidates = here.entry(first).or_default();
+                if candidates
+                    .iter()
+                    .any(|&index| holds(&self.state.chats[index], &chat))
+                {
+                    skipped += 1;
+                    continue;
+                }
+                candidates.push(self.state.chats.len());
+            }
+            count += 1;
+            missing.extend(
                 chat.messages
                     .iter()
                     .flat_map(|message| &message.attachments)
                     .chain(&chat.draft_attachments)
-            })
-            .filter(|attachment| attachment.path.is_none() && attachment.data.is_none())
-            .map(|attachment| attachment.id.as_str())
-            .collect();
-        let missing = missing.len();
-        for mut chat in chats {
+                    .filter(|attachment| attachment.path.is_none() && attachment.data.is_none())
+                    .map(|attachment| attachment.id.clone()),
+            );
             chat.id = self.next_chat;
             self.next_chat += 1;
             // Imported text is history, never a live command or terminal session.
@@ -300,16 +317,50 @@ impl JanusApp {
         if count > 0 {
             self.dirty = true;
         }
-        let message = if missing == 0 {
-            tf!("已导入 {count} 个对话", "Imported {count} chats")
-        } else {
-            tf!(
-                "已导入 {count} 个对话；备份里没有其中 {missing} 个附件",
-                "Imported {count} chats; {missing} of their attachments are not in the backup"
+        let missing = missing.len();
+        let mut message = if count == 0 && skipped > 0 {
+            t!(
+                "这些对话都已经在 Janus 里了",
+                "These chats are all here already"
             )
+            .to_owned()
+        } else {
+            tf!("已导入 {count} 个对话", "Imported {count} chats")
         };
+        if count > 0 && skipped > 0 {
+            message.push_str(&tf!(
+                "；{skipped} 个已经在这里，没有再导入",
+                "; {skipped} were here already and were not imported again"
+            ));
+        }
+        if missing > 0 {
+            message.push_str(&tf!(
+                "；备份里没有其中 {missing} 个附件",
+                "; {missing} of their attachments are not in the backup"
+            ));
+        }
         self.show_toast(message, false);
     }
+}
+
+/// A key for a chat's first message, to find the chats that may hold another; none for a
+/// chat with no messages.
+fn opening(chat: &crate::domain::Chat) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let first = chat.messages.first()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (&first.role, &first.content).hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+/// Whether `chat` holds every message of `other`, in order, and maybe more after them.
+fn holds(chat: &crate::domain::Chat, other: &crate::domain::Chat) -> bool {
+    chat.messages.len() >= other.messages.len()
+        && chat
+            .messages
+            .iter()
+            .zip(&other.messages)
+            .all(|(one, two)| one.role == two.role && one.content == two.content)
 }
 
 /// How many copies of the data file at `path` are in `backups/` beside it, and their size.
