@@ -48,6 +48,17 @@ fn search_and_globs_are_bounded_skip_binary_and_do_not_follow_symlinks() {
     assert_eq!(hidden["matches"].as_array().unwrap().len(), 2);
     let bad = get("search_files", json!({"pattern":"(","regex":true}));
     assert!(bad.get("error").is_some());
+    // A long log is searched as read_file reads it.
+    let log: String = (1..=200_000)
+        .map(|line| match line {
+            123_456 => "ERROR disk full\n".to_owned(),
+            _ => format!("line {line} ok\n"),
+        })
+        .collect();
+    fs::write(root.join("app.log"), log).unwrap();
+    let found = get("search_files", json!({"path":"app.log","pattern":"ERROR"}));
+    assert_eq!(found["matches"][0]["line"], 123_456, "{found}");
+    assert_eq!(found["skipped_files"], 0);
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(outside).unwrap();
 }

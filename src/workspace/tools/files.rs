@@ -19,10 +19,13 @@ pub(super) fn read_text(dir: &Dir, path: &Path) -> Result<String, String> {
     text(read_small(dir, path)?)
 }
 
-/// A text file in the workspace, at most 1 MiB, in UTF-8 or another encoding read_file
+/// A text file in the workspace, at most 50 MiB, in UTF-8 or another encoding read_file
 /// reads, such as GBK.
-pub(super) fn read_any_text(dir: &Dir, path: &Path) -> Result<String, String> {
-    let bytes = read_small(dir, path)?;
+pub(super) fn read_long_text(dir: &Dir, path: &Path) -> Result<String, String> {
+    decoded(read_document(dir, path)?)
+}
+
+fn decoded(bytes: Vec<u8>) -> Result<String, String> {
     match std::str::from_utf8(&bytes) {
         Ok(_) => text(bytes),
         Err(_) => match crate::platform::encoding::decode(&bytes) {
@@ -79,8 +82,9 @@ fn text(bytes: Vec<u8>) -> Result<String, String> {
     })
 }
 
-/// Largest PDF or Office file `read_file` takes, and most text it keeps from one.
-const MAX_DOCUMENT_BYTES: u64 = 50 * 1024 * 1024;
+/// Largest PDF, Office or text file `read_file` takes, and most text it keeps from a
+/// document.
+pub(super) const MAX_DOCUMENT_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_DOCUMENT_TEXT: usize = 8 * 1024 * 1024;
 
 /// A PDF or Office file in the workspace, to be read as its text.

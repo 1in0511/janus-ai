@@ -79,7 +79,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Changed
 
-- read_file reads text files up to 50 MiB, page by page, such as long logs; it stopped at 1 MiB. Files over 1 MiB still cannot be edited.
+- read_file reads text files up to 50 MiB, page by page, such as long logs, and search_files searches them (up to 256 MiB of such files in one search); both stopped at 1 MiB. Files over 1 MiB still cannot be edited.
 - A command that fails because the sandbox refused a path tells the model so, with what commands may write, so it does not spend rounds on `sudo`, `chmod` or the same command again.
 - The sidebar groups chats older than a month by month this year and by year before that, and draws only the chats in view, so a long or imported history stays quick.
 - Workspace replies stream as they arrive and are kept when a request fails.

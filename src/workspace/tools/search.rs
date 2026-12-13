@@ -5,6 +5,9 @@ use regex::RegexBuilder;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+/// Most bytes of files over 1 MiB one search reads.
+const MAX_LONG_TOTAL: u64 = 256 << 20;
+
 /// A walked path as the model writes it: relative, `/`-separated, without `./`.
 fn shown(path: &Path) -> String {
     path.components()
@@ -187,6 +190,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     let mut visited = 0;
     let mut bytes = 0;
     let mut skipped = 0;
+    let mut long_read = 0;
     let mut gitignored = 0;
     let mut hidden = 0;
     let mut truncated = false;
@@ -304,12 +308,20 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
             continue;
         }
         if let Some(matcher) = &matcher {
-            if metadata.len() > MAX_FILE_BYTES as u64 {
+            // Long files, such as logs, are searched as read_file reads them, up to a
+            // total that keeps a folder of data files from taking minutes.
+            let long = metadata.len() > MAX_FILE_BYTES as u64;
+            if metadata.len() > super::files::MAX_DOCUMENT_BYTES
+                || long && long_read + metadata.len() > MAX_LONG_TOTAL
+            {
                 skipped += 1;
                 continue;
             }
+            if long {
+                long_read += metadata.len();
+            }
             // Text in another encoding, as GBK, is searched as read_file reads it.
-            let text = match super::files::read_any_text(&dir, &path) {
+            let text = match super::files::read_long_text(&dir, &path) {
                 Ok(t) => t,
                 Err(_) => {
                     skipped += 1;
@@ -401,7 +413,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
     }
     if skipped > 0 {
         notes.push(format!(
-            "{skipped} files or folders could not be searched: links, binary files, files over 1 MiB, or ones that cannot be read."
+            "{skipped} files or folders could not be searched: links, binary files, files over 50 MiB (or past 256 MiB of files over 1 MiB in one search), or ones that cannot be read."
         ));
     }
     if found_none && !notes.is_empty() {
