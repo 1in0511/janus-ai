@@ -15,6 +15,8 @@ pub(crate) enum Provider {
     Zai,
     MiniMax,
     Doubao,
+    Tencent,
+    Qianfan,
     StepFun,
     Xai,
     Mistral,
@@ -32,7 +34,7 @@ pub(crate) enum Provider {
 impl Provider {
     /// The providers offered in Settings. A compatible gateway uses the preset whose
     /// protocol it speaks, with its own address.
-    pub(crate) const ALL: [Self; 22] = [
+    pub(crate) const ALL: [Self; 24] = [
         Self::OpenAi,
         Self::Anthropic,
         Self::Gemini,
@@ -43,6 +45,8 @@ impl Provider {
         Self::Zai,
         Self::MiniMax,
         Self::Doubao,
+        Self::Tencent,
+        Self::Qianfan,
         Self::StepFun,
         Self::Xai,
         Self::Mistral,
@@ -72,6 +76,8 @@ impl Provider {
             Self::Xai => "xAI / Grok",
             Self::Mistral => "Mistral",
             Self::Groq => "Groq",
+            Self::Tencent => t!("腾讯云 TokenHub / 混元", "Tencent TokenHub / Hunyuan"),
+            Self::Qianfan => t!("百度千帆 / 文心", "Baidu Qianfan / ERNIE"),
             Self::StepFun => t!("阶跃星辰", "StepFun"),
             Self::Together => "Together AI",
             Self::Fireworks => "Fireworks AI",
@@ -100,6 +106,8 @@ impl Provider {
             Self::Mistral => "https://api.mistral.ai/v1",
             Self::Groq => "https://api.groq.com/openai/v1",
             Self::Together => "https://api.together.ai/v1",
+            Self::Tencent => "https://tokenhub.tencentmaas.com/v1",
+            Self::Qianfan => "https://qianfan.baidubce.com/v2",
             Self::StepFun => "https://api.stepfun.com/v1",
             Self::Fireworks => "https://api.fireworks.ai/inference/v1",
             Self::Nvidia => "https://integrate.api.nvidia.com/v1",
@@ -147,6 +155,8 @@ impl Provider {
             Self::Mistral => &["MISTRAL_API_KEY"],
             Self::Groq => &["GROQ_API_KEY"],
             Self::Together => &["TOGETHER_API_KEY"],
+            Self::Tencent => &["TENCENT_TOKENHUB_API_KEY"],
+            Self::Qianfan => &["QIANFAN_API_KEY"],
             Self::StepFun => &["STEPFUN_API_KEY"],
             Self::Fireworks => &["FIREWORKS_API_KEY"],
             Self::Nvidia => &["NVIDIA_API_KEY"],
@@ -177,6 +187,8 @@ impl Provider {
             Self::Mistral => "https://console.mistral.ai/api-keys",
             Self::Groq => "https://console.groq.com/keys",
             Self::Together => "https://api.together.ai/settings/api-keys",
+            Self::Tencent => "https://console.cloud.tencent.com/tokenhub/apikey",
+            Self::Qianfan => "https://console.bce.baidu.com/iam/#/iam/apikey/list",
             Self::StepFun => "https://platform.stepfun.com/interface-key",
             Self::Fireworks => "https://app.fireworks.ai/settings/users/api-keys",
             Self::Nvidia => "https://build.nvidia.com/settings/api-keys",

@@ -38,7 +38,7 @@
 - **普通对话同样可用**：没有工作区时，装得下就发送完整历史；超出模型上下文后，发送第一轮和最新的几轮，并告诉模型中间省略了多少条消息。
 - **撤销回复的文件改动**：一条回复写入、编辑、移动或删除的文件，可以在这条回复上一键恢复；装有 Git 时，shell 命令改动的文本文件也包括在内（[说明](#日常使用)）。
 - **每条回复的用量和费用**：回复下方的模型名旁边显示这条回复用了多少 tokens，并按 models.dev 公布的价格估算费用，缓存命中单独计价。设置 → 数据里可以按月、按模型查看累计用量。
-- **各家模型服务都能用**：内置 OpenAI、Anthropic、Gemini、DeepSeek、通义千问、Kimi、智谱 GLM（含 Z.ai）、MiniMax、豆包、阶跃星辰、xAI、Mistral、Groq、Together、Fireworks、NVIDIA NIM、OpenRouter、Hugging Face、硅基流动、魔搭 ModelScope 的预设，本地模型可通过 Ollama 或 LM Studio 接入；任何兼容其中一种协议的网关也都可以用，包括 Azure OpenAI。每个服务都可以加自己的请求头和模型列表里没有的模型，多个服务可以同时保存。
+- **各家模型服务都能用**：内置 OpenAI、Anthropic、Gemini、DeepSeek、通义千问、Kimi、智谱 GLM（含 Z.ai）、MiniMax、豆包、腾讯云 TokenHub（混元）、百度千帆（文心）、阶跃星辰、xAI、Mistral、Groq、Together、Fireworks、NVIDIA NIM、OpenRouter、Hugging Face、硅基流动、魔搭 ModelScope 的预设，本地模型可通过 Ollama 或 LM Studio 接入；任何兼容其中一种协议的网关也都可以用，包括 Azure OpenAI。每个服务都可以加自己的请求头和模型列表里没有的模型，多个服务可以同时保存。
 - **MCP 工具**：对话（有没有工作区都可以）可以使用本地或远程 MCP 服务器提供的工具，配置格式与其他客户端文档里的 `mcpServers` JSON 相同，也可以从常用服务器列表中一键添加。用不到的工具可以逐个关闭，不再占用请求的上下文；工具返回的图片（例如浏览器截图）会交给能看图片的模型。
 - **查看图片**：模型支持图片输入时，工作区对话可以查看工作区里的图片，比如脚本画出的图表或截图，并按模型需要缩小后发送。
 - **搜索和读取网页**：工作区对话可以搜索网页（DuckDuckGo 或 Bing，无需密钥），把网页、PDF 和 Office 文件读成文本；其他对话会随消息发送其中链接的网页，打开地球图标还会联网搜索。

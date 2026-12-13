@@ -38,7 +38,7 @@
 - **通常の会話でも**：ワークスペースがないときは収まる限り履歴全体を送ります。コンテキストを超えたら最初のやり取りと最新のやり取りを送り、間のメッセージをいくつ省いたかをモデルに伝えます。
 - **返信によるファイル変更の取り消し**：返信が書き込み・編集・移動・削除したファイルは、その返信から元に戻せます。Git がインストールされていれば、シェルコマンドが変更したテキストファイルも対象です（[詳細](#日常の使い方)）。
 - **返信ごとのトークン量と費用**：各返信のモデル名の横に、使ったトークン数と、models.dev の価格に基づく概算費用を表示します。キャッシュ読み取りは別料金で計算します。設定 → データでは、月ごと・モデルごとの累計も見られます。
-- **どのモデルサービスでも**：OpenAI、Anthropic、Gemini、DeepSeek、Qwen、Kimi、GLM（Zhipu と Z.ai）、MiniMax、Doubao、StepFun、xAI、Mistral、Groq、Together、Fireworks、NVIDIA NIM、OpenRouter、Hugging Face、SiliconFlow、ModelScope のプリセットがあり、ローカルモデルは Ollama か LM Studio で使えます。いずれかのプロトコルを話すゲートウェイ（Azure OpenAI を含む）も使えます。サービスごとに独自のリクエストヘッダーや一覧にないモデルを設定でき、複数のサービスを並べて保存できます。
+- **どのモデルサービスでも**：OpenAI、Anthropic、Gemini、DeepSeek、Qwen、Kimi、GLM（Zhipu と Z.ai）、MiniMax、Doubao、Tencent TokenHub（Hunyuan）、Baidu Qianfan（ERNIE）、StepFun、xAI、Mistral、Groq、Together、Fireworks、NVIDIA NIM、OpenRouter、Hugging Face、SiliconFlow、ModelScope のプリセットがあり、ローカルモデルは Ollama か LM Studio で使えます。いずれかのプロトコルを話すゲートウェイ（Azure OpenAI を含む）も使えます。サービスごとに独自のリクエストヘッダーや一覧にないモデルを設定でき、複数のサービスを並べて保存できます。
 - **MCP ツール**：会話では、ワークスペースの有無にかかわらず、ローカルまたはリモートの MCP サーバーが提供するツールを使えます。設定は他のクライアントのドキュメントと同じ `mcpServers` JSON で、よく使われるサーバーの一覧からワンクリックで追加することもできます。使わないツールは 1 つずつオフにでき、リクエストのコンテキストを使わなくなります。ツールが返した画像（ブラウザのスクリーンショットなど）は、画像を扱えるモデルに渡されます。
 - **画像を見る**：画像入力に対応したモデルなら、ワークスペースのある会話でワークスペース内の画像（スクリプトが描いたグラフやスクリーンショットなど）を見られます。モデルに必要な大きさに縮小して送ります。
 - **Web を検索して読む**：ワークスペースのある会話では Web を検索し（DuckDuckGo または Bing、キー不要）、ページや PDF、Office ファイルをテキストとして読めます。ほかの会話ではメッセージ内のリンク先が一緒に送られ、地球アイコンで Web 検索も加わります。

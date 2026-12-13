@@ -69,6 +69,8 @@ impl Provider {
             Self::Xai => "grok",
             Self::Mistral => "mistral",
             Self::Groq => "groq",
+            Self::Tencent => "hunyuan",
+            Self::Qianfan => "wenxin",
             Self::StepFun => "stepfun",
             Self::Together => "together",
             Self::Fireworks => "fireworks",

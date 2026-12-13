@@ -12,7 +12,8 @@ pub(crate) fn catalog_id(
         service.provider
     };
     Some(match kind {
-        Ollama => return None,
+        // Not in models.dev's catalog.
+        Ollama | Qianfan => return None,
         OpenAi => "openai",
         Anthropic => "anthropic",
         Gemini => "google",
@@ -26,6 +27,7 @@ pub(crate) fn catalog_id(
         Xai => "xai",
         Mistral => "mistral",
         Groq => "groq",
+        Tencent => "tencent-tokenhub",
         StepFun => "stepfun",
         Together => "togetherai",
         Fireworks => "fireworks-ai",

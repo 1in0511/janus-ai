@@ -40,6 +40,8 @@ fn qwen_kimi_glm_deepseek_and_other_official_compatible_apis_keep_tools_and_reas
         Provider::OpenRouter,
         Provider::SiliconFlow,
         Provider::Mistral,
+        Provider::Tencent,
+        Provider::Qianfan,
         Provider::StepFun,
         Provider::Fireworks,
         Provider::Nvidia,
