@@ -68,6 +68,10 @@ fn fault_child() {
         // The kernel kills the process with SIGXFSZ on the first write past the limit:
         // a crash in the middle of the real save path, after it has begun writing.
         "kill" => {
+            // An ignored signal stays ignored across exec, so a test run started from a
+            // process that ignores SIGXFSZ would see the write fail instead of the kill.
+            // SAFETY: changes this child's own signal disposition only.
+            unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
             limit_file_size(size + 16 * 1024);
             let _ = store.save(&state);
             println!("JANUS-FAULT: save returned without being killed");
