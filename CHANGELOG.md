@@ -109,6 +109,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Dependency updates for RustSec advisories: serde_json 1.0.157 no longer overflows the stack on deeply nested untrusted JSON, and url 2.5.9 no longer overflows it on nested `blob:` addresses.
 - A file, linked page or chat export or import that trips an internal error while it is read no longer leaves the chat, or Settings → Data, waiting for it until Janus restarts: the error is said, the message goes without the pages, and a crash report is saved as before.
 - Reading archives is bounded across nesting and shared data: archives and documents inside an archive share one budget of what is unpacked, and ZIP entries that name the same data are read once. A long text file inside an archive gives its start instead of being left out, the list of files leaves room for their text, with long names cut, and a gzip file with no name that holds a PDF is read as one.
 - `fetch_url` does not read a document whose download stopped partway, and does not give an older copy of a document for an address that now serves something else; documents are parsed off the network thread.
