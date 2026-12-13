@@ -105,12 +105,13 @@ fn loopback(target: &str) -> bool {
 /// How long to wait for a response to begin. A model run on the user's own computer, as
 /// Ollama's are, answers only once it has loaded and read the whole prompt, which on a
 /// first request with a large model can take minutes; a service elsewhere answers at
-/// once and streams the rest.
-fn response_wait(settings: &Settings) -> Duration {
+/// once and streams the rest. A reply asked for `whole` begins only once it is written,
+/// which a model that thinks first takes minutes for, wherever it runs.
+fn response_wait(settings: &Settings, whole: bool) -> Duration {
     let local = settings.provider == crate::domain::settings::Provider::Ollama
         || loopback(&settings.base_url);
     let seconds = settings.requests.response_seconds;
-    Duration::from_secs(match local {
+    Duration::from_secs(match local || whole {
         true => seconds.max(settings.requests.total_seconds),
         false => seconds,
     })
@@ -325,7 +326,8 @@ pub(super) async fn send_wire(
     let body = serde_json::to_vec(&wire.body).map_err(|error| error.to_string())?;
     // The wait for a response covers sending the request, which with large attachments
     // over a slow connection takes a while of its own.
-    let wait = response_wait(settings) + upload_time(body.len());
+    let whole = wire.framing == crate::inference::wire_types::Framing::Json;
+    let wait = response_wait(settings, whole) + upload_time(body.len());
     let request = request
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(body);
@@ -424,16 +426,22 @@ mod wait_tests {
     fn a_model_on_this_computer_has_time_to_load_before_it_answers() {
         let mut settings = Settings::default();
         settings.connection.base_url = "https://api.example.com/v1".into();
-        let remote = response_wait(&settings);
+        let remote = response_wait(&settings, false);
         assert_eq!(remote.as_secs(), settings.requests.response_seconds);
+        // A reply asked for whole, as from a service that streams the model only to
+        // verified accounts, starts once the model has thought it through.
+        assert_eq!(
+            response_wait(&settings, true).as_secs(),
+            settings.requests.total_seconds
+        );
         settings.connection.base_url = "http://127.0.0.1:11434".into();
         assert_eq!(
-            response_wait(&settings).as_secs(),
+            response_wait(&settings, false).as_secs(),
             settings.requests.total_seconds
         );
         settings.connection.base_url = "http://192.168.1.20:11434".into();
         settings.connection.provider = crate::domain::settings::Provider::Ollama;
-        assert!(response_wait(&settings) > remote);
+        assert!(response_wait(&settings, false) > remote);
     }
 
     #[test]

@@ -524,7 +524,9 @@ pub(crate) fn request(
     Ok(WireRequest {
         path: path(service, api, &suffix),
         body,
-        framing: if api == Api::Ollama {
+        framing: if !stream {
+            Framing::Json
+        } else if api == Api::Ollama {
             Framing::Ndjson
         } else {
             Framing::Sse

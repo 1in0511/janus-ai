@@ -16,6 +16,9 @@ pub(super) struct Codec {
     connection: ModelService,
     api: Api,
     retried: bool,
+    /// Whether replies are asked for whole rather than streamed, after the service
+    /// refused to stream this model to this account.
+    unstreamed: bool,
     pub complete_done: Option<bool>,
     opaque_bytes: usize,
     session_key: String,
@@ -36,9 +39,13 @@ impl Codec {
             .ok()
             .and_then(|cache| cache.get(&session_key).copied())
             .unwrap_or_else(|| connection.api());
+        let unstreamed = unstreamed()
+            .lock()
+            .is_ok_and(|keys| keys.contains(&session_key));
         Ok(Self {
             api,
             retried: false,
+            unstreamed,
             state: Value::Null,
             framing: Framing::Sse,
             opaque: None,
@@ -67,6 +74,12 @@ impl Codec {
     }
     pub(super) fn request(&mut self, settings: &Settings, body: &Value) -> Result<WireRequest> {
         let mut body = body.clone();
+        if self.unstreamed && body.is_object() {
+            body["stream"] = json!(false);
+            if let Some(body) = body.as_object_mut() {
+                body.remove("stream_options");
+            }
+        }
         let history = body
             .as_object_mut()
             .and_then(|m| m.remove("_janus_history"))
@@ -122,8 +135,24 @@ impl Codec {
         status: u16,
         error: &str,
     ) -> Result<Option<WireRequest>> {
-        let pinned = self.connection.protocol != ApiProtocol::Auto;
         let detail = error.to_ascii_lowercase();
+        // OpenAI streams o3 and the GPT-5 models only to verified organizations, and
+        // refuses the request otherwise; the same request unstreamed is answered.
+        if status == 400
+            && !self.unstreamed
+            && body["stream"] != false
+            && detail.contains("verified to stream")
+        {
+            self.unstreamed = true;
+            if let Ok(mut keys) = unstreamed().lock() {
+                if keys.len() >= 256 {
+                    keys.clear();
+                }
+                keys.insert(self.session_key.clone());
+            }
+            return self.request(settings, body).map(Some);
+        }
+        let pinned = self.connection.protocol != ApiProtocol::Auto;
         let unsupported = matches!(status, 404 | 405 | 501)
             || [
                 "endpoint not supported",
@@ -261,6 +290,13 @@ pub(crate) fn provider_profile(
         None => native::reasoning::profile(&service),
     }?;
     Some(native::reasoning::present(profile, &service))
+}
+
+/// The services and models, by session key, that refused to stream to their account.
+fn unstreamed() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static KEYS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    KEYS.get_or_init(Default::default)
 }
 
 fn sessions() -> &'static std::sync::Mutex<std::collections::HashMap<String, Api>> {

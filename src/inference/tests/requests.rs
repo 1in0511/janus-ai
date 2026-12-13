@@ -110,6 +110,62 @@ fn rejects_unsafe_endpoint_shapes() {
 }
 
 #[test]
+fn a_service_that_streams_the_model_only_to_verified_accounts_is_asked_for_whole_replies() {
+    let whole = |text: &str| {
+        format!(
+            r#"{{"choices":[{{"index":0,"message":{{"role":"assistant","content":"{text}"}},"finish_reason":"stop"}}]}}"#
+        )
+    };
+    let (first, second) = (whole("whole reply"), whole("second reply"));
+    let (mut settings, server) = scripted_service(vec![
+        (
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"Your organization must be verified to stream this model. Please go to: https://platform.openai.com/settings/organization/general and click on Verify Organization.","type":"invalid_request_error","param":"stream","code":"unsupported_value"}}"#,
+        ),
+        ("200 OK", "application/json", &first),
+        ("200 OK", "application/json", &second),
+    ]);
+    settings.model = "unverified-stream-fixture".into();
+    let ask = |content: &str| {
+        let mut answer = String::new();
+        run_request(stream_chat(
+            &settings,
+            &[Message {
+                replay: None,
+                attachments: Vec::new(),
+                reasoning_content: None,
+                role: Role::User,
+                content: content.into(),
+            }],
+            |text| answer.push_str(&text),
+            |_| {},
+        ))
+        .map(|_| answer)
+    };
+    assert_eq!(ask("first question").unwrap(), "whole reply");
+    // The next request asks for a whole reply at once.
+    assert_eq!(ask("second question").unwrap(), "second reply");
+    let requests = server.join().unwrap();
+    let payload = |request: &str| -> Value {
+        serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    assert_eq!(payload(&requests[0])["stream"], true);
+    for request in &requests[1..] {
+        assert!(request.starts_with("POST /v1/chat/completions HTTP/1.1"));
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("accept: application/json"),
+            "{request}"
+        );
+        let payload = payload(request);
+        assert_eq!(payload["stream"], false);
+        assert!(payload.get("stream_options").is_none(), "{payload}");
+    }
+}
+
+#[test]
 fn unsupported_chat_endpoint_falls_back_once_and_remembers_responses_for_followups() {
     let stream = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\",\"output_index\":0}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
     let (mut settings, server) = scripted_service(vec![

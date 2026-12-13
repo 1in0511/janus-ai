@@ -110,6 +110,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- o3 and the GPT-5 models work for OpenAI accounts whose organization is not verified: OpenAI refuses to stream these models to them, which ended every request with an error although the connection test passed. Janus now asks for the reply whole, remembers that for the model while it runs, and waits for it as long as for the whole request rather than the minute it gives a stream to begin.
 - Dependency updates for RustSec advisories: serde_json 1.0.157 no longer overflows the stack on deeply nested untrusted JSON, and url 2.5.9 no longer overflows it on nested `blob:` addresses.
 - A file, linked page or chat export or import that trips an internal error while it is read no longer leaves the chat, or Settings → Data, waiting for it until Janus restarts: the error is said, the message goes without the pages, and a crash report is saved as before.
 - Reading archives is bounded across nesting and shared data: archives and documents inside an archive share one budget of what is unpacked, and ZIP entries that name the same data are read once. A long text file inside an archive gives its start instead of being left out, the list of files leaves room for their text, with long names cut, and a gzip file with no name that holds a PDF is read as one.
