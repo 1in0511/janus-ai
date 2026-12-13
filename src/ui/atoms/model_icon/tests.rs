@@ -26,7 +26,7 @@ fn loading_icons_show_a_spinner_and_failed_or_unknown_icons_are_hidden() {
             "pending-brand-icon"
         }
         fn load(&self, _: &egui::Context, uri: &str) -> BytesLoadResult {
-            if uri.ends_with("/deepseek-color.svg") {
+            if uri.ends_with("/deepseek.svg") {
                 Ok(BytesPoll::Pending { size: None })
             } else {
                 Err(LoadError::NotSupported)
@@ -40,7 +40,7 @@ fn loading_icons_show_a_spinner_and_failed_or_unknown_icons_are_hidden() {
     }
     let context = egui::Context::default();
     egui_extras::install_image_loaders(&context);
-    // Serve the CDN fixtures from memory before the HTTP loader is consulted.
+    // Fixtures in place of the built-in logos: the first bytes kept for an address stay.
     context.add_bytes_loader(context.loaders().include.clone());
     context.add_bytes_loader(std::sync::Arc::new(PendingIcon));
     context.include_bytes(
@@ -108,29 +108,47 @@ fn loading_icons_show_a_spinner_and_failed_or_unknown_icons_are_hidden() {
 }
 
 #[test]
-#[ignore = "requires external CDN access"]
-fn brand_svgs_load_and_decode_through_the_actual_https_image_loader() {
-    use std::time::{Duration, Instant};
+fn every_provider_and_model_family_has_a_built_in_logo_that_decodes_without_the_network() {
+    use crate::domain::settings::Provider;
+    let brands: Vec<&str> = Provider::ALL
+        .iter()
+        .map(|provider| provider.logo())
+        .chain(FAMILIES.iter().map(|(brand, _)| *brand))
+        .collect();
+    for brand in &brands {
+        assert!(
+            LOGOS.iter().any(|(name, ..)| name == brand),
+            "no logo for {brand}"
+        );
+    }
+    for name in SINGLE_COLOR {
+        assert!(LOGOS.iter().any(|(logo, ..)| *logo == name), "{name}");
+    }
+    // Every logo is in memory, so none can wait on the network.
+    assert!(LOGOS.iter().all(|(_, uri, _)| uri.starts_with("bytes://")));
     let context = egui::Context::default();
     egui_extras::install_image_loaders(&context);
-    for model in ["gpt-4o", "claude-sonnet-4", "deepseek-v3", "qwen3"] {
-        let image =
-            egui::Image::new(icon_uri(model).unwrap()).fit_to_exact_size(egui::Vec2::splat(16.));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            match image.load_for_size(&context, egui::Vec2::splat(16.)) {
-                Ok(TexturePoll::Ready { texture }) => {
-                    assert_eq!(texture.size, egui::Vec2::splat(16.));
-                    break;
+    crate::ui::theme::apply(&context);
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        context.set_theme(theme);
+        for &(name, ..) in LOGOS {
+            match ModelIcon::load_brand(&context, Some(name), 16.) {
+                ModelIcon::Ready(texture, _) => {
+                    assert_eq!(texture.size, egui::Vec2::splat(16.), "{name}")
                 }
-                Ok(TexturePoll::Pending { .. }) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Ok(_) => panic!("{model} CDN icon timed out"),
-                Err(error) => panic!("{model} CDN icon did not load: {error}"),
+                _ => panic!("the {name} logo did not decode in {theme:?}"),
             }
         }
     }
+    assert!(matches!(
+        ModelIcon::load_provider(&context, Provider::SiliconFlow, 16.),
+        ModelIcon::Ready(..)
+    ));
+    assert!(
+        LOGOS
+            .iter()
+            .all(|(name, uri, _)| uri.ends_with(&format!("/{name}.svg")))
+    );
 }
 
 #[test]

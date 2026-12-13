@@ -120,7 +120,6 @@ Janus は、メッセージと添付ファイル、ワークスペースのチ�
 
 - **models.dev**：モデルのコンテキストウィンドウと価格の取得（`https://models.dev/api.json`）。モデル一覧を読み込むときに、起動中は多くても 1 日 1 回。
 - **GitHub**：起動時に 1 回、最新リリースを確認します。「Settings → About」でオフにできます。
-- **cdn.jsdelivr.net**：メニューに表示するサービスとモデルのアイコン。
 - **DuckDuckGo または Bing**：検索語を送ります。ワークスペースのチャットでモデルがウェブを検索するとき、またはワークスペースのないチャットでウェブ検索（地球のボタン）をオンにしたときだけです。モデルが `fetch_url` で読むページと、ワークスペースのないチャットでメッセージがリンクしているページは、それぞれのサイトから取得します。「Settings → Workspace and tools」でオフにできます（Workspace tools の「Fetch web pages」と「Read the pages a message links to when sending it」）。
 - 追加した **MCP サーバー**と、そのサインインで開くページ。
 - 返信に含まれるウェブ上の**画像**。クリックして読み込んだときだけ取得します。

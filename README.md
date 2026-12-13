@@ -120,7 +120,6 @@ Janus sends your messages, their attachments and, in workspace chats, the tool r
 
 - **models.dev**, for the models' context windows and prices (`https://models.dev/api.json`), when a model list is loaded and at most once a day while Janus runs.
 - **GitHub**, once at startup, for the latest release. Turn it off under Settings → About.
-- **cdn.jsdelivr.net**, for the provider and model icons in menus.
 - **DuckDuckGo or Bing**, with the search query, when the model searches the web in a workspace chat or you turn on web search, the globe button, in a chat without a workspace. The pages the model reads with `fetch_url`, and those a message links to in a chat without a workspace, are fetched from their own sites. Settings → Workspace and tools turns these off: Fetch web pages under Workspace tools, and Read the pages a message links to when sending it.
 - **MCP servers** you add, and the pages they send you to for signing in.
 - **Pictures** in a reply that come from the web, only once you click to load them.

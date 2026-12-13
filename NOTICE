@@ -15,6 +15,10 @@ modified dvips color definitions under LPPL-1.3c-or-later.
 See assets/licenses/ (or Resources/licenses/ in the macOS application)
 for the applicable third-party notices and font license.
 
+The provider and model logos come from LobeHub Icons
+(@lobehub/icons-static-svg 1.102.0, MIT, Copyright (c) 2023 LobeHub; see
+assets/licenses/LobeHub-Icons-LICENSE.txt). The logos are trademarks of their owners.
+
 The Rust crates built into Janus, and their licenses, are listed in
 licenses/THIRD-PARTY-LICENSES.txt in each installer, written at packaging time
 by script/third_party_licenses.py.

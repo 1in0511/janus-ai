@@ -85,6 +85,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Changed
 
+- The provider and model logos are built in, so they show at once, offline and where cdn.jsdelivr.net is slow or blocked, and Janus no longer fetches them from it.
 - An attached text file that would take most of the model's window, such as a long log, is sent as its start and end, a quarter of the window each, with a note of how much was left out between them, as a long PDF already was; the request used to fail as too long for the model. Text files up to 10 MB can be attached, up from 1 MB.
 - read_file reads text files up to 50 MiB, page by page, such as long logs, and search_files searches them (up to 256 MiB of such files in one search); both stopped at 1 MiB. Files over 1 MiB still cannot be edited.
 - A command that fails because the sandbox refused a path tells the model so, with what commands may write, so it does not spend rounds on `sudo`, `chmod` or the same command again.
