@@ -241,8 +241,10 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
                 ),
                 Err(error) => ui.colored_label(theme::palette(ui.ctx()).error_text(), error),
             };
+        } else if let Some((variable, path)) = draft.network.certificates_from_environment(false) {
+            ui.label(RichText::new(tf!("留空，因此使用 {variable} 指定的证书文件：{path}", "Empty, so the certificate file {variable} names is used: {path}")).weak());
         }
-        ui.label(RichText::new(t!("公司网络会检查 HTTPS 流量，或自建网关使用自己的证书机构时填写。模型请求、网页工具、工作区命令、MCP 服务器和更新检查都会信任这些证书。", "For a company network that inspects HTTPS, or a gateway with its own certificate authority. Model requests, web tools, workspace commands, MCP servers and update checks all trust these certificates.")).weak());
+        ui.label(RichText::new(t!("公司网络会检查 HTTPS 流量，或自建网关使用自己的证书机构时填写。模型请求、网页工具、工作区命令、MCP 服务器和更新检查都会信任这些证书。留空时，模型请求、网页工具、MCP 服务器和更新检查会信任环境变量 NODE_EXTRA_CA_CERTS 或 SSL_CERT_FILE 指定的文件。", "For a company network that inspects HTTPS, or a gateway with its own certificate authority. Model requests, web tools, workspace commands, MCP servers and update checks all trust these certificates. Left empty, model requests, web tools, MCP servers and update checks trust the file the NODE_EXTRA_CA_CERTS or SSL_CERT_FILE variable names.")).weak());
     });
     egui::CollapsingHeader::new(t!("高级连接", "Advanced connection")).show(ui, |ui| {
         action.edited |= ui.checkbox(&mut draft.enabled, t!("启用此服务", "Enable this service")).changed();

@@ -228,6 +228,64 @@ fn extra_root_certificates_are_read_as_pem_or_der_and_a_bad_file_is_named() {
 }
 
 #[test]
+fn with_no_file_chosen_the_one_node_or_openssl_is_pointed_at_is_trusted() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = dir.path().join("company-ca.pem");
+    std::fs::write(&one, TEST_CA).unwrap();
+    let two = dir.path().join("bundle.pem");
+    std::fs::write(&two, format!("{TEST_CA}{TEST_CA}")).unwrap();
+    let broken = dir.path().join("broken.pem");
+    std::fs::write(&broken, "not a certificate").unwrap();
+    let set = |variables: &[(&str, &std::path::Path)]| {
+        VARIABLES.with_borrow_mut(|set| {
+            set.clear();
+            for (name, path) in variables {
+                set.insert((*name).into(), format!(" {} ", path.display()));
+            }
+        });
+    };
+    let mut network = NetworkSettings::default();
+    assert!(network.certificates_from_environment(true).is_none());
+    assert!(network.trusted().unwrap().is_empty());
+
+    set(&[("SSL_CERT_FILE", &two)]);
+    assert_eq!(
+        network.certificates_from_environment(true),
+        Some(("SSL_CERT_FILE", two.display().to_string()))
+    );
+    assert_eq!(network.trusted().unwrap().len(), 2);
+    // Node's names only what it adds, so it comes first.
+    set(&[("SSL_CERT_FILE", &two), ("NODE_EXTRA_CA_CERTS", &one)]);
+    assert_eq!(network.trusted().unwrap().len(), 1);
+    // A variable naming no file is passed over.
+    let missing = dir.path().join("missing.pem");
+    set(&[("NODE_EXTRA_CA_CERTS", &missing), ("SSL_CERT_FILE", &two)]);
+    assert_eq!(network.trusted().unwrap().len(), 2);
+    // One that holds no certificate is left out without stopping requests.
+    set(&[("NODE_EXTRA_CA_CERTS", &broken)]);
+    assert!(network.trusted().unwrap().is_empty());
+    assert!(
+        network
+            .trust(reqwest::Client::builder())
+            .unwrap()
+            .build()
+            .is_ok()
+    );
+    // A file chosen in the settings goes before them all, and its faults are said.
+    set(&[("NODE_EXTRA_CA_CERTS", &two)]);
+    network.ca_certificates = one.display().to_string();
+    assert!(network.certificates_from_environment(true).is_none());
+    assert_eq!(network.trusted().unwrap().len(), 1);
+    network.ca_certificates = broken.display().to_string();
+    assert!(
+        network
+            .trust(reqwest::Client::builder())
+            .map_or(true, |builder| builder.build().is_err())
+    );
+    set(&[]);
+}
+
+#[test]
 fn choosing_another_provider_drops_what_belonged_to_the_old_one() {
     let mut service = ModelService {
         name: "DeepSeek".into(),

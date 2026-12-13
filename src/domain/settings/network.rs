@@ -40,18 +40,56 @@ pub(crate) struct NetworkSettings {
 /// The most a certificate file is read; bundles of every public root are well under it.
 const MAX_CERTIFICATE_BYTES: u64 = 4 << 20;
 
+/// The variables other tools take a file of root certificates from, as a company that
+/// inspects HTTPS sets them for Node, Claude Code, curl or Python: Node's first, as it
+/// names only what is added, then OpenSSL's.
+const CERTIFICATE_VARIABLES: [&str; 2] = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"];
+
 impl NetworkSettings {
-    /// `builder`, also trusting the certificates `ca_certificates` names.
+    /// `builder`, also trusting the certificates `ca_certificates` names or, with no file
+    /// chosen, the file a variable such as `NODE_EXTRA_CA_CERTS` names.
     pub(crate) fn trust(
         &self,
         builder: reqwest::ClientBuilder,
     ) -> Result<reqwest::ClientBuilder, String> {
         Ok(self
-            .parsed()?
+            .trusted()?
             .into_iter()
             .fold(builder, |builder, certificate| {
                 builder.add_root_certificate(certificate)
             }))
+    }
+
+    /// The certificates trusted besides the built-in ones.
+    pub(super) fn trusted(&self) -> Result<Vec<reqwest::Certificate>, String> {
+        match self.certificates_from_environment(true) {
+            // A file set for other tools is trusted when it can be, and never stops a
+            // request when it cannot.
+            Some((_, path)) => Ok(Self {
+                ca_certificates: path,
+                ..Self::default()
+            }
+            .certificates()
+            .unwrap_or_default()),
+            None => self.parsed(),
+        }
+    }
+
+    /// With no file chosen, the variable that names a file of root certificates, and the
+    /// file; `wait` waits for the login shell's variables to be read.
+    pub(crate) fn certificates_from_environment(
+        &self,
+        wait: bool,
+    ) -> Option<(&'static str, String)> {
+        if !self.ca_certificates.trim().is_empty() {
+            return None;
+        }
+        CERTIFICATE_VARIABLES.into_iter().find_map(|name| {
+            let path = super::routing::variable(name, wait)?.trim().to_owned();
+            std::path::Path::new(&path)
+                .is_file()
+                .then_some((name, path))
+        })
     }
 
     /// The certificates in the `ca_certificates` file, PEM (one or many) or DER; none

@@ -194,7 +194,7 @@ pub(crate) fn environment_provider() -> Option<(Provider, &'static str)> {
 /// A variable of Janus's own environment or, as an app opened from the Finder or a
 /// desktop launcher lacks those a shell profile sets, of the login shell's.
 #[cfg(not(test))]
-fn variable(name: &str, wait: bool) -> Option<String> {
+pub(super) fn variable(name: &str, wait: bool) -> Option<String> {
     std::env::var(name)
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -216,6 +216,6 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn variable(name: &str, _wait: bool) -> Option<String> {
+pub(super) fn variable(name: &str, _wait: bool) -> Option<String> {
     VARIABLES.with_borrow(|variables| variables.get(name).cloned())
 }
