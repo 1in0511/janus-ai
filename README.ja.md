@@ -38,7 +38,7 @@
 - **通常の会話でも**：ワークスペースがないときは収まる限り履歴全体を送ります。コンテキストを超えたら最初のやり取りと最新のやり取りを送り、間のメッセージをいくつ省いたかをモデルに伝えます。
 - **返信によるファイル変更の取り消し**：返信が書き込み・編集・移動・削除したファイルは、その返信から元に戻せます。Git がインストールされていれば、シェルコマンドが変更したテキストファイルも対象です（[詳細](#日常の使い方)）。
 - **返信ごとのトークン量と費用**：各返信のモデル名の横に、使ったトークン数と、models.dev の価格に基づく概算費用を表示します。キャッシュ読み取りは別料金で計算します。設定 → データでは、月ごと・モデルごとの累計も見られます。
-- **どのモデルサービスでも**：OpenAI、Anthropic、Gemini、DeepSeek、Qwen、Kimi、GLM（Zhipu と Z.ai）、MiniMax、Doubao、Tencent TokenHub（Hunyuan）、Baidu Qianfan（ERNIE）、StepFun、xAI、Mistral、Groq、Together、Fireworks、NVIDIA NIM、OpenRouter、Hugging Face、SiliconFlow、ModelScope のプリセットがあり、ローカルモデルは Ollama か LM Studio で使えます。いずれかのプロトコルを話すゲートウェイ（Azure OpenAI を含む）も使えます。サービスごとに独自のリクエストヘッダーや一覧にないモデルを設定でき、複数のサービスを並べて保存できます。
+- **どのモデルサービスでも**：OpenAI、Anthropic、Gemini、DeepSeek、Qwen、Kimi、GLM（Zhipu と Z.ai）、MiniMax、Doubao、Tencent TokenHub（Hunyuan）、Baidu Qianfan（ERNIE）、StepFun、xAI、Mistral、Groq、Together、Fireworks、NVIDIA NIM、OpenRouter、Hugging Face、SiliconFlow、ModelScope のプリセットがあり、ローカルモデルは Ollama、LM Studio、llama.cpp、vLLM、SGLang で使えます（[方法](#ローカルモデル)）。いずれかのプロトコルを話すゲートウェイ（Azure OpenAI を含む）も使えます。サービスごとに独自のリクエストヘッダーや一覧にないモデルを設定でき、複数のサービスを並べて保存できます。
 - **小さなモデルやローカルモデルにも寛容**：小さなモデルや自前のサーバーが誤ったツール呼び出しは、意図が明らかな範囲で意図どおりに実行します。名前空間付きのツール名や他のコーディングエージェントのツール名（`functions.read_file`、`Bash`）、他のエージェントの引数名（`file_path`、`old_string`）、文字列で書かれた数値、エスケープされていない改行や余分なカンマを含む JSON、テキストで書かれたパッチなどです。意図が明らかでない誤りには、同じ名前のファイルの場所など、どうすればよいかを返します。Ollama と LM Studio からは、どのモデルがツールや画像を扱えるか、どのコンテキスト長で読み込まれたかを、llama.cpp のサーバーからは起動時のコンテキスト長を取得します。Ollama と LM Studio 0.4.8 以降からはどのモデルが思考するか、どう設定できるかも取得し、各モデルが受け付ける思考の設定だけを表示します。
 - **MCP ツール**：会話では、ワークスペースの有無にかかわらず、ローカルまたはリモートの MCP サーバーが提供するツールを使えます。設定は他のクライアントのドキュメントと同じ `mcpServers` JSON で、よく使われるサーバーの一覧からワンクリックで追加することもできます。使わないツールは 1 つずつオフにでき、リクエストのコンテキストを使わなくなります。ツールが返した画像（ブラウザのスクリーンショットなど）は、画像を扱えるモデルに渡されます。
 - **画像を見る**：画像入力に対応したモデルなら、ワークスペースのある会話でワークスペース内の画像（スクリプトが描いたグラフやスクリーンショットなど）を見られます。モデルに必要な大きさに縮小して送ります。
@@ -80,6 +80,15 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 3. プロジェクトの作業には、入力欄の横のワークスペースボタン（「Select workspace」）を押してフォルダーを選びます。モデルはそのファイルを読み、検索し、編集し、コマンドを実行します。詳しくは下の[ワークスペースのコマンド](#ワークスペースのコマンド)を参照してください。
 
 **API キーをまだ持っていない場合**：いくつかのサービスは無料で始められます（レート制限があり、内容はときどき変わります）。Google AI Studio の Gemini、Groq、Mistral の Experiment プラン、OpenRouter の `:free` モデル、NVIDIA NIM、ModelScope の毎日の無料呼び出し、SiliconFlow の無料モデルです。Ollama や LM Studio でこのコンピューター上でモデルを動かすこともできます。ワークスペースでファイルを扱うにはツールを呼び出せるモデルが必要です。呼び出せないモデルは通常のチャットと同じように答えます。
+
+### ローカルモデル
+
+自分のコンピューターやローカルネットワークで動かすモデルも、ほかのモデルサービスと同じように使えます。ワークスペースのチャットには、ツールを呼び出せるモデル、そのツール呼び出しをツール呼び出しとして返すサーバー設定、16K トークン以上のコンテキストが必要です。32K あれば余裕があり、それより小さいウィンドウでは Janus はツールの説明を最初の一文だけ送ります。
+
+- **Ollama**：スタートページの「Use local Ollama」、または Ollama プリセットを選びます。ツールを呼び出せるモデルが先に並び、Ollama が思考すると示すモデルにだけ思考の設定が表示されます。Janus は各モデルを 32K トークンのコンテキストで動かすよう Ollama に指定します（学習時のコンテキストがそれより短ければそちら）。サービスの「Advanced connection」の「Fallback window tokens」で変更でき、大きいほどメモリを使います。
+- **LM Studio**：スタートページの「Use local LM Studio」を押します。モデルは 16K 以上のコンテキスト長で読み込んでください。Janus はその長さを読み取ります。LM Studio 0.4.8 以降は各モデルの思考の設定方法も示します。
+- **llama.cpp**：スタートページの「Use local llama.cpp」がポート 8080 の `llama-server` を見つけます。たとえば `llama-server -m model.gguf -c 32768 --jinja` で起動します。Janus は起動時のコンテキスト長を読み取ります。
+- **vLLM と SGLang**：OpenAI プリセットを選び、アドレスを `http://<ホスト>:8000/v1`（vLLM）または `http://<ホスト>:30000/v1`（SGLang）にします。モデルに合ったツール呼び出しパーサーを付けて起動してください。たとえば `vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --reasoning-parser qwen3`、または `python -m sglang.launch_server --model-path Qwen/Qwen3-8B --tool-call-parser qwen25` です（Qwen3-Coder はどちらでも `qwen3_coder`）。Janus はサーバーのコンテキスト長を読み取り、Qwen3 の思考をチャットテンプレート経由で切り替えます。
 
 ### 日常の使い方
 

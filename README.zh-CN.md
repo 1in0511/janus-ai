@@ -38,7 +38,7 @@
 - **普通对话同样可用**：没有工作区时，装得下就发送完整历史；超出模型上下文后，发送第一轮和最新的几轮，并告诉模型中间省略了多少条消息。
 - **撤销回复的文件改动**：一条回复写入、编辑、移动或删除的文件，可以在这条回复上一键恢复；装有 Git 时，shell 命令改动的文本文件也包括在内（[说明](#日常使用)）。
 - **每条回复的用量和费用**：回复下方的模型名旁边显示这条回复用了多少 tokens，并按 models.dev 公布的价格估算费用，缓存命中单独计价。设置 → 数据里可以按月、按模型查看累计用量。
-- **各家模型服务都能用**：内置 OpenAI、Anthropic、Gemini、DeepSeek、通义千问、Kimi、智谱 GLM（含 Z.ai）、MiniMax、豆包、腾讯云 TokenHub（混元）、百度千帆（文心）、阶跃星辰、xAI、Mistral、Groq、Together、Fireworks、NVIDIA NIM、OpenRouter、Hugging Face、硅基流动、魔搭 ModelScope 的预设，本地模型可通过 Ollama 或 LM Studio 接入；任何兼容其中一种协议的网关也都可以用，包括 Azure OpenAI。每个服务都可以加自己的请求头和模型列表里没有的模型，多个服务可以同时保存。
+- **各家模型服务都能用**：内置 OpenAI、Anthropic、Gemini、DeepSeek、通义千问、Kimi、智谱 GLM（含 Z.ai）、MiniMax、豆包、腾讯云 TokenHub（混元）、百度千帆（文心）、阶跃星辰、xAI、Mistral、Groq、Together、Fireworks、NVIDIA NIM、OpenRouter、Hugging Face、硅基流动、魔搭 ModelScope 的预设，本地模型可通过 Ollama、LM Studio、llama.cpp、vLLM 或 SGLang 接入（[做法](#本地模型)）；任何兼容其中一种协议的网关也都可以用，包括 Azure OpenAI。每个服务都可以加自己的请求头和模型列表里没有的模型，多个服务可以同时保存。
 - **对小模型和本地模型更宽容**：小模型或自建服务器写错的工具调用，只要意思明确，就按本意执行：工具名带了命名空间或用了其他编程 agent 的名字（`functions.read_file`、`Bash`），参数用了其他 agent 的名字（`file_path`、`old_string`），数字写成了文本，JSON 里有未转义的换行或多余的逗号，补丁写成了文本。意思不明确的错误会告诉模型该怎么做，例如同名文件在哪里。Ollama 和 LM Studio 会告诉 Janus 哪些模型能调用工具、能看图片，以及加载时的上下文长度，llama.cpp 的服务器也会告诉 Janus 它启动时设定的上下文长度；Ollama 和 LM Studio 0.4.8+ 还会说明哪些模型会思考、能怎样设置，每个模型只提供它能用的思考设置。
 - **MCP 工具**：对话（有没有工作区都可以）可以使用本地或远程 MCP 服务器提供的工具，配置格式与其他客户端文档里的 `mcpServers` JSON 相同，也可以从常用服务器列表中一键添加。用不到的工具可以逐个关闭，不再占用请求的上下文；工具返回的图片（例如浏览器截图）会交给能看图片的模型。
 - **查看图片**：模型支持图片输入时，工作区对话可以查看工作区里的图片，比如脚本画出的图表或截图，并按模型需要缩小后发送。
@@ -80,6 +80,15 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 3. 要处理某个项目，点输入框旁的工作区按钮（“选择工作区”），选择项目文件夹。模型随后会读取、搜索和修改其中的文件并运行命令，详见下文的[工作区命令](#工作区命令)。
 
 **还没有 API Key？** 不少服务可以免费开始用，只是有调用频率限制，额度也时常调整：Google AI Studio 的 Gemini、Groq、Mistral 的 Experiment 计划、OpenRouter 上带 `:free` 的模型、NVIDIA NIM、魔搭 ModelScope 每天的免费调用，以及硅基流动的免费模型。也可以用 Ollama 或 LM Studio 在本机运行模型。在工作区里读写文件需要能调用工具的模型；不能调用工具的模型会像普通对话一样直接回答。
+
+### 本地模型
+
+在自己电脑或局域网上运行的模型，和其他模型服务一样使用。工作区对话需要能调用工具的模型，服务端要把它的工具调用解析成工具调用，上下文至少 16K token；32K 更从容，窗口更小时 Janus 会只发送工具说明的第一句。
+
+- **Ollama**：在开始页点“使用本机 Ollama”，或选择 Ollama 预设。能调用工具的模型排在前面，只有 Ollama 说会思考的模型才有思考设置。Janus 让 Ollama 以 32K token 的上下文运行模型（模型训练时的上下文更短则用它）；服务“高级连接”里的“备用窗口 token”可以修改，越大越占内存。
+- **LM Studio**：在开始页点“使用本机 LM Studio”。加载模型时把上下文长度设为 16K 以上，Janus 会读取这个长度；LM Studio 0.4.8 及以上还会说明每个模型能怎样设置思考。
+- **llama.cpp**：开始页的“使用本机 llama.cpp”会找到 8080 端口上的 `llama-server`，例如用 `llama-server -m model.gguf -c 32768 --jinja` 启动；Janus 会读取它启动时设定的上下文长度。
+- **vLLM 和 SGLang**：选择 OpenAI 预设，地址填 `http://<主机>:8000/v1`（vLLM）或 `http://<主机>:30000/v1`（SGLang），启动时带上与模型相符的工具调用解析器，例如 `vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --reasoning-parser qwen3`，或 `python -m sglang.launch_server --model-path Qwen/Qwen3-8B --tool-call-parser qwen25`（Qwen3-Coder 在两者上都用 `qwen3_coder`）。Janus 会读取它们提供的上下文长度，并通过聊天模板开关 Qwen3 的思考。
 
 ### 日常使用
 
