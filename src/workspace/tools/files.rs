@@ -1079,5 +1079,22 @@ pub(super) fn execute(
     if uses_crlf(&after) {
         written["line_endings"] = json!("crlf");
     }
+    // A model that escaped its line breaks twice wrote one long line of `\n`s; it is
+    // told, as nothing else would show it.
+    // An edit only where it replaced lines: within one, `\n` is as likely an escape in
+    // a string of the code.
+    let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default();
+    let given = match name {
+        "edit_file" if text("old_text").contains('\n') => text("new_text"),
+        "edit_file" => "",
+        _ => text("content"),
+    };
+    let literal = given.matches("\\n").count();
+    if literal >= 2 && !given.contains('\n') {
+        written["note"] = json!(tf!(
+            "写入的文字没有换行，却有 {literal} 处写成文字的 \\n。如果本意是换行，请用真正的换行重写（JSON 里写 \\n，不是 \\\\n）",
+            "The text written has no line breaks but {literal} \\n written out as text. If line breaks were meant, write it again with real ones (\\n in the JSON, not \\\\n)"
+        ));
+    }
     Ok(written)
 }

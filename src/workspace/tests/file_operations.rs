@@ -1196,3 +1196,45 @@ fn json_arguments_as_smaller_models_get_them_wrong_are_mended_where_the_meaning_
         assert!(error.contains("JSON"), "{source}: {error}");
     }
 }
+
+#[test]
+fn text_written_with_its_line_breaks_escaped_twice_is_pointed_out() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let note = |name: &str, args: serde_json::Value| {
+        let result = ok(&workspace, name, args);
+        let value: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+        value["note"].as_str().map(str::to_owned)
+    };
+    // One long line holding `\n`s, as a model that escaped its line breaks twice writes.
+    let told = note(
+        "write_file",
+        json!({"path":"a.py","content":"import os\\nprint(os.getcwd())\\n"}),
+    )
+    .unwrap();
+    assert!(told.contains("2 处"), "{told}");
+    // Real line breaks, and escapes inside the code's own strings, are not.
+    assert_eq!(
+        note(
+            "write_file",
+            json!({"path":"b.py","content":"print(\"a\\nb\\nc\")\n"}),
+        ),
+        None
+    );
+    assert_eq!(
+        note(
+            "edit_file",
+            json!({"path":"b.py","old_text":"\"a\\nb\\nc\"","new_text":"\"x\\ny\\nz\""}),
+        ),
+        None
+    );
+    // Lines replaced by one that holds them escaped are.
+    fs::write(root.join("c.txt"), "one\ntwo\nthree\n").unwrap();
+    assert!(
+        note(
+            "edit_file",
+            json!({"path":"c.txt","old_text":"one\ntwo\n","new_text":"uno\\ndos\\n"}),
+        )
+        .is_some()
+    );
+}
