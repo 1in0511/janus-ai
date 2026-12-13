@@ -401,10 +401,13 @@ fn ollama_models_are_described_by_what_ollama_shows_of_them() {
 #[test]
 fn lm_studio_models_are_described_by_its_own_api() {
     // LM Studio 0.4: the context a loaded model runs with is named.
-    let listed = r#"{"data":[{"id":"google/gemma-4-26b-a4b"},{"id":"deepseek/deepseek-r1"},{"id":"text-embedding-nomic-embed-text-v1.5"},{"id":"other"}]}"#;
+    let listed = r#"{"data":[{"id":"google/gemma-4-26b-a4b"},{"id":"deepseek/deepseek-r1"},{"id":"text-embedding-nomic-embed-text-v1.5"},{"id":"other"},{"id":"openai/gpt-oss-20b"},{"id":"qwen/qwen4-35b-a3b"},{"id":"meta/llama-3.1-8b"}]}"#;
     let described = r#"{"models":[
-        {"type":"llm","key":"google/gemma-4-26b-a4b","loaded_instances":[{"id":"google/gemma-4-26b-a4b","config":{"context_length":4096}}],"max_context_length":262144,"capabilities":{"vision":true,"trained_for_tool_use":true}},
-        {"type":"llm","key":"deepseek/deepseek-r1","loaded_instances":[],"max_context_length":131072,"capabilities":{"vision":false,"trained_for_tool_use":true}},
+        {"type":"llm","key":"google/gemma-4-26b-a4b","loaded_instances":[{"id":"google/gemma-4-26b-a4b","config":{"context_length":4096}}],"max_context_length":262144,"capabilities":{"vision":true,"trained_for_tool_use":true,"reasoning":{"allowed_options":["off","on"],"default":"on"}}},
+        {"type":"llm","key":"deepseek/deepseek-r1","loaded_instances":[],"max_context_length":131072,"capabilities":{"vision":false,"trained_for_tool_use":true,"reasoning":{"allowed_options":["on"],"default":"on"}}},
+        {"type":"llm","key":"openai/gpt-oss-20b","loaded_instances":[],"max_context_length":131072,"capabilities":{"vision":false,"trained_for_tool_use":true,"reasoning":{"allowed_options":["low","medium","high"],"default":"medium"}}},
+        {"type":"llm","key":"qwen/qwen4-35b-a3b","loaded_instances":[],"max_context_length":262144,"capabilities":{"vision":false,"trained_for_tool_use":true,"reasoning":{"allowed_options":["off","low","high","xhigh","on"],"default":"high"}}},
+        {"type":"llm","key":"meta/llama-3.1-8b","loaded_instances":[],"max_context_length":131072,"capabilities":{"vision":false,"trained_for_tool_use":true}},
         {"type":"embedding","key":"text-embedding-nomic-embed-text-v1.5","loaded_instances":[],"max_context_length":2048}
     ]}"#;
     let (mut settings, server) = scripted_service(vec![
@@ -417,13 +420,38 @@ fn lm_studio_models_are_described_by_its_own_api() {
         .0;
     assert_eq!(
         found.models,
-        ["deepseek/deepseek-r1", "google/gemma-4-26b-a4b", "other"]
+        [
+            "deepseek/deepseek-r1",
+            "google/gemma-4-26b-a4b",
+            "meta/llama-3.1-8b",
+            "openai/gpt-oss-20b",
+            "qwen/qwen4-35b-a3b",
+            "other"
+        ]
     );
     let gemma = &found.contexts["google/gemma-4-26b-a4b"];
     assert_eq!((gemma.window, gemma.images), (4096, Some(true)));
     let r1 = &found.contexts["deepseek/deepseek-r1"];
     assert_eq!((r1.window, r1.images), (32_768, Some(false)));
     assert!(!found.contexts.contains_key("other"));
+    // From 0.4.8 each model's reasoning options are named, as `reasoning_effort` takes them.
+    use crate::domain::settings::{ReasoningEffort::*, ReasoningKind::EffortOnly};
+    let levels = |name: &str| {
+        found.reasoning.get(name).map(|profile| {
+            assert_eq!(profile.kind, EffortOnly);
+            profile.levels.clone()
+        })
+    };
+    assert_eq!(levels("google/gemma-4-26b-a4b"), Some(vec![Off, On]));
+    assert_eq!(levels("openai/gpt-oss-20b"), Some(vec![Low, Medium, High]));
+    assert_eq!(
+        levels("qwen/qwen4-35b-a3b"),
+        Some(vec![Off, Low, High, Xhigh])
+    );
+    // R1 always thinks, and a model without options does not think.
+    assert_eq!(levels("deepseek/deepseek-r1"), Some(vec![]));
+    assert_eq!(levels("meta/llama-3.1-8b"), Some(vec![]));
+    assert_eq!(levels("other"), None);
     let requests = server.join().unwrap();
     assert!(
         requests[1].starts_with("GET /api/v1/models HTTP/1.1"),
@@ -461,6 +489,8 @@ fn lm_studio_models_are_described_by_its_own_api() {
         found.contexts["meta-llama-3.1-8b-instruct"].images,
         Some(false)
     );
+    // Version 0 names no reasoning options, so the names are judged as before.
+    assert!(found.reasoning.is_empty());
     let requests = server.join().unwrap();
     assert!(
         requests[2].starts_with("GET /api/v0/models HTTP/1.1"),

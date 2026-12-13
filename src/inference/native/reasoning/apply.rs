@@ -158,7 +158,14 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
                 json!({"max_tokens":profile.budget_tokens(effort, settings)})
             }
         }
-        EffortOnly => body["reasoning_effort"] = json!(effort.value()),
+        // `reasoning_effort` has no "on": a level stands for it, as LM Studio takes any.
+        EffortOnly => {
+            body["reasoning_effort"] = json!(if effort == ReasoningEffort::On {
+                ReasoningEffort::Medium.value()
+            } else {
+                effort.value()
+            })
+        }
         ThinkingEffort | ThinkingToggle => {
             body["thinking"] = json!({"type":if off {"disabled"} else {"enabled"}});
             if profile.kind == ThinkingEffort && !off {

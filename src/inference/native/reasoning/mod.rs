@@ -113,6 +113,7 @@ impl ReasoningProfile {
                 self.budget_tokens(effort, service).to_string()
             }
             OllamaToggle | QwenToggle => (effort != ReasoningEffort::Off).to_string(),
+            EffortOnly if effort == ReasoningEffort::On => ReasoningEffort::Medium.value().into(),
             ThinkingToggle => if effort == ReasoningEffort::Off {
                 "disabled"
             } else {

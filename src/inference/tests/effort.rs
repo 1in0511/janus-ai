@@ -282,6 +282,35 @@ fn an_ollama_model_is_told_to_think_as_ollama_says_it_does() {
 }
 
 #[test]
+fn lm_studio_is_told_to_think_in_the_one_form_it_honours() {
+    for (levels, effort, sent) in [
+        (&[Effort::Off, Effort::On][..], Effort::On, "medium"),
+        (&[Effort::Off, Effort::On], Effort::Off, "none"),
+        (
+            &[Effort::Low, Effort::Medium, Effort::High],
+            Effort::High,
+            "high",
+        ),
+    ] {
+        let mut settings = configured(Provider::OpenAi, "google/gemma-4-26b-a4b", effort);
+        settings.base_url = "http://127.0.0.1:1234/v1".into();
+        let model = settings.model.clone();
+        settings.reasoning_profiles.insert(
+            model,
+            ReasoningProfile {
+                kind: ReasoningKind::EffortOnly,
+                levels: levels.to_vec(),
+                budget: None,
+                controls: Default::default(),
+            },
+        );
+        let body = request_body(&settings, &[], Api::Chat);
+        assert_eq!(body["reasoning_effort"], sent, "{body}");
+        assert!(body.get("enable_thinking").is_none(), "{body}");
+    }
+}
+
+#[test]
 fn discovered_levels_override_fallbacks_and_survive_service_switching_and_serialization() {
     let mut settings = configured(Provider::OpenRouter, "vendor/model", Effort::High);
     let model = settings.model.clone();

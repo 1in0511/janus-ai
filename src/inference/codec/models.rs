@@ -254,8 +254,37 @@ fn lm_studio_like(settings: &Settings) -> bool {
             || reqwest::Url::parse(base).is_ok_and(|url| url.port() == Some(1234)))
 }
 
+/// How LM Studio takes a model's reasoning options, sent as `reasoning_effort`, the
+/// only form its Chat Completions honour: "off" as "none" and "on" as any level, which
+/// it takes as on. A model with one option, such as DeepSeek R1, which always thinks,
+/// or none is offered no setting.
+fn lm_studio_reasoning(reasoning: &Value) -> ReasoningProfile {
+    use crate::domain::settings::{ReasoningEffort::*, ReasoningKind::EffortOnly};
+    let allowed: Vec<&str> = reasoning["allowed_options"]
+        .as_array()
+        .map(|list| list.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut levels: Vec<_> = [Off, Minimal, Low, Medium, High, Xhigh]
+        .into_iter()
+        .filter(|level| allowed.contains(&if *level == Off { "off" } else { level.value() }))
+        .collect();
+    if allowed.contains(&"on") && levels.iter().all(|level| *level == Off) {
+        levels.push(On);
+    }
+    if levels.len() < 2 {
+        levels.clear();
+    }
+    ReasoningProfile {
+        kind: EffortOnly,
+        levels,
+        budget: None,
+        controls: Default::default(),
+    }
+}
+
 /// What LM Studio's own API tells of its models: version 1 (LM Studio 0.4) names the
-/// context each loaded model runs with, version 0 only the longest it takes.
+/// context each loaded model runs with, version 0 only the longest it takes. From 0.4.8
+/// version 1 also names how each model can be told to think.
 async fn lm_studio_details(
     settings: &Settings,
     codec: &Codec,
@@ -267,6 +296,11 @@ async fn lm_studio_details(
     if let Some(list) = local_json(settings, codec, http, "/api/v1/models", None, wait).await
         && let Some(models) = list["models"].as_array()
     {
+        // A server that names the reasoning options of any model names them for all that
+        // have some; an older one names none.
+        let named = models
+            .iter()
+            .any(|model| model.pointer("/capabilities/reasoning").is_some());
         for model in models {
             let Some(key) = model["key"].as_str() else {
                 continue;
@@ -282,7 +316,8 @@ async fn lm_studio_details(
                     window: loaded
                         .and_then(Value::as_u64)
                         .or(longest.map(|longest| longest.min(fallback))),
-                    ..Default::default()
+                    reasoning: named
+                        .then(|| lm_studio_reasoning(&model["capabilities"]["reasoning"])),
                 },
             );
         }
