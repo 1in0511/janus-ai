@@ -70,6 +70,14 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 
 ## Using Janus
 
+### Quick start
+
+1. Click Add model service on the start page, or open Settings → Model services; choose the provider, paste its API key (Get an API key opens the provider's page) and click Test connection. With Ollama or LM Studio running on the computer, Use local Ollama (or LM Studio) on the start page sets it up in one click.
+2. Pick a model in the message field and send a message: that is a plain chat.
+3. To work on a project, click the workspace button beside the message field (Select workspace) and choose its folder. The model then reads, searches and edits its files and runs commands, as [Workspace commands](#workspace-commands) describes.
+
+### Everyday use
+
 - **Language and look**: The interface is in English or Simplified Chinese, following the system language; change it under Settings → General. Light and dark colors follow the system too, or can be fixed there.
 - **Chats**: Cmd+K (Ctrl+K) searches all chats; Cmd+F (Ctrl+F) finds text in the open one and steps through the messages that hold it. Right-click a chat to pin it to the top. A new chat takes a short title from the model after its first reply.
 - **Branches and other models**: The branch button under a reply continues from there in a new chat, so trying another direction never deletes the old one. The model name beside it writes the reply again with another model; in a chat without a workspace, the replies written before are kept, and the arrows beside the reply go back to them (up to ten).
