@@ -245,6 +245,32 @@ fn missing_version(url: &reqwest::Url) -> Option<&'static str> {
     ))
 }
 
+/// For a key refused at the usual address of a provider that keeps accounts in mainland
+/// China and elsewhere apart, the address in its other region, where the key may belong.
+pub(super) fn other_region_hint(url: &reqwest::Url) -> Option<String> {
+    use crate::domain::settings::Provider;
+    let url = url.as_str();
+    let other = Provider::ALL.iter().find_map(|provider| {
+        let there = provider.other_region()?;
+        let here = provider.base_url();
+        let starts = |base: &str| {
+            url.strip_prefix(base)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        if starts(here) {
+            Some(there)
+        } else if starts(there) {
+            Some(here)
+        } else {
+            None
+        }
+    })?;
+    Some(tf!(
+        "这家服务商国内站和国际站的 key 不通用；如果 key 来自另一个区域，地址应为 {other}，点“测试连接”也会自动识别",
+        "this provider's keys for mainland China and elsewhere are not interchangeable; if the key is from the other region, the address is {other}, which Test connection also finds"
+    ))
+}
+
 pub(super) async fn http_error(response: reqwest::Response, secrets: &Secrets) -> String {
     refusal(response, secrets).await.message
 }
@@ -262,6 +288,9 @@ pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> R
     let status = response.status();
     let unversioned = (status.as_u16() == 404)
         .then(|| missing_version(response.url()))
+        .flatten();
+    let region = matches!(status.as_u16(), 401 | 403)
+        .then(|| other_region_hint(response.url()))
         .flatten();
     let hint = match status.as_u16() {
         401 | 403 => t!(
@@ -288,9 +317,9 @@ pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> R
         "The model service returned HTTP {}: {hint}",
         status.as_u16()
     );
-    if let Some(unversioned) = unversioned {
+    for note in unversioned.map(str::to_owned).into_iter().chain(region) {
         message.push_str(t!("（", " ("));
-        message.push_str(unversioned);
+        message.push_str(&note);
         message.push_str(t!("）", ")"));
     }
     let bytes = head(response).await;

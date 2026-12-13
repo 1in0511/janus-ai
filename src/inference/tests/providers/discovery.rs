@@ -288,3 +288,28 @@ fn a_pasted_endpoint_is_read_as_its_base_and_a_bare_server_is_tried_with_v1() {
     assert!(run_request(crate::inference::fetch_models(&settings)).is_err());
     server.join().unwrap();
 }
+
+#[test]
+fn a_key_refused_at_a_regional_providers_address_points_to_its_other_region() {
+    use crate::inference::errors::other_region_hint;
+    let hint = |url: &str| other_region_hint(&reqwest::Url::parse(url).unwrap());
+    let moonshot = hint("https://api.moonshot.ai/v1/chat/completions").unwrap();
+    assert!(
+        moonshot.contains("https://api.moonshot.cn/v1"),
+        "{moonshot}"
+    );
+    let back = hint("https://api.moonshot.cn/v1/models").unwrap();
+    assert!(back.contains("https://api.moonshot.ai/v1"), "{back}");
+    let minimax = hint("https://api.minimax.io/anthropic/v1/messages").unwrap();
+    assert!(
+        minimax.contains("https://api.minimaxi.com/anthropic/v1"),
+        "{minimax}"
+    );
+    for elsewhere in [
+        "https://api.deepseek.com/v1/chat/completions",
+        "https://api.moonshot.ai/v10/models",
+        "https://gateway.example.com/v1/chat/completions",
+    ] {
+        assert_eq!(hint(elsewhere), None, "{elsewhere}");
+    }
+}
