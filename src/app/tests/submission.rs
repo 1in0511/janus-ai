@@ -353,7 +353,7 @@ fn a_waiting_message_goes_once_the_attachments_added_meanwhile_are_in() {
     app.events();
     assert!(!app.active.contains_key(&1));
     assert!(app.send_after.contains(&1));
-    app.attachments_added(1, Ok(Vec::new()), Vec::new());
+    app.attachments_added(1, 0, Ok(Vec::new()), Vec::new());
     assert!(app.send_after.is_empty());
     assert_eq!(app.active[&1].request, 10);
     assert_eq!(
@@ -1082,6 +1082,37 @@ fn long_pasted_text_is_attached_as_a_text_file() {
     let toast = &app.toast.as_ref().expect("the user is told").message;
     assert!(toast.contains("8") && toast.contains("输入框"), "{toast}");
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn files_read_for_a_chat_before_it_was_deleted_do_not_end_the_wait_for_later_ones() {
+    let mut app = app();
+    // Files dropped in the chat are being read when it is deleted and brought back.
+    app.attachments_loading.insert(1);
+    app.attachment_loads.insert(1, 1);
+    app.delete_chat(1);
+    assert!(app.attachment_loads.is_empty() && app.attachments_loading.is_empty());
+    app.undo_delete();
+    assert!(app.state.chats.iter().any(|chat| chat.id == 1));
+    // Others dropped since are read as a second load, which sending waits for.
+    app.attachments_loading.insert(1);
+    app.attachment_loads.insert(1, 2);
+    app.attachments_added(1, 1, Ok(Vec::new()), vec!["first".into()]);
+    assert!(app.attachments_loading.contains(&1), "the wait goes on");
+    let draft = app
+        .state
+        .chats
+        .iter()
+        .find(|chat| chat.id == 1)
+        .unwrap()
+        .draft
+        .clone();
+    assert!(
+        !draft.contains("first"),
+        "nothing of the earlier load comes back"
+    );
+    app.attachments_added(1, 2, Ok(Vec::new()), Vec::new());
+    assert!(!app.attachments_loading.contains(&1));
 }
 
 #[test]

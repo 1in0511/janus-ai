@@ -513,6 +513,25 @@ fn a_reply_finished_out_of_view_is_marked_in_the_sidebar_until_opened() {
 }
 
 #[test]
+fn a_pinned_chat_with_nothing_in_it_is_not_taken_for_a_new_one() {
+    let mut app = app();
+    let mut chat = Chat::new(5);
+    assert!(chat.is_blank());
+    chat.pinned = true;
+    app.state.chats.push(chat);
+    let count = app.state.chats.len();
+    app.new_chat();
+    assert_ne!(app.state.selected, Some(5));
+    assert_eq!(app.state.chats.len(), count + 1);
+    let pinned = 5;
+    assert!(
+        crate::ui::layout::sidebar::listed(&app.state.chats, None)
+            .iter()
+            .any(|chat| chat.id == pinned)
+    );
+}
+
+#[test]
 fn a_pinned_chat_stays_above_newer_ones_until_unpinned() {
     let mut app = app();
     for (id, title, updated_at) in [

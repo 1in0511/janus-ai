@@ -204,9 +204,10 @@ impl Chat {
     }
 
     /// Whether the chat holds nothing the user put into it, so it can stay out of the
-    /// list and be reused for the next new chat.
+    /// list and be reused for the next new chat. One the user pinned is kept where it is.
     pub(crate) fn is_blank(&self) -> bool {
-        self.messages.is_empty()
+        !self.pinned
+            && self.messages.is_empty()
             && self.workspace.is_none()
             && self.draft.is_empty()
             && self.draft_attachments.is_empty()
@@ -240,6 +241,19 @@ impl Chat {
         self.touch();
         if self.workspace != path {
             self.context_usage = None;
+            // File changes made in the folder left behind can be undone only there.
+            if let Some(left) = &self.workspace {
+                for (position, trace) in self.traces.iter_mut().enumerate() {
+                    for (index, step) in trace.steps.iter_mut().enumerate() {
+                        if step.workspace.is_none()
+                            && (step.change.is_some() || !step.changes.is_empty())
+                        {
+                            step.workspace = Some(left.clone());
+                            self.revisions.step(position, index);
+                        }
+                    }
+                }
+            }
         }
         self.workspace = path;
         self.updated_at = now();

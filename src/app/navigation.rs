@@ -91,6 +91,7 @@ impl JanusApp {
         // in memory until quitting.
         self.waiting_inputs.remove(&id);
         self.attachments_loading.remove(&id);
+        self.attachment_loads.remove(&id);
         self.links_reading.remove(&id);
         self.links_read.remove(&id);
         self.deleted = Some(Deleted {

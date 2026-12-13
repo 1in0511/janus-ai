@@ -6,6 +6,8 @@ pub(crate) type Emit = Arc<dyn Fn(Event) + Send + Sync>;
 pub(crate) enum Event {
     AttachmentsAdded {
         chat: u64,
+        /// Which of the chat's loads this is.
+        load: u64,
         result: Result<Vec<crate::domain::attachment::Attachment>, String>,
         /// Text pasted to go as a file: put back in the message field if it cannot.
         pasted: Vec<String>,

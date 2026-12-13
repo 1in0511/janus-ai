@@ -173,6 +173,30 @@ fn restarting_before_later_exchanges_waits_for_confirmation() {
 }
 
 #[test]
+fn a_message_held_for_the_reply_goes_after_the_reply_a_restart_starts() {
+    let mut app = app();
+    // Nothing listens here: the restarted request fails, and is stopped below.
+    app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
+    exchanges(&mut app, 3);
+    // A reply is being written, and a message waits for it.
+    let (cancel, _cancelled) = tokio::sync::oneshot::channel();
+    app.active.insert(1, Active::reply(1, cancel));
+    app.state.chats[0].draft = "and then?".into();
+    app.send_after.insert(1);
+    app.request_restart(2, "edited".into(), true, None);
+    assert!(app.confirm.is_some());
+    app.confirm_pending();
+    assert_eq!(app.state.chats[0].messages[2].content, "edited");
+    assert!(app.active.contains_key(&1), "the restart started a reply");
+    assert!(
+        app.send_after.contains(&1),
+        "the message waits for that reply"
+    );
+    assert_eq!(app.state.chats[0].draft, "and then?");
+    app.stop(1);
+}
+
+#[test]
 fn redoing_the_latest_exchange_needs_no_confirmation() {
     let mut app = app();
     // Nothing listens here: the restarted request fails at once and is stopped below.
@@ -225,6 +249,14 @@ fn an_unreadable_database_is_set_aside_from_the_notice_and_saving_resumes() {
         .unwrap_or_else(Instant::now);
     app.autosave_state(&egui::Context::default());
     assert!(app.toast.is_none());
+    // Closing the window then loses what this session changed, so it asks first.
+    let context = egui::Context::default();
+    app.close_requested(&context);
+    assert!(
+        matches!(&app.confirm, Some(Pending::Quit { unsaved: Some(reason) }) if reason.contains("保存已暂停")),
+        "quitting with changes that were never saved asks"
+    );
+    app.confirm = None;
 
     app.state.chats[0].draft = "恢复后的草稿".into();
     app.state.chats[0].touch();
@@ -632,6 +664,53 @@ fn picking_another_model_under_the_last_reply_regenerates_it_with_that_model() {
         .collect();
     assert_eq!(contents, ["question 0", ""]);
     app.stop(1);
+}
+
+#[test]
+fn a_reply_s_changes_are_undone_only_in_the_folder_it_changed() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    let mut app = app();
+    let (first, second) = (crate::workspace::fixture(), crate::workspace::fixture());
+    std::fs::write(first.join("notes.txt"), "keep\n").unwrap();
+    app.change_workspace(Some(&first));
+    let first = app.state.chats[0].workspace.clone().unwrap();
+    app.state.chats[0].begin("Clean up".into());
+    app.state.chats[0].start_trace(7);
+    let result = Workspace::open(&first)
+        .unwrap()
+        .execute("delete_file", r#"{"path":"notes.txt"}"#);
+    let mut step = Step::new("tool:1:0".into(), StepKind::Tool, "删除文件".into());
+    step.output = result.output;
+    step.change = result.change;
+    step.finish(StepStatus::Completed, "完成");
+    app.state.chats[0].update_step(7, step);
+    let reply = app.state.chats[0].messages.len() - 1;
+    assert!(app.state.chats[0].can_undo(reply));
+    // In another folder the reply offers no undo, which would write the deleted file
+    // there, and asking for it does nothing.
+    app.change_workspace(Some(&second));
+    let second = app.state.chats[0].workspace.clone().unwrap();
+    assert!(!app.state.chats[0].can_undo(reply));
+    assert!(app.state.chats[0].file_changes(reply).is_empty());
+    app.request_undo(1, reply);
+    assert!(app.confirm.is_none());
+    app.change_workspace(None);
+    assert!(!app.state.chats[0].can_undo(reply));
+    // Where the change was made, it is undone as before; the folder it was made in is
+    // kept with the reply.
+    app.change_workspace(Some(&first));
+    assert!(app.state.chats[0].can_undo(reply));
+    let step = &app.state.chats[0].traces[0].steps[0];
+    assert_eq!(step.workspace.as_ref(), Some(&first));
+    let saved: Step = serde_json::from_str(&serde_json::to_string(step).unwrap()).unwrap();
+    assert_eq!(saved.workspace, Some(first.clone()));
+    app.request_undo(1, reply);
+    app.confirm_pending();
+    assert_eq!(
+        std::fs::read_to_string(first.join("notes.txt")).unwrap(),
+        "keep\n"
+    );
+    assert!(!second.join("notes.txt").exists());
 }
 
 #[test]

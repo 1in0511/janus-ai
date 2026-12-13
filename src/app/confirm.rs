@@ -80,6 +80,14 @@ impl JanusApp {
         }
         let unsaved = match self.store.is_some() {
             true => self.save_state().err(),
+            // Nothing this session changed could be saved, and quitting loses it.
+            false if self.unsaved_changes || self.dirty => Some(
+                t!(
+                    "历史记录读不出来，保存已暂停",
+                    "saving is paused while the history cannot be read"
+                )
+                .into(),
+            ),
             false => None,
         };
         if unsaved.is_none() && self.active.is_empty() {
@@ -254,11 +262,21 @@ impl JanusApp {
             return;
         };
         let held = pending.chat();
+        let queued = held.is_some_and(|chat| self.send_after.contains(&chat));
         self.confirm_dialog(context, pending);
-        // A message that waited for the answer goes now, or after the reply it started.
         if let Some(chat) = held.filter(|_| self.confirm.is_none()) {
-            self.send_waiting(chat);
+            self.send_held(chat, queued);
         }
+    }
+
+    /// After the dialog about chat `chat`, a message that waited for the answer goes
+    /// now, or after the reply it started. One held for the reply a restart stopped
+    /// waits for the new reply, rather than being dropped with the old one.
+    fn send_held(&mut self, chat: u64, queued: bool) {
+        if queued && self.state.chats.iter().any(|found| found.id == chat) {
+            self.send_after.insert(chat);
+        }
+        self.send_waiting(chat);
     }
 
     fn confirm_dialog(&mut self, context: &egui::Context, pending: Pending) {
@@ -477,9 +495,10 @@ impl JanusApp {
     pub(super) fn confirm_pending(&mut self) {
         if let Some(pending) = self.confirm.take() {
             let held = pending.chat();
+            let queued = held.is_some_and(|chat| self.send_after.contains(&chat));
             self.confirmed(pending);
             if let Some(chat) = held {
-                self.send_waiting(chat);
+                self.send_held(chat, queued);
             }
         }
     }

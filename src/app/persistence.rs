@@ -27,6 +27,7 @@ impl JanusApp {
                 // Nothing can be saved; the notice at the bottom of the window says why
                 // and how to start saving again, so this does not repeat it every second.
                 self.dirty = false;
+                self.unsaved_changes = true;
             }
         }
         if self.store.as_ref().is_some_and(|store| store.is_saving()) {
@@ -106,6 +107,7 @@ impl JanusApp {
             self.last_save = Instant::now();
             let Some(store) = &self.store else {
                 self.dirty = false;
+                self.unsaved_changes = true;
                 return Err(t!(
                     "本地存储不可用，本次修改仅在当前会话生效",
                     "Local storage is unavailable. This change applies only to the current session."

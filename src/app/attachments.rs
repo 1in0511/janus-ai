@@ -172,6 +172,9 @@ impl JanusApp {
             self.waiting_inputs.entry(chat).or_default().extend(inputs);
             return;
         }
+        static NEXT_LOAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let load = NEXT_LOAD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.attachment_loads.insert(chat, load);
         let existing = self.state.chats[index].draft_attachments.clone();
         let database = self
             .store
@@ -264,6 +267,7 @@ impl JanusApp {
             }
             emit(Event::AttachmentsAdded {
                 chat,
+                load,
                 result: result.map(|_| added),
                 pasted,
             });
@@ -280,9 +284,23 @@ impl JanusApp {
     pub(super) fn attachments_added(
         &mut self,
         id: u64,
+        load: u64,
         result: Result<Vec<Attachment>, String>,
         pasted: Vec<String>,
     ) {
+        // Files read for the chat before it was deleted and brought back, while it reads
+        // others now: they go with the deleted draft, and the wait goes on for the others.
+        if self
+            .attachment_loads
+            .get(&id)
+            .is_some_and(|waited| *waited != load)
+        {
+            if let Ok(added) = &result {
+                super::links::discard(added);
+            }
+            return;
+        }
+        self.attachment_loads.remove(&id);
         self.attachments_loading.remove(&id);
         if !self.add_loaded(id, result) && !pasted.is_empty() {
             self.return_pasted(id, pasted);

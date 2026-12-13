@@ -41,6 +41,7 @@ fn app() -> JanusApp {
         settings_workspace: None,
         data_busy: false,
         attachments_loading: Default::default(),
+        attachment_loads: Default::default(),
         waiting_inputs: Default::default(),
         links_reading: Default::default(),
         recent_folders: None,
@@ -84,6 +85,7 @@ fn app() -> JanusApp {
         dirty: false,
         last_save: Instant::now(),
         save_failures: 0,
+        unsaved_changes: false,
         data_kept: false,
     }
 }

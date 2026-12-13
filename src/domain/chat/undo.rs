@@ -27,13 +27,24 @@ pub(crate) struct UndoReach {
 }
 
 impl Chat {
+    /// Whether undoing may put back what `step` changed: a change of the reply's own,
+    /// not an imported one, made in the workspace the chat is in now.
+    fn undoable(&self, step: &Step) -> bool {
+        !step.id.starts_with(UNDO_STEP)
+            && !step.imported
+            && step
+                .workspace
+                .as_ref()
+                .is_none_or(|made| self.workspace.as_ref() == Some(made))
+    }
+
     /// The file changes the reply at `position` made, oldest first.
     pub(crate) fn file_changes(&self, position: usize) -> Vec<FileChange> {
         self.traces
             .iter()
             .filter(|trace| trace.message == position)
             .flat_map(|trace| &trace.steps)
-            .filter(|step| !step.id.starts_with(UNDO_STEP) && !step.imported)
+            .filter(|step| self.undoable(step))
             .flat_map(|step| step.change.iter().chain(&step.changes))
             .cloned()
             .collect()
@@ -102,7 +113,7 @@ impl Chat {
                 .iter()
                 .filter(|trace| trace.message == position)
                 .flat_map(|trace| &trace.steps)
-                .filter(|step| !step.id.starts_with(UNDO_STEP) && !step.imported)
+                .filter(|step| self.undoable(step))
                 .any(|step| step.change.is_some() || !step.changes.is_empty())
     }
 

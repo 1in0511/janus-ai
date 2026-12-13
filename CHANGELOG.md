@@ -154,6 +154,13 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Chats, from a review of how the window handles them:
+  - Undoing a reply's file changes after the chat moved to another folder put the files back there, recreating deleted ones in a folder they never were in. A reply's changes are now undone only in the folder they were made in; elsewhere, or without a folder, the reply offers no undo, and back in that folder it does again.
+  - Quitting while the history could not be read, so that nothing was being saved, closed the window without a word and lost the session's chats; it now asks first, as it does when a save fails.
+  - A pinned chat with nothing in it was taken for the next new chat, or for the chat `janus <folder>` opens; it now stays as it is.
+  - Files still being read for a chat that was deleted and brought back no longer end the wait for files dropped in it since, which let a message go without them.
+  - A message held for the reply being written (Tab) is no longer dropped when a restart from an earlier message, once confirmed, stops that reply; it goes after the reply the restart starts, as the dialog says.
+
 - MCP servers, from a review of the client:
   - A local server that writes a lot before it reads, as a Node server does when a large answer and a large call cross, no longer holds up every call to it for good: what Janus sends it is written apart from what it reads.
   - Over HTTP, a cancellation sent to a server that stopped answering no longer holds up every chat's next call to it for up to 30 seconds.

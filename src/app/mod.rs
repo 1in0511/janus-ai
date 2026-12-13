@@ -95,6 +95,9 @@ pub(crate) struct JanusApp {
     settings_workspace: Option<crate::ui::pages::settings::WorkspaceInstructions>,
     data_busy: bool,
     attachments_loading: std::collections::HashSet<u64>,
+    /// The file load each chat waits for: one begun before the chat was deleted and
+    /// brought back must not end the wait for a later one.
+    attachment_loads: HashMap<u64, u64>,
     /// Files dropped or pasted in a chat while it was reading others, by chat.
     waiting_inputs: std::collections::HashMap<u64, Vec<attachments::Input>>,
     /// Chats whose message waits for the pages it links to, with the message as sent
@@ -168,6 +171,9 @@ pub(crate) struct JanusApp {
     last_save: Instant,
     /// Background saves that failed in a row; later tries wait longer.
     save_failures: u32,
+    /// Changes made while there was nowhere to save them, as when the history could not
+    /// be read: quitting loses them, so it asks first.
+    unsaved_changes: bool,
 }
 
 #[cfg(test)]

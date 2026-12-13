@@ -93,6 +93,7 @@ impl JanusApp {
             settings_workspace: None,
             data_busy: false,
             attachments_loading: Default::default(),
+            attachment_loads: Default::default(),
             waiting_inputs: Default::default(),
             links_reading: Default::default(),
             recent_folders: None,
@@ -137,6 +138,7 @@ impl JanusApp {
             dirty: false,
             last_save: Instant::now(),
             save_failures: 0,
+            unsaved_changes: false,
         };
         if app.current_index().is_none() {
             app.new_chat();

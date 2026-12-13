@@ -17,9 +17,10 @@ impl JanusApp {
             match event {
                 Event::AttachmentsAdded {
                     chat,
+                    load,
                     result,
                     pasted,
-                } => self.attachments_added(chat, result, pasted),
+                } => self.attachments_added(chat, load, result, pasted),
                 Event::LinksRead {
                     chat,
                     links,
