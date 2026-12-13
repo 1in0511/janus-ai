@@ -133,6 +133,20 @@ fn office_files_are_kept_as_their_text() {
     assert_eq!(file.media_type, "text/plain");
     hydrate(&mut file).unwrap();
     assert_eq!(file.text(), Some("会议纪要\nPagetwo"));
+    // A notebook is kept without the base64 of its pictures.
+    let plot = "iVBORw0KGgo".repeat(200_000);
+    let mut notebook = repository
+        .add_bytes(
+            "分析.ipynb",
+            crate::office::tests::notebook_with_plot(&plot).as_bytes(),
+        )
+        .unwrap();
+    hydrate(&mut notebook).unwrap();
+    let kept = notebook.text().unwrap();
+    assert!(
+        kept.contains("[2.1 MB of base64 left out]") && kept.len() < 1000,
+        "{kept}"
+    );
     let damaged = repository.add_bytes("broken.xlsx", b"PK\x03\x04 cut short");
     assert!(damaged.unwrap_err().starts_with("broken.xlsx："));
     // Word, Excel and PowerPoint 97–2003 files are read; a damaged one says so.

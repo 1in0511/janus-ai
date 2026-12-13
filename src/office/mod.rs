@@ -14,6 +14,7 @@ mod compound;
 mod dates;
 mod doc;
 mod mail;
+pub(crate) mod notebook;
 mod open;
 mod ppt;
 mod rtf;

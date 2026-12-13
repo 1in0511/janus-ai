@@ -1940,3 +1940,78 @@ fn tar_and_gzip_archives_list_their_files_and_give_the_text_of_those_janus_reads
         "{nested}"
     );
 }
+
+/// A notebook with one plotted cell, as Jupyter saves it.
+pub(crate) fn notebook_with_plot(base64: &str) -> String {
+    format!(
+        r#"{{
+ "cells": [
+  {{
+   "cell_type": "code",
+   "execution_count": 1,
+   "metadata": {{}},
+   "outputs": [
+    {{
+     "data": {{
+      "image/png": "{base64}\n",
+      "text/plain": [
+       "<Figure size 640x480 with 1 Axes>"
+      ]
+     }},
+     "metadata": {{}},
+     "output_type": "display_data"
+    }}
+   ],
+   "source": [
+    "plt.plot([1, 2, 3])  # 画图"
+   ]
+  }}
+ ],
+ "metadata": {{}},
+ "nbformat": 4,
+ "nbformat_minor": 5
+}}
+"#
+    )
+}
+
+#[test]
+fn notebooks_leave_out_base64_and_cut_very_long_outputs_line_for_line() {
+    use super::notebook::compact;
+    let plot = "iVBORw0KGgo".repeat(400);
+    let notebook = notebook_with_plot(&plot);
+    let (view, changed) = compact(&notebook);
+    assert_eq!(changed, 1);
+    assert_eq!(view.lines().count(), notebook.lines().count());
+    assert!(
+        view.contains(r#""image/png": "[5 KB of base64 left out]","#),
+        "{view}"
+    );
+    assert!(view.contains("plt.plot([1, 2, 3])  # 画图"));
+    // Short strings and text stay; a long one is cut, outside its escapes.
+    let small = notebook_with_plot("iVBORw0KGgo=");
+    assert_eq!(compact(&small), (small.clone(), 0));
+    let script = format!(
+        r#"{{"text/html": "{}"}}"#,
+        "<b>\\\"x\\\"</b> 图".repeat(4000)
+    );
+    let (cut, changed) = compact(&script);
+    assert_eq!(changed, 1);
+    assert!(
+        cut.len() < 1200 && cut.ends_with(" more left out]\"}"),
+        "{cut}"
+    );
+    let kept = cut.split(" …[").next().unwrap();
+    let backslashes = kept.bytes().rev().take_while(|&byte| byte == b'\\').count();
+    assert_eq!(backslashes % 2, 0, "{kept}");
+    // A damaged file, with a string never closed or a stray escape, is read as it is.
+    for damaged in ["{\"a\": \"open", "{\"a\": \"\\", "\"\\中\"", "\""] {
+        assert_eq!(compact(damaged).0, damaged);
+    }
+    let unclosed = format!("{{\"a\": \"{plot}\n\"b\": 1}}");
+    assert!(
+        compact(&unclosed)
+            .0
+            .contains("[5 KB of base64 left out]\n\"b\": 1")
+    );
+}

@@ -188,12 +188,29 @@ fn file_edits_preserve_permissions_and_large_or_special_reads_fail() {
             0o755
         );
     }
-    fs::write(root.join("large"), vec![b'a'; 1_048_577]).unwrap();
+    // A long log is read page by page, though too long to edit.
+    let log: String = (1..=200_000).map(|line| format!("line {line}\n")).collect();
+    fs::write(root.join("app.log"), &log).unwrap();
+    let read = ok(
+        &workspace,
+        "read_file",
+        json!({"path":"app.log","start_line":150_000,"line_count":2}),
+    );
+    let value: serde_json::Value = serde_json::from_str(&read.output).unwrap();
+    assert_eq!(value["content"], "150000: line 150000\n150001: line 150001");
+    assert_eq!(value["total_lines"], 200_000);
+    let edit = workspace.execute(
+        "edit_file",
+        &json!({"path":"app.log","old_text":"line 150000\n","new_text":""}).to_string(),
+    );
+    assert!(edit.output.contains("1 MiB"), "{}", edit.output);
+    let huge = fs::File::create(root.join("huge.log")).unwrap();
+    huge.set_len(50 * 1024 * 1024 + 1).unwrap();
     assert!(
         workspace
-            .execute("read_file", r#"{"path":"large"}"#)
+            .execute("read_file", r#"{"path":"huge.log"}"#)
             .output
-            .contains("1 MiB")
+            .contains("50 MiB")
     );
     assert!(
         workspace
@@ -991,4 +1008,30 @@ fn review_fixes_for_crlf_marks_patch_errors_and_large_files() {
     );
     assert!(folder.output.contains("error"), "{}", folder.output);
     assert!(!root.join("src/new").exists());
+}
+
+#[test]
+fn notebooks_are_read_without_their_pictures_and_edited_whole() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let plot = "iVBORw0KGgo".repeat(400);
+    let notebook = crate::office::tests::notebook_with_plot(&plot);
+    fs::write(root.join("analysis.ipynb"), &notebook).unwrap();
+    let read = ok(&workspace, "read_file", json!({"path":"analysis.ipynb"}));
+    let value: serde_json::Value = serde_json::from_str(&read.output).unwrap();
+    let content = value["content"].as_str().unwrap();
+    assert!(
+        content.contains(r#"10:       "image/png": "[5 KB of base64 left out]","#),
+        "{content}"
+    );
+    assert!(!content.contains("iVBOR"));
+    assert!(value["notebook"].as_str().unwrap().contains("edit_file"));
+    ok(
+        &workspace,
+        "edit_file",
+        json!({"path":"analysis.ipynb","old_text":"plt.plot([1, 2, 3])","new_text":"plt.plot([3, 2, 1])"}),
+    );
+    let edited = fs::read_to_string(root.join("analysis.ipynb")).unwrap();
+    assert_eq!(edited, notebook.replace("[1, 2, 3]", "[3, 2, 1]"));
+    fs::remove_dir_all(root).unwrap();
 }

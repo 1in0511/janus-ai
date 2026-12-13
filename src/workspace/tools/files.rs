@@ -765,7 +765,8 @@ pub(super) fn execute(
         let text = if pdf || office.is_some() {
             document_text(&dir, &workspace.root.join(&path), &path, office)?.to_string()
         } else {
-            let bytes = read_small(&dir, &path)?;
+            // Read in pages, a long log is read whole.
+            let bytes = read_document(&dir, &path)?;
             let decoded = std::str::from_utf8(&bytes)
                 .is_err()
                 .then(|| crate::platform::encoding::decode(&bytes))
@@ -788,6 +789,14 @@ pub(super) fn execute(
             .and_then(Value::as_u64)
             .unwrap_or(200)
             .clamp(1, 400);
+        let mut left_out = 0;
+        let text = if crate::office::notebook::notebook(&path.to_string_lossy()) {
+            let (compact, changed) = crate::office::notebook::compact(&text);
+            left_out = changed;
+            compact
+        } else {
+            text
+        };
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let lines: Vec<_> = text.lines().collect();
         let mut clipped = false;
@@ -833,6 +842,11 @@ pub(super) fn execute(
             page["note"] = json!(format!(
                 "This is the text of a {kind}, taken out by Janus: edit_file and write_file cannot change the document itself."
             ));
+        }
+        if left_out > 0 {
+            page["notebook"] = json!(
+                "Pictures and other base64 outputs, and very long outputs, are left out of this view as [… left out] notes. Change the notebook with edit_file on the lines shown; write_file from this view would lose what is left out."
+            );
         }
         if clipped {
             page["long_lines"] = json!(

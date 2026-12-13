@@ -66,6 +66,18 @@ impl Repository {
                     .map_err(|error| tf!("{}：{}", "{}: {}", name, error))?;
                 (text.as_bytes(), text_type(name, text.as_bytes())?)
             }
+            // A notebook is kept without the base64 of its pictures, which would fill a
+            // model's window and which it could not see.
+            None if crate::office::notebook::notebook(name)
+                && bytes.len() <= MAX_FILE_BYTES
+                && std::str::from_utf8(bytes).is_ok() =>
+            {
+                text = crate::office::notebook::compact(
+                    std::str::from_utf8(bytes).unwrap_or_default(),
+                )
+                .0;
+                (text.as_bytes(), text_type(name, text.as_bytes())?)
+            }
             _ => match validate(name, bytes) {
                 Ok(media_type) => (bytes, media_type),
                 // Text in GBK, Big5, Shift-JIS, EUC-KR, UTF-16 or Windows-1252, as Excel and Notepad on Windows
