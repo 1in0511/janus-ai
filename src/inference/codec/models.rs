@@ -143,6 +143,9 @@ struct Described {
     /// An embedding model, which cannot chat.
     embedding: bool,
     tools: bool,
+    /// Whether the server takes tools with it at all, where it says so: Ollama refuses
+    /// them for a model without the capability, while LM Studio prompts any model.
+    calls: Option<bool>,
     images: Option<bool>,
     /// Its window as the server runs it, or as it was trained, within the fallback.
     window: Option<u64>,
@@ -169,12 +172,15 @@ fn describe(
         if let Some(profile) = model.reasoning.as_ref().filter(|_| !model.embedding) {
             reasoning.insert(id.clone(), profile.clone());
         }
-        if model.embedding || model.window.is_none() && model.images.is_none() {
+        if model.embedding
+            || model.window.is_none() && model.images.is_none() && model.calls.is_none()
+        {
             continue;
         }
         let window = model.window.unwrap_or(fallback as u64);
         if let Some(mut context) = ModelContext::new(window, None, ContextSource::Service) {
             context.images = model.images;
+            context.tools = model.calls;
             contexts.insert(id.clone(), context);
         }
     }
@@ -239,6 +245,7 @@ async fn ollama_details(
             Described {
                 embedding: has("embedding") && !has("completion"),
                 tools: has("tools"),
+                calls: capabilities.as_ref().map(|_| has("tools")),
                 images: capabilities.as_ref().map(|_| has("vision")),
                 window: trained.map(|trained| trained.min(fallback)),
                 reasoning,
@@ -350,6 +357,7 @@ async fn lm_studio_details(
                         .or(longest.map(|longest| longest.min(fallback))),
                     reasoning: named
                         .then(|| lm_studio_reasoning(&model["capabilities"]["reasoning"])),
+                    ..Default::default()
                 },
             );
         }

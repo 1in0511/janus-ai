@@ -47,6 +47,12 @@ impl Settings {
             .find_map(|service| service.model_contexts.get(model)?.images)
     }
 
+    /// Whether the model's service takes tools with it, where the service says.
+    pub(crate) fn model_tools(&self, model: &str) -> Option<bool> {
+        self.services()
+            .find_map(|service| service.model_contexts.get(model)?.tools)
+    }
+
     pub(crate) fn model_services(&self, model: &str) -> Vec<&ModelService> {
         let mut services: Vec<_> = self
             .services()

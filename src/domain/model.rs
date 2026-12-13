@@ -26,6 +26,10 @@ pub(crate) struct ModelContext {
     /// The most tokens it writes in one reply, where the service or catalog says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<u32>,
+    /// Whether the service takes tools with the model, where it says: Ollama refuses a
+    /// request with tools for a model it does not know to call them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<bool>,
 }
 
 /// US dollars per million tokens.
@@ -77,6 +81,7 @@ impl ModelContext {
             price: None,
             images: None,
             output: None,
+            tools: None,
         })
     }
 

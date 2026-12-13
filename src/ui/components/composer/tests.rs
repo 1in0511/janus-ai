@@ -475,6 +475,32 @@ fn a_draft_with_pictures_is_noted_only_for_a_model_known_not_to_take_them() {
 }
 
 #[test]
+fn a_workspace_chat_notes_a_model_its_service_says_calls_no_tools() {
+    use crate::domain::model::{ContextSource, ModelContext};
+    let mut settings = Settings {
+        connection: crate::domain::settings::ModelService {
+            model: "gemma3:4b".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let workspace = Some(Path::new("/tmp/project"));
+    assert_eq!(super::tools_note(&settings, workspace), None);
+    for (tools, noted) in [(Some(false), true), (Some(true), false), (None, false)] {
+        let mut context = ModelContext::new(32768, None, ContextSource::Service).unwrap();
+        context.tools = tools;
+        settings.model_contexts.insert("gemma3:4b".into(), context);
+        let note = super::tools_note(&settings, workspace);
+        assert_eq!(note.is_some(), noted, "{tools:?}");
+        if let Some(note) = note {
+            assert!(note.contains("gemma3:4b 不能调用工具"), "{note}");
+        }
+        // A chat without a workspace goes on without tools.
+        assert_eq!(super::tools_note(&settings, None), None);
+    }
+}
+
+#[test]
 fn a_resting_pointer_leaves_the_arrow_keys_their_choice_and_typing_starts_over() {
     let context = egui::Context::default();
     let settings = Settings::default();

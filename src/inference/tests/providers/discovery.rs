@@ -367,6 +367,9 @@ fn ollama_models_are_described_by_what_ollama_shows_of_them() {
     assert_eq!(context("gemma3:4b").unwrap().images, Some(true));
     assert_eq!(context("qwen3:8b").unwrap().images, Some(false));
     assert!(context("old:1b").is_none());
+    // Ollama refuses tools for a model it does not know to call them.
+    assert_eq!(context("qwen3:8b").unwrap().tools, Some(true));
+    assert_eq!(context("llama2:7b").unwrap().tools, Some(false));
     // Told to think only where Ollama says the model does, and as that model is told.
     use crate::domain::settings::{ReasoningEffort::*, ReasoningKind::*};
     let thinking = |name: &str| {

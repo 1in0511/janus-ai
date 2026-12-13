@@ -59,6 +59,18 @@ fn picture_note(
     })
 }
 
+/// What a workspace chat cannot do with a model its service says calls no tools: it can
+/// neither read nor change files, so the service refuses the request.
+fn tools_note(settings: &crate::domain::Settings, workspace: Option<&Path>) -> Option<String> {
+    let model = &settings.model;
+    (workspace.is_some() && settings.model_tools(model) == Some(false)).then(|| {
+        tf!(
+            "{model} 不能调用工具，而工作区对话要靠工具读写文件、运行命令；请换一个能调用工具的模型，或移除工作区",
+            "{model} cannot call tools, which a workspace chat needs to read and change files and run commands; pick a model that can, or remove the workspace"
+        )
+    })
+}
+
 /// Whether the composer shows the prompts or files that match what is typed, with the
 /// keyboard in it: Escape then closes the list rather than stopping the reply.
 pub(crate) fn suggestions_id() -> egui::Id {
@@ -346,7 +358,13 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                         }
                     });
                 }
-                if let Some(note) = picture_note(props.settings, props.attachments) {
+                for note in [
+                    picture_note(props.settings, props.attachments),
+                    tools_note(props.settings, props.workspace),
+                ]
+                .into_iter()
+                .flatten()
+                {
                     ui.add(egui::Label::new(egui::RichText::new(note).small().weak()).wrap());
                 }
                 let edit = crate::ui::layout::scroll::show(
