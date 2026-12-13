@@ -60,13 +60,6 @@ impl Dates {
                 }
             }
         }
-        let styles = ids
-            .into_iter()
-            .map(|id| match custom.get(&id) {
-                Some(code) => classify(code),
-                None => built_in(id),
-            })
-            .collect();
         let from_1904 = archive.text("xl/workbook.xml").is_some_and(|xml| {
             tokens(&xml).any(|token| {
                 matches!(token, Token::Open { name, attributes, .. }
@@ -75,6 +68,19 @@ impl Dates {
                             .is_some_and(|value| matches!(value.trim(), "1" | "true")))
             })
         });
+        Self::new(&custom, ids, from_1904)
+    }
+
+    /// The dates of a workbook whose cell styles have the number formats `ids`, by
+    /// index, each a built-in one or one of `custom`.
+    pub(super) fn new(custom: &HashMap<u32, String>, ids: Vec<u32>, from_1904: bool) -> Self {
+        let styles = ids
+            .into_iter()
+            .map(|id| match custom.get(&id) {
+                Some(code) => classify(code),
+                None => built_in(id),
+            })
+            .collect();
         Self { styles, from_1904 }
     }
 

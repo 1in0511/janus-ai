@@ -279,7 +279,9 @@ fn document(path: &Path) -> Option<&'static str> {
         Some(crate::office::Kind::Word | crate::office::Kind::Doc) => {
             Some(t!("Word 文档", "Word document"))
         }
-        Some(crate::office::Kind::Excel) => Some(t!("Excel 工作簿", "Excel workbook")),
+        Some(crate::office::Kind::Excel | crate::office::Kind::Xls) => {
+            Some(t!("Excel 工作簿", "Excel workbook"))
+        }
         Some(crate::office::Kind::PowerPoint) => {
             Some(t!("PowerPoint 演示文稿", "PowerPoint presentation"))
         }

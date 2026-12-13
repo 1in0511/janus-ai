@@ -1,0 +1,180 @@
+//! Compound files, the small file systems of sectors that Office 97–2003 documents are
+//! kept in: `.doc`, `.xls` and `.ppt` files.
+
+use std::collections::HashSet;
+
+const SIGNATURE: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+const END_OF_CHAIN: u32 = 0xffff_fffe;
+
+/// Whether `data` is a compound file.
+pub(super) fn compound(data: &[u8]) -> bool {
+    data.starts_with(&SIGNATURE)
+}
+
+pub(super) fn u16_at(data: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(
+        data.get(at..at.checked_add(2)?)?.try_into().ok()?,
+    ))
+}
+
+pub(super) fn u32_at(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(
+        data.get(at..at.checked_add(4)?)?.try_into().ok()?,
+    ))
+}
+
+/// A compound file: a small file system of streams in fixed-size sectors.
+pub(super) struct Compound<'a> {
+    data: &'a [u8],
+    shift: u32,
+    fat: Vec<u32>,
+    mini_fat: Vec<u32>,
+    mini_stream: Vec<u8>,
+    cutoff: u32,
+    /// Each stream's name, first sector and size.
+    entries: Vec<(String, u32, u64)>,
+}
+
+impl<'a> Compound<'a> {
+    pub(super) fn open(data: &'a [u8]) -> Option<Self> {
+        if !compound(data) {
+            return None;
+        }
+        let shift = u32::from(u16_at(data, 0x1e)?);
+        if !(7..=16).contains(&shift) {
+            return None;
+        }
+        let size = 1usize << shift;
+        let sectors = data.len() / size;
+        // The sectors that hold the allocation table: 109 named in the header, then
+        // chains of sectors naming more.
+        let mut fat_sectors = Vec::new();
+        for index in 0..109 {
+            let sector = u32_at(data, 0x4c + index * 4)?;
+            if sector as usize >= sectors {
+                break;
+            }
+            fat_sectors.push(sector);
+        }
+        let mut next = u32_at(data, 0x44)?;
+        let mut seen = HashSet::new();
+        while (next as usize) < sectors && seen.insert(next) {
+            let at = (next as usize + 1) << shift;
+            for index in 0..size / 4 - 1 {
+                let sector = u32_at(data, at + index * 4)?;
+                if (sector as usize) < sectors {
+                    fat_sectors.push(sector);
+                }
+            }
+            next = u32_at(data, at + size - 4)?;
+        }
+        let mut fat = Vec::with_capacity(fat_sectors.len() * size / 4);
+        for sector in fat_sectors.into_iter().take(sectors) {
+            let at = (sector as usize + 1) << shift;
+            let bytes = data.get(at..at + size)?;
+            fat.extend(
+                bytes
+                    .chunks_exact(4)
+                    .map(|entry| u32::from_le_bytes(entry.try_into().unwrap_or_default())),
+            );
+        }
+        let mut file = Self {
+            data,
+            shift,
+            fat,
+            mini_fat: Vec::new(),
+            mini_stream: Vec::new(),
+            cutoff: u32_at(data, 0x38)?,
+            entries: Vec::new(),
+        };
+        let directory = file.chain(u32_at(data, 0x30)?, u64::MAX);
+        let entries: Vec<&[u8]> = directory.chunks_exact(128).collect();
+        let root = entries.first()?;
+        if root[0x42] == 5 {
+            file.mini_stream = file.chain(u32_at(root, 0x74)?, u64::from(u32_at(root, 0x78)?));
+        }
+        // The root's own streams, a tree of siblings under its child: objects embedded
+        // in the file keep streams of the same names in storages of their own.
+        let mut waiting = vec![u32_at(root, 0x4c)?];
+        let mut seen = HashSet::new();
+        while let Some(id) = waiting.pop() {
+            let Some(entry) = entries.get(id as usize) else {
+                continue;
+            };
+            if !seen.insert(id) {
+                continue;
+            }
+            waiting.push(u32_at(entry, 0x44)?);
+            waiting.push(u32_at(entry, 0x48)?);
+            let length = usize::from(u16_at(entry, 0x40)?).min(64);
+            let units: Vec<u16> = entry[..length]
+                .chunks_exact(2)
+                .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                .take_while(|&unit| unit != 0)
+                .collect();
+            if entry[0x42] == 2 {
+                let name = String::from_utf16_lossy(&units);
+                let start = u32_at(entry, 0x74)?;
+                let size = u64::from(u32_at(entry, 0x78)?);
+                file.entries.push((name, start, size));
+            }
+        }
+        let mini_fat = file.chain(u32_at(data, 0x3c)?, u64::MAX);
+        file.mini_fat = mini_fat
+            .chunks_exact(4)
+            .map(|entry| u32::from_le_bytes(entry.try_into().unwrap_or_default()))
+            .collect();
+        Some(file)
+    }
+
+    /// The bytes of the chain of sectors from `start`, `size` of them at most.
+    fn chain(&self, start: u32, size: u64) -> Vec<u8> {
+        let sector_size = 1usize << self.shift;
+        let mut out = Vec::new();
+        let mut sector = start;
+        let mut steps = 0;
+        while sector != END_OF_CHAIN && (out.len() as u64) < size && steps <= self.fat.len() {
+            let at = (sector as usize + 1) << self.shift;
+            let Some(bytes) = self.data.get(at..at + sector_size) else {
+                break;
+            };
+            out.extend_from_slice(bytes);
+            sector = self
+                .fat
+                .get(sector as usize)
+                .copied()
+                .unwrap_or(END_OF_CHAIN);
+            steps += 1;
+        }
+        out.truncate(size.min(out.len() as u64) as usize);
+        out
+    }
+
+    /// The bytes of the stream `name`, from the small-stream area when it is small.
+    pub(super) fn stream(&self, name: &str) -> Option<Vec<u8>> {
+        let &(_, start, size) = self
+            .entries
+            .iter()
+            .find(|(entry, ..)| entry.eq_ignore_ascii_case(name))?;
+        if size >= u64::from(self.cutoff) {
+            return Some(self.chain(start, size));
+        }
+        let mini = 1usize << 6;
+        let mut out = Vec::new();
+        let mut sector = start;
+        let mut steps = 0;
+        while sector != END_OF_CHAIN && (out.len() as u64) < size && steps <= self.mini_fat.len() {
+            let at = sector as usize * mini;
+            let bytes = self.mini_stream.get(at..at + mini)?;
+            out.extend_from_slice(bytes);
+            sector = self
+                .mini_fat
+                .get(sector as usize)
+                .copied()
+                .unwrap_or(END_OF_CHAIN);
+            steps += 1;
+        }
+        out.truncate(size.min(out.len() as u64) as usize);
+        Some(out)
+    }
+}

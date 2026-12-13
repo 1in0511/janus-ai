@@ -416,7 +416,7 @@ mod tests {
                                  {"file_name": "report.pdf", "extracted_content": "Quarterly report"},
                                  {"file_name": "plan.docx", "extracted_content": "Plan"},
                                  {"file_name": "old.doc", "extracted_content": "Old"},
-                                 {"file_name": "old.xls", "extracted_content": "Older"}]},
+                                 {"file_name": "old.ppt", "extracted_content": "Older"}]},
                 {"sender": "assistant", "text": "", "content": [{"type": "text", "text": "Part one."},
                     {"type": "tool_use", "name": "x"}, {"type": "text", "text": "Part two."}]},
                 {"sender": "assistant", "text": "And more.", "content": []}
@@ -440,7 +440,7 @@ mod tests {
                 "report.pdf.txt",
                 "plan.docx",
                 "old.doc",
-                "old.xls.txt"
+                "old.ppt.txt"
             ]
         );
         assert_eq!(

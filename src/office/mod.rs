@@ -5,15 +5,17 @@
 //! rows per sheet, numbered as in Excel; presentations give each slide's text and
 //! speaker notes in the order they are shown; Word footnotes, endnotes and comments
 //! follow the document, numbered where they are referred to. OpenDocument files, as
-//! LibreOffice saves them, are read the same way, EPUB books chapter by chapter, and RTF
-//! files as TextEdit and WordPad save them.
+//! LibreOffice saves them, are read the same way, EPUB books chapter by chapter, RTF
+//! files as TextEdit and WordPad save them, and Word and Excel files from before 2007.
 
+mod compound;
 mod dates;
 mod doc;
 mod open;
 mod rtf;
 #[cfg(test)]
 pub(crate) mod tests;
+mod xls;
 mod xml;
 pub(crate) mod zip;
 
@@ -34,6 +36,8 @@ pub(crate) enum Kind {
     Rtf,
     /// Word 97–2003.
     Doc,
+    /// Excel 97–2003.
+    Xls,
 }
 
 impl Kind {
@@ -41,11 +45,13 @@ impl Kind {
     pub(crate) fn holds(self, bytes: &[u8]) -> bool {
         match self {
             Kind::Rtf => bytes.starts_with(b"{\\rtf"),
-            // Word saves RTF under `.doc` too, and some sites name a `.docx` file `.doc`.
-            Kind::Doc => {
-                doc::compound(bytes)
-                    || bytes.starts_with(b"{\\rtf")
+            // Word saves RTF and web pages under `.doc` too, Excel web pages and XML
+            // under `.xls`, and some sites give newer files the older names.
+            Kind::Doc | Kind::Xls => {
+                compound::compound(bytes)
+                    || self == Kind::Doc && bytes.starts_with(b"{\\rtf")
                     || bytes.starts_with(b"PK\x03\x04")
+                    || markup(bytes)
             }
             _ => bytes.starts_with(b"PK\x03\x04"),
         }
@@ -65,29 +71,48 @@ pub(crate) fn kind(name: &str) -> Option<Kind> {
         "epub" => Some(Kind::Epub),
         "rtf" => Some(Kind::Rtf),
         "doc" | "dot" => Some(Kind::Doc),
+        "xls" | "xlt" => Some(Kind::Xls),
         _ => None,
     }
 }
 
-/// Whether `name` is an Excel or PowerPoint file from before 2007, which only Office
-/// itself reads.
+/// Whether `name` is a PowerPoint file from before 2007, which only Office itself
+/// reads.
 pub(crate) fn legacy(name: &str) -> bool {
-    name.rsplit_once('.').is_some_and(|(_, extension)| {
-        matches!(extension.to_ascii_lowercase().as_str(), "xls" | "ppt")
-    })
+    name.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("ppt"))
 }
 
-/// The text of a web page or plain text file named `.doc`.
-fn web_page(bytes: &[u8]) -> Option<String> {
+/// Whether `bytes` start as a web page or XML file does, after any byte order mark and
+/// white space.
+fn markup(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'<')
+}
+
+/// The text of a web page, Excel 2003 XML workbook or plain text file named `.doc` or
+/// `.xls`.
+fn web_page(bytes: &[u8], budget: usize) -> Option<String> {
+    // Binary files, such as Excel 4 workbooks, are not text; UTF-16 text is.
+    if bytes.contains(&0) && !bytes.starts_with(b"\xff\xfe") && !bytes.starts_with(b"\xfe\xff") {
+        return None;
+    }
     let page = match std::str::from_utf8(bytes) {
         Ok(page) => page.to_owned(),
         Err(_) => crate::platform::encoding::decode(bytes)?.0,
     };
-    let head: String = page.chars().take(2048).collect();
-    if head.to_ascii_lowercase().contains("<html") {
-        Some(crate::workspace::tools::html_text(&page))
+    let page = page.trim_start_matches('\u{feff}');
+    let head = page
+        .chars()
+        .take(2048)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if head.contains("urn:schemas-microsoft-com:office:spreadsheet") {
+        Some(workbook(&xls::xml_sheets(page, budget), budget))
+    } else if head.contains("<html") || head.contains("<table") {
+        Some(crate::workspace::tools::html_text(page))
     } else {
-        Some(page)
+        Some(page.to_owned())
     }
 }
 
@@ -109,7 +134,20 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
         // A Word document renamed `.doc`.
         Kind::Doc if bytes.starts_with(b"PK\x03\x04") => return text(Kind::Word, bytes, limit),
         // Word also saves web pages and plain text under `.doc`.
-        Kind::Doc if !doc::compound(bytes) => web_page(bytes),
+        Kind::Doc if !compound::compound(bytes) => web_page(bytes, budget),
+        Kind::Xls if bytes.starts_with(b"PK\x03\x04") => return text(Kind::Excel, bytes, limit),
+        Kind::Xls if !compound::compound(bytes) => web_page(bytes, budget),
+        Kind::Xls => match xls::sheets(bytes, budget) {
+            Ok(sheets) => Some(workbook(&sheets, budget)),
+            Err(xls::Problem::Encrypted) => {
+                return Err(t!(
+                    "这个 Excel 工作簿有密码保护，无法读取",
+                    "This Excel workbook is protected with a password and cannot be read"
+                )
+                .into());
+            }
+            Err(xls::Problem::Unreadable) => None,
+        },
         Kind::Doc => Some(doc::text(bytes, budget).map_err(|problem| {
             match problem {
                 doc::Problem::Encrypted => t!(
@@ -130,7 +168,7 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
                 Kind::OpenSheet => open::spreadsheet(&archive, budget),
                 Kind::OpenSlides => open::document(&archive, budget, true),
                 Kind::Epub => open::book(&archive, budget),
-                Kind::Rtf | Kind::Doc => None,
+                Kind::Rtf | Kind::Doc | Kind::Xls => None,
             }
         }
     }
@@ -599,7 +637,7 @@ fn excel(archive: &Archive, budget: usize) -> Option<String> {
         // What the rows read so far hold, counted as they are read: a cell can repeat
         // a long shared string any number of times.
         let mut held = out.len();
-        let mut rows: Vec<(String, Vec<String>)> = Vec::new();
+        let mut rows: Rows = Vec::new();
         let mut row = (String::new(), Vec::<String>::new());
         // Where a cell goes, its type and its style.
         let mut cell: Option<(Option<usize>, String, Option<usize>)> = None;
@@ -680,29 +718,49 @@ fn excel(archive: &Archive, budget: usize) -> Option<String> {
                 Token::Text(_) => {}
             }
         }
-        out.push_str(&format!("## Sheet: {name}\n"));
-        let width = rows.iter().map(|(_, cells)| cells.len()).max().unwrap_or(0);
-        if width == 0 {
-            out.push_str("(empty)\n\n");
-            continue;
-        }
-        let header: Vec<String> = (0..width).map(column_name).collect();
-        out.push_str(&format!("Row,{}\n", header.join(",")));
-        for (index, (number, cells)) in rows.iter().enumerate() {
-            let number = if number.is_empty() {
-                (index + 1).to_string()
-            } else {
-                number.clone()
-            };
-            let cells: Vec<String> = cells.iter().map(|value| csv(value)).collect();
-            out.push_str(&format!("{number},{}\n", cells.join(",")));
-            if out.len() > budget {
-                break;
-            }
-        }
-        out.push('\n');
+        write_sheet(&mut out, &name, &rows, budget);
     }
     Some(out)
+}
+
+/// A sheet's rows, each with its number as Excel shows it and its cells from column A.
+type Rows = Vec<(String, Vec<String>)>;
+
+/// A sheet as comma-separated rows under a line naming its columns.
+fn write_sheet(out: &mut String, name: &str, rows: &Rows, budget: usize) {
+    out.push_str(&format!("## Sheet: {name}\n"));
+    let width = rows.iter().map(|(_, cells)| cells.len()).max().unwrap_or(0);
+    if width == 0 {
+        out.push_str("(empty)\n\n");
+        return;
+    }
+    let header: Vec<String> = (0..width).map(column_name).collect();
+    out.push_str(&format!("Row,{}\n", header.join(",")));
+    for (index, (number, cells)) in rows.iter().enumerate() {
+        let number = if number.is_empty() {
+            (index + 1).to_string()
+        } else {
+            number.clone()
+        };
+        let cells: Vec<String> = cells.iter().map(|value| csv(value)).collect();
+        out.push_str(&format!("{number},{}\n", cells.join(",")));
+        if out.len() > budget {
+            break;
+        }
+    }
+    out.push('\n');
+}
+
+/// Sheets, one after another.
+fn workbook(sheets: &[(String, Rows)], budget: usize) -> String {
+    let mut out = String::new();
+    for (name, rows) in sheets {
+        if out.len() > budget {
+            break;
+        }
+        write_sheet(&mut out, name, rows, budget);
+    }
+    out
 }
 
 fn slides(archive: &Archive, budget: usize) -> Option<String> {

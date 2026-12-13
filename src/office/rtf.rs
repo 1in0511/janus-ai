@@ -282,7 +282,7 @@ fn charset(number: i64) -> Option<&'static str> {
 }
 
 /// The label of a Windows code page, as `\ansicpg` names it.
-fn code_page(number: i64) -> Option<&'static str> {
+pub(super) fn code_page(number: i64) -> Option<&'static str> {
     Some(match number {
         874 => "windows-874",
         932 => "cp932",

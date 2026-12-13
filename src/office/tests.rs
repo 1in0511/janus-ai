@@ -300,7 +300,7 @@ fn files_are_told_apart_and_damaged_ones_refused() {
     assert_eq!(kind("budget.xlsm"), Some(Kind::Excel));
     assert_eq!(kind("deck.pptx"), Some(Kind::PowerPoint));
     assert_eq!(kind("notes.txt"), None);
-    assert!(legacy("old.PPT") && legacy("old.xls") && !legacy("old.doc") && !legacy("new.docx"));
+    assert!(legacy("old.PPT") && !legacy("old.xls") && !legacy("old.doc") && !legacy("new.pptx"));
     assert!(text(Kind::Word, b"\xd0\xcf\x11\xe0 not a zip", usize::MAX).is_err());
     let file = zip(&[("word/document.xml", "<w:document/>")], &[]);
     assert!(text(Kind::Word, &file, usize::MAX).is_err(), "no text");
@@ -724,4 +724,435 @@ fn word_97_documents_give_their_text() {
         }
         let _ = read(&damaged);
     }
+}
+
+/// A compound file holding `streams`, all kept in full-size sectors.
+pub(crate) fn compound_file(streams: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    const END: u32 = 0xffff_fffe;
+    const NONE: u32 = 0xffff_ffff;
+    let directory_sectors = (streams.len() + 1).div_ceil(4);
+    let used = directory_sectors
+        + streams
+            .iter()
+            .map(|(_, data)| data.len().div_ceil(512))
+            .sum::<usize>();
+    let fat_sectors = (used + 1).div_ceil(127);
+    assert!(
+        fat_sectors <= 109,
+        "allocation sectors all named in the header"
+    );
+    let mut fat = vec![0xffff_fffd; fat_sectors];
+    let mut next = fat_sectors;
+    let directory_start = next;
+    for index in 0..directory_sectors {
+        fat.push(if index + 1 == directory_sectors {
+            END
+        } else {
+            next as u32 + 1
+        });
+        next += 1;
+    }
+    let mut starts = Vec::new();
+    for (_, data) in streams {
+        let count = data.len().div_ceil(512);
+        starts.push(if count == 0 { END } else { next as u32 });
+        for index in 0..count {
+            fat.push(if index + 1 == count {
+                END
+            } else {
+                next as u32 + 1
+            });
+            next += 1;
+        }
+    }
+    fat.resize(fat_sectors * 128, NONE);
+    let mut file = vec![0u8; 512];
+    file[..8].copy_from_slice(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    let put = |file: &mut Vec<u8>, at: usize, value: u32| {
+        file[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    file[0x18..0x1c].copy_from_slice(&[0x3e, 0, 3, 0]);
+    file[0x1c..0x22].copy_from_slice(&[0xfe, 0xff, 9, 0, 6, 0]);
+    put(&mut file, 0x2c, fat_sectors as u32);
+    put(&mut file, 0x30, directory_start as u32);
+    put(&mut file, 0x38, 0);
+    put(&mut file, 0x3c, END);
+    put(&mut file, 0x44, END);
+    for index in 0..109 {
+        put(
+            &mut file,
+            0x4c + index * 4,
+            if index < fat_sectors {
+                index as u32
+            } else {
+                NONE
+            },
+        );
+    }
+    for entry in &fat {
+        file.extend_from_slice(&entry.to_le_bytes());
+    }
+    let mut directory = Vec::new();
+    let names = std::iter::once("Root Entry").chain(streams.iter().map(|(name, _)| *name));
+    for (index, name) in names.enumerate() {
+        let mut entry = vec![0u8; 128];
+        let units: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        for (at, unit) in units.iter().enumerate() {
+            entry[at * 2..at * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+        }
+        entry[0x40..0x42].copy_from_slice(&((units.len() * 2) as u16).to_le_bytes());
+        entry[0x42] = if index == 0 { 5 } else { 2 };
+        entry[0x43] = 1;
+        let right = if index > 0 && index < streams.len() {
+            index as u32 + 1
+        } else {
+            NONE
+        };
+        let child = if index == 0 && !streams.is_empty() {
+            1
+        } else {
+            NONE
+        };
+        entry[0x44..0x48].copy_from_slice(&NONE.to_le_bytes());
+        entry[0x48..0x4c].copy_from_slice(&right.to_le_bytes());
+        entry[0x4c..0x50].copy_from_slice(&child.to_le_bytes());
+        let (start, size) = match index {
+            0 => (END, 0),
+            _ => (starts[index - 1], streams[index - 1].1.len() as u32),
+        };
+        entry[0x74..0x78].copy_from_slice(&start.to_le_bytes());
+        entry[0x78..0x7c].copy_from_slice(&size.to_le_bytes());
+        directory.extend_from_slice(&entry);
+    }
+    directory.resize(directory_sectors * 512, 0);
+    file.extend_from_slice(&directory);
+    for (_, data) in streams {
+        let mut data = data.clone();
+        data.resize(data.len().div_ceil(512) * 512, 0);
+        file.extend_from_slice(&data);
+    }
+    file
+}
+
+/// A BIFF record.
+fn record(kind: u16, data: &[u8]) -> Vec<u8> {
+    let mut out = kind.to_le_bytes().to_vec();
+    out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
+/// An Excel 97 string: its length, then a flags byte and two bytes a character.
+fn biff_string(text: &str, long: bool) -> Vec<u8> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut out = if long {
+        (units.len() as u16).to_le_bytes().to_vec()
+    } else {
+        vec![units.len() as u8]
+    };
+    out.push(1);
+    for unit in units {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out
+}
+
+/// A cell record's row, column and style, then `rest`.
+fn cell(kind: u16, row: u16, column: u16, style: u16, rest: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    for word in [row, column, style] {
+        data.extend_from_slice(&word.to_le_bytes());
+    }
+    data.extend_from_slice(rest);
+    record(kind, &data)
+}
+
+/// A workbook stream: its global records around the sheets' places, then each sheet.
+fn workbook_stream(globals: impl Fn(&[u32]) -> Vec<u8>, sheets: &[Vec<u8>]) -> Vec<u8> {
+    let length = globals(&vec![0; sheets.len()]).len();
+    let mut places = Vec::new();
+    let mut at = length;
+    for sheet in sheets {
+        places.push(at as u32);
+        at += sheet.len();
+    }
+    let mut stream = globals(&places);
+    for sheet in sheets {
+        stream.extend_from_slice(sheet);
+    }
+    stream
+}
+
+fn bof(version: u16, kind: u16) -> Vec<u8> {
+    let mut data = vec![0u8; 16];
+    data[..2].copy_from_slice(&version.to_le_bytes());
+    data[2..4].copy_from_slice(&kind.to_le_bytes());
+    record(0x0809, &data)
+}
+
+fn boundsheet(place: u32, kind: u8, name: &str) -> Vec<u8> {
+    let mut data = place.to_le_bytes().to_vec();
+    data.extend_from_slice(&[0, kind]);
+    data.extend_from_slice(&biff_string(name, false));
+    record(0x0085, &data)
+}
+
+/// An Excel 97 workbook with each kind of cell, shared strings that run across a
+/// CONTINUE record, dates, a chart on the sheet, a chart sheet and an empty sheet.
+fn excel_97(encrypted: bool) -> Vec<u8> {
+    let rk_integer = |value: i32| ((value << 2) | 2) as u32;
+    let sales = [
+        bof(0x0600, 0x10),
+        cell(0x00fd, 0, 0, 0, &0u32.to_le_bytes()),
+        cell(0x00fd, 0, 1, 0, &1u32.to_le_bytes()),
+        cell(0x0204, 1, 0, 0, &biff_string("苹果", true)),
+        cell(0x027e, 1, 1, 0, &rk_integer(12).to_le_bytes()),
+        cell(0x0203, 2, 1, 0, &3.5f64.to_le_bytes()),
+        // MULRK: 100 hundredths, then 7, in A4 and B4.
+        {
+            let mut data = Vec::new();
+            for word in [3u16, 0] {
+                data.extend_from_slice(&word.to_le_bytes());
+            }
+            for value in [(100 << 2) | 3, rk_integer(7)] {
+                data.extend_from_slice(&0u16.to_le_bytes());
+                data.extend_from_slice(&value.to_le_bytes());
+            }
+            data.extend_from_slice(&1u16.to_le_bytes());
+            record(0x00bd, &data)
+        },
+        cell(
+            0x0006,
+            4,
+            0,
+            0,
+            &[0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0, 0, 0, 0],
+        ),
+        record(0x0207, &biff_string("合计", true)),
+        cell(
+            0x0006,
+            4,
+            1,
+            0,
+            &[&15.5f64.to_le_bytes()[..], &[0; 6]].concat(),
+        ),
+        cell(0x0205, 5, 0, 0, &[1, 0]),
+        cell(0x0205, 5, 1, 0, &[0x07, 1]),
+        cell(0x027e, 6, 0, 1, &rk_integer(45366).to_le_bytes()),
+        cell(0x0203, 6, 1, 2, &45366.5f64.to_le_bytes()),
+        cell(0x00fd, 7, 3, 0, &2u32.to_le_bytes()),
+        // A chart placed on the sheet, whose own records are not the sheet's cells.
+        bof(0x0600, 0x20),
+        cell(0x0204, 0, 0, 0, &biff_string("图表标题", true)),
+        record(0x000a, &[]),
+        cell(0x00fd, 8, 0, 0, &3u32.to_le_bytes()),
+        record(0x000a, &[]),
+    ]
+    .concat();
+    let chart = [bof(0x0600, 0x20), record(0x000a, &[])].concat();
+    let empty = [bof(0x0600, 0x10), record(0x000a, &[])].concat();
+    // The shared strings: two plain ones, one whose first four characters are one
+    // byte each and whose rest, after a CONTINUE, are two, and one with formatting
+    // runs that run on into the next CONTINUE record.
+    let mut sst = Vec::new();
+    sst.extend_from_slice(&4u32.to_le_bytes());
+    sst.extend_from_slice(&4u32.to_le_bytes());
+    sst.extend_from_slice(&biff_string("产品", true));
+    sst.extend_from_slice(&biff_string("数量", true));
+    sst.extend_from_slice(&8u16.to_le_bytes());
+    sst.push(0);
+    sst.extend_from_slice(b"Q1: ");
+    let mut first_continue = vec![1u8];
+    for unit in "华东销售".encode_utf16() {
+        first_continue.extend_from_slice(&unit.to_le_bytes());
+    }
+    first_continue.extend_from_slice(&2u16.to_le_bytes());
+    first_continue.push(0x09);
+    first_continue.extend_from_slice(&2u16.to_le_bytes());
+    for unit in "备注".encode_utf16() {
+        first_continue.extend_from_slice(&unit.to_le_bytes());
+    }
+    first_continue.extend_from_slice(&[0, 0, 1, 0]);
+    let second_continue = vec![2, 0, 0, 0];
+    let globals = |places: &[u32]| {
+        [
+            bof(0x0600, 0x05),
+            if encrypted {
+                record(0x002f, &[0; 6])
+            } else {
+                Vec::new()
+            },
+            record(0x0042, &1200u16.to_le_bytes()),
+            {
+                let mut data = 164u16.to_le_bytes().to_vec();
+                data.extend_from_slice(&biff_string("yyyy\"年\"m\"月\"d\"日\"", true));
+                record(0x041e, &data)
+            },
+            [0u16, 14, 164]
+                .iter()
+                .flat_map(|format| {
+                    let mut data = vec![0u8; 20];
+                    data[2..4].copy_from_slice(&format.to_le_bytes());
+                    record(0x00e0, &data)
+                })
+                .collect(),
+            boundsheet(places[0], 0, "销售"),
+            boundsheet(places[1], 2, "图表"),
+            boundsheet(places[2], 0, "空表"),
+            record(0x00fc, &sst),
+            record(0x003c, &first_continue),
+            record(0x003c, &second_continue),
+            record(0x000a, &[]),
+        ]
+        .concat()
+    };
+    let stream = workbook_stream(globals, &[sales, chart, empty]);
+    compound_file(&[("Workbook", stream)])
+}
+
+#[test]
+fn excel_97_workbooks_give_their_sheets() {
+    let read = |bytes: &[u8]| text(kind("报表.XLS").unwrap(), bytes, usize::MAX);
+    let workbook = excel_97(false);
+    assert_eq!(
+        read(&workbook).unwrap(),
+        "## Sheet: 销售\nRow,A,B,C,D\n1,产品,数量\n2,苹果,12\n3,,3.5\n4,1,7\n5,合计,15.5\n\
+         6,TRUE,#DIV/0!\n7,2024-03-15,2024-03-15\n8,,,,Q1: 华东销售\n9,备注\n\n\
+         ## Sheet: 空表\n(empty)"
+    );
+    // A workbook saved with a password says so.
+    assert!(read(&excel_97(true)).unwrap_err().contains("密码"));
+    // Damaged ones never panic.
+    for cut in (0..workbook.len()).step_by(61) {
+        let _ = read(&workbook[..cut]);
+    }
+    let mut seed = 7u32;
+    for _ in 0..400 {
+        let mut damaged = workbook.clone();
+        for _ in 0..6 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let at = 512 + (seed >> 8) as usize % (damaged.len() - 512);
+            damaged[at] = (seed >> 3) as u8;
+        }
+        let _ = read(&damaged);
+    }
+    // Sheets named again and again at the same records are not read again and again.
+    let mut sheet = bof(0x0600, 0x10);
+    for _ in 0..20_000 {
+        sheet.extend_from_slice(&record(0x0001, &[0; 40]));
+    }
+    let globals = |places: &[u32]| {
+        let mut records = bof(0x0600, 0x05);
+        for _ in 0..20_000 {
+            records.extend_from_slice(&boundsheet(places[0], 0, "S"));
+        }
+        records.extend_from_slice(&record(0x000a, &[]));
+        records
+    };
+    let started = std::time::Instant::now();
+    let _ = text(
+        Kind::Xls,
+        &compound_file(&[("Workbook", workbook_stream(globals, &[sheet]))]),
+        1 << 20,
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    // A long workbook stops near the limit with a note.
+    let limited = text(Kind::Xls, &workbook, 40).unwrap();
+    assert!(limited.contains("The text stops here"), "{limited}");
+}
+
+#[test]
+fn excel_95_workbooks_read_in_their_code_page() {
+    // 预算 and 办公用品 in GBK.
+    let name = [0xd4, 0xa4, 0xcb, 0xe3];
+    let label = [0xb0, 0xec, 0xb9, 0xab, 0xd3, 0xc3, 0xc6, 0xb7];
+    let sheet = [
+        bof(0x0500, 0x10),
+        {
+            let mut rest = (label.len() as u16).to_le_bytes().to_vec();
+            rest.extend_from_slice(&label);
+            cell(0x0204, 0, 0, 0, &rest)
+        },
+        cell(0x0203, 0, 1, 0, &1250.75f64.to_le_bytes()),
+        record(0x000a, &[]),
+    ]
+    .concat();
+    let globals = |places: &[u32]| {
+        let mut boundsheet = places[0].to_le_bytes().to_vec();
+        boundsheet.extend_from_slice(&[0, 0, name.len() as u8]);
+        boundsheet.extend_from_slice(&name);
+        [
+            bof(0x0500, 0x05),
+            record(0x0042, &936u16.to_le_bytes()),
+            record(0x0085, &boundsheet),
+            record(0x000a, &[]),
+        ]
+        .concat()
+    };
+    let file = compound_file(&[("Book", workbook_stream(globals, &[sheet]))]);
+    assert_eq!(
+        text(Kind::Xls, &file, usize::MAX).unwrap(),
+        "## Sheet: 预算\nRow,A,B\n1,办公用品,1250.75"
+    );
+}
+
+#[test]
+fn xls_files_that_are_web_pages_or_xml_are_read_as_such() {
+    let read = |bytes: &[u8]| text(Kind::Xls, bytes, usize::MAX);
+    // Excel 2003 XML, as many systems export it.
+    let xml = r#"<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Worksheet ss:Name="明细">
+  <Table>
+   <Row><Cell><Data ss:Type="String">日期</Data></Cell><Cell><Data ss:Type="String">金额</Data></Cell></Row>
+   <Row><Cell><Data ss:Type="DateTime">2024-03-15T00:00:00.000</Data></Cell><Cell><Data ss:Type="Number">88.5</Data></Cell></Row>
+   <Row ss:Index="5"><Cell ss:Index="3"><Data ss:Type="String">A &amp; B</Data><Comment><Data>a note</Data></Comment></Cell></Row>
+   <Row><Cell><Data ss:Type="DateTime">1899-12-31T13:30:00.000</Data></Cell><Cell><Data ss:Type="Boolean">1</Data></Cell></Row>
+  </Table>
+ </Worksheet>
+ <Worksheet ss:Name="Empty"/>
+</Workbook>"#;
+    assert_eq!(
+        read(xml.as_bytes()).unwrap(),
+        "## Sheet: 明细\nRow,A,B,C\n1,日期,金额\n2,2024-03-15,88.5\n5,,,A & B\n6,13:30,TRUE\n\n\
+         ## Sheet: Empty\n(empty)"
+    );
+    // An HTML table, as bank and ERP systems export them.
+    let page = "\u{feff}<table><tr><td>户名</td><td>余额</td></tr><tr><td>张三</td><td>100</td></tr></table>";
+    let read_page = read(page.as_bytes()).unwrap();
+    assert!(
+        read_page.contains("户名") && read_page.contains("张三"),
+        "{read_page}"
+    );
+    assert!(!read_page.contains('<'), "{read_page}");
+    // Tab-separated text, in UTF-8 or as Excel saves Unicode text, but not binary data.
+    assert_eq!(read("a\tb\n1\t2".as_bytes()).unwrap(), "a\tb\n1\t2");
+    let utf16: Vec<u8> = [0xfeff]
+        .into_iter()
+        .chain("名称\t数量".encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert_eq!(read(&utf16).unwrap(), "名称\t数量");
+    assert!(read(b"\x09\x08\x06\x00\x00\x00\x10\x00").is_err());
+    // A newer workbook under the old name.
+    let renamed = zip(
+        &[
+            (
+                "xl/workbook.xml",
+                r#"<workbook><sheets><sheet name="S" r:id="rId1"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>x</t></is></c></row></sheetData></worksheet>"#,
+            ),
+        ],
+        &[],
+    );
+    assert!(read(&renamed).unwrap().contains("1,x"));
 }
