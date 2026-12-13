@@ -80,10 +80,15 @@ pub(crate) fn spawn_models_from(
 /// Studio, on their usual local addresses, so a first start without a model service can
 /// offer one. Nothing is reported when none is there.
 pub(crate) fn spawn_local_servers(emit: Emit) {
+    // Reading a key may wait for the login shell's environment, which must not hold up
+    // finding a local server; the start page offers a key first whenever both are there.
+    let offer = emit.clone();
     std::thread::spawn(move || {
         if let Some((provider, variable)) = crate::domain::settings::environment_provider() {
-            emit(Event::EnvironmentKey { provider, variable });
+            offer(Event::EnvironmentKey { provider, variable });
         }
+    });
+    std::thread::spawn(move || {
         for server in crate::domain::settings::LocalServer::ALL {
             let settings = Settings {
                 connection: crate::domain::settings::ModelService {
