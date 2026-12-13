@@ -37,6 +37,49 @@ impl JanusApp {
         }
     }
 
+    /// Opens a workspace chat in `folder`, as `janus <folder>` asks: a chat with nothing
+    /// in it yet that is already there, or a new one.
+    pub(crate) fn open_folder(&mut self, folder: &std::path::Path) {
+        let root = match Workspace::open(folder) {
+            Ok(workspace) => workspace.root,
+            Err(error) => return self.show_toast(error, true),
+        };
+        let ready = self.state.chats.iter().find(|chat| {
+            chat.messages.is_empty()
+                && chat.workspace.as_ref() == Some(&root)
+                && !self.active.contains_key(&chat.id)
+        });
+        if let Some(id) = ready.map(|chat| chat.id) {
+            self.select_chat(id);
+        } else {
+            self.new_chat();
+            self.change_workspace(Some(&root));
+        }
+    }
+
+    /// Listens for folders later launches ask this one to open.
+    pub(crate) fn listen_for_folders(&mut self, context: &eframe::egui::Context) {
+        self.folders = Some(crate::platform::open_folder::Inbox::listen(
+            janus::paths::data_directory(),
+            context.clone(),
+        ));
+    }
+
+    /// Opens the folders later launches asked for, and brings the window forward.
+    pub(super) fn open_asked_folders(&mut self, context: &eframe::egui::Context) {
+        let Some(folders) = self.folders.as_ref().map(|inbox| inbox.take()) else {
+            return;
+        };
+        if folders.is_empty() {
+            return;
+        }
+        for folder in &folders {
+            self.open_folder(folder);
+        }
+        context.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+        context.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+    }
+
     pub(super) fn choose_workspace(&mut self) {
         let Some(index) = self.current_index() else {
             return;

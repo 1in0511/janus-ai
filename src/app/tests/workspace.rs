@@ -239,3 +239,33 @@ fn execution_steps_remain_visible_after_stop_and_reload_and_reset_on_edit() {
     );
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn a_folder_named_on_the_command_line_opens_in_a_workspace_chat_of_its_own() {
+    let mut app = app();
+    let root = crate::workspace::fixture();
+    let project = root.join("Project");
+    std::fs::create_dir(&project).unwrap();
+    let project = std::fs::canonicalize(&project).unwrap();
+    // The chat being written in keeps its draft and has no workspace given to it.
+    app.open_folder(&project);
+    assert_eq!(app.state.chats.len(), 2);
+    assert_eq!(app.state.chats[0].draft, "保留的对话草稿");
+    assert!(app.state.chats[0].workspace.is_none());
+    let opened = app.state.selected.unwrap();
+    assert_ne!(opened, 1);
+    assert_eq!(
+        app.state.chats[1].workspace.as_deref(),
+        Some(project.as_path())
+    );
+    // Asked again, the chat already waiting there is the one shown.
+    app.select_chat(1);
+    app.open_folder(&project);
+    assert_eq!(app.state.chats.len(), 2);
+    assert_eq!(app.state.selected, Some(opened));
+    // A folder that is not there is said so, and nothing opens.
+    app.open_folder(&root.join("missing"));
+    assert_eq!(app.state.chats.len(), 2);
+    assert!(app.toast.as_ref().unwrap().error);
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -125,6 +125,7 @@ impl JanusApp {
             attention: None,
             unseen: Default::default(),
             confirm: None,
+            folders: None,
             quit_confirmed: false,
             unreadable,
             data_kept,

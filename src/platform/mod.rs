@@ -3,6 +3,7 @@ pub(crate) mod encoding;
 pub(crate) mod login;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub(crate) mod open_folder;
 pub(crate) mod single_instance;
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]

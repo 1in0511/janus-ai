@@ -25,11 +25,19 @@ fn main() -> eframe::Result<()> {
         std::process::exit(code);
     }
     crash::install();
+    let folder = platform::open_folder::requested(std::env::args_os().skip(1));
     // One instance per data directory: a dev build with its own JANUS_DATA_DIR runs
     // beside the installed app, and never touches the installed app's directory.
     let Some(_instance) = platform::single_instance::acquire(&janus::paths::data_directory())
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?
     else {
+        // `janus <folder>` while Janus runs opens it there.
+        if let Some(folder) = &folder {
+            match platform::open_folder::send(&janus::paths::data_directory(), folder) {
+                Ok(()) => return Ok(()),
+                Err(error) => eprintln!("janus: {error}"),
+            }
+        }
         let running = t!("Janus 已在运行。", "Janus is already running.");
         eprintln!("{running}");
         // macOS brings the running app forward itself; a launcher elsewhere starts a
@@ -75,7 +83,11 @@ fn main() -> eframe::Result<()> {
             platform::macos::apply_system_fonts(&cc.egui_ctx)?;
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             platform::desktop::apply_system_fonts(&cc.egui_ctx);
-            let app = app::JanusApp::new(cc)?;
+            let mut app = app::JanusApp::new(cc)?;
+            app.listen_for_folders(&cc.egui_ctx);
+            if let Some(folder) = &folder {
+                app.open_folder(folder);
+            }
             #[cfg(target_os = "windows")]
             platform::windows::set_taskbar_icon(cc);
             #[cfg(target_os = "macos")]

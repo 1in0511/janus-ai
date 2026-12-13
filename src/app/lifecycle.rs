@@ -104,6 +104,7 @@ impl eframe::App for JanusApp {
 impl JanusApp {
     /// One frame of the whole window.
     pub(super) fn draw(&mut self, context: &egui::Context) {
+        self.open_asked_folders(context);
         #[cfg(target_os = "macos")]
         if let Some(resize) = &self.resize_repaint {
             resize.repaint(context);

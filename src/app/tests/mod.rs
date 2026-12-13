@@ -73,6 +73,7 @@ fn app() -> JanusApp {
         attention: None,
         unseen: Default::default(),
         confirm: None,
+        folders: None,
         quit_confirmed: false,
         unreadable: None,
         notice: None,
