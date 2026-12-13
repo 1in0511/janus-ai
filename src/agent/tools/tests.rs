@@ -886,6 +886,13 @@ fn without_a_sandbox_on_windows_the_user_hears_of_running_commands_in_powershell
         include_str!("../../ui/pages/settings/workspace.rs")
             .contains("\"不使用 WSL，直接在 PowerShell 中运行命令\"")
     );
+    let named = "也可以在“设置 → 工作区与工具”中改为不使用 WSL";
+    assert_eq!(
+        unavailable("WSL2/Bubblewrap", named, true)
+            .matches("工作区与工具")
+            .count(),
+        1
+    );
     let reason = unavailable("Bubblewrap", "bwrap: No permissions", false);
     assert!(!reason.contains("PowerShell"), "{reason}");
 }

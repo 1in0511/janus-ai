@@ -852,7 +852,8 @@ fn unavailable(backend: &str, detail: &str, windows: bool) -> String {
         "{backend} 沙箱不可用：{detail}。修复后半分钟内会再试。",
         "The {backend} sandbox is unavailable: {detail}. Fix it; commands are tried again in half a minute."
     );
-    if windows {
+    // The reason for a missing WSL names the setting already.
+    if windows && !detail.contains(t!("工作区与工具", "Workspace and tools")) {
         reason.push_str(t!(
             "没有 WSL 时，可以在 设置 → 工作区与工具 中勾选“不使用 WSL，直接在 PowerShell 中运行命令”：命令不经沙箱运行，每条都会先询问。请告诉用户这一点。",
             " Without WSL, Settings → Workspace and tools → “Run commands in PowerShell, without WSL” runs them with no sandbox, each asking first; tell the user so."
