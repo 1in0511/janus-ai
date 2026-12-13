@@ -24,6 +24,10 @@ fn main() -> eframe::Result<()> {
     if let Some(code) = workspace::run_process_guard() {
         std::process::exit(code);
     }
+    if let Some(text) = platform::command_line::answer(std::env::args_os().skip(1)) {
+        platform::command_line::print(&text);
+        return Ok(());
+    }
     crash::install();
     let folder = platform::open_folder::requested(std::env::args_os().skip(1));
     // One instance per data directory: a dev build with its own JANUS_DATA_DIR runs
