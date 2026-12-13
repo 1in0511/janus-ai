@@ -15,6 +15,7 @@
 //! a command may have swapped in, so none of it can land outside the workspace.
 
 use cap_std::{ambient_authority, fs::Dir};
+use janus::core::Lock;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
@@ -207,11 +208,11 @@ impl Baseline {
         let mut digest = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut digest);
         let key = digest.finish();
-        if let Some(known) = self.parsed.lock().unwrap().get(&key) {
+        if let Some(known) = self.parsed.locked().get(&key) {
             return known.clone();
         }
         let parsed = git_settings(bytes);
-        self.parsed.lock().unwrap().insert(key, parsed.clone());
+        self.parsed.locked().insert(key, parsed.clone());
         parsed
     }
 }

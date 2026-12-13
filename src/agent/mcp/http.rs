@@ -2,6 +2,7 @@
 //! server-sent events that may carry the server's own requests before the answer.
 use super::{Outgoing, Shared, answer, oauth, outcome, stopped};
 use crate::domain::settings::{NetworkSettings, ProxyMode, mcp::McpServer};
+use janus::core::Lock;
 use reqwest::{
     StatusCode,
     header::{
@@ -238,9 +239,9 @@ impl Endpoint {
     async fn call(self: Arc<Self>, message: Value) -> Result<Value, String> {
         let initialize = message["method"] == "initialize";
         if initialize {
-            *self.introduction.lock().unwrap() = Some(message["params"].clone());
+            *self.introduction.locked() = Some(message["params"].clone());
         }
-        let session = self.session.lock().unwrap().clone();
+        let session = self.session.locked().clone();
         let response = match self.send(&message, session).await {
             Ok(response) => response,
             // A server restarted or redeployed, or one that ends idle sessions, forgets
@@ -249,7 +250,7 @@ impl Endpoint {
                 gone: Some(gone), ..
             }) if !initialize => {
                 self.reopen(&gone).await?;
-                let session = self.session.lock().unwrap().clone();
+                let session = self.session.locked().clone();
                 self.send(&message, session)
                     .await
                     .map_err(|refused| refused.error)?
@@ -263,17 +264,17 @@ impl Endpoint {
 
     fn introduced(&self, message: &Value, result: &Value) {
         if message["method"] == "initialize" {
-            *self.version.lock().unwrap() = result["protocolVersion"].as_str().map(str::to_owned);
+            *self.version.locked() = result["protocolVersion"].as_str().map(str::to_owned);
         }
     }
 
     /// Opens a new session in place of `gone`, unless another call already has.
     async fn reopen(self: &Arc<Self>, gone: &str) -> Result<(), String> {
         let _reopening = self.reopening.lock().await;
-        if self.session.lock().unwrap().as_deref() != Some(gone) {
+        if self.session.locked().as_deref() != Some(gone) {
             return Ok(());
         }
-        let params = self.introduction.lock().unwrap().clone();
+        let params = self.introduction.locked().clone();
         let introduce = json!({
             "jsonrpc": "2.0",
             "id": "janus-reopen",
@@ -298,7 +299,7 @@ impl Endpoint {
     }
 
     async fn post(&self, message: &Value) -> Result<reqwest::Response, String> {
-        let session = self.session.lock().unwrap().clone();
+        let session = self.session.locked().clone();
         self.send(message, session)
             .await
             .map_err(|refused| refused.error)
@@ -310,7 +311,7 @@ impl Endpoint {
         message: &Value,
         session: Option<String>,
     ) -> Result<reqwest::Response, Refused> {
-        let version = self.version.lock().unwrap().clone();
+        let version = self.version.locked().clone();
         let body = message.to_string();
         let response = self
             .access
@@ -346,7 +347,7 @@ impl Endpoint {
             .get(SESSION)
             .and_then(|v| v.to_str().ok())
         {
-            *self.session.lock().unwrap() = Some(id.to_owned());
+            *self.session.locked() = Some(id.to_owned());
         }
         let status = response.status();
         if status.is_success() {
@@ -475,7 +476,7 @@ impl Endpoint {
 
     /// Ends the session, if the server keeps one.
     async fn close(&self) {
-        let Some(session) = self.session.lock().unwrap().clone() else {
+        let Some(session) = self.session.locked().clone() else {
             return;
         };
         let request = self

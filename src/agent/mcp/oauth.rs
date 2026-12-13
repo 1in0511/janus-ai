@@ -5,6 +5,7 @@
 //! tokens in `mcp-auth.json` in the data folder, readable only by the user.
 use crate::domain::settings::NetworkSettings;
 use base64::Engine;
+use janus::core::Lock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -170,28 +171,27 @@ pub(super) async fn token(
         return Some(tokens.access_token);
     }
     let lock = REFRESHING
-        .lock()
-        .unwrap()
+        .locked()
         .entry(url.to_owned())
         .or_default()
         .clone();
     let _turn = lock.lock().await;
     // Another request may have refreshed it, or failed to, while this one waited.
     let tokens = saved(url)?;
-    let refused =
-        REFUSED.lock().unwrap().get(url).is_some_and(|(token, at)| {
-            *token == tokens.access_token && at.elapsed() < REFRESH_PAUSE
-        });
+    let refused = REFUSED
+        .locked()
+        .get(url)
+        .is_some_and(|(token, at)| *token == tokens.access_token && at.elapsed() < REFRESH_PAUSE);
     if !due(&tokens) || refused {
         return Some(tokens.access_token);
     }
     match refresh(network, url, &tokens).await {
         Ok(fresh) => {
-            REFUSED.lock().unwrap().remove(url);
+            REFUSED.locked().remove(url);
             let _ = replace(url, &tokens, &fresh);
         }
         Err(_) => {
-            REFUSED.lock().unwrap().insert(
+            REFUSED.locked().insert(
                 url.to_owned(),
                 (tokens.access_token, std::time::Instant::now()),
             );
@@ -236,25 +236,22 @@ static ASKED: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::
 
 /// Notes that the server at `url` turned a request away for want of signing in.
 pub(crate) fn asked(url: &str, challenge: &str) {
-    ASKED
-        .lock()
-        .unwrap()
-        .insert(url.to_owned(), challenge.to_owned());
+    ASKED.locked().insert(url.to_owned(), challenge.to_owned());
 }
 
 /// Whether the server at `url` has asked to be signed in to.
 pub(crate) fn asks_sign_in(url: &str) -> bool {
-    ASKED.lock().unwrap().contains_key(url)
+    ASKED.locked().contains_key(url)
 }
 
 /// Where signing in to the server at `url` has got to, while it is under way or failed.
 pub(crate) fn progress(url: &str) -> Option<SignIn> {
-    SIGN_INS.lock().unwrap().get(url).cloned()
+    SIGN_INS.locked().get(url).cloned()
 }
 
 /// The sign-in page to open now, once: the browser is then waited for.
 pub(crate) fn take_page(url: &str) -> Option<String> {
-    let mut sign_ins = SIGN_INS.lock().unwrap();
+    let mut sign_ins = SIGN_INS.locked();
     let entry = sign_ins.get_mut(url)?;
     let SignIn::Open(page) = entry.clone() else {
         return None;
@@ -264,7 +261,7 @@ pub(crate) fn take_page(url: &str) -> Option<String> {
 }
 
 fn set(url: &str, state: Option<SignIn>) {
-    let mut sign_ins = SIGN_INS.lock().unwrap();
+    let mut sign_ins = SIGN_INS.locked();
     match state {
         Some(state) => sign_ins.insert(url.to_owned(), state),
         None => sign_ins.remove(url),
@@ -296,7 +293,7 @@ pub(crate) fn start(url: String, network: NetworkSettings) {
             };
             match result.and_then(|tokens| keep(&url, Some(&tokens))) {
                 Ok(()) => {
-                    ASKED.lock().unwrap().remove(&url);
+                    ASKED.locked().remove(&url);
                     super::reconnect(&url);
                     set(&url, None);
                 }
@@ -343,7 +340,7 @@ pub(super) async fn sign_in(
         .into());
     }
     let resource = resource_of(url);
-    let challenge = ASKED.lock().unwrap().get(url).cloned();
+    let challenge = ASKED.locked().get(url).cloned();
     let endpoints = discover(network, url, challenge.as_deref()).await?;
     let Some(registration) = &endpoints.registration else {
         return Err(t!(

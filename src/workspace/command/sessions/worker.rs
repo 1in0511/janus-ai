@@ -1,5 +1,6 @@
 use super::{Control, Notify, State};
 use crate::{domain::terminal::TerminalStatus, workspace::command::process::Prepared};
+use janus::core::Lock;
 use std::{
     sync::{
         Arc, Mutex,
@@ -24,8 +25,7 @@ pub(super) async fn run(
     pid.store(0, Ordering::Release);
     if let Err(error) = result {
         state
-            .lock()
-            .unwrap()
+            .locked()
             .finish(TerminalStatus::Failed, None, Some(error));
     }
     notify();
@@ -40,11 +40,8 @@ async fn execute(
     ready: oneshot::Sender<Result<(), String>>,
 ) -> Result<(), String> {
     let mut prepared = prepared;
-    if state.lock().unwrap().stop_requested {
-        state
-            .lock()
-            .unwrap()
-            .finish(TerminalStatus::Stopped, None, None);
+    if state.locked().stop_requested {
+        state.locked().finish(TerminalStatus::Stopped, None, None);
         let _ = ready.send(Err(
             t!("终端启动已取消", "Terminal start was cancelled").into()
         ));
@@ -59,7 +56,7 @@ async fn execute(
     };
     #[cfg(unix)]
     pid.store(group.pid, Ordering::Release);
-    if state.lock().unwrap().stop_requested {
+    if state.locked().stop_requested {
         group.terminate();
     }
     let mut stdin = child.stdin.take();
@@ -71,7 +68,7 @@ async fn execute(
         .stderr
         .take()
         .ok_or(t!("无法捕获终端错误", "Could not capture terminal errors"))?;
-    state.lock().unwrap().view.status = TerminalStatus::Running;
+    state.locked().view.status = TerminalStatus::Running;
     let _ = ready.send(Ok(()));
     notify();
     let (mut out_open, mut err_open) = (true, true);
@@ -92,12 +89,12 @@ async fn execute(
             }
             result=stdout.read(&mut ob),if out_open=>{
                 let n=result.map_err(|_|t!("读取终端输出失败", "Failed to read terminal output"))?;out_open=n>0;
-                state.lock().unwrap().append(&ob[..n],false);
+                state.locked().append(&ob[..n],false);
                 dirty |= n>0;
             }
             result=stderr.read(&mut eb),if err_open=>{
                 let n=result.map_err(|_|t!("读取终端错误失败", "Failed to read terminal errors"))?;err_open=n>0;
-                state.lock().unwrap().append(&eb[..n],true);
+                state.locked().append(&eb[..n],true);
                 dirty |= n>0;
             }
             _=tokio::time::sleep_until(drain_deadline),if status.is_some()=>break,
@@ -126,7 +123,7 @@ async fn execute(
     }
     pid.store(0, Ordering::Release);
     let status = status.unwrap();
-    stopped |= state.lock().unwrap().stop_requested;
+    stopped |= state.locked().stop_requested;
     let terminal_status = if stopped {
         TerminalStatus::Stopped
     } else if status.success() {
@@ -136,10 +133,7 @@ async fn execute(
     };
     let error =
         (!stopped && !status.success()).then(|| tf!("终端退出：{}", "Terminal exited: {}", status));
-    state
-        .lock()
-        .unwrap()
-        .finish(terminal_status, status.code(), error);
+    state.locked().finish(terminal_status, status.code(), error);
     Ok(())
 }
 

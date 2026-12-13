@@ -3,6 +3,10 @@ mod cancellation;
 
 mod interface;
 
+mod lock;
+
 pub use cancellation::Cancellation;
 
 pub use interface::{ModelEvent, ToolCall};
+
+pub use lock::Lock;

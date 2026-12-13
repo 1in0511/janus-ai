@@ -1,4 +1,5 @@
 use crate::domain::Settings;
+use janus::core::Lock;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -155,7 +156,7 @@ fn pdf_tokens(encoded: &str) -> usize {
     }
     let key = hasher.finish();
     let cache = PAGES.get_or_init(Default::default);
-    let known = cache.lock().unwrap().get(&key).copied();
+    let known = cache.locked().get(&key).copied();
     let pages = match known {
         Some(pages) => pages,
         None => {
@@ -163,7 +164,7 @@ fn pdf_tokens(encoded: &str) -> usize {
                 .decode(data)
                 .ok()
                 .and_then(|bytes| crate::pdf::page_count(&bytes));
-            let mut cache = cache.lock().unwrap();
+            let mut cache = cache.locked();
             if cache.len() >= 256 {
                 cache.clear();
             }

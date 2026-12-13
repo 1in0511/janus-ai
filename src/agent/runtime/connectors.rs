@@ -12,6 +12,7 @@ use crate::{
     },
     inference,
 };
+use janus::core::Lock;
 use serde_json::{Value, json};
 
 /// Rounds one request may take before it stops unfinished.
@@ -195,11 +196,11 @@ fn refusal_key(settings: &Settings) -> String {
 }
 
 fn refuses_tools(settings: &Settings) -> bool {
-    REFUSED.lock().unwrap().contains(&refusal_key(settings))
+    REFUSED.locked().contains(&refusal_key(settings))
 }
 
 fn remember_refusal(settings: &Settings) {
-    REFUSED.lock().unwrap().insert(refusal_key(settings));
+    REFUSED.locked().insert(refusal_key(settings));
 }
 
 /// Whether a service refused the request because the model takes no tools, as Ollama

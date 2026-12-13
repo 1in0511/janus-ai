@@ -335,7 +335,7 @@ fn a_server_that_cannot_start_or_stops_says_why() {
     // started again for them.
     let held = tools[0].live();
     retain_for(&root, &[]);
-    assert!(SERVERS.lock().unwrap().keys().all(|(r, _)| r != &root));
+    assert!(SERVERS.locked().keys().all(|(r, _)| r != &root));
     let mut state = held.shared.state.subscribe();
     run_request(async move {
         state
@@ -347,7 +347,7 @@ fn a_server_that_cannot_start_or_stops_says_why() {
     .unwrap();
     assert!(run_request(tools[0].run(json!({"text": "x"}))).is_err());
     assert!(Arc::ptr_eq(&tools[0].live(), &held));
-    assert!(SERVERS.lock().unwrap().keys().all(|(r, _)| r != &root));
+    assert!(SERVERS.locked().keys().all(|(r, _)| r != &root));
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -694,7 +694,7 @@ fn a_server_that_never_started_is_tried_again_only_after_a_while() {
         })
         .unwrap()
     };
-    let server = || SERVERS.lock().unwrap()[&(root.clone(), missing.clone())].clone();
+    let server = || SERVERS.locked()[&(root.clone(), missing.clone())].clone();
     assert!(connect_once().is_empty());
     let first = server();
     assert!(matches!(*first.shared.state.borrow(), State::Failed(_)));
@@ -904,4 +904,26 @@ fn what_a_server_program_started_ends_with_it() {
     }
     assert!(!alive(), "the server's own process outlived it");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_request_that_panicked_while_holding_the_servers_does_not_take_the_window_with_it() {
+    // A request thread that panics is caught; the settings page then still reads the
+    // servers' states every frame, and Janus still stops them as it quits.
+    let _ = std::thread::spawn(|| {
+        let _servers = SERVERS.locked();
+        panic!("a request that panicked while holding the servers");
+    })
+    .join();
+    assert!(SERVERS.is_poisoned());
+    let _ = states();
+    assert!(tools("not-a-server").is_empty());
+    let config = McpServer {
+        name: "remote".into(),
+        url: "https://${HOST:-example.com}/mcp".into(),
+        ..Default::default()
+    };
+    assert_eq!(address(&config), config.url);
+    stop(|_, _| false);
+    SERVERS.clear_poison();
 }

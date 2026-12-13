@@ -8,6 +8,7 @@ use crate::{
     domain::terminal::{TerminalSnapshot, TerminalStatus},
     workspace::{Workspace, tools::string},
 };
+use janus::core::Lock;
 use log::State;
 use serde_json::{Value, json};
 use std::{
@@ -41,7 +42,7 @@ struct Session {
 }
 impl Session {
     fn stop(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         if !state.view.status.active() {
             return;
         }
@@ -83,17 +84,16 @@ impl TerminalManager {
         let mut snapshots: Vec<_> = self
             .0
             .sessions
-            .lock()
-            .unwrap()
+            .locked()
             .values()
-            .map(|s| s.state.lock().unwrap().snapshot(0))
+            .map(|s| s.state.locked().snapshot(0))
             .collect();
         snapshots.sort_by_key(|snapshot| started(&snapshot.session_id));
         snapshots
     }
 
     pub(crate) fn set_network(&self, network: &crate::domain::settings::NetworkSettings) {
-        *self.0.network.lock().unwrap() = network.clone();
+        *self.0.network.locked() = network.clone();
     }
 
     pub(crate) fn stop(&self, id: &str) -> Result<(), String> {
@@ -103,13 +103,13 @@ impl TerminalManager {
 
     /// The processes running now, to tell apart those a request goes on to start.
     pub(crate) fn ids(&self) -> std::collections::BTreeSet<String> {
-        self.0.sessions.lock().unwrap().keys().cloned().collect()
+        self.0.sessions.locked().keys().cloned().collect()
     }
 
     /// Stops the processes started since `before`: a stopped request takes its own
     /// along, and leaves those of earlier ones, such as a dev server, running.
     pub(crate) fn stop_since(&self, before: &std::collections::BTreeSet<String>) {
-        for (id, session) in self.0.sessions.lock().unwrap().iter() {
+        for (id, session) in self.0.sessions.locked().iter() {
             if !before.contains(id) {
                 session.stop();
             }
@@ -118,24 +118,18 @@ impl TerminalManager {
 
     pub(crate) fn shutdown(&self) {
         self.0.closed.store(true, Ordering::Release);
-        let mut sessions = std::mem::take(&mut *self.0.sessions.lock().unwrap());
+        let mut sessions = std::mem::take(&mut *self.0.sessions.locked());
         close_sessions(&mut sessions);
     }
 
     fn session(&self, id: &str) -> Result<Arc<Session>, String> {
-        self.0
-            .sessions
-            .lock()
-            .unwrap()
-            .get(id)
-            .cloned()
-            .ok_or_else(|| {
-                t!(
-                    "此对话中没有这个终端会话",
-                    "This chat has no such terminal session"
-                )
-                .into()
-            })
+        self.0.sessions.locked().get(id).cloned().ok_or_else(|| {
+            t!(
+                "此对话中没有这个终端会话",
+                "This chat has no such terminal session"
+            )
+            .into()
+        })
     }
 
     pub(crate) async fn execute(
@@ -183,7 +177,7 @@ impl TerminalManager {
                     .unwrap_or(0);
                 let deadline = tokio::time::Instant::now() + Duration::from_millis(wait);
                 loop {
-                    let view = session.state.lock().unwrap().snapshot(cursor);
+                    let view = session.state.locked().snapshot(cursor);
                     if cursor > view.cursor {
                         return Err(t!(
                             "cursor 超出当前输出范围",
@@ -201,7 +195,7 @@ impl TerminalManager {
                 }
             }
             "send_process_input" => {
-                if !session.state.lock().unwrap().view.status.active() {
+                if !session.state.locked().view.status.active() {
                     return Err(
                         t!("终端进程已经结束", "The terminal process has already ended").into(),
                     );
@@ -250,7 +244,7 @@ impl TerminalManager {
             "stop_process" => {
                 session.stop();
                 for _ in 0..80 {
-                    let view = session.state.lock().unwrap().snapshot(0);
+                    let view = session.state.locked().snapshot(0);
                     if !view.status.active() {
                         return Ok(json!(view));
                     }
@@ -268,7 +262,7 @@ impl TerminalManager {
 
     async fn start(&self, args: &Value, notify: Notify) -> Result<Value, String> {
         let mut workspace = self.0.workspace.clone();
-        workspace.network = self.0.network.lock().unwrap().clone();
+        workspace.network = self.0.network.locked().clone();
         let prepared = prepare(&workspace, args, true)?;
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = format!("term-{}", NEXT.fetch_add(1, Ordering::Relaxed) + 1);
@@ -288,13 +282,13 @@ impl TerminalManager {
         });
         let (ready, receiver) = oneshot::channel();
         {
-            let mut sessions = self.0.sessions.lock().unwrap();
+            let mut sessions = self.0.sessions.locked();
             if self.0.closed.load(Ordering::Acquire) {
                 return Err(t!("终端会话已关闭", "The terminal session is closed").into());
             }
             if sessions
                 .values()
-                .filter(|s| s.state.lock().unwrap().view.status.active())
+                .filter(|s| s.state.locked().view.status.active())
                 .count()
                 >= 8
             {
@@ -303,7 +297,7 @@ impl TerminalManager {
             if sessions.len() >= 32 {
                 let oldest = sessions
                     .iter()
-                    .filter(|(_, s)| !s.state.lock().unwrap().view.status.active())
+                    .filter(|(_, s)| !s.state.locked().view.status.active())
                     .map(|(id, _)| id.clone())
                     .min_by_key(|id| started(id));
                 if let Some(oldest) = oldest {
@@ -327,7 +321,7 @@ impl TerminalManager {
                                 "无法启动终端线程：{error}",
                                 "Could not start the terminal thread: {error}"
                             );
-                            state.lock().unwrap().finish(
+                            state.locked().finish(
                                 TerminalStatus::Failed,
                                 None,
                                 Some(error.clone()),
@@ -344,7 +338,7 @@ impl TerminalManager {
                     )
                 });
             match worker {
-                Ok(worker) => *session.worker.lock().unwrap() = Some(worker),
+                Ok(worker) => *session.worker.locked() = Some(worker),
                 Err(error) => {
                     sessions.remove(&id);
                     return Err(error);
@@ -354,7 +348,7 @@ impl TerminalManager {
         receiver
             .await
             .map_err(|_| t!("终端启动被中断", "Terminal start was interrupted"))??;
-        let view = session.state.lock().unwrap().snapshot(0);
+        let view = session.state.locked().snapshot(0);
         Ok(json!(view))
     }
 }
@@ -375,7 +369,7 @@ fn close_sessions(sessions: &mut BTreeMap<String, Arc<Session>>) {
         session.stop();
     }
     for session in sessions.values() {
-        if let Some(worker) = session.worker.lock().unwrap().take() {
+        if let Some(worker) = session.worker.locked().take() {
             let _ = worker.join();
         }
     }

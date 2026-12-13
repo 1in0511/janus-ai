@@ -11,6 +11,7 @@ use crate::domain::{
     tool::ToolBehavior,
     transcript::PICTURE_FOLLOWS,
 };
+use janus::core::Lock;
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
@@ -98,7 +99,7 @@ struct Shared {
 
 impl Shared {
     fn fail(&self, reason: String) {
-        *self.failed_at.lock().unwrap() = Some(Instant::now());
+        *self.failed_at.locked() = Some(Instant::now());
         self.state.send_replace(State::Failed(reason));
     }
     fn closed(&self) -> bool {
@@ -152,7 +153,7 @@ pub(crate) async fn connect(
             );
             continue;
         }
-        let listed = server.shared.tools.lock().unwrap().clone();
+        let listed = server.shared.tools.locked().clone();
         for tool in listed {
             let Some(name) = tool["name"].as_str().filter(|n| !n.is_empty()) else {
                 continue;
@@ -188,7 +189,7 @@ impl RemoteTool {
         self.read_only
     }
     fn live(&self) -> Arc<Server> {
-        self.server.lock().unwrap().clone()
+        self.server.locked().clone()
     }
     /// The server to call: one that stopped since the request began, as a program that
     /// crashed or a connection a proxy closed while idle, is started again rather than
@@ -203,7 +204,7 @@ impl RemoteTool {
         fresh
             .ready(tokio::time::Instant::now() + START_TIMEOUT)
             .await?;
-        *self.server.lock().unwrap() = fresh.clone();
+        *self.server.locked() = fresh.clone();
         Ok(fresh)
     }
     /// The tool's result; with `images`, the first picture it returned, for the model to
@@ -306,8 +307,7 @@ fn wanted(configs: &[McpServer], running: &McpServer) -> bool {
 /// Stops the servers at `url`, so the next request connects again, after signing in or out.
 pub(crate) fn reconnect(url: &str) {
     let configs: Vec<McpServer> = SERVERS
-        .lock()
-        .unwrap()
+        .locked()
         .values()
         .filter(|server| server.address == url || server.config.url == url)
         .map(|server| server.config.clone())
@@ -321,7 +321,7 @@ pub(crate) fn address(config: &McpServer) -> String {
     if !config.url.contains("${") {
         return config.url.clone();
     }
-    let servers = SERVERS.lock().unwrap();
+    let servers = SERVERS.locked();
     servers
         .values()
         .filter(|server| server.config.name == config.name && server.config.url == config.url)
@@ -339,7 +339,7 @@ pub(crate) fn shutdown() {
 fn stop(matches: impl Fn(&Path, &McpServer) -> bool) {
     // Its connection ends now, though a chat may still hold the server until its next
     // request; its thread then ends, and the program is killed.
-    SERVERS.lock().unwrap().retain(|(root, config), server| {
+    SERVERS.locked().retain(|(root, config), server| {
         let stopping = matches(root, config);
         if stopping {
             server.shared.closed.send_replace(true);
@@ -350,7 +350,7 @@ fn stop(matches: impl Fn(&Path, &McpServer) -> bool) {
 
 /// The latest state of each server by name, across workspaces.
 pub(crate) fn states() -> HashMap<String, State> {
-    let servers = SERVERS.lock().unwrap();
+    let servers = SERVERS.locked();
     let mut latest: HashMap<String, &Arc<Server>> = HashMap::new();
     for server in servers.values() {
         let entry = latest.entry(server.config.name.clone()).or_insert(server);
@@ -367,7 +367,7 @@ pub(crate) fn states() -> HashMap<String, State> {
 /// The tools the server named `name` listed when it last started, by name and description,
 /// for the settings page; empty until it has started.
 pub(crate) fn tools(name: &str) -> Vec<(String, String)> {
-    let servers = SERVERS.lock().unwrap();
+    let servers = SERVERS.locked();
     let Some(server) = servers
         .values()
         .filter(|server| server.config.name == name)
@@ -375,7 +375,7 @@ pub(crate) fn tools(name: &str) -> Vec<(String, String)> {
     else {
         return Vec::new();
     };
-    let listed = server.shared.tools.lock().unwrap();
+    let listed = server.shared.tools.locked();
     listed
         .iter()
         .filter_map(|tool| {
@@ -410,10 +410,10 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
         // Counted from the failure: a server that took long to fail is not tried again at
         // once, to hold up the next request as long.
         let recently =
-            (*server.shared.failed_at.lock().unwrap()).is_some_and(|at| at.elapsed() < RETRY_AFTER);
+            (*server.shared.failed_at.locked()).is_some_and(|at| at.elapsed() < RETRY_AFTER);
         (!failed || (!worked && recently)).then(|| server.clone())
     };
-    if let Some(server) = running(&SERVERS.lock().unwrap()) {
+    if let Some(server) = running(&SERVERS.locked()) {
         return server;
     }
     // `${VAR}` and the like are filled in as the server starts, so a secret can stay in
@@ -425,7 +425,7 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
         Ok(filled) if filled.url.is_empty() => network.tool_environment().unwrap_or_default(),
         _ => Vec::new(),
     };
-    let mut servers = SERVERS.lock().unwrap();
+    let mut servers = SERVERS.locked();
     if let Some(server) = running(&servers) {
         return server;
     }
@@ -661,7 +661,7 @@ async fn serve(
                 if count == 0 {
                     break;
                 }
-                let mut text = stderr.lock().unwrap();
+                let mut text = stderr.locked();
                 text.push_str(&String::from_utf8_lossy(&buffer[..count]));
                 if text.len() > 16 * STDERR_CHARS {
                     let cut = text.len() - 8 * STDERR_CHARS;
@@ -706,7 +706,7 @@ async fn serve(
     }
     // Give the reader a moment to take in what the program said on its way out.
     tokio::time::sleep(Duration::from_millis(20)).await;
-    let detail = stderr.lock().unwrap().trim().to_owned();
+    let detail = stderr.locked().trim().to_owned();
     if detail.is_empty() {
         reason
     } else if child.is_none() {
@@ -784,7 +784,7 @@ async fn start(handshake: mpsc::UnboundedSender<Outgoing>, shared: &Shared) -> R
         tools => tools?,
     };
     let count = tools.len();
-    *shared.tools.lock().unwrap() = tools;
+    *shared.tools.locked() = tools;
     shared.worked.store(true, Ordering::Relaxed);
     shared.state.send_replace(State::Ready { tools: count });
     Ok(())
@@ -1050,7 +1050,7 @@ impl Server {
             match tokio::time::timeout_at(deadline, list_tools(&self.outgoing)).await {
                 Ok(Ok(tools)) => {
                     let count = tools.len();
-                    *self.shared.tools.lock().unwrap() = tools;
+                    *self.shared.tools.locked() = tools;
                     self.shared
                         .state
                         .send_replace(State::Ready { tools: count });

@@ -1,5 +1,6 @@
 use block2::RcBlock;
 use eframe::egui;
+use janus::core::Lock;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSView, NSWindow, NSWindowDidEndLiveResizeNotification, NSWindowDidEnterFullScreenNotification,
@@ -54,7 +55,7 @@ impl ResizeRepaint {
                 let context = cc.egui_ctx.clone();
                 let block = RcBlock::new(move |_| {
                     if let Some(running) = running {
-                        *state.lock().unwrap() = running.then(Instant::now);
+                        *state.locked() = running.then(Instant::now);
                     }
                     context.request_repaint();
                 });
@@ -82,8 +83,7 @@ impl ResizeRepaint {
         // A failed/cancelled system transition must not leave an endless redraw.
         if self
             .animation
-            .lock()
-            .unwrap()
+            .locked()
             .is_some_and(|start| start.elapsed() < Duration::from_secs(3))
         {
             context.request_repaint_after(Duration::from_millis(16));

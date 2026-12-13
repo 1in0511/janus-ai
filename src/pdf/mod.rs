@@ -5,6 +5,7 @@
 //! streams are read too. Text comes from each font's ToUnicode map, the predefined
 //! Unicode CMaps or a simple font's encoding, and lines and spaces from where the
 //! glyphs sit. Files that need a password to open are refused; scanned pages have no text to give.
+use janus::core::Lock;
 
 mod content;
 mod crypt;
@@ -61,12 +62,12 @@ fn summary(data: &[u8]) -> Option<(usize, bool)> {
     }
     let key = hasher.finish();
     let cache = PAGES.get_or_init(Default::default);
-    if let Some(pages) = cache.lock().unwrap().get(&key) {
+    if let Some(pages) = cache.locked().get(&key) {
         return *pages;
     }
     let document = document::Document::parse(data);
     let pages = Some((document.pages().len(), document.protected()));
-    let mut cache = cache.lock().unwrap();
+    let mut cache = cache.locked();
     if cache.len() >= 256 {
         cache.clear();
     }

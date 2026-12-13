@@ -9,6 +9,7 @@ use crate::{
     },
     workspace::{TerminalManager, ToolResult, Workspace, git_guard},
 };
+use janus::core::Lock;
 use serde_json::{Value, json};
 use std::sync::{
     Arc, Mutex,
@@ -135,24 +136,24 @@ impl SessionTools {
         self.sweep_git();
     }
     pub(crate) fn set_network(&self, network: &crate::domain::settings::NetworkSettings) {
-        *self.0.network.lock().unwrap() = network.clone();
+        *self.0.network.locked() = network.clone();
         self.terminals().set_network(network);
     }
     pub(crate) fn set_disabled(&self, disabled: &std::collections::BTreeSet<String>) {
-        *self.0.disabled.lock().unwrap() = disabled.clone();
+        *self.0.disabled.locked() = disabled.clone();
     }
     pub(crate) fn set_mcp(&self, servers: &[McpServer]) {
-        *self.0.mcp.lock().unwrap() = servers.to_vec();
+        *self.0.mcp.locked() = servers.to_vec();
     }
     pub(crate) fn set_approval(&self, approval: Approval) {
-        *self.0.approval.lock().unwrap() = approval;
+        *self.0.approval.locked() = approval;
     }
     pub(crate) fn set_images(&self, images: bool) {
         self.0.images.store(images, Ordering::Relaxed);
     }
     /// Whether commands run in Windows PowerShell, outside any sandbox.
     fn native_commands(&self) -> bool {
-        self.0.network.lock().unwrap().native_commands()
+        self.0.network.locked().native_commands()
     }
     /// Whether this call runs or feeds a command outside any sandbox; such a call asks
     /// every time, even in a request the user allowed everything for.
@@ -200,7 +201,7 @@ impl SessionTools {
         if self.unsandboxed(name) {
             return true;
         }
-        let needed = match *self.0.approval.lock().unwrap() {
+        let needed = match *self.0.approval.locked() {
             Approval::Never => false,
             Approval::Commands => command,
             Approval::Changes => {
@@ -211,7 +212,7 @@ impl SessionTools {
                     )
             }
         };
-        needed && (request.is_none() || *self.0.trusted_request.lock().unwrap() != request)
+        needed && (request.is_none() || *self.0.trusted_request.locked() != request)
     }
     /// Asks the user whether a call may run, with what it would do.
     async fn approve(
@@ -276,7 +277,7 @@ impl SessionTools {
         match choice.map(String::as_str) {
             Some(choice) if choice == allow => Ok(()),
             Some(choice) if choice == for_request && options.contains(&for_request) => {
-                *self.0.trusted_request.lock().unwrap() = Some(i.request);
+                *self.0.trusted_request.locked() = Some(i.request);
                 Ok(())
             }
             _ => Err(t!("用户拒绝了这次调用", "The user declined this call").into()),
@@ -293,7 +294,7 @@ impl SessionTools {
         if self.0.connectors_only && !super::mcp::is_remote(name) {
             return false;
         }
-        catalog::group(name).is_some_and(|group| !self.0.disabled.lock().unwrap().contains(group))
+        catalog::group(name).is_some_and(|group| !self.0.disabled.locked().contains(group))
     }
     /// Disable git settings and hooks that commands added since the first one; a
     /// background process may have written them after its tool call returned.
@@ -301,7 +302,7 @@ impl SessionTools {
         let Some(baseline) = self.0.git_baseline.get() else {
             return Vec::new();
         };
-        let sandboxed = !self.0.network.lock().unwrap().native_commands();
+        let sandboxed = !self.0.network.locked().native_commands();
         let disabled = git_guard::sweep(&self.0.workspace.root, baseline, sandboxed);
         if !disabled.is_empty() {
             crate::trace::event(|| json!({"event":"git_guard","disabled":disabled}));
@@ -312,7 +313,7 @@ impl SessionTools {
     /// disabled is reported with the next command's result.
     pub(crate) fn sweep_after_stop(&self) {
         let disabled = self.sweep_git();
-        self.0.swept_meanwhile.lock().unwrap().extend(disabled);
+        self.0.swept_meanwhile.locked().extend(disabled);
     }
     /// Sweeps every few seconds while the session's background processes run: one can
     /// add a hook after its tool call returned, and the user may run git before the next
@@ -341,7 +342,7 @@ impl SessionTools {
                 };
                 let still = running();
                 let disabled = tools.sweep_git();
-                tools.0.swept_meanwhile.lock().unwrap().extend(disabled);
+                tools.0.swept_meanwhile.locked().extend(disabled);
                 if !still {
                     tools.0.watching.store(false, Ordering::Release);
                     // A process started meanwhile found the watch still on.
@@ -354,21 +355,21 @@ impl SessionTools {
     }
     pub(crate) async fn prepare(&self) -> Result<(), String> {
         self.sweep_git();
-        let servers = self.0.mcp.lock().unwrap().clone();
+        let servers = self.0.mcp.locked().clone();
         let remote = if servers.is_empty() || !self.group_allowed("mcp") {
             Vec::new()
         } else {
-            let network = self.0.network.lock().unwrap().clone();
+            let network = self.0.network.locked().clone();
             let root = match self.0.connectors_only {
                 true => std::path::PathBuf::new(),
                 false => self.0.workspace.root.clone(),
             };
             super::mcp::connect(&root, &servers, &network).await
         };
-        *self.0.remote.lock().unwrap() = remote.into_iter().map(Arc::new).collect();
+        *self.0.remote.locked() = remote.into_iter().map(Arc::new).collect();
         let workspace = self.0.workspace.clone();
         if !self.allowed("read_file") {
-            *self.0.knowledge.lock().unwrap() = Default::default();
+            *self.0.knowledge.locked() = Default::default();
             return Ok(());
         }
         let knowledge = tokio::task::spawn_blocking(move || {
@@ -376,34 +377,32 @@ impl SessionTools {
         })
         .await
         .map_err(|_| t!("技能发现任务中断", "Skill discovery was interrupted"))?;
-        *self.0.knowledge.lock().unwrap() = knowledge;
+        *self.0.knowledge.locked() = knowledge;
         Ok(())
     }
     fn group_allowed(&self, group: &str) -> bool {
-        !self.0.disabled.lock().unwrap().contains(group)
+        !self.0.disabled.locked().contains(group)
     }
     fn remote(&self, name: &str) -> Option<Arc<super::mcp::RemoteTool>> {
         self.0
             .remote
-            .lock()
-            .unwrap()
+            .locked()
             .iter()
             .find(|tool| tool.name() == name)
             .cloned()
     }
     pub(crate) fn definitions(&self) -> Vec<Value> {
         let mut definitions = catalog::definitions();
-        definitions.extend(self.0.knowledge.lock().unwrap().definitions());
+        definitions.extend(self.0.knowledge.locked().definitions());
         definitions.extend(
             self.0
                 .remote
-                .lock()
-                .unwrap()
+                .locked()
                 .iter()
                 .map(|tool| tool.definition.clone()),
         );
         definitions.retain(|d| d["name"].as_str().is_some_and(|n| self.allowed(n)));
-        if self.0.network.lock().unwrap().native_commands() {
+        if self.0.network.locked().native_commands() {
             for definition in &mut definitions {
                 let native = match definition["name"].as_str() {
                     Some("run_command") => NATIVE_RUN_COMMAND,
@@ -458,11 +457,11 @@ impl SessionTools {
                 .get_or_init(|| git_guard::baseline(&self.0.workspace.root));
         }
         if matches!(name, "start_process" | "run_command")
-            && !self.0.disabled.lock().unwrap().contains("terminal")
+            && !self.0.disabled.locked().contains("terminal")
         {
             // Probed as commands now run, which the settings of this request decide.
             let mut workspace = self.0.workspace.clone();
-            workspace.network = self.0.network.lock().unwrap().clone();
+            workspace.network = self.0.network.locked().clone();
             if let Err(reason) = self.check_shell(&workspace).await {
                 return ToolResult::new(Err(reason), Vec::new());
             }
@@ -480,12 +479,11 @@ impl SessionTools {
         if name == "start_process" && self.native_commands() {
             self.0.native_process.store(true, Ordering::Relaxed);
         }
-        if let Some(result) =
-            self.0
-                .knowledge
-                .lock()
-                .unwrap()
-                .execute(&self.0.workspace, name, &args)
+        if let Some(result) = self
+            .0
+            .knowledge
+            .locked()
+            .execute(&self.0.workspace, name, &args)
         {
             return ToolResult::new(result, Vec::new());
         }
@@ -533,7 +531,7 @@ impl SessionTools {
             if name == "start_process" {
                 self.watch_processes();
             }
-            let mut disabled = std::mem::take(&mut *self.0.swept_meanwhile.lock().unwrap());
+            let mut disabled = std::mem::take(&mut *self.0.swept_meanwhile.locked());
             disabled.extend(self.sweep_git());
             if !disabled.is_empty()
                 && let Ok(Value::Object(mut output)) = serde_json::from_str(&result.output)
@@ -566,11 +564,7 @@ impl SessionTools {
         } else {
             args
         };
-        self.0
-            .knowledge
-            .lock()
-            .unwrap()
-            .scope(&self.0.workspace, args)
+        self.0.knowledge.locked().scope(&self.0.workspace, args)
     }
 
     async fn execute_host(
@@ -600,15 +594,14 @@ impl SessionTools {
                 | "ask_user"
         ) {
             let mut workspace = self.0.workspace.clone();
-            workspace.network = self.0.network.lock().unwrap().clone();
+            workspace.network = self.0.network.locked().clone();
             let result = workspace
                 .execute_async(name, &args.to_string(), progress)
                 .await;
             if name == "create_skill" && result.change.is_some() {
                 self.0
                     .knowledge
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .refresh_authored_skills(&workspace);
             }
             return result;
