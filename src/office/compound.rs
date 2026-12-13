@@ -44,7 +44,8 @@ impl<'a> Compound<'a> {
             return None;
         }
         let shift = u32::from(u16_at(data, 0x1e)?);
-        if !(7..=16).contains(&shift) {
+        // 512-byte sectors in version 3 files, 4096-byte ones in version 4.
+        if shift != 9 && shift != 12 {
             return None;
         }
         let size = 1usize << shift;
@@ -71,7 +72,7 @@ impl<'a> Compound<'a> {
             }
             next = u32_at(data, at + size - 4)?;
         }
-        let mut fat = Vec::with_capacity(fat_sectors.len() * size / 4);
+        let mut fat = Vec::with_capacity(fat_sectors.len().min(sectors) * size / 4);
         for sector in fat_sectors.into_iter().take(sectors) {
             let at = (sector as usize + 1) << shift;
             let bytes = data.get(at..at + size)?;
@@ -131,6 +132,7 @@ impl<'a> Compound<'a> {
                 _ => {}
             }
         }
+        file.storages.sort_unstable();
         let mini_fat = file.chain(u32_at(data, 0x3c)?, u64::MAX);
         file.mini_fat = mini_fat
             .chunks_exact(4)
@@ -145,7 +147,9 @@ impl<'a> Compound<'a> {
         let mut out = Vec::new();
         let mut sector = start;
         let mut steps = 0;
-        while sector != END_OF_CHAIN && (out.len() as u64) < size && steps <= self.fat.len() {
+        // A chain longer than the file has sectors runs in a loop.
+        let sectors = self.data.len() >> self.shift;
+        while sector != END_OF_CHAIN && (out.len() as u64) < size && steps < sectors {
             let at = (sector as usize + 1) << self.shift;
             let Some(bytes) = self.data.get(at..at + sector_size) else {
                 break;
@@ -160,6 +164,13 @@ impl<'a> Compound<'a> {
         }
         out.truncate(size.min(out.len() as u64) as usize);
         out
+    }
+
+    /// Whether there is a storage at `path`.
+    pub(super) fn has_storage(&self, path: &str) -> bool {
+        self.storages
+            .binary_search_by(|storage| storage.as_str().cmp(path))
+            .is_ok()
     }
 
     /// The storages directly in the one at `path`, `""` for the root, by their paths.
@@ -189,9 +200,16 @@ impl<'a> Compound<'a> {
         let mut out = Vec::new();
         let mut sector = start;
         let mut steps = 0;
-        while sector != END_OF_CHAIN && (out.len() as u64) < size && steps <= self.mini_fat.len() {
+        let sectors = self.mini_stream.len().div_ceil(mini);
+        while sector != END_OF_CHAIN && (out.len() as u64) < size && steps < sectors {
             let at = sector as usize * mini;
-            let bytes = self.mini_stream.get(at..at + mini)?;
+            // The small-stream area may end inside its last sector.
+            let Some(bytes) = self
+                .mini_stream
+                .get(at..(at + mini).min(self.mini_stream.len()))
+            else {
+                break;
+            };
             out.extend_from_slice(bytes);
             sector = self
                 .mini_fat

@@ -108,6 +108,7 @@ fn split(data: &[u8]) -> (Headers, &[u8]) {
         0
     };
     while at < data.len() {
+        let start = at;
         let end = data[at..]
             .iter()
             .position(|&byte| byte == b'\n')
@@ -130,9 +131,13 @@ fn split(data: &[u8]) -> (Headers, &[u8]) {
             Some((name, value)) if !name.is_empty() && !name.contains(' ') => {
                 headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
             }
-            // A body that starts without headers.
+            // A body that starts without headers, or right after them without the
+            // empty line.
             _ if headers.is_empty() => return (headers, data),
-            _ => {}
+            _ => {
+                at = start;
+                break;
+            }
         }
     }
     for (_, value) in &mut headers {
@@ -467,9 +472,7 @@ fn attachment_text(
     let extension = name
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase());
-    if let Some(office) = super::kind(name)
-        .filter(|office| !matches!(office, super::Kind::Email | super::Kind::Outlook))
-    {
+    if let Some(office) = super::kind(name).filter(|office| office.holds(content)) {
         return super::text(office, content, budget).ok();
     }
     if extension.as_deref() == Some("pdf") || kind == "application/pdf" {
@@ -650,7 +653,7 @@ fn message(
             .or_else(|| property(file, storage, "3001", page))
             .unwrap_or_else(|| format!("attachment {}", mail.attachments.len() + 1));
         let embedded = format!("{storage}/__substg1.0_3701000D");
-        let text = if file.storages(storage).contains(&embedded.as_str()) {
+        let text = if file.has_storage(&embedded) {
             (depth < MAX_DEPTH)
                 .then(|| message(file, &embedded, left, depth + 1))
                 .flatten()

@@ -18,7 +18,10 @@ struct Entry {
     name: String,
     method: u16,
     compressed: usize,
+    /// The size the entry says it inflates to.
+    size: u64,
     offset: usize,
+    encrypted: bool,
 }
 
 fn u16_at(data: &[u8], at: usize) -> Option<u16> {
@@ -52,11 +55,23 @@ impl<'a> Archive<'a> {
             let extra = usize::from(u16_at(data, at + 30)?);
             let comment = usize::from(u16_at(data, at + 32)?);
             let name = data.get(at + 46..at + 46 + name_length)?;
+            let flags = u16_at(data, at + 8)?;
+            // Names not marked as UTF-8 are in the code page of the system that made
+            // the archive, GBK for Windows in Chinese.
+            let name = match std::str::from_utf8(name) {
+                Ok(name) => name.to_owned(),
+                Err(_) if flags & 0x0800 == 0 => crate::platform::encoding::decode(name)
+                    .map(|(name, _)| name)
+                    .unwrap_or_else(|| String::from_utf8_lossy(name).into_owned()),
+                Err(_) => String::from_utf8_lossy(name).into_owned(),
+            };
             entries.push(Entry {
-                name: String::from_utf8_lossy(name).into_owned(),
+                name,
                 method: u16_at(data, at + 10)?,
                 compressed: u32_at(data, at + 20)? as usize,
+                size: u64::from(u32_at(data, at + 24)?),
                 offset: u32_at(data, at + 42)? as usize,
+                encrypted: flags & 0x0001 != 0,
             });
             at += 46 + name_length + extra + comment;
         }
@@ -80,6 +95,13 @@ impl<'a> Archive<'a> {
         self.index.contains_key(name)
     }
 
+    /// Each entry's name, the size it says it inflates to, and whether it is encrypted.
+    pub(super) fn listing(&self) -> impl Iterator<Item = (&str, u64, bool)> {
+        self.entries
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.size, entry.encrypted))
+    }
+
     /// An entry's bytes, stored or deflated; `None` if it is missing or unreadable.
     pub(super) fn read(&self, name: &str) -> Option<Vec<u8>> {
         self.read_up_to(name, ENTRY_BYTES)
@@ -88,6 +110,9 @@ impl<'a> Archive<'a> {
     /// An entry's bytes, at most `limit` of them.
     pub(crate) fn read_up_to(&self, name: &str, limit: u64) -> Option<Vec<u8>> {
         let entry = &self.entries[*self.index.get(name)?];
+        if entry.encrypted {
+            return None;
+        }
         let header = entry.offset;
         if u32_at(self.data, header)? != 0x0403_4b50 {
             return None;

@@ -95,10 +95,16 @@ fn drawn(stream: &[u8], parent: Record, out: &mut Vec<Text>, room: &mut usize, d
         return;
     }
     for child in children(stream, parent) {
-        if *room == 0 {
+        // Text is paid for by its length: a slide listed again and again is read again.
+        let cost = match child.kind {
+            TEXT_CHARACTERS | TEXT_BYTES => 1 + child.end - child.start,
+            _ => 1,
+        };
+        if *room < cost {
+            *room = 0;
             return;
         }
-        *room -= 1;
+        *room -= cost;
         match child.kind {
             TEXT_CHARACTERS | TEXT_BYTES => out.push(Text::Own(atom_text(stream, child))),
             OUTLINE_TEXT_REFERENCE => {
@@ -146,24 +152,39 @@ fn slide_list(stream: &[u8], list: Record) -> Vec<Listed> {
 }
 
 /// Where each persist id's record starts, from the persist directories of the last
-/// save and the saves before it, the later winning.
-fn persist_directory(stream: &[u8], mut edit: usize) -> Option<(HashMap<u32, usize>, u32)> {
+/// save and the saves before it, the later winning, and the document's persist id.
+fn persist_directory(stream: &[u8], edit: usize) -> Result<(HashMap<u32, usize>, u32), Problem> {
     let mut places = HashMap::new();
-    let mut document = None;
+    let first = record(stream, edit, stream.len())
+        .filter(|atom| atom.kind == USER_EDIT)
+        .ok_or(Problem::Unreadable)?;
+    let data = &stream[first.start..first.end];
+    // A presentation saved with a password names the record that says how.
+    if data.len() >= 32 && u32_at(data, 28).is_some_and(|reference| reference != 0) {
+        return Err(Problem::Encrypted);
+    }
+    let document = u32_at(data, 16).ok_or(Problem::Unreadable)?;
+    let mut edit = edit;
     let mut seen = HashSet::new();
+    let mut directories = HashSet::new();
+    let mut read = 0usize;
+    // Saves before the last that cannot be read leave out only what they kept.
     while seen.insert(edit) && seen.len() <= 4096 {
-        let atom = record(stream, edit, stream.len())?;
-        if atom.kind != USER_EDIT {
+        let Some(atom) = record(stream, edit, stream.len()).filter(|atom| atom.kind == USER_EDIT)
+        else {
             break;
-        }
+        };
         let data = &stream[atom.start..atom.end];
-        // A presentation saved with a password names the record that says how.
-        if data.len() >= 32 && u32_at(data, 28).is_some_and(|reference| reference != 0) {
-            return None;
-        }
-        document.get_or_insert(u32_at(data, 16)?);
-        let directory = record(stream, u32_at(data, 12)? as usize, stream.len())?;
-        if directory.kind == PERSIST_DIRECTORY {
+        let Some(place) = u32_at(data, 12) else {
+            break;
+        };
+        let directory = record(stream, place as usize, stream.len())
+            .filter(|directory| directories.insert(directory.start));
+        if let Some(directory) = directory
+            && directory.kind == PERSIST_DIRECTORY
+            && read <= stream.len()
+        {
+            read += directory.end - directory.start;
             let data = &stream[directory.start..directory.end];
             let mut at = 0;
             while let Some(entry) = u32_at(data, at) {
@@ -178,13 +199,12 @@ fn persist_directory(stream: &[u8], mut edit: usize) -> Option<(HashMap<u32, usi
                 }
             }
         }
-        let last = u32_at(data, 8)? as usize;
-        if last == 0 {
-            break;
+        match u32_at(data, 8) {
+            Some(0) | None => break,
+            Some(last) => edit = last as usize,
         }
-        edit = last;
     }
-    Some((places, document?))
+    Ok((places, document))
 }
 
 /// The slides of a PowerPoint 97–2003 presentation, each with whether it is hidden, its
@@ -201,13 +221,7 @@ pub(super) fn slides(data: &[u8], budget: usize) -> Result<Vec<(bool, String, St
         return Err(Problem::Encrypted);
     }
     let edit = u32_at(&user, 16).ok_or(Problem::Unreadable)? as usize;
-    let (places, document) = match persist_directory(&stream, edit) {
-        Some(found) => found,
-        None if record(&stream, edit, stream.len()).is_some_and(|atom| atom.kind == USER_EDIT) => {
-            return Err(Problem::Encrypted);
-        }
-        None => return Err(Problem::Unreadable),
-    };
+    let (places, document) = persist_directory(&stream, edit)?;
     let at = |persist: u32, kind: u16| {
         let place = *places.get(&persist)?;
         record(&stream, place, stream.len()).filter(|found| found.kind == kind)
@@ -225,7 +239,7 @@ pub(super) fn slides(data: &[u8], budget: usize) -> Result<Vec<(bool, String, St
     };
     let (listed, notes) = (list(0), list(2));
     let notes: HashMap<u32, &Listed> = notes.iter().map(|entry| (entry.id, entry)).collect();
-    let mut room = stream.len() / 8 + 1;
+    let mut room = stream.len().saturating_mul(2).saturating_add(1024);
     let mut held = 0;
     let mut slides = Vec::new();
     for entry in &listed {

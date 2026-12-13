@@ -9,6 +9,7 @@
 //! files as TextEdit and WordPad save them, and Word, Excel and PowerPoint files from
 //! before 2007.
 
+mod bundle;
 mod compound;
 mod dates;
 mod doc;
@@ -47,6 +48,8 @@ pub(crate) enum Kind {
     Email,
     /// An Outlook message (`.msg`).
     Outlook,
+    /// A ZIP archive, its files listed and read.
+    Zip,
 }
 
 impl Kind {
@@ -64,6 +67,7 @@ impl Kind {
             }
             Kind::Ppt => compound::compound(bytes) || bytes.starts_with(b"PK\x03\x04"),
             Kind::Outlook => compound::compound(bytes),
+            Kind::Zip => bytes.starts_with(b"PK\x03\x04"),
             Kind::Email => mail::message_like(bytes),
             _ => bytes.starts_with(b"PK\x03\x04"),
         }
@@ -87,6 +91,7 @@ pub(crate) fn kind(name: &str) -> Option<Kind> {
         "ppt" | "pps" | "pot" => Some(Kind::Ppt),
         "eml" => Some(Kind::Email),
         "msg" => Some(Kind::Outlook),
+        "zip" => Some(Kind::Zip),
         _ => None,
     }
 }
@@ -124,8 +129,30 @@ fn web_page(bytes: &[u8], budget: usize) -> Option<String> {
     }
 }
 
+thread_local! {
+    /// How many files the one being read is inside: archives and messages hold files
+    /// that may hold others.
+    static NESTING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The text of an Office file, at most `limit` bytes, with a note where it stops.
 pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, String> {
+    struct Nested(usize);
+    impl Drop for Nested {
+        fn drop(&mut self) {
+            NESTING.set(self.0);
+        }
+    }
+    let depth = NESTING.get();
+    if depth >= 3 && matches!(kind, Kind::Zip | Kind::Email | Kind::Outlook) {
+        return Err(t!("文件嵌套太深", "The file is nested too deeply").into());
+    }
+    NESTING.set(depth + 1);
+    let _restore = Nested(depth);
+    read(kind, bytes, limit)
+}
+
+fn read(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, String> {
     let unreadable = || {
         t!(
             "无法读取这个文件：它可能已损坏或加密",
@@ -172,6 +199,7 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
         },
         Kind::Email => mail::eml(bytes, budget).or_else(|| web_page(bytes, budget)),
         Kind::Outlook => mail::msg(bytes, budget),
+        Kind::Zip => bundle::text(bytes, budget),
         Kind::Doc => Some(doc::text(bytes, budget).map_err(|problem| {
             match problem {
                 doc::Problem::Encrypted => t!(
@@ -192,7 +220,13 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
                 Kind::OpenSheet => open::spreadsheet(&archive, budget),
                 Kind::OpenSlides => open::document(&archive, budget, true),
                 Kind::Epub => open::book(&archive, budget),
-                Kind::Rtf | Kind::Doc | Kind::Xls | Kind::Ppt | Kind::Email | Kind::Outlook => None,
+                Kind::Rtf
+                | Kind::Doc
+                | Kind::Xls
+                | Kind::Ppt
+                | Kind::Email
+                | Kind::Outlook
+                | Kind::Zip => None,
             }
         }
     }

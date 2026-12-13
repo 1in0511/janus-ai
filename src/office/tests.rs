@@ -683,14 +683,24 @@ fn word_97_documents_give_their_text() {
         read(english).unwrap(),
         "Plain English line.\nSecond line with \u{201c}quotes\u{201d} and café."
     );
+    // Rows end where Word's paragraph properties say, so empty cells keep their place.
+    let table = include_bytes!("fixtures/textedit-table.doc");
+    assert_eq!(
+        read(table).unwrap(),
+        "Before\nA |  | B |\nC | D |  |\n | E | F |\nAfter"
+    );
     // A document saved with a password says so.
     let mut locked = chinese.to_vec();
     let fib = (0..locked.len())
         .step_by(64)
         .find(|&at| locked[at..].starts_with(&[0xec, 0xa5]))
         .unwrap();
+    let mut obfuscated = locked.clone();
     locked[fib + 0x0b] |= 0x01;
     assert!(read(&locked).unwrap_err().contains("密码"));
+    // fObfuscated means nothing without fEncrypted.
+    obfuscated[fib + 0x0b] |= 0x80;
+    assert!(read(&obfuscated).unwrap().starts_with("季度报告"));
     // RTF saved under the name `.doc` is read as RTF.
     assert_eq!(read(b"{\\rtf1\\ansi Hello\\par}").unwrap(), "Hello");
     // So is a newer Word document renamed `.doc`.
@@ -1079,6 +1089,65 @@ fn excel_97_workbooks_give_their_sheets() {
         1 << 20,
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    // Shared string tables that end inside a string never panic.
+    for (sst, more) in [
+        (&[1, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, b'a', b'b'][..], &[][..]),
+        (&[1, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0x08][..], &[][..]),
+        (&[1, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0x0c, 1][..], &[1][..]),
+    ] {
+        let globals = |places: &[u32]| {
+            [
+                bof(0x0600, 0x05),
+                boundsheet(places[0], 0, "S"),
+                record(0x00fc, sst),
+                record(0x003c, more),
+                record(0x000a, &[]),
+            ]
+            .concat()
+        };
+        let sheet = [bof(0x0600, 0x10), record(0x000a, &[])].concat();
+        let _ = text(
+            Kind::Xls,
+            &compound_file(&[("Workbook", workbook_stream(globals, &[sheet]))]),
+            1 << 20,
+        );
+    }
+    // Values far to the right count the empty cells before them, and columns past
+    // Excel's last are left out.
+    let mut far = bof(0x0600, 0x10);
+    for row in 0..300u16 {
+        far.extend_from_slice(&cell(
+            0x027e,
+            row,
+            16_383,
+            0,
+            &((1 << 2) | 2u32).to_le_bytes(),
+        ));
+        far.extend_from_slice(&cell(
+            0x027e,
+            row,
+            65_535,
+            0,
+            &((1 << 2) | 2u32).to_le_bytes(),
+        ));
+    }
+    far.extend_from_slice(&record(0x000a, &[]));
+    let globals = |places: &[u32]| {
+        [
+            bof(0x0600, 0x05),
+            boundsheet(places[0], 0, "S"),
+            record(0x000a, &[]),
+        ]
+        .concat()
+    };
+    let started = std::time::Instant::now();
+    let wide = text(
+        Kind::Xls,
+        &compound_file(&[("Workbook", workbook_stream(globals, &[far]))]),
+        100_000,
+    )
+    .unwrap();
+    assert!(wide.len() < 300_000 && started.elapsed() < std::time::Duration::from_secs(2));
     // A long workbook stops near the limit with a note.
     let limited = text(Kind::Xls, &workbook, 40).unwrap();
     assert!(limited.contains("The text stops here"), "{limited}");
@@ -1133,15 +1202,21 @@ fn xls_files_that_are_web_pages_or_xml_are_read_as_such() {
    <Row><Cell><Data ss:Type="DateTime">2024-03-15T00:00:00.000</Data></Cell><Cell><Data ss:Type="Number">88.5</Data></Cell></Row>
    <Row ss:Index="5"><Cell ss:Index="3"><Data ss:Type="String">A &amp; B</Data><Comment><Data>a note</Data></Comment></Cell></Row>
    <Row><Cell><Data ss:Type="DateTime">1899-12-31T13:30:00.000</Data></Cell><Cell><Data ss:Type="Boolean">1</Data></Cell></Row>
+   <Row><Cell ss:MergeAcross="2"><Data ss:Type="String">Title</Data></Cell><Cell><Data ss:Type="String">D</Data></Cell></Row>
   </Table>
  </Worksheet>
  <Worksheet ss:Name="Empty"/>
 </Workbook>"#;
     assert_eq!(
         read(xml.as_bytes()).unwrap(),
-        "## Sheet: 明细\nRow,A,B,C\n1,日期,金额\n2,2024-03-15,88.5\n5,,,A & B\n6,13:30,TRUE\n\n\
+        "## Sheet: 明细\nRow,A,B,C,D\n1,日期,金额\n2,2024-03-15,88.5\n5,,,A & B\n6,13:30,TRUE\n7,Title,,,D\n\n\
          ## Sheet: Empty\n(empty)"
     );
+    // Places past any number never overflow.
+    let huge = r#"<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="S"><Table>
+        <Row ss:Index="18446744073709551615"><Cell ss:Index="18446744073709551615"/><Cell><Data>x</Data></Cell></Row>
+        <Row><Cell><Data>y</Data></Cell></Row></Table></Worksheet></Workbook>"#;
+    assert!(read(huge.as_bytes()).unwrap().contains('y'));
     // An HTML table, as bank and ERP systems export them.
     let page = "\u{feff}<table><tr><td>户名</td><td>余额</td></tr><tr><td>张三</td><td>100</td></tr></table>";
     let read_page = read(page.as_bytes()).unwrap();
@@ -1264,6 +1339,10 @@ fn ppt_directory(first: u32, places: &[u32]) -> Vec<u8> {
 /// to which its drawing refers, and a text it does not; the second slide is hidden and
 /// keeps its text in its drawing, and the first has speaker notes.
 fn powerpoint_97(token: u32, encrypted_edit: bool) -> Vec<u8> {
+    powerpoint_97_saved(token, encrypted_edit, false)
+}
+
+fn powerpoint_97_saved(token: u32, encrypted_edit: bool, older_broken: bool) -> Vec<u8> {
     let slide_bytes = |text: &[u8]| ppt_record(0x0fa8, 0, false, text);
     let document = ppt_container(
         0x03e8,
@@ -1327,7 +1406,15 @@ fn powerpoint_97(token: u32, encrypted_edit: bool) -> Vec<u8> {
     let backup = place(backup);
     let notes = place(notes);
     let old_directory = place(ppt_directory(1, &[document, old_slide, backup, notes]));
-    let old_edit = place(ppt_user_edit(0, old_directory, false));
+    let old_edit = place(ppt_user_edit(
+        0,
+        if older_broken {
+            0xffff_ff00
+        } else {
+            old_directory
+        },
+        false,
+    ));
     let new_slide = place(new_slide);
     let new_directory = place(ppt_directory(2, &[new_slide]));
     let new_edit = place(ppt_user_edit(old_edit, new_directory, encrypted_edit));
@@ -1356,6 +1443,31 @@ fn powerpoint_97_presentations_give_their_slides_in_order_with_notes() {
     ] {
         assert!(read(&locked).unwrap_err().contains("密码"));
     }
+    // A damaged earlier save is not mistaken for a password.
+    let broken = read(&powerpoint_97_saved(0xe391_c05f, false, true)).unwrap_err();
+    assert!(!broken.contains("密码"), "{broken}");
+    // A slide listed again and again, holding a long text, is not read again and again.
+    let long = ppt_record(0x0fa8, 0, false, &vec![b' '; 1 << 20]);
+    let slide = ppt_slide(0, false, &[[ppt_text_header(4), long].concat()]);
+    let listed: Vec<Vec<u8>> = (0..1000).map(|id| ppt_persist(2, 256 + id)).collect();
+    let document = ppt_container(0x03e8, 0, &[ppt_container(0x0ff0, 0, &listed)]);
+    let mut stream = document;
+    let slide_at = stream.len() as u32;
+    stream.extend_from_slice(&slide);
+    let directory_at = stream.len() as u32;
+    stream.extend_from_slice(&ppt_directory(1, &[0, slide_at]));
+    let edit_at = stream.len() as u32;
+    stream.extend_from_slice(&ppt_user_edit(0, directory_at, false));
+    let user = [0x14, 0xe391_c05f, edit_at, 0x03f4_0000, 3]
+        .map(u32::to_le_bytes)
+        .concat();
+    let repeated = compound_file(&[
+        ("Current User", ppt_record(0x0ff6, 0, false, &user)),
+        ("PowerPoint Document", stream),
+    ]);
+    let started = std::time::Instant::now();
+    let _ = read(&repeated);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
     // A newer presentation under the old name.
     let renamed = zip(
         &[
@@ -1485,6 +1597,12 @@ fn emails_give_their_headers_text_and_attachments() {
         read(mbox.as_bytes()).unwrap(),
         "Subject: Box\nFrom: zhang@example.com\n\nHello"
     );
+    // A body that follows the headers without an empty line.
+    let unseparated = "From: a@b.c\nSubject: Run on\nthis line is the body";
+    assert_eq!(
+        read(unseparated.as_bytes()).unwrap(),
+        "Subject: Run on\nFrom: a@b.c\n\nthis line is the body"
+    );
     // Text that is not a message is read as it is.
     assert_eq!(
         read("Just some notes".as_bytes()).unwrap(),
@@ -1559,4 +1677,105 @@ fn outlook_messages_give_their_headers_text_and_attachments() {
     for cut in (0..file.len()).step_by(97) {
         let _ = read(&file[..cut]);
     }
+}
+
+/// A ZIP archive of stored entries, each with its name as bytes and its flags.
+fn zip_files(entries: &[(&[u8], &[u8], u16)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, content, flags) in entries {
+        let offset = out.len() as u32;
+        out.extend(b"PK\x03\x04");
+        out.extend(20u16.to_le_bytes());
+        out.extend(flags.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend([0; 8]);
+        out.extend((content.len() as u32).to_le_bytes());
+        out.extend((content.len() as u32).to_le_bytes());
+        out.extend((name.len() as u16).to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend(*name);
+        out.extend(*content);
+        central.extend(b"PK\x01\x02");
+        central.extend(20u16.to_le_bytes());
+        central.extend(20u16.to_le_bytes());
+        central.extend(flags.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend([0; 8]);
+        central.extend((content.len() as u32).to_le_bytes());
+        central.extend((content.len() as u32).to_le_bytes());
+        central.extend((name.len() as u16).to_le_bytes());
+        central.extend([0; 12]);
+        central.extend(offset.to_le_bytes());
+        central.extend(*name);
+    }
+    let start = out.len() as u32;
+    out.extend(&central);
+    out.extend(b"PK\x05\x06");
+    out.extend([0; 4]);
+    out.extend((entries.len() as u16).to_le_bytes());
+    out.extend((entries.len() as u16).to_le_bytes());
+    out.extend((central.len() as u32).to_le_bytes());
+    out.extend(start.to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn zip_archives_list_their_files_and_give_the_text_of_those_janus_reads() {
+    let docx = zip(
+        &[(
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:r><w:t>报告正文</w:t></w:r></w:p></w:body></w:document>",
+        )],
+        &[],
+    );
+    let inner = zip_files(&[(b"inner.txt", b"deep text", 0)]);
+    // 名单.txt in GBK, as Windows in Chinese names files in archives.
+    let gbk_name = [0xc3, 0xfb, 0xb5, 0xa5, b'.', b't', b'x', b't'];
+    let archive = zip_files(&[
+        (b"docs/", b"", 0),
+        (b"docs/readme.md", "# 说明\n第一行".as_bytes(), 0),
+        ("docs/报告.docx".as_bytes(), &docx, 0x0800),
+        (&gbk_name, b"zhang\nli", 0),
+        (b"__MACOSX/docs/._readme.md", b"\0\x05\x16\x07", 0),
+        (b"logo.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 0),
+        (b"secret.txt", b"\x12\x34garbled", 1),
+        (b"nested.zip", &inner, 0),
+    ]);
+    let read = |bytes: &[u8]| text(kind("资料.ZIP").unwrap(), bytes, usize::MAX);
+    assert_eq!(
+        read(&archive).unwrap(),
+        "# Files (6)\n- docs/readme.md (18 B)\n- docs/报告.docx (205 B)\n- 名单.txt (8 B)\n\
+         - logo.png (16 B)\n- secret.txt (9 B, encrypted)\n- nested.zip (125 B)\n\n\
+         ## docs/readme.md\n# 说明\n第一行\n\n## docs/报告.docx\n报告正文\n\n## 名单.txt\nzhang\nli\n\n\
+         ## nested.zip\n# Files (1)\n- inner.txt (9 B)\n\n## inner.txt\ndeep text"
+    );
+    // Archives inside archives are read a few levels deep, no further.
+    let mut nested = zip_files(&[(b"core.txt", b"the core", 0)]);
+    for _ in 0..6 {
+        nested = zip_files(&[(b"next.zip", &nested, 0)]);
+    }
+    let deep = read(&nested).unwrap();
+    assert_eq!(deep.matches("## next.zip").count(), 2, "{deep}");
+    assert!(!deep.contains("the core"));
+    // Past the limit, the files left are counted.
+    let many: Vec<(Vec<u8>, Vec<u8>)> = (0..50)
+        .map(|index| (format!("file{index}.txt").into_bytes(), vec![b'x'; 100]))
+        .collect();
+    let entries: Vec<(&[u8], &[u8], u16)> = many
+        .iter()
+        .map(|(name, content)| (name.as_slice(), content.as_slice(), 0))
+        .collect();
+    let archive = zip_files(&entries);
+    let limited = super::bundle::text(&archive, 2000).unwrap();
+    assert!(
+        limited.contains("[41 more files are not shown"),
+        "{limited}"
+    );
+    assert!(
+        text(Kind::Zip, &archive, 2000)
+            .unwrap()
+            .contains("The text stops here")
+    );
 }

@@ -82,7 +82,8 @@ impl Spelling {
 
 /// `count` characters at `at`, two bytes each when `wide`, as many as `data` holds.
 fn characters(data: &[u8], at: usize, count: usize, wide: bool) -> (String, usize) {
-    let available = data.len().saturating_sub(at);
+    let at = at.min(data.len());
+    let available = data.len() - at;
     if wide {
         let count = count.min(available / 2);
         let units: Vec<u16> = data[at..at + count * 2]
@@ -112,7 +113,9 @@ fn shared_strings(parts: &[&[u8]], budget: usize) -> Vec<String> {
     let count = u32_at(first, 4).unwrap_or(0) as usize;
     let (mut part, mut at) = (0, 8);
     let mut held = 0;
-    while strings.len() < count && held <= budget {
+    // Cells name strings from anywhere in the table, so it is read well past the text
+    // the workbook gives, but not without end.
+    while strings.len() < count && held <= budget.saturating_add(64 << 20) {
         if at >= parts[part].len() {
             part += 1;
             at = 0;
@@ -127,11 +130,17 @@ fn shared_strings(parts: &[&[u8]], budget: usize) -> Vec<String> {
         at += 3;
         let mut skip = 0;
         if flags & 0x08 != 0 {
-            skip += usize::from(u16_at(data, at).unwrap_or(0)) * 4;
+            let Some(runs) = u16_at(data, at) else {
+                break;
+            };
+            skip += usize::from(runs) * 4;
             at += 2;
         }
         if flags & 0x04 != 0 {
-            skip += u32_at(data, at).unwrap_or(0) as usize;
+            let Some(extra) = u32_at(data, at) else {
+                break;
+            };
+            skip += extra as usize;
             at += 4;
         }
         let mut wide = flags & 0x01 != 0;
@@ -164,7 +173,7 @@ fn shared_strings(parts: &[&[u8]], budget: usize) -> Vec<String> {
                 at = 0;
             }
         }
-        held += text.len() + 8;
+        held += text.len() + 24;
         strings.push(text);
         if part >= parts.len() {
             break;
@@ -338,11 +347,17 @@ fn sheet(
     let mut cells: BTreeMap<u16, BTreeMap<u16, String>> = BTreeMap::new();
     let mut held = 0;
     let mut put = |row: u16, column: u16, value: String| {
-        if value.is_empty() {
+        if value.is_empty() || usize::from(column) >= super::MAX_COLUMNS {
             return true;
         }
-        held += value.len() + 1;
-        cells.entry(row).or_default().insert(column, value);
+        // The empty cells before it are written out too, a comma each.
+        let row = cells.entry(row).or_default();
+        let width = row
+            .keys()
+            .next_back()
+            .map_or(0, |&last| usize::from(last) + 1);
+        held += value.len() + 1 + usize::from(column).saturating_sub(width);
+        row.insert(column, value);
         held <= budget
     };
     let shown = |style: Option<u16>, value: f64| {
@@ -513,7 +528,7 @@ pub(super) fn xml_sheets(xml: &str, budget: usize) -> Vec<(String, super::Rows)>
     };
     let mut sheets = Vec::new();
     let mut sheet = (String::new(), super::Rows::new());
-    let (mut row, mut column) = (0, 0);
+    let (mut row, mut column, mut merged) = (0usize, 0usize, 0usize);
     let mut cells: Vec<String> = Vec::new();
     // The type of the value being read and its text so far.
     let mut value: Option<(String, String)> = None;
@@ -535,11 +550,19 @@ pub(super) fn xml_sheets(xml: &str, budget: usize) -> Vec<(String, super::Rows)>
                     }
                 }
                 "Row" => {
-                    row = index(attributes).unwrap_or(row + 1);
+                    row = index(attributes).unwrap_or(row.saturating_add(1));
                     column = 0;
+                    merged = 0;
                     cells.clear();
                 }
-                "Cell" => column = index(attributes).unwrap_or(column + 1),
+                // A cell merged across the next few takes their columns too.
+                "Cell" => {
+                    column = index(attributes)
+                        .unwrap_or(column.saturating_add(1).saturating_add(merged));
+                    merged = named(attributes, "MergeAcross")
+                        .and_then(|count| count.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                }
                 "Comment" if !empty => comment += 1,
                 "Data" if comment == 0 && !empty => {
                     let kind = named(attributes, "Type").unwrap_or_default();
