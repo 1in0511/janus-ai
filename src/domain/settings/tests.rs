@@ -530,3 +530,17 @@ fn a_socks_proxy_alone_is_named_as_why_a_direct_connection_may_have_failed() {
         assert!(shown.starts_with("all_proxy=socks5"), "{shown}");
     }
 }
+
+#[test]
+fn a_server_on_a_port_many_programs_use_is_taken_for_it_only_where_its_list_names_it() {
+    use LocalServer::*;
+    // Ollama and LM Studio answer at their own paths and ports.
+    assert!(Ollama.serves(None) && LmStudio.serves(None));
+    for (server, owner) in [(LlamaCpp, "llamacpp"), (Vllm, "vllm"), (SgLang, "sglang")] {
+        assert!(server.serves(Some(owner)), "{owner}");
+        // A web app's API, or another server's list, on the same port.
+        assert!(!server.serves(None), "{owner}");
+        assert!(!server.serves(Some("openai")), "{owner}");
+    }
+    assert!(!Vllm.serves(Some("sglang")));
+}

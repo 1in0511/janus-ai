@@ -230,25 +230,35 @@ pub(crate) enum LocalServer {
     LmStudio,
     /// llama.cpp's own server, `llama-server`.
     LlamaCpp,
+    Vllm,
+    SgLang,
 }
 
 impl LocalServer {
     /// In the order they are looked for.
-    pub(crate) const ALL: [Self; 3] = [Self::Ollama, Self::LmStudio, Self::LlamaCpp];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Ollama,
+        Self::LmStudio,
+        Self::LlamaCpp,
+        Self::Vllm,
+        Self::SgLang,
+    ];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Ollama => "Ollama",
             Self::LmStudio => "LM Studio",
             Self::LlamaCpp => "llama.cpp",
+            Self::Vllm => "vLLM",
+            Self::SgLang => "SGLang",
         }
     }
 
-    /// The preset it is set up with: LM Studio and llama.cpp speak OpenAI's API.
+    /// The preset it is set up with: all but Ollama speak OpenAI's API.
     pub(crate) fn provider(self) -> Provider {
         match self {
             Self::Ollama => Provider::Ollama,
-            Self::LmStudio | Self::LlamaCpp => Provider::OpenAi,
+            _ => Provider::OpenAi,
         }
     }
 
@@ -258,15 +268,29 @@ impl LocalServer {
             Self::Ollama => Provider::Ollama.base_url(),
             Self::LmStudio => "http://localhost:1234/v1",
             Self::LlamaCpp => "http://localhost:8080/v1",
+            Self::Vllm => "http://localhost:8000/v1",
+            Self::SgLang => "http://localhost:30000/v1",
         }
     }
 
-    /// LM Studio and llama.cpp are spoken to through Chat Completions, which every
-    /// version of them has.
+    /// All but Ollama are spoken to through Chat Completions, which every version of
+    /// them has.
     pub(crate) fn protocol(self) -> ApiProtocol {
         match self {
             Self::Ollama => ApiProtocol::Auto,
-            Self::LmStudio | Self::LlamaCpp => ApiProtocol::ChatCompletions,
+            _ => ApiProtocol::ChatCompletions,
+        }
+    }
+
+    /// Whether a model list whose models all name `owner` as theirs is this server's.
+    /// llama.cpp, vLLM and SGLang listen on ports many other programs use, 8080 and
+    /// 8000 above all, so only a list that names them is taken for them.
+    pub(crate) fn serves(self, owner: Option<&str>) -> bool {
+        match self {
+            Self::Ollama | Self::LmStudio => true,
+            Self::LlamaCpp => owner == Some("llamacpp"),
+            Self::Vllm => owner == Some("vllm"),
+            Self::SgLang => owner == Some("sglang"),
         }
     }
 }

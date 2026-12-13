@@ -29,7 +29,8 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
     let mut models = Vec::new();
     let mut contexts = ModelContexts::new();
     let mut reasoning = BTreeMap::new();
-    let mut llama_cpp = false;
+    // The owner every model names, while they all name the same one.
+    let mut owners = HashSet::new();
     for _ in 0..20 {
         let path = super::native::discovery::path(&codec.connection, codec.api, cursor.as_deref());
         let request = transport::authenticate(
@@ -88,7 +89,7 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
                     "The model protocol returned an invalid model ID"
                 ))?;
             models.push(id.to_owned());
-            llama_cpp |= model["janus_llama_cpp"] == true;
+            owners.insert(model["janus_owner"].as_str().map(str::to_owned));
             if let Some(profile) = crate::inference::models::reasoning_profile(&model) {
                 reasoning.insert(id.to_owned(), profile);
             }
@@ -108,6 +109,12 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
         } else {
             models.sort();
             models.dedup();
+            let owner = match owners.into_iter().collect::<Vec<_>>().as_slice() {
+                [Some(owner)] => Some(owner.clone()),
+                _ => None,
+            };
+            // llama.cpp's server says what it runs at /props.
+            let llama_cpp = owner.as_deref() == Some("llamacpp");
             let described = match codec.api {
                 super::native::model::Api::Ollama => {
                     ollama_details(settings, &codec, &http, &models).await
@@ -130,7 +137,7 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
                 contexts,
                 reasoning,
                 verified: true,
-                llama_cpp,
+                owner,
             });
         }
     }
@@ -436,6 +443,6 @@ fn parse_fallback(page: Page) -> Result<Discovery> {
         contexts: Default::default(),
         reasoning: Default::default(),
         verified: false,
-        llama_cpp: false,
+        owner: None,
     })
 }

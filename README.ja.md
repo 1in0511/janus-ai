@@ -88,7 +88,7 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 - **Ollama**：スタートページの「Use local Ollama」、または Ollama プリセットを選びます。ツールを呼び出せるモデルが先に並び、Ollama が思考すると示すモデルにだけ思考の設定が表示されます。Janus は各モデルを 32K トークンのコンテキストで動かすよう Ollama に指定します（学習時のコンテキストがそれより短ければそちら）。サービスの「Advanced connection」の「Fallback window tokens」で変更でき、大きいほどメモリを使います。
 - **LM Studio**：スタートページの「Use local LM Studio」を押します。モデルは 16K 以上のコンテキスト長で読み込んでください。Janus はその長さを読み取ります。LM Studio 0.4.8 以降は各モデルの思考の設定方法も示します。
 - **llama.cpp**：スタートページの「Use local llama.cpp」がポート 8080 の `llama-server` を見つけます。たとえば `llama-server -m model.gguf -c 32768 --jinja` で起動します。Janus は起動時のコンテキスト長を読み取ります。
-- **vLLM と SGLang**：OpenAI プリセットを選び、アドレスを `http://<ホスト>:8000/v1`（vLLM）または `http://<ホスト>:30000/v1`（SGLang）にします。モデルに合ったツール呼び出しパーサーを付けて起動してください。たとえば `vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --reasoning-parser qwen3`、または `python -m sglang.launch_server --model-path Qwen/Qwen3-8B --tool-call-parser qwen25` です（Qwen3-Coder はどちらでも `qwen3_coder`）。Janus はサーバーのコンテキスト長を読み取り、Qwen3 の思考をチャットテンプレート経由で切り替えます。
+- **vLLM と SGLang**：このコンピューターの標準ポートで動いていれば、スタートページの「Use local vLLM」または「Use local SGLang」で設定できます。別のコンピューターの場合は OpenAI プリセットを選び、アドレスを `http://<ホスト>:8000/v1`（vLLM）または `http://<ホスト>:30000/v1`（SGLang）にします。モデルに合ったツール呼び出しパーサーを付けて起動してください。たとえば `vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --reasoning-parser qwen3`、または `python -m sglang.launch_server --model-path Qwen/Qwen3-8B --tool-call-parser qwen25` です（Qwen3-Coder はどちらでも `qwen3_coder`）。Janus はサーバーのコンテキスト長を読み取り、Qwen3 の思考をチャットテンプレート経由で切り替えます。
 
 ### 日常の使い方
 

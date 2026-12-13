@@ -88,7 +88,7 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 - **Ollama**：在开始页点“使用本机 Ollama”，或选择 Ollama 预设。能调用工具的模型排在前面，只有 Ollama 说会思考的模型才有思考设置。Janus 让 Ollama 以 32K token 的上下文运行模型（模型训练时的上下文更短则用它）；服务“高级连接”里的“备用窗口 token”可以修改，越大越占内存。
 - **LM Studio**：在开始页点“使用本机 LM Studio”。加载模型时把上下文长度设为 16K 以上，Janus 会读取这个长度；LM Studio 0.4.8 及以上还会说明每个模型能怎样设置思考。
 - **llama.cpp**：开始页的“使用本机 llama.cpp”会找到 8080 端口上的 `llama-server`，例如用 `llama-server -m model.gguf -c 32768 --jinja` 启动；Janus 会读取它启动时设定的上下文长度。
-- **vLLM 和 SGLang**：选择 OpenAI 预设，地址填 `http://<主机>:8000/v1`（vLLM）或 `http://<主机>:30000/v1`（SGLang），启动时带上与模型相符的工具调用解析器，例如 `vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --reasoning-parser qwen3`，或 `python -m sglang.launch_server --model-path Qwen/Qwen3-8B --tool-call-parser qwen25`（Qwen3-Coder 在两者上都用 `qwen3_coder`）。Janus 会读取它们提供的上下文长度，并通过聊天模板开关 Qwen3 的思考。
+- **vLLM 和 SGLang**：在本机默认端口运行时，开始页会提供“使用本机 vLLM”或“使用本机 SGLang”；在其他电脑上时，选择 OpenAI 预设，地址填 `http://<主机>:8000/v1`（vLLM）或 `http://<主机>:30000/v1`（SGLang），启动时带上与模型相符的工具调用解析器，例如 `vllm serve Qwen/Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes --reasoning-parser qwen3`，或 `python -m sglang.launch_server --model-path Qwen/Qwen3-8B --tool-call-parser qwen25`（Qwen3-Coder 在两者上都用 `qwen3_coder`）。Janus 会读取它们提供的上下文长度，并通过聊天模板开关 Qwen3 的思考。
 
 ### 日常使用
 

@@ -1555,11 +1555,13 @@ fn a_folder_dropped_on_a_chat_becomes_its_workspace() {
 }
 
 #[test]
-fn a_local_lm_studio_or_llama_cpp_is_set_up_as_an_openai_compatible_service() {
+fn a_local_openai_compatible_server_is_set_up_as_such_a_service() {
     use crate::domain::settings::{ApiProtocol, LocalServer, Provider};
     for (server, address) in [
         (LocalServer::LmStudio, "http://localhost:1234/v1"),
         (LocalServer::LlamaCpp, "http://localhost:8080/v1"),
+        (LocalServer::Vllm, "http://localhost:8000/v1"),
+        (LocalServer::SgLang, "http://localhost:30000/v1"),
     ] {
         let mut app = app();
         app.state.settings.base_url.clear();

@@ -415,7 +415,7 @@ fn llama_cpp_gives_the_context_it_was_started_with() {
         .0;
     assert_eq!(found.models, ["Qwen3-8B-Q4_K_M.gguf"]);
     // Known as llama.cpp, so a first start may offer it.
-    assert!(found.llama_cpp);
+    assert_eq!(found.owner.as_deref(), Some("llamacpp"));
     let context = &found.contexts["Qwen3-8B-Q4_K_M.gguf"];
     assert_eq!((context.window, context.images), (8192, Some(true)));
     let requests = server.join().unwrap();
@@ -434,6 +434,45 @@ fn llama_cpp_gives_the_context_it_was_started_with() {
         .0;
     assert!(found.contexts.is_empty());
     assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
+fn vllm_and_sglang_are_known_by_the_owner_their_model_lists_name() {
+    for (owner, listed) in [
+        (
+            Some("vllm"),
+            r#"{"object":"list","data":[{"id":"Qwen/Qwen3-8B","object":"model","owned_by":"vllm","root":"Qwen/Qwen3-8B","max_model_len":32768}]}"#,
+        ),
+        (
+            Some("sglang"),
+            r#"{"object":"list","data":[{"id":"Qwen/Qwen3-8B","object":"model","owned_by":"sglang","root":"Qwen/Qwen3-8B","max_model_len":32768}]}"#,
+        ),
+        // A gateway in front of several servers is none of them.
+        (
+            None,
+            r#"{"object":"list","data":[{"id":"a","owned_by":"vllm"},{"id":"b","owned_by":"sglang"}]}"#,
+        ),
+        (
+            None,
+            r#"{"object":"list","data":[{"id":"a","owned_by":"vllm"},{"id":"b"}]}"#,
+        ),
+    ] {
+        // On this computer, so LM Studio's own lists are asked for too.
+        let (mut settings, server) = scripted_service(vec![
+            ("200 OK", "application/json", listed),
+            ("404 Not Found", "application/json", "{}"),
+            ("404 Not Found", "application/json", "{}"),
+        ]);
+        set_protocol(&mut settings, Api::Chat);
+        let found = run_request(crate::inference::fetch_models(&settings))
+            .unwrap()
+            .0;
+        assert_eq!(found.owner.as_deref(), owner, "{listed}");
+        if owner.is_some() {
+            assert_eq!(found.contexts["Qwen/Qwen3-8B"].window, 32768);
+        }
+        server.join().unwrap();
+    }
 }
 
 #[test]
@@ -529,7 +568,7 @@ fn lm_studio_models_are_described_by_its_own_api() {
     );
     // Version 0 names no reasoning options, so the names are judged as before.
     assert!(found.reasoning.is_empty());
-    assert!(!found.llama_cpp);
+    assert_eq!(found.owner, None);
     let requests = server.join().unwrap();
     assert!(
         requests[2].starts_with("GET /api/v0/models HTTP/1.1"),
