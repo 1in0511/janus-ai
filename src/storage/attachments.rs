@@ -57,6 +57,15 @@ impl Repository {
     }
 
     pub(crate) fn add_bytes(&self, name: &str, bytes: &[u8]) -> Result<Attachment, String> {
+        // A photo from an iPhone is kept as JPEG.
+        let converted;
+        let bytes = match crate::workspace::tools::image::from_heif(bytes) {
+            Some(jpeg) => {
+                converted = jpeg.map_err(|error| tf!("{}：{}", "{}: {}", name, error))?;
+                converted.as_slice()
+            }
+            None => bytes,
+        };
         let text;
         let (bytes, media_type) = match crate::office::kind(name) {
             // Word, Excel, PowerPoint, OpenDocument, EPUB and RTF files are kept as their text, which every model

@@ -94,11 +94,88 @@ pub(crate) fn sendable(bytes: &[u8]) -> Result<Option<(Vec<u8>, &'static str)>, 
     Ok(Some((sent, media_type)))
 }
 
+/// Whether bytes are a HEIF picture, as iPhones take photos (HEIC), by the brand of
+/// their `ftyp` box.
+fn heif(bytes: &[u8]) -> bool {
+    bytes.get(4..8) == Some(b"ftyp")
+        && bytes.get(8..12).is_some_and(|brand| {
+            matches!(
+                brand,
+                b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"mif1" | b"msf1"
+            )
+        })
+}
+
+/// A HEIF picture as JPEG, converted by macOS's own `sips`; `None` if the bytes are
+/// not one. Elsewhere there is nothing to convert it with, and the error says so. Only
+/// for pictures the user chose: `sips` runs outside the command sandbox.
+pub(crate) fn from_heif(bytes: &[u8]) -> Option<Result<Vec<u8>, String>> {
+    if !heif(bytes) {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let failed = || {
+            t!(
+                "无法转换这张 HEIC 图片，可以先导出为 JPEG",
+                "This HEIC picture could not be converted; export it as JPEG first"
+            )
+            .to_owned()
+        };
+        let directory = std::env::temp_dir().join(format!(
+            "janus-heif-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let converted = (|| {
+            std::fs::create_dir_all(&directory).ok()?;
+            let (input, output) = (directory.join("in.heic"), directory.join("out.jpg"));
+            std::fs::write(&input, bytes).ok()?;
+            let status = std::process::Command::new("/usr/bin/sips")
+                .args(["-s", "format", "jpeg"])
+                .arg(&input)
+                .arg("--out")
+                .arg(&output)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .ok()?;
+            status
+                .success()
+                .then(|| std::fs::read(&output).ok())
+                .flatten()
+        })();
+        let _ = std::fs::remove_dir_all(&directory);
+        Some(
+            converted
+                .filter(|jpeg| image::guess_format(jpeg).ok() == Some(ImageFormat::Jpeg))
+                .ok_or_else(failed),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    Some(Err(t!(
+        "这台电脑上无法读取 HEIC 图片，可以先导出为 JPEG",
+        "HEIC pictures cannot be read on this computer; export it as JPEG first"
+    )
+    .into()))
+}
+
 /// The picture as it is sent: its bytes, media type, size, and the size it was scaled
 /// to, if it was.
 type Prepared = (Vec<u8>, &'static str, u32, u32, Option<(u32, u32)>);
 
 fn prepare(bytes: Vec<u8>) -> Result<Prepared, String> {
+    // Converting runs the system's decoder outside the command sandbox, which a picture
+    // the model made should not reach: it converts one itself, in the sandbox.
+    if heif(&bytes) {
+        return Err(t!(
+            "HEIC 图片需要先用命令转换为 JPEG（macOS 上可用 sips -s format jpeg 输入.heic --out 输出.jpg）",
+            "HEIC pictures must be converted to JPEG with a command first (on macOS: sips -s format jpeg in.heic --out out.jpg)"
+        )
+        .into());
+    }
     let format = image::guess_format(&bytes).map_err(|_| {
         t!(
             "不是可识别的图片：支持 PNG、JPEG、WebP、BMP 和 TIFF",

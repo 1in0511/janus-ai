@@ -30,6 +30,41 @@ pub(crate) fn encoded(width: u32, height: u32, alpha: bool, format: ImageFormat)
 }
 
 #[test]
+fn heic_photos_are_converted_to_jpeg_where_the_system_can() {
+    // Brands of other ISO media files, such as MP4 video, are not taken for photos.
+    let mut video = b"\0\0\0\x18ftypisom".to_vec();
+    video.resize(64, 0);
+    assert!(from_heif(&video).is_none());
+    assert!(from_heif(b"\0\0").is_none());
+    let mut damaged = b"\0\0\0\x18ftypheic".to_vec();
+    damaged.resize(64, 0);
+    assert!(from_heif(&damaged).unwrap().is_err());
+    #[cfg(target_os = "macos")]
+    {
+        let root = fixture();
+        fs::write(root.join("in.png"), png(40, 30, false)).unwrap();
+        let made = std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "heic"])
+            .arg(root.join("in.png"))
+            .arg("--out")
+            .arg(root.join("photo.heic"))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let heic = fs::read(root.join("photo.heic")).unwrap();
+        let jpeg = from_heif(&heic).unwrap().unwrap();
+        let picture = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((picture.width(), picture.height()), (40, 30));
+        // One in the workspace, which the model may have made, is left for it to
+        // convert in the sandbox.
+        let workspace = Workspace::open(&root).unwrap();
+        let refused = view(&workspace, &json!({"path":"photo.heic"})).unwrap_err();
+        assert!(refused.contains("sips"), "{refused}");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn bmp_and_tiff_pictures_are_sent_as_png_or_jpeg() {
     let root = fixture();
     let workspace = Workspace::open(&root).unwrap();
