@@ -20,6 +20,8 @@ pub(crate) struct UndoReach {
     pub from_command: bool,
     /// Changed files that were not recorded: binary, too large, new or past the limits.
     pub left: usize,
+    /// Of those deleted or written over, how many were copied to the kept-files folder.
+    pub kept: usize,
     /// A command ran where its changes could not be recorded at all.
     pub unrecorded: bool,
 }
@@ -56,6 +58,10 @@ impl Chat {
             reach.from_command |= recorded && output.get("files_changed").is_some();
             reach.left += output
                 .get("not_undoable")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0) as usize;
+            reach.kept += output
+                .get("kept_copies")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0) as usize;
             reach.unrecorded |= output

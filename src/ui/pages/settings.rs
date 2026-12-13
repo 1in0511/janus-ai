@@ -52,6 +52,7 @@ pub(crate) enum DataAction {
     ExportSettings,
     ImportSettings,
     ClearImages,
+    OpenKept,
 }
 
 pub(crate) struct DataInfo {
@@ -64,6 +65,9 @@ pub(crate) struct DataInfo {
     pub image_bytes: usize,
     pub conversations: usize,
     pub busy: bool,
+    /// Whether copies of files the tools deleted or wrote over are kept; looked at only
+    /// while the Data tab is open.
+    pub kept_files: bool,
     /// What model calls used, month by month; filled in only while the Data tab is open.
     pub usage: Vec<crate::domain::execution::MonthSpend>,
 }

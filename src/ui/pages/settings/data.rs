@@ -51,6 +51,23 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
     {
         action = Some(DataAction::OpenDirectory);
     }
+    if info.kept_files {
+        ui.add_space(8.);
+        ui.label(
+            egui::RichText::new(tf!(
+                "工具删除或覆盖、撤销无法恢复的文件（如图片、文档）会先复制一份，保留 {} 天。",
+                "Files the tools deleted or wrote over that undo cannot bring back, such as pictures and documents, are copied first and kept for {} days.",
+                crate::workspace::tools::kept::KEPT_FOR.as_secs() / 86_400
+            ))
+            .weak(),
+        );
+        if ui
+            .button(t!("打开已删除的文件", "Open deleted files"))
+            .clicked()
+        {
+            action = Some(DataAction::OpenKept);
+        }
+    }
     ui.add_space(24.);
     usage(ui, &info.usage);
     ui.add_space(24.);

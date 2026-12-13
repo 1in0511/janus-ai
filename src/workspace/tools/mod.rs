@@ -3,6 +3,7 @@ mod directories;
 mod files;
 mod ignore;
 pub(crate) mod image;
+pub(crate) mod kept;
 mod patch;
 pub(super) mod search;
 mod transfer;

@@ -111,6 +111,7 @@ fn all_settings_groups_fit_the_content_width_and_keep_data_actions_separate_from
         image_bytes: 0,
         conversations: 2,
         busy: false,
+        kept_files: false,
         usage: vec![crate::domain::execution::MonthSpend {
             year: 2026,
             month: 12,
@@ -206,6 +207,7 @@ fn a_new_version_shows_what_its_release_says_is_new() {
         image_bytes: 0,
         conversations: 0,
         busy: false,
+        kept_files: false,
         usage: Vec::new(),
     };
     context.data_mut(|data| data.insert_temp(egui::Id::new("settings-tab"), Tab::About));
@@ -350,6 +352,7 @@ fn the_api_key_page_is_linked_only_for_the_providers_own_address() {
         image_bytes: 0,
         conversations: 0,
         busy: false,
+        kept_files: false,
         usage: Vec::new(),
     };
     let link = |draft: &mut Settings| {
@@ -391,6 +394,7 @@ fn an_empty_key_field_says_which_environment_variable_supplies_the_key() {
         image_bytes: 0,
         conversations: 0,
         busy: false,
+        kept_files: false,
         usage: Vec::new(),
     };
     let noted = |draft: &mut Settings| {

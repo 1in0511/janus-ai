@@ -66,7 +66,7 @@
   },
   {
     "name": "delete_file",
-    "description": "Delete one file or symbolic link in the workspace. Does not delete directories or follow a final symbolic link. Only delete files requested by the user or required by their task.",
+    "description": "Delete one file or symbolic link in the workspace. Does not delete directories or follow a final symbolic link. Only delete files requested by the user or required by their task. A binary or large file that undo cannot restore is copied first to the folder named by kept_in, for kept_days days; tell the user if they may want it back.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -99,7 +99,7 @@
   },
   {
     "name": "delete_directory",
-    "description": "Delete a workspace directory. Empty directories only unless recursive is explicitly true. Cannot delete the workspace root. Recursive deletion removes its contents; use only when requested or necessary.",
+    "description": "Delete a workspace directory. Empty directories only unless recursive is explicitly true. Cannot delete the workspace root. Recursive deletion removes its contents; use only when requested or necessary. Binary or large files in it that undo cannot restore are copied first to the folder named by kept_in, for kept_days days.",
     "parameters": {
       "additionalProperties": false,
       "required": [

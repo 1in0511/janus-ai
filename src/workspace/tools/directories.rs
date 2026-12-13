@@ -1,4 +1,7 @@
-use super::{files::read_text, flag, string};
+use super::{
+    files::{kept_note, read_text},
+    flag, string,
+};
 use crate::{
     domain::changes::FileChange,
     workspace::{
@@ -40,8 +43,13 @@ pub(super) fn execute(
         let (kept, left) = if recursive {
             kept_files(&dir, &path, relative)
         } else {
-            (Vec::new(), 0)
+            (Vec::new(), Vec::new())
         };
+        // The files undo cannot put back are copied first, to be had for a while.
+        let mut keeper = super::kept::Keeper::new(&workspace.root);
+        for file in &left {
+            keeper.keep(&dir, file);
+        }
         let removed = if recursive {
             dir.remove_dir_all(&path)
         } else {
@@ -61,9 +69,10 @@ pub(super) fn execute(
             )
         })?;
         let mut output = json!({"path":relative,"deleted":true});
-        if left > 0 {
-            output["not_undoable"] = json!(left);
+        if !left.is_empty() {
+            output["not_undoable"] = json!(left.len());
         }
+        kept_note(&mut output, &keeper);
         return Ok(output);
     }
     if name == "create_directory" {
@@ -121,11 +130,15 @@ pub(super) fn execute(
 }
 
 /// The text files in the folder at `path`, as the changes deleting them makes, so undo
-/// can write them back, and how many others it holds: binary, too large or past the
-/// limits. Links are left out, as their targets are not deleted.
-fn kept_files(dir: &Dir, path: &Path, relative: &str) -> (Vec<(PathBuf, FileChange)>, usize) {
+/// can write them back, and the others it holds: binary, too large or past the limits.
+/// Links are left out, as their targets are not deleted.
+fn kept_files(
+    dir: &Dir,
+    path: &Path,
+    relative: &str,
+) -> (Vec<(PathBuf, FileChange)>, Vec<PathBuf>) {
     let mut kept = Vec::new();
-    let mut left = 0;
+    let mut left = Vec::new();
     let mut bytes = 0;
     let mut folders = vec![(
         path.to_path_buf(),
@@ -157,7 +170,7 @@ fn kept_files(dir: &Dir, path: &Path, relative: &str) -> (Vec<(PathBuf, FileChan
                                 },
                             ));
                         }
-                        None => left += 1,
+                        None => left.push(path),
                     }
                 }
                 _ => {}

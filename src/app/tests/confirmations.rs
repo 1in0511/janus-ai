@@ -650,6 +650,7 @@ fn the_undo_question_names_the_files_that_go_back() {
         from_command: true,
         left: 3,
         unrecorded: true,
+        kept: 2,
     };
     let body = crate::app::confirm::undo_body(&files[..2], &partial);
     assert!(
@@ -657,6 +658,10 @@ fn the_undo_question_names_the_files_that_go_back() {
         "{body}"
     );
     assert!(body.contains("另有 3 个文件的改动没有记录"), "{body}");
+    assert!(
+        body.contains("其中被删除或覆盖的 2 个文件在改动前复制了一份"),
+        "{body}"
+    );
     assert!(body.ends_with("这些改动不会还原。"), "{body}");
 }
 
@@ -680,16 +685,21 @@ fn what_undo_cannot_reach_is_read_from_the_reply_s_steps() {
     chat.update_step(4, command);
     let mut blind = Step::new("tool:1:1".into(), StepKind::Tool, "运行命令".into());
     blind.output = r#"{"exit_code":0,"changes_unrecorded":true}"#.into();
+    let mut gone = Step::new("tool:1:2".into(), StepKind::Tool, "删除文件".into());
+    gone.output = r#"{"deleted":true,"not_undoable":1,"kept_copies":1}"#.into();
+    gone.finish(StepStatus::Completed, "完成");
     blind.finish(StepStatus::Completed, "完成");
     chat.update_step(4, blind);
+    chat.update_step(4, gone);
     chat.messages.last_mut().unwrap().content = "Built.".into();
     let reply = chat.messages.len() - 1;
     assert_eq!(
         chat.undo_reach(reply),
         crate::domain::UndoReach {
             from_command: true,
-            left: 2,
+            left: 3,
             unrecorded: true,
+            kept: 1,
         }
     );
 }

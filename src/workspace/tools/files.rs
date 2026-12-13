@@ -15,6 +15,15 @@ use std::{
 };
 
 /// A regular UTF-8 text file in the workspace, at most 1 MiB.
+/// Says in a tool's result where the copies of what undo cannot put back are kept.
+pub(super) fn kept_note(output: &mut Value, keeper: &super::kept::Keeper) {
+    if let Some(place) = keeper.place() {
+        output["kept_copies"] = json!(keeper.kept);
+        output["kept_in"] = json!(place.to_string_lossy());
+        output["kept_days"] = json!(super::kept::KEPT_FOR.as_secs() / 86_400);
+    }
+}
+
 pub(super) fn read_text(dir: &Dir, path: &Path) -> Result<String, String> {
     text(read_small(dir, path)?)
 }
@@ -730,6 +739,11 @@ pub(super) fn execute(
             .into());
         }
         let before = (!link).then(|| read_text(&dir, &path).ok()).flatten();
+        // What undo cannot put back is copied first, to be had for a while.
+        let mut keeper = super::kept::Keeper::new(&workspace.root);
+        if before.is_none() && !link {
+            keeper.keep(&dir, &path);
+        }
         // A Windows directory symlink is removed as a directory.
         dir.remove_file(&path)
             .or_else(|error| {
@@ -747,10 +761,11 @@ pub(super) fn execute(
                 before: Some(before),
                 after: String::new(),
             }),
-            // A binary or large file is gone for good.
+            // A binary or large file is not put back by undo; a copy may be kept.
             None if !link => output["not_undoable"] = json!(1),
             None => {}
         }
+        kept_note(&mut output, &keeper);
         return Ok(output);
     }
     // A path ending in a separator names a folder, whether or not its folder is there.
@@ -1029,6 +1044,11 @@ pub(super) fn execute(
         )
         .into());
     }
+    // What a file undo cannot put back held is copied first, to be had for a while.
+    let mut keeper = super::kept::Keeper::new(&workspace.root);
+    if before.as_ref().is_some_and(Result::is_err) {
+        keeper.keep(&dir, &path);
+    }
     replace(&dir, &path, &after)?;
     let appended = after.len().saturating_sub(known.map_or(0, str::len));
     let before = match before {
@@ -1046,9 +1066,10 @@ pub(super) fn execute(
             before,
             after: after.clone(),
         }),
-        // What a binary, large or non-UTF-8 file held is gone for good.
+        // What a binary, large or non-UTF-8 file held is not put back by undo.
         None => written["not_undoable"] = json!(1),
     }
+    kept_note(&mut written, &keeper);
     if uses_crlf(&after) {
         written["line_endings"] = json!("crlf");
     }

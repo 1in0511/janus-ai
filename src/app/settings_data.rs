@@ -57,6 +57,9 @@ impl JanusApp {
             image_bytes,
             conversations: self.state.chats.len(),
             busy: self.data_busy,
+            kept_files: showing
+                && std::fs::read_dir(crate::workspace::tools::kept::folder())
+                    .is_ok_and(|mut entries| entries.next().is_some()),
             usage: if showing { self.usage() } else { Vec::new() },
         }
     }
@@ -104,6 +107,12 @@ impl JanusApp {
         if matches!(action, DataAction::ClearImages) {
             context.forget_all_images();
             self.show_toast(t!("图片缓存已清理", "Image cache cleared"), false);
+            return;
+        }
+        if matches!(action, DataAction::OpenKept) {
+            if let Err(error) = open_folder(&crate::workspace::tools::kept::folder()) {
+                self.show_toast(error, true);
+            }
             return;
         }
         if matches!(action, DataAction::OpenDirectory) {

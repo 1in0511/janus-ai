@@ -549,6 +549,14 @@ pub(super) fn undo_body(files: &[String], reach: &crate::domain::UndoReach) -> S
             reach.left
         ));
     }
+    if reach.kept > 0 {
+        notes.push(tf!(
+            "其中被删除或覆盖的 {} 个文件在改动前复制了一份，保留 {} 天：在 设置 → 数据 里点“打开已删除的文件”。",
+            "Copies of {} of them, deleted or written over, were kept for {} days: Settings → Data → Open deleted files.",
+            reach.kept,
+            crate::workspace::tools::kept::KEPT_FOR.as_secs() / 86_400
+        ));
+    }
     if reach.unrecorded {
         notes.push(
             t!(

@@ -254,6 +254,42 @@ fn a_folder_deleted_whole_comes_back_with_its_text_files() {
         fs::read_to_string(root.join("docs/guide/start.md")).unwrap(),
         "Start here\n"
     );
+    // What undo cannot put back was copied first, byte for byte, to be had for a while.
+    let kept = |output: &str, file: &str| {
+        let output: serde_json::Value = serde_json::from_str(output).unwrap();
+        assert_eq!(output["kept_copies"], 1, "{output}");
+        let place = std::path::PathBuf::from(output["kept_in"].as_str().unwrap());
+        assert!(place.starts_with(super::super::kept::folder()));
+        fs::read(place.join(file)).unwrap()
+    };
+    assert_eq!(
+        kept(&result.output, "docs/logo.png"),
+        [0x89, b'P', b'N', b'G', 0, 1, 2]
+    );
+    assert_eq!(kept(&deleted.output, "blob.bin"), [0u8, 1, 2, 3]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn text_undo_cannot_read_is_copied_before_it_is_written_over() {
+    let root = fixture();
+    let latin = b"caf\xe9 au lait\n".to_vec();
+    fs::write(root.join("menu.txt"), &latin).unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let result = workspace.execute(
+        "write_file",
+        &json!({"path":"menu.txt","content":"coffee\n"}).to_string(),
+    );
+    let output: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    assert_eq!(output["not_undoable"], 1, "{output}");
+    let place = std::path::PathBuf::from(output["kept_in"].as_str().unwrap());
+    assert_eq!(fs::read(place.join("menu.txt")).unwrap(), latin);
+    assert_eq!(
+        fs::read_to_string(root.join("menu.txt")).unwrap(),
+        "coffee\n"
+    );
+    fs::remove_dir_all(place).unwrap();
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
