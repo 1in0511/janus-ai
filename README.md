@@ -114,6 +114,19 @@ Command homes and caches are kept apart, in `sandbox/` under `~/Library/Caches/J
 
 If Janus stops because of an internal error, it saves a report (version, system and where it stopped) in `crash-reports/` in the data folder and points it out on the next start. Nothing is sent anywhere; attach the report to an issue if you like, after checking it for anything private.
 
+## Network access
+
+Janus sends your messages, their attachments and, in workspace chats, the tool results to the model service you set up. Besides that it connects only to:
+
+- **models.dev**, for the models' context windows and prices (`https://models.dev/api.json`), when a model list is loaded and at most once a day while Janus runs.
+- **GitHub**, once at startup, for the latest release. Turn it off under Settings → About.
+- **cdn.jsdelivr.net**, for the provider and model icons in menus.
+- **DuckDuckGo or Bing**, with the search query, when the model searches the web in a workspace chat or you turn on web search, the globe button, in a chat without a workspace. The pages the model reads with `fetch_url`, and those a message links to in a chat without a workspace, are fetched from their own sites. Settings → Workspace and tools turns these off: Fetch web pages under Workspace tools, and Read the pages a message links to when sending it.
+- **MCP servers** you add, and the pages they send you to for signing in.
+- **Pictures** in a reply that come from the web, only once you click to load them.
+
+Commands the model runs reach the network too, unless Commands can use the network is off under Settings → Workspace and tools. HTML previews of a reply load nothing from the network.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for building, testing and where things are. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.

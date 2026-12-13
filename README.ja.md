@@ -114,6 +114,19 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 
 Janus が内部エラーで止まった場合、データフォルダの `crash-reports/` にレポート（バージョン、システム、停止箇所）を保存し、次回起動時にお知らせします。どこにも送信されません。必要なら、個人的な内容がないか確認してから issue に添付してください。
 
+## ネットワークアクセス
+
+Janus は、メッセージと添付ファイル、ワークスペースのチャットではツールの結果を、設定したモデルサービスに送ります。それ以外の接続先は次のものだけです。
+
+- **models.dev**：モデルのコンテキストウィンドウと価格の取得（`https://models.dev/api.json`）。モデル一覧を読み込むときに、起動中は多くても 1 日 1 回。
+- **GitHub**：起動時に 1 回、最新リリースを確認します。「Settings → About」でオフにできます。
+- **cdn.jsdelivr.net**：メニューに表示するサービスとモデルのアイコン。
+- **DuckDuckGo または Bing**：検索語を送ります。ワークスペースのチャットでモデルがウェブを検索するとき、またはワークスペースのないチャットでウェブ検索（地球のボタン）をオンにしたときだけです。モデルが `fetch_url` で読むページと、ワークスペースのないチャットでメッセージがリンクしているページは、それぞれのサイトから取得します。「Settings → Workspace and tools」でオフにできます（Workspace tools の「Fetch web pages」と「Read the pages a message links to when sending it」）。
+- 追加した **MCP サーバー**と、そのサインインで開くページ。
+- 返信に含まれるウェブ上の**画像**。クリックして読み込んだときだけ取得します。
+
+モデルが実行するコマンドもネットワークに接続できます。「Settings → Workspace and tools → Commands can use the network」をオフにすると接続しません。返信の HTML プレビューはネットワークから何も読み込みません。
+
 ## コントリビュート
 
 ビルドやテストの方法、コードの構成は [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。セキュリティ上の問題は [SECURITY.md](SECURITY.md) の手順で非公開で報告してください。
