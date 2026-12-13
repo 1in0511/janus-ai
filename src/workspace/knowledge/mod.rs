@@ -208,9 +208,6 @@ impl Knowledge {
         .into_iter()
         .filter_map(|key| args[key].as_str());
         for path in named.chain(edited) {
-            if path.contains(['*', '?', '[', '{']) {
-                continue;
-            }
             let relative = if std::path::Path::new(path).has_root() {
                 // As the tools take it: inside the workspace, or not at all.
                 let Some(relative) = workspace.inside(path) else {
@@ -220,6 +217,11 @@ impl Knowledge {
             } else {
                 path.to_owned()
             };
+            // A pattern names no one folder; Windows' `\\?\` before a full path is
+            // none, so it is looked at within the workspace.
+            if relative.contains(['*', '?', '[', '{']) {
+                continue;
+            }
             let text = workspace.project_instructions(&relative)?;
             if !text.is_empty() && self.scopes.insert(scope_key(&text)) {
                 self.instruction_tool = true;
