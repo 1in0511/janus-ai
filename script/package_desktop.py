@@ -1,4 +1,7 @@
 import argparse
+import base64
+import contextlib
+import json
 import os
 import platform
 import plistlib
@@ -14,6 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DESKTOP_ID = "local.janus.desktop"
 MAINTAINER = "huey1in <204129337+1in0511@users.noreply.github.com>"
+# Signs the time of each Windows signature, so it stays valid after the certificate expires.
+WINDOWS_TIMESTAMP_URL = "http://timestamp.digicert.com"
 # Installs the portable Linux build for the current user, or removes it with --uninstall.
 INSTALL_SH = """#!/bin/sh
 # Install Janus for this user: the program in ~/.local/bin, its icon and its entry in
@@ -54,7 +59,60 @@ def copy_licenses(destination, license_name="LICENSE"):
     )
 
 
+def run_with_secret(command, failure):
+    """Runs a command that has a password among its arguments. A failure ends packaging
+    with this message instead of a traceback that would print the arguments."""
+    if subprocess.run(command).returncode != 0:
+        sys.exit(failure)
+
+
+def notary_credentials(identity):
+    """The Apple ID arguments for notarytool when APPLE_ID, APPLE_TEAM_ID and
+    APPLE_APP_PASSWORD (an app-specific password) are all set, else None. Variables
+    that are set but empty count as unset: a missing Actions secret reads as empty."""
+    names = ("APPLE_ID", "APPLE_TEAM_ID", "APPLE_APP_PASSWORD")
+    values = [os.environ.get(name) or "" for name in names]
+    if not any(values):
+        return None
+    missing = [name for name, value in zip(names, values) if not value]
+    if missing:
+        sys.exit(f"Notarizing needs {', '.join(missing)} as well.")
+    if not identity:
+        sys.exit("Notarizing needs MACOS_SIGNING_IDENTITY: Apple only notarizes apps signed with a Developer ID.")
+    apple_id, team, password = values
+    return ["--apple-id", apple_id, "--team-id", team, "--password", password]
+
+
+def notarize(path, credentials):
+    """Sends the disk image to Apple, waits for the verdict and staples the ticket to it,
+    so Gatekeeper accepts it without asking, even offline."""
+    submitted = subprocess.run(
+        ["xcrun", "notarytool", "submit", str(path), *credentials, "--wait", "--output-format", "json"],
+        capture_output=True, text=True,
+    )
+    print(submitted.stderr, end="", file=sys.stderr)
+    submission = {}
+    for text in (submitted.stdout, *reversed(submitted.stdout.splitlines())):
+        try:
+            submission = json.loads(text)
+            break
+        except json.JSONDecodeError:
+            continue
+    status = submission.get("status") if isinstance(submission, dict) else None
+    if submitted.returncode != 0 or status != "Accepted":
+        if isinstance(submission, dict) and submission.get("id"):
+            # Apple's log names each file it refused and why.
+            subprocess.run(["xcrun", "notarytool", "log", submission["id"], *credentials])
+        sys.exit(f"Apple did not notarize {path.name}: {status or submitted.stdout.strip() or 'no answer'}")
+    subprocess.run(["xcrun", "stapler", "staple", str(path)], check=True)
+    subprocess.run(["xcrun", "stapler", "validate", str(path)], check=True)
+
+
 def package_macos(stage, binary_dir, version, output):
+    # A Developer ID ("Developer ID Application: Name (TEAMID)" or its SHA-1) from the
+    # keychain; without one the app is signed ad hoc and macOS asks before its first start.
+    identity = os.environ.get("MACOS_SIGNING_IDENTITY") or None
+    credentials = notary_credentials(identity)
     icons = stage / "icons"
     subprocess.run([str(binary_dir / "janus-icons"), str(icons)], check=True)
     volume = stage / "volume"
@@ -78,13 +136,63 @@ def package_macos(stage, binary_dir, version, output):
             "LSMinimumSystemVersion": "12.0",
             "NSHighResolutionCapable": True,
         }, plist)
-    subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
+    if identity:
+        # The hardened runtime and a secure timestamp are what notarization requires.
+        subprocess.run([
+            "codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, str(app),
+        ], check=True)
+    else:
+        subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
     (volume / "Applications").symlink_to("/Applications", target_is_directory=True)
     subprocess.run([
         "hdiutil", "create", "-volname", "Janus", "-srcfolder", str(volume),
         "-fs", "HFS+", "-format", "UDZO", str(output),
     ], check=True)
+    if identity:
+        subprocess.run(["codesign", "--force", "--timestamp", "--sign", identity, str(output)], check=True)
+    if credentials:
+        notarize(output, credentials)
+
+
+def signtool():
+    """signtool.exe from PATH, or from the newest Windows 10/11 SDK installed."""
+    found = shutil.which("signtool.exe")
+    if found:
+        return found
+    kits = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Windows Kits/10/bin"
+    tools = sorted(
+        kits.glob("10.*/x64/signtool.exe"),
+        key=lambda tool: tuple(int(part) if part.isdigit() else 0 for part in tool.parent.parent.name.split(".")),
+    )
+    if not tools:
+        sys.exit("Signing needs signtool.exe, which comes with the Windows SDK.")
+    return str(tools[-1])
+
+
+@contextlib.contextmanager
+def windows_signing():
+    """Yields a function that signs a file with the certificate in WINDOWS_CERTIFICATE (a
+    .pfx in base64, its password in WINDOWS_CERTIFICATE_PASSWORD), or that does nothing
+    when there is none. The .pfx is written outside the output folder and removed after."""
+    certificate = os.environ.get("WINDOWS_CERTIFICATE")
+    if not certificate:
+        yield lambda path: None
+        return
+    password = os.environ.get("WINDOWS_CERTIFICATE_PASSWORD") or ""
+    tool = signtool()
+    with tempfile.TemporaryDirectory() as directory:
+        pfx = Path(directory) / "certificate.pfx"
+        pfx.write_bytes(base64.b64decode(certificate))
+
+        def sign(path):
+            run_with_secret([
+                tool, "sign", "/f", str(pfx), *(["/p", password] if password else []),
+                "/fd", "SHA256", "/tr", WINDOWS_TIMESTAMP_URL, "/td", "SHA256", "/d", "Janus", str(path),
+            ], f"signtool could not sign {path.name}; check WINDOWS_CERTIFICATE and its password.")
+            subprocess.run([tool, "verify", "/pa", str(path)], check=True)
+
+        yield sign
 
 
 def package_windows(stage, binary_dir, version, output):
@@ -96,16 +204,20 @@ def package_windows(stage, binary_dir, version, output):
     wix_bin = Path(os.environ["WIX"]) / "bin" if "WIX" in os.environ else Path()
     project = ROOT / "script/packaging/windows.wxs"
     obj = stage / "Janus.wixobj"
-    subprocess.run([
-        shutil.which("candle.exe") or str(wix_bin / "candle.exe"),
-        "-nologo", "-arch", "x64", f"-dVersion={version}", f"-dPayload={payload}",
-        f"-dIcon={ROOT / 'assets/icons/app.ico'}", "-out", str(obj), str(project),
-    ], check=True)
-    subprocess.run([
-        shutil.which("light.exe") or str(wix_bin / "light.exe"),
-        "-nologo", "-ext", "WixUIExtension", "-cultures:en-us", "-spdb",
-        "-out", str(output), str(obj),
-    ], check=True)
+    with windows_signing() as sign:
+        # The program is signed before it goes into the installer and the portable zip.
+        sign(payload / "janus.exe")
+        subprocess.run([
+            shutil.which("candle.exe") or str(wix_bin / "candle.exe"),
+            "-nologo", "-arch", "x64", f"-dVersion={version}", f"-dPayload={payload}",
+            f"-dIcon={ROOT / 'assets/icons/app.ico'}", "-out", str(obj), str(project),
+        ], check=True)
+        subprocess.run([
+            shutil.which("light.exe") or str(wix_bin / "light.exe"),
+            "-nologo", "-ext", "WixUIExtension", "-cultures:en-us", "-spdb",
+            "-out", str(output), str(obj),
+        ], check=True)
+        sign(output)
     package_windows_portable(payload, output.with_name(output.name.removesuffix(".msi") + ".zip"))
 
 

@@ -53,4 +53,23 @@ Add a test with each fix or feature. Interface code is tested too: the tests dri
 - Security problems go through [SECURITY.md](SECURITY.md), not a public issue.
 - Changing what the database stores: raise `VERSION` in `src/storage/state_store/database.rs`, add a step to `MIGRATIONS` that brings the previous version up to it, and add a test that builds a database of the previous version and opens it (see `src/storage/state_store/tests/migration.rs`). Older versions of Janus then refuse the data instead of misreading it.
 
+## Releasing
+
+1. Raise `version` in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and move the notes under Unreleased in `CHANGELOG.md` to a heading for the new version.
+2. Push a tag for it, such as `v1.2.0`. The Release workflow builds the installers on macOS (Apple silicon and Intel), Windows and Linux and attaches them, with `SHA256SUMS`, to a draft release. Check the draft, then publish it.
+
+Signing is optional. Without it the macOS app is signed ad hoc and the Windows installer is unsigned, so macOS and SmartScreen ask before the first start, as the README explains. To sign, add these repository secrets under Settings → Secrets and variables → Actions:
+
+| Secret | What it holds |
+| --- | --- |
+| `MACOS_CERTIFICATE` | A Developer ID Application certificate with its private key, exported from Keychain Access as a .p12 file, in base64: `base64 -i certificate.p12 \| pbcopy` |
+| `MACOS_CERTIFICATE_PASSWORD` | The password set when exporting it |
+| `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | For notarization, which needs the certificate above: the developer account's Apple ID, its team ID, and an app-specific password made at account.apple.com |
+| `WINDOWS_CERTIFICATE` | An Authenticode code-signing certificate as a .pfx file, in base64 |
+| `WINDOWS_CERTIFICATE_PASSWORD` | Its password |
+
+Since June 2023 certificate authorities issue new code-signing certificates on hardware tokens or cloud services, so a .pfx is only possible for a certificate whose key can be exported. For a cloud service, add its signing step to `.github/workflows/release.yml` instead; open-source projects can get one free from SignPath Foundation.
+
+To sign a local build on macOS with a certificate in your keychain, set `MACOS_SIGNING_IDENTITY` to its name, such as `Developer ID Application: Your Name (TEAMID)`, before running `python script/package_desktop.py`.
+
 By contributing you agree that your work is licensed under the [Apache License 2.0](LICENSE).
