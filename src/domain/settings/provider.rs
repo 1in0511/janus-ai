@@ -15,19 +15,24 @@ pub(crate) enum Provider {
     Zai,
     MiniMax,
     Doubao,
+    StepFun,
     Xai,
     Mistral,
     Groq,
     Together,
+    Fireworks,
+    Nvidia,
     OpenRouter,
+    HuggingFace,
     SiliconFlow,
+    ModelScope,
     Ollama,
 }
 
 impl Provider {
     /// The providers offered in Settings. A compatible gateway uses the preset whose
     /// protocol it speaks, with its own address.
-    pub(crate) const ALL: [Self; 17] = [
+    pub(crate) const ALL: [Self; 22] = [
         Self::OpenAi,
         Self::Anthropic,
         Self::Gemini,
@@ -38,12 +43,17 @@ impl Provider {
         Self::Zai,
         Self::MiniMax,
         Self::Doubao,
+        Self::StepFun,
         Self::Xai,
         Self::Mistral,
         Self::Groq,
         Self::Together,
+        Self::Fireworks,
+        Self::Nvidia,
         Self::OpenRouter,
+        Self::HuggingFace,
         Self::SiliconFlow,
+        Self::ModelScope,
         Self::Ollama,
     ];
 
@@ -62,9 +72,14 @@ impl Provider {
             Self::Xai => "xAI / Grok",
             Self::Mistral => "Mistral",
             Self::Groq => "Groq",
+            Self::StepFun => t!("阶跃星辰", "StepFun"),
             Self::Together => "Together AI",
+            Self::Fireworks => "Fireworks AI",
+            Self::Nvidia => "NVIDIA NIM",
             Self::OpenRouter => "OpenRouter",
+            Self::HuggingFace => "Hugging Face",
             Self::SiliconFlow => t!("硅基流动", "SiliconFlow"),
+            Self::ModelScope => t!("魔搭 ModelScope", "ModelScope"),
             Self::Ollama => "Ollama",
         }
     }
@@ -85,8 +100,13 @@ impl Provider {
             Self::Mistral => "https://api.mistral.ai/v1",
             Self::Groq => "https://api.groq.com/openai/v1",
             Self::Together => "https://api.together.ai/v1",
+            Self::StepFun => "https://api.stepfun.com/v1",
+            Self::Fireworks => "https://api.fireworks.ai/inference/v1",
+            Self::Nvidia => "https://integrate.api.nvidia.com/v1",
             Self::OpenRouter => "https://openrouter.ai/api/v1",
+            Self::HuggingFace => "https://router.huggingface.co/v1",
             Self::SiliconFlow => "https://api.siliconflow.cn/v1",
+            Self::ModelScope => "https://api-inference.modelscope.cn/v1",
             Self::Ollama => "http://127.0.0.1:11434/api",
         }
     }
@@ -101,6 +121,7 @@ impl Provider {
             Self::Moonshot => "https://api.moonshot.cn/v1",
             Self::MiniMax => "https://api.minimaxi.com/anthropic/v1",
             Self::SiliconFlow => "https://api.siliconflow.com/v1",
+            Self::StepFun => "https://api.stepfun.ai/v1",
             Self::Zhipu => Self::Zai.base_url(),
             Self::Zai => Self::Zhipu.base_url(),
             Self::Doubao => "https://ark.ap-southeast.bytepluses.com/api/v3",
@@ -126,8 +147,13 @@ impl Provider {
             Self::Mistral => &["MISTRAL_API_KEY"],
             Self::Groq => &["GROQ_API_KEY"],
             Self::Together => &["TOGETHER_API_KEY"],
+            Self::StepFun => &["STEPFUN_API_KEY"],
+            Self::Fireworks => &["FIREWORKS_API_KEY"],
+            Self::Nvidia => &["NVIDIA_API_KEY"],
             Self::OpenRouter => &["OPENROUTER_API_KEY"],
+            Self::HuggingFace => &["HF_TOKEN"],
             Self::SiliconFlow => &["SILICONFLOW_API_KEY"],
+            Self::ModelScope => &["MODELSCOPE_API_KEY"],
             Self::Ollama => &[],
         }
     }
@@ -151,8 +177,13 @@ impl Provider {
             Self::Mistral => "https://console.mistral.ai/api-keys",
             Self::Groq => "https://console.groq.com/keys",
             Self::Together => "https://api.together.ai/settings/api-keys",
+            Self::StepFun => "https://platform.stepfun.com/interface-key",
+            Self::Fireworks => "https://app.fireworks.ai/settings/users/api-keys",
+            Self::Nvidia => "https://build.nvidia.com/settings/api-keys",
             Self::OpenRouter => "https://openrouter.ai/settings/keys",
+            Self::HuggingFace => "https://huggingface.co/settings/tokens",
             Self::SiliconFlow => "https://cloud.siliconflow.cn/account/ak",
+            Self::ModelScope => "https://modelscope.cn/my/myaccesstoken",
             Self::Ollama => return None,
         })
     }

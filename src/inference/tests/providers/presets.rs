@@ -40,6 +40,11 @@ fn qwen_kimi_glm_deepseek_and_other_official_compatible_apis_keep_tools_and_reas
         Provider::OpenRouter,
         Provider::SiliconFlow,
         Provider::Mistral,
+        Provider::StepFun,
+        Provider::Fireworks,
+        Provider::Nvidia,
+        Provider::HuggingFace,
+        Provider::ModelScope,
     ] {
         let first = json!({"choices":[{"message":{"content":"","reasoning_content":"Check the directory","tool_calls":[{"id":"list-fixture","type":"function","function":{"name":"list_directory","arguments":"{\"path\":\".\"}"}}]},"finish_reason":"tool_calls"}]});
         let first = first.to_string();

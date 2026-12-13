@@ -201,6 +201,96 @@ fn a_service_that_refuses_one_thing_after_another_is_asked_without_each() {
 }
 
 #[test]
+fn a_strict_gateway_is_asked_again_without_the_fields_it_does_not_know() {
+    let reply = "data: {\"choices\":[{\"delta\":{\"content\":\"answered\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    let (mut settings, server) = scripted_service(vec![
+        (
+            "400 Bad Request",
+            "application/json",
+            r#"{"object":"error","message":"[{'type': 'extra_forbidden', 'loc': ('body', 'stream_options'), 'msg': 'Extra inputs are not permitted'}]","code":400}"#,
+        ),
+        (
+            "422 Unprocessable Entity",
+            "application/json",
+            r#"{"detail":[{"type":"extra_forbidden","loc":["body","messages",1,"reasoning_content"],"msg":"Extra inputs are not permitted"}]}"#,
+        ),
+        ("200 OK", "text/event-stream", reply),
+        ("200 OK", "text/event-stream", reply),
+    ]);
+    settings.provider = crate::domain::settings::Provider::Nvidia;
+    settings.model = "strict-gateway-fixture".into();
+    let message = |role, content: &str, thinking: Option<&str>| Message {
+        replay: None,
+        attachments: Vec::new(),
+        reasoning_content: thinking.map(Into::into),
+        role,
+        content: content.into(),
+    };
+    let history = [
+        message(Role::User, "first question", None),
+        message(Role::Assistant, "first answer", Some("thought it over")),
+        message(Role::User, "second question", None),
+    ];
+    for _ in 0..2 {
+        let mut answer = String::new();
+        run_request(stream_chat(
+            &settings,
+            &history,
+            |text| answer.push_str(&text),
+            |_| {},
+        ))
+        .unwrap();
+        assert_eq!(answer, "answered");
+    }
+    let requests = server.join().unwrap();
+    let payload = |request: &str| -> Value {
+        serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let thinking = |payload: &Value| {
+        payload["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m.get("reasoning_content").is_some())
+    };
+    let first = payload(&requests[0]);
+    assert!(first.get("stream_options").is_some() && thinking(&first));
+    let second = payload(&requests[1]);
+    assert!(second.get("stream_options").is_none() && thinking(&second));
+    // The next question goes without both at once.
+    for request in &requests[2..] {
+        let payload = payload(request);
+        assert_eq!(payload["stream"], true);
+        assert!(payload.get("stream_options").is_none() && !thinking(&payload));
+    }
+}
+
+#[test]
+fn a_service_that_asks_for_the_thinking_it_is_missing_is_not_asked_without_it() {
+    let (mut settings, server) = scripted_service(vec![(
+        "400 Bad Request",
+        "application/json",
+        r#"{"error":{"message":"Missing `reasoning_content` field in the assistant message at message index 1.","type":"invalid_request_error"}}"#,
+    )]);
+    settings.model = "missing-thinking-fixture".into();
+    let error = run_request(stream_chat(
+        &settings,
+        &[Message {
+            replay: None,
+            attachments: Vec::new(),
+            reasoning_content: None,
+            role: Role::User,
+            content: "question".into(),
+        }],
+        |_| {},
+        |_| {},
+    ))
+    .unwrap_err();
+    assert!(error.contains("reasoning_content"), "{error}");
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
 fn an_output_limit_the_service_refuses_is_left_to_its_own_default() {
     use crate::domain::model::{ContextSource, ModelContext};
     let reply = r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"answered"},"finish_reason":"stop"}]}"#;

@@ -342,3 +342,18 @@ fn quota_used_up_is_final_and_a_wait_gemini_asks_for_is_kept() {
     );
     assert_eq!(busy["quota"], false);
 }
+
+#[test]
+fn a_validation_error_list_names_each_refused_field_and_what_is_wrong() {
+    use crate::inference::native::decode::http_error;
+    let refused = http_error(&json!({"status":422,"body":{"detail":[
+        {"type":"extra_forbidden","loc":["body","messages",1,"reasoning_content"],"msg":"Extra inputs are not permitted"},
+        {"type":"missing","loc":[],"msg":"Field required"}
+    ]}}));
+    assert_eq!(
+        refused["message"],
+        "body.messages.1.reasoning_content: Extra inputs are not permitted; Field required"
+    );
+    let plain = http_error(&json!({"status":422,"body":{"detail":"Not allowed"}}));
+    assert_eq!(plain["message"], "Not allowed");
+}

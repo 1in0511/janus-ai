@@ -26,8 +26,13 @@ pub(crate) fn catalog_id(
         Xai => "xai",
         Mistral => "mistral",
         Groq => "groq",
+        StepFun => "stepfun",
         Together => "togetherai",
+        Fireworks => "fireworks-ai",
+        Nvidia => "nvidia",
         OpenRouter => "openrouter",
+        HuggingFace => "huggingface",
         SiliconFlow => "siliconflow-cn",
+        ModelScope => "modelscope",
     })
 }

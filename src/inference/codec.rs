@@ -101,6 +101,18 @@ impl Codec {
         {
             reasoning.remove("summary");
         }
+        if self.refused.usage
+            && let Some(body) = request.body.as_object_mut()
+        {
+            body.remove("stream_options");
+        }
+        if self.refused.thinking
+            && let Some(messages) = request.body["messages"].as_array_mut()
+        {
+            for message in messages.iter_mut().filter_map(Value::as_object_mut) {
+                message.remove("reasoning_content");
+            }
+        }
         self.state = json!({"api":self.api,"retried":self.retried});
         self.framing = request.framing;
         Ok(request)
@@ -155,6 +167,15 @@ impl Codec {
             summary: self.refused.summary
                 || detail.contains("reasoning summar")
                 || detail.contains("reasoning.summary"),
+            // Strict gateways refuse fields they do not know: the usage report asked of
+            // a stream, and the thinking a model wrote, handed back with its reply. A
+            // service that asks for the thinking it is missing is not one of them.
+            usage: self.refused.usage || detail.contains("stream_options"),
+            thinking: self.refused.thinking
+                || detail.contains("reasoning_content")
+                    && !["missing", "required", "must be passed"]
+                        .iter()
+                        .any(|word| detail.contains(word)),
             // A limit the service will not take, one that with the request exceeds the
             // model's window, a rate limit counting it or a balance that cannot cover
             // it, is left to the service's own default.
@@ -331,6 +352,10 @@ struct Refused {
     summary: bool,
     /// The output limit Janus asks for where none is set.
     output: bool,
+    /// The usage report asked for with a stream.
+    usage: bool,
+    /// The thinking handed back with earlier replies.
+    thinking: bool,
 }
 
 /// What services refused, by session key: a service, model and account.

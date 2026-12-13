@@ -815,6 +815,8 @@ pub(crate) fn http_error(args: &Value) -> Value {
     .iter()
     .find_map(|p| body.pointer(p).and_then(Value::as_str))
     .or_else(|| body.as_str())
+    .map(str::to_owned)
+    .or_else(|| validation_errors(&body["detail"]))
     .unwrap_or_default();
     let code = body
         .pointer("/error/code")
@@ -855,6 +857,36 @@ pub(crate) fn http_error(args: &Value) -> Value {
             .filter(|seconds| seconds.is_finite() && *seconds >= 0.)
     });
     json!({"message":detail,"context_limit":limit,"quota":quota,"retry_seconds":retry_seconds})
+}
+
+/// What a FastAPI service, such as vLLM behind many gateways, lists as wrong with a
+/// request: each field by its place in the body, with what is wrong with it.
+fn validation_errors(detail: &Value) -> Option<String> {
+    let listed = detail
+        .as_array()?
+        .iter()
+        .filter_map(|item| {
+            let problem = item["msg"].as_str()?;
+            let place = item["loc"]
+                .as_array()
+                .map(|loc| {
+                    loc.iter()
+                        .map(|part| {
+                            part.as_str()
+                                .map_or_else(|| part.to_string(), str::to_owned)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(".")
+                })
+                .unwrap_or_default();
+            Some(if place.is_empty() {
+                problem.to_owned()
+            } else {
+                format!("{place}: {problem}")
+            })
+        })
+        .collect::<Vec<_>>();
+    (!listed.is_empty()).then(|| listed.join("; "))
 }
 
 /// Whether an error's code and message say the request was too long for the model, in
