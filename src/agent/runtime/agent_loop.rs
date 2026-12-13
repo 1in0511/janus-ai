@@ -1272,6 +1272,13 @@ pub(super) async fn run(
             });
         }
         tools.resolve_names(&mut turn.calls);
+        // `recall` is this loop's own tool, which the session's tools do not know of.
+        for call in &mut turn.calls {
+            use crate::agent::tools::catalog::{bare, key};
+            if call.name != "recall" && key(bare(&call.name)) == "recall" {
+                call.name = "recall".into();
+            }
+        }
         if turn.calls.is_empty() {
             if let Err(error) = turn.validate_tool_text() {
                 // Tool markup printed as prose is not a reply; it leaves nothing behind.

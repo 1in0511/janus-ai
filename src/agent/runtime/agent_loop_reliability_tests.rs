@@ -850,6 +850,7 @@ fn a_tool_name_written_with_a_namespace_runs_the_tool_meant_and_an_unknown_one_i
                 json!({"path":"notes.txt"}),
             ),
             call("Bash", json!({"command":"cat notes.txt"})),
+            call("functions.Recall", json!({"ref":"tool:0"})),
             answer("done"),
         ],
         vec![Message::text(Role::User, "读一下笔记")],
@@ -872,6 +873,9 @@ fn a_tool_name_written_with_a_namespace_runs_the_tool_meant_and_an_unknown_one_i
         told.contains("Bash") && told.contains("请改用 run_command") && told.contains("read_file"),
         "{told}"
     );
+    // The loop's own recall too.
+    let recalled = tool_results(&sent[4]).pop().unwrap();
+    assert!(recalled.contains("第一行笔记"), "{recalled}");
 }
 
 #[test]
