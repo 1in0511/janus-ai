@@ -638,3 +638,33 @@ fn spreadsheets_of_many_wide_empty_rows_read_quickly() {
         started.elapsed()
     );
 }
+
+#[test]
+fn rtf_files_give_their_text_in_each_font_s_code_page() {
+    // As TextEdit saves Chinese: Unicode escapes, and curly quotes in Windows-1252
+    // although the document names GBK.
+    let textedit = r"{\rtf1\ansi\ansicpg936\cocoartf2908
+\cocoatextscaling0\cocoaplatform0{\fonttbl\f0\fswiss\fcharset0 Helvetica-Light;}
+{\colortbl;\red255\green255\blue255;}
+{\*\expandedcolortbl;;}
+\pard\tx560\tx1120\pardirnatural\partightenfactor0
+
+\f0\fs24 \cf0 \uc0\u20013 \u25991 \u27573 \u33853 \
+\uc0\u31532 \u20108 \u34892  \'93\u24341 \u21495 \'94 \'96 \u30772 \u25240 \
+}";
+    let read = |bytes: &[u8]| text(kind("note.rtf").unwrap(), bytes, usize::MAX).unwrap();
+    assert_eq!(
+        read(textedit.as_bytes()),
+        "中文段落\n第二行 \u{201c}引号\u{201d} \u{2013} 破折"
+    );
+    // As WordPad saves it: GBK bytes in a font that names the Chinese character set,
+    // a picture, a link, a table and a character with a fallback for old readers.
+    let wordpad = b"{\\rtf1\\ansi\\ansicpg936\\deff0{\\fonttbl{\\f0\\fnil\\fcharset134 \\'cb\\'ce\\'cc\\'e5;}{\\f1\\fnil\\fcharset0 Calibri;}}\r\n\
+{\\*\\generator Riched20 10.0.19041}\\viewkind4\\uc1\\pard\\f0\\fs22\\lang2052 \\'d6\\'d0\\'ce\\'c4\\f1  ok\\par\r\n\
+{\\pict\\wmetafile8\\picw10 0102abcd\\bin4 }{}\\}}\\par\r\n\
+{\\field{\\*\\fldinst HYPERLINK \"https://example.com\"}{\\fldrslt link}}\\par\r\n\
+\\trowd\\cellx1000\\cellx2000 a\\cell b\\cell\\row\r\n\
+\\u8364?x\\par\r\n}";
+    assert_eq!(read(wordpad), "中文 ok\n\nlink\na | b |\n€x");
+    assert!(text(kind("plain.rtf").unwrap(), b"just text", usize::MAX).is_err());
+}

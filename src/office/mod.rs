@@ -5,10 +5,12 @@
 //! rows per sheet, numbered as in Excel; presentations give each slide's text and
 //! speaker notes in the order they are shown; Word footnotes, endnotes and comments
 //! follow the document, numbered where they are referred to. OpenDocument files, as
-//! LibreOffice saves them, are read the same way, and EPUB books chapter by chapter.
+//! LibreOffice saves them, are read the same way, EPUB books chapter by chapter, and RTF
+//! files as TextEdit and WordPad save them.
 
 mod dates;
 mod open;
+mod rtf;
 #[cfg(test)]
 pub(crate) mod tests;
 mod xml;
@@ -28,6 +30,17 @@ pub(crate) enum Kind {
     OpenSheet,
     OpenSlides,
     Epub,
+    Rtf,
+}
+
+impl Kind {
+    /// Whether `bytes` are a file of this kind, rather than its text kept as it is.
+    pub(crate) fn holds(self, bytes: &[u8]) -> bool {
+        match self {
+            Kind::Rtf => bytes.starts_with(b"{\\rtf"),
+            _ => bytes.starts_with(b"PK\x03\x04"),
+        }
+    }
 }
 
 /// The kind of Office file `name` is, by its extension.
@@ -41,6 +54,7 @@ pub(crate) fn kind(name: &str) -> Option<Kind> {
         "ods" | "ots" => Some(Kind::OpenSheet),
         "odp" | "otp" => Some(Kind::OpenSlides),
         "epub" => Some(Kind::Epub),
+        "rtf" => Some(Kind::Rtf),
         _ => None,
     }
 }
@@ -64,18 +78,24 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
         )
         .to_owned()
     };
-    let archive = Archive::open(bytes).ok_or_else(unreadable)?;
     // Reading stops a little past the limit, whatever the file holds: a few kilobytes
     // of XML can repeat one long text in every cell.
     let budget = limit.saturating_add(64 << 10);
     let text = match kind {
-        Kind::Word => word(&archive, budget),
-        Kind::Excel => excel(&archive, budget),
-        Kind::PowerPoint => slides(&archive, budget),
-        Kind::OpenText => open::document(&archive, budget, false),
-        Kind::OpenSheet => open::spreadsheet(&archive, budget),
-        Kind::OpenSlides => open::document(&archive, budget, true),
-        Kind::Epub => open::book(&archive, budget),
+        Kind::Rtf => rtf::text(bytes, budget),
+        _ => {
+            let archive = Archive::open(bytes).ok_or_else(unreadable)?;
+            match kind {
+                Kind::Word => word(&archive, budget),
+                Kind::Excel => excel(&archive, budget),
+                Kind::PowerPoint => slides(&archive, budget),
+                Kind::OpenText => open::document(&archive, budget, false),
+                Kind::OpenSheet => open::spreadsheet(&archive, budget),
+                Kind::OpenSlides => open::document(&archive, budget, true),
+                Kind::Epub => open::book(&archive, budget),
+                Kind::Rtf => None,
+            }
+        }
     }
     .ok_or_else(unreadable)?;
     // Word keeps page breaks, field marks and the like as control characters.

@@ -289,6 +289,7 @@ fn document(path: &Path) -> Option<&'static str> {
             Some(t!("OpenDocument 演示文稿", "OpenDocument presentation"))
         }
         Some(crate::office::Kind::Epub) => Some(t!("EPUB 电子书", "EPUB book")),
+        Some(crate::office::Kind::Rtf) => Some(t!("RTF 文档", "RTF document")),
         None if crate::office::legacy(&name) => Some(t!("Office 文档", "Office document")),
         None => None,
     }

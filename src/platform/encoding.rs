@@ -89,6 +89,12 @@ fn nearly_utf8(bytes: &[u8]) -> Option<String> {
     (wide > 0 && wide >= 8 * bad).then(|| String::from_utf8_lossy(bytes).into_owned())
 }
 
+/// `bytes` in the charset a document names, such as `cp936`, or `None` if any byte is
+/// not valid there.
+pub(crate) fn decode_strictly(bytes: &[u8], label: &str) -> Option<String> {
+    strict(bytes, &label.trim().to_ascii_lowercase())
+}
+
 /// `bytes` in the charset `label`, failing at any byte that is not valid there.
 fn strict(bytes: &[u8], label: &str) -> Option<String> {
     if label == "windows-1252" {
