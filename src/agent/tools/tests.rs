@@ -678,6 +678,60 @@ async fn a_misused_tool_says_what_to_use_and_where_a_file_of_that_name_is() {
     );
 }
 
+#[tokio::test]
+async fn a_full_path_inside_the_workspace_is_taken_as_the_path_within_it() {
+    let fixture = Fixture::new();
+    let root = fixture.session.workspace().root.clone();
+    fs::create_dir_all(root.join("app")).unwrap();
+    fs::write(root.join("app/main.py"), "print(1)\n").unwrap();
+    let full = |relative: &str| root.join(relative).display().to_string();
+    // As the workspace's location is told, and as the shell sees it.
+    for path in [full("app/main.py"), "/workspace/app/main.py".into()] {
+        let read = fixture.call("read_file", json!({"path":path})).await;
+        assert!(read.to_string().contains("print(1)"), "{path}: {read}");
+    }
+    let edited = fixture
+        .call(
+            "edit_file",
+            json!({"path":full("app/main.py"),"old_text":"print(1)","new_text":"print(2)"}),
+        )
+        .await;
+    assert!(edited.get("error").is_none(), "{edited}");
+    let written = fixture
+        .call(
+            "write_file",
+            json!({"path":"/workspace/app/new.py","content":"x = 1\n"}),
+        )
+        .await;
+    assert!(written.get("error").is_none(), "{written}");
+    let moved = fixture
+        .call(
+            "move_path",
+            json!({"source":full("app/new.py"),"destination":"/workspace/app/old.py"}),
+        )
+        .await;
+    assert!(moved.get("error").is_none(), "{moved}");
+    assert_eq!(
+        fs::read_to_string(root.join("app/main.py")).unwrap(),
+        "print(2)\n"
+    );
+    assert!(root.join("app/old.py").exists() && !root.join("app/new.py").exists());
+    let listed = fixture
+        .call("list_directory", json!({"path":full("")}))
+        .await
+        .to_string();
+    assert!(listed.contains("app"), "{listed}");
+    // A full path elsewhere is refused, naming the workspace.
+    let outside = fixture
+        .call("read_file", json!({"path":"/etc/hosts"}))
+        .await;
+    let told = outside["error"].as_str().unwrap_or_default();
+    assert!(
+        told.contains("/etc/hosts 不在工作区里") && told.contains("src/main.rs"),
+        "{told}"
+    );
+}
+
 #[test]
 fn a_command_given_as_a_list_of_arguments_is_one_posix_command_line() {
     for (list, line) in [

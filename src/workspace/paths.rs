@@ -96,15 +96,44 @@ impl Workspace {
         } else {
             ""
         };
-        // Without the `\\?\` of a canonical Windows path, as the user and programs write it.
-        let root = self.root.display().to_string();
-        let root = match root.strip_prefix(r"\\?\") {
-            Some(rest) if !rest.starts_with("UNC") => rest.to_owned(),
-            _ => root,
-        };
+        let root = self.shown_root();
         format!(
             "You are an interactive assistant. Answer in the user's language. Your workspace is {root}. Paths and command working directories are relative to this workspace.{shell}{network}",
         )
+    }
+
+    /// The workspace's location as the model is told it: without the `\\?\` of a
+    /// canonical Windows path, as the user and programs write it.
+    fn shown_root(&self) -> String {
+        let root = self.root.display().to_string();
+        match root.strip_prefix(r"\\?\") {
+            Some(rest) if !rest.starts_with("UNC") => rest.to_owned(),
+            _ => root,
+        }
+    }
+
+    /// A tool path as the workspace takes it. Models often copy a path in full, from the
+    /// workspace's location they are told or from a command's output, so a full path
+    /// inside the workspace, or under /workspace where the shell sees it, is taken
+    /// relative to it; a full path elsewhere is refused, naming the workspace.
+    fn within<'a>(&self, raw: &'a str) -> Result<std::borrow::Cow<'a, str>, String> {
+        let path = Path::new(raw);
+        if !path.has_root() {
+            return Ok(raw.into());
+        }
+        let shown = self.shown_root();
+        let inside = path
+            .strip_prefix(&shown)
+            .or_else(|_| path.strip_prefix(&self.root))
+            .or_else(|_| path.strip_prefix("/workspace"));
+        match inside {
+            Ok(rest) if rest.as_os_str().is_empty() => Ok(".".into()),
+            Ok(rest) => Ok(rest.to_string_lossy().into_owned().into()),
+            Err(_) => Err(tf!(
+                "工具路径相对于工作区（{shown}），例如 src/main.rs；{raw} 不在工作区里",
+                "Tool paths are relative to the workspace ({shown}), such as src/main.rs; {raw} is outside it"
+            )),
+        }
     }
 
     /// The workspace as an open directory. File tools resolve and use every path through
@@ -130,6 +159,7 @@ impl Workspace {
         relative: &str,
         allow_new: bool,
     ) -> Result<PathBuf, String> {
+        let relative = &*self.within(relative)?;
         let path = clean(validate_relative(relative)?);
         let resolved = match self.canonical(dir, &path) {
             Ok(resolved) => resolved,
@@ -258,7 +288,7 @@ impl Workspace {
         relative: &str,
         allow_new: bool,
     ) -> Result<PathBuf, String> {
-        let path = clean(validate_relative(relative)?);
+        let path = clean(validate_relative(&self.within(relative)?)?);
         let name = path.file_name().ok_or(t!(
             "不能修改或删除工作区根目录",
             "Cannot modify or delete the workspace root directory"
@@ -280,7 +310,7 @@ impl Workspace {
     /// A directory path for `create_dir_all`, resolved like `locate` up to its deepest
     /// level that exists, with the missing names appended unchanged.
     pub(super) fn locate_tree(&self, dir: &Dir, relative: &str) -> Result<PathBuf, String> {
-        let path = checked(relative)?;
+        let path = checked(&self.within(relative)?)?;
         let mut existing = path.as_path();
         let mut missing = Vec::new();
         while !existing.as_os_str().is_empty() && dir.symlink_metadata(existing).is_err() {
@@ -297,6 +327,7 @@ impl Workspace {
     }
 
     pub(super) fn resolve(&self, relative: &str, allow_new: bool) -> Result<PathBuf, String> {
+        let relative = &*self.within(relative)?;
         let relative = validate_relative(relative)?;
         let path = self.root.join(relative);
         let resolved = match fs::symlink_metadata(&path) {
