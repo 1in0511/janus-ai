@@ -148,6 +148,65 @@ fn open(path: &Path, create: bool) -> io::Result<Connection> {
     Ok(connection)
 }
 
+/// Writes a consistent copy of the database to `target`, by way of a file beside it so
+/// that a copy cut short never takes the name, then keeps the `keep` newest copies in
+/// its folder. The copy holds the API keys too, so it is kept to the user like the
+/// database.
+pub(super) fn back_up(path: &Path, target: &Path, keep: usize) -> io::Result<()> {
+    let directory = target
+        .parent()
+        .ok_or_else(|| io::Error::other("invalid backup path"))?;
+    if !directory.exists() {
+        fs::create_dir_all(directory)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(directory, fs::Permissions::from_mode(0o700));
+        }
+    }
+    let partial = target.with_extension("partial");
+    let _ = fs::remove_file(&partial);
+    let connection =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(error)?;
+    connection
+        .busy_timeout(Duration::from_secs(5))
+        .map_err(error)?;
+    let copied = connection
+        .execute("VACUUM INTO ?1", [partial.to_string_lossy()])
+        .map_err(error);
+    drop(connection);
+    if let Err(failure) = copied {
+        let _ = fs::remove_file(&partial);
+        return Err(failure);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&partial, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&partial, target)?;
+    let mut copies = Vec::new();
+    for copy in fs::read_dir(directory)?.filter_map(|entry| entry.ok().map(|entry| entry.path())) {
+        let Some(name) = copy.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("state-") {
+            continue;
+        }
+        if name.ends_with(".sqlite3") {
+            copies.push(copy);
+        } else if name.ends_with(".partial") {
+            // A copy an earlier day's Janus was stopped in the middle of.
+            let _ = fs::remove_file(copy);
+        }
+    }
+    copies.sort();
+    for old in copies.iter().rev().skip(keep) {
+        let _ = fs::remove_file(old);
+    }
+    Ok(())
+}
+
 pub(super) fn save(path: &Path, batch: &Batch) -> io::Result<()> {
     let mut connection = open(path, true)?;
     let transaction = connection.transaction().map_err(error)?;

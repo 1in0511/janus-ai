@@ -13,6 +13,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// Days whose copy of the database is kept in `backups/`.
+const KEPT_BACKUPS: usize = 3;
+/// A database larger than this is not copied each day, so the copies do not crowd the
+/// disk.
+const MAX_BACKUP_BYTES: u64 = 1 << 30;
+
 pub(crate) struct Store {
     pub path: PathBuf,
     revisions: RefCell<HashMap<u64, u64>>,
@@ -154,6 +160,40 @@ impl Store {
         }
         self.revisions.borrow_mut().clear();
         Ok(backup)
+    }
+
+    /// Starts a copy of the database for today in `backups/` beside it, unless one is
+    /// there already, and keeps the newest few: a file that a failing disk or a bad
+    /// upgrade damaged can be replaced by an earlier day's. It runs as the store's
+    /// background work, so a save waits for it instead of for a lock, and a copy that
+    /// fails never counts as a failed save. Attachments are not copied.
+    pub(crate) fn back_up(&self) {
+        if self.pending.borrow().is_some() {
+            return;
+        }
+        let Some(target) = self.backup_target() else {
+            return;
+        };
+        let path = self.path.clone();
+        *self.pending.borrow_mut() = Some(std::thread::spawn(move || {
+            if let Err(error) = database::back_up(&path, &target, KEPT_BACKUPS) {
+                eprintln!("Janus backup: {error}");
+            }
+            Ok(())
+        }));
+    }
+
+    fn backup_target(&self) -> Option<PathBuf> {
+        let size = fs::metadata(&self.path).ok()?.len();
+        if size == 0 || size > MAX_BACKUP_BYTES {
+            return None;
+        }
+        let target = self
+            .path
+            .parent()?
+            .join("backups")
+            .join(format!("state-{}.sqlite3", crate::domain::date::today()));
+        (!target.exists()).then_some(target)
     }
 
     fn batch(&self, state: &SavedState) -> Batch {

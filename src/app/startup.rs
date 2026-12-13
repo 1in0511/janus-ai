@@ -35,6 +35,7 @@ impl JanusApp {
             }
         };
         if let Some(store) = &store {
+            store.back_up();
             // Snapshots of workspaces not used for a while take room for nothing.
             let folders = store.snapshot_folders();
             std::thread::spawn(move || crate::workspace::snapshots::prune(&folders));

@@ -129,6 +129,8 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 - Windows：`%LOCALAPPDATA%\Janus`
 - Linux：`$XDG_DATA_HOME/janus`
 
+その日最初の起動時に、Janus は同じディレクトリの `backups/` に `state.sqlite3` のコピーを保存し（本人だけが読めます）、新しい 3 つを残します。添付ファイルは含まれません。戻すときは Janus を終了し、そのコピーで `state.sqlite3` を置き換えてください。
+
 「Settings → Data」では、すべての会話を 1 つのファイルに書き出し、あとで読み込めます（既存の記録は上書きせず追加します）。ChatGPT や Claude のデータエクスポート（.zip ファイル、またはその中の conversations.json）も読み込めます。各会話は最後に表示されていた分岐のまま、ワークスペースのないチャットとして、テキストと Claude が抽出した添付ファイルとともに取り込まれます。同じ画面の「Export settings」は、モデルサービス（API キーとリクエストヘッダーを含む）、MCP サーバー、保存したプロンプトなどの設定を、本人だけが読めるファイルに書き出します。別のコンピューターで「Import settings」から読み込むと、確認のあとそこの設定を置き換えます。会話はそのままです。
 
 コマンドのホームとキャッシュは別に、`~/Library/Caches/Janus`、`%LOCALAPPDATA%\Janus` または `$XDG_CACHE_HOME/janus` の `sandbox/` に保存され、いつでも削除できます。
@@ -155,6 +157,7 @@ Janus は、メッセージと添付ファイル、ワークスペースのチ�
 - **コンテキストウィンドウを超える**：Janus は各モデルのウィンドウをサービスか Models.dev から読み取ります。プロキシやゲートウェイの上限がそれより小さいときは、「Advanced connection → Context window → Set manually」で設定します。
 - **プロキシ環境で接続できない**：Janus は `HTTPS_PROXY` などの一般的なプロキシ環境変数を読み取ります。ない場合は「Settings → Model services → Network proxy」で設定します。
 - **Windows や Linux でコマンドが失敗する**：Bubblewrap が必要で、Windows では WSL2 の中に入れます（[ワークスペースのコマンド](#ワークスペースのコマンド)を参照）。Windows では「Settings → Workspace and tools」で、サンドボックスなしの PowerShell 実行に切り替えることもできます。
+- **履歴が壊れた、会話が見当たらない**：Janus を終了し、[データの保存場所](#データの保存場所)の `backups/` にある前の日のコピーで `state.sqlite3` を置き換えてください。
 - **Janus が突然終了した**：[データの保存場所](#データの保存場所)の `crash-reports/` にレポートがあります。個人的な内容がないか確認してから issue に添付してください。
 
 ## コントリビュート

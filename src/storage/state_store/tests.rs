@@ -1,5 +1,6 @@
 use super::*;
 mod attachments;
+mod backups;
 #[cfg(unix)]
 mod bench;
 mod commands;

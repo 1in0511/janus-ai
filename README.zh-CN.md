@@ -129,6 +129,8 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 - Windows：`%LOCALAPPDATA%\Janus`
 - Linux：`$XDG_DATA_HOME/janus`
 
+每天第一次启动时，Janus 会在同目录的 `backups/` 里保存一份 `state.sqlite3` 的副本（只有你能读），保留最近三份；附件不在其中。要恢复到某一天，先退出 Janus，再用那份副本替换 `state.sqlite3`。
+
 “设置 → 数据”可以把全部对话导出成一个文件，再导入回来（新增，不覆盖现有记录）。也可以导入 ChatGPT 或 Claude 导出的数据（.zip 文件或其中的 conversations.json）：每段对话按最后显示的分支导入为没有工作区的对话，保留文字以及 Claude 已提取文字的附件。这里的“导出设置”会把模型服务（含 API 密钥和请求头）、MCP 服务器、常用提示词和其他设置写进一个只有你能读的文件；在另一台电脑上用“导入设置”读入，确认后替换那里的设置，对话不受影响。
 
 命令的主目录和缓存单独保存在 `~/Library/Caches/Janus`、`%LOCALAPPDATA%\Janus` 或 `$XDG_CACHE_HOME/janus` 下的 `sandbox/` 中，可以随时删除。
@@ -155,6 +157,7 @@ Janus 会把你的消息、附件，以及工作区对话里的工具结果发�
 - **超出上下文窗口**：Janus 从服务或 Models.dev 读取每个模型的窗口。代理或网关允许的更小时，在“高级连接 → 上下文窗口 → 手动设置”里填写。
 - **在代理后面连不上**：Janus 会读取常用的代理环境变量（如 `HTTPS_PROXY`）；没有时，在“设置 → 模型服务 → 网络代理”里设置。
 - **Windows 或 Linux 上命令运行失败**：需要 Bubblewrap，Windows 上装在 WSL2 里，见[工作区命令](#工作区命令)；Windows 上也可以在“设置 → 工作区与工具”里改用 PowerShell 运行，但没有沙箱。
+- **历史记录损坏或对话不见了**：退出 Janus，用[数据目录](#数据位置) `backups/` 里之前某天的副本替换 `state.sqlite3`。
 - **Janus 意外退出**：[数据目录](#数据位置)的 `crash-reports/` 里有一份报告；检查过没有隐私内容后，可以附在 issue 里。
 
 ## 参与贡献
