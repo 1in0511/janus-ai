@@ -118,6 +118,41 @@ fn alternatives(source: &str) -> Vec<String> {
 }
 
 pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result<Value, String> {
+    let result = search(workspace, name, args)?;
+    let found = |result: &Value| result["matches"].as_array().is_some_and(|m| !m.is_empty());
+    // A regular expression written without `regex`, as models often write one, finds
+    // nothing as plain text; it is searched as one then.
+    let pattern = args["pattern"].as_str().unwrap_or_default();
+    if name == "search_files" && !flag(args, "regex") && !found(&result) && like_regex(pattern) {
+        let mut again = args.clone();
+        again["regex"] = json!(true);
+        if let Ok(mut again) = search(workspace, name, &again)
+            && found(&again)
+        {
+            let note = "No line holds the pattern as plain text, so it was searched as a regular expression (regex: true).";
+            again["note"] = json!(match again["note"].as_str() {
+                Some(more) => format!("{note} {more}"),
+                None => note.to_owned(),
+            });
+            return Ok(again);
+        }
+    }
+    Ok(result)
+}
+
+/// Whether a pattern reads as a regular expression: it uses alternation, a repeat or a
+/// class escape, and as one it cannot match an empty line, which would match them all.
+fn like_regex(pattern: &str) -> bool {
+    let marks = [
+        "|", ".*", ".+", "\\b", "\\d", "\\w", "\\s", "\\(", "\\.", "[^", "(?",
+    ];
+    (marks.iter().any(|mark| pattern.contains(mark))
+        || pattern.starts_with('^')
+        || pattern.ends_with('$'))
+        && regex::Regex::new(pattern).is_ok_and(|regex| !regex.is_match(""))
+}
+
+fn search(workspace: &Workspace, name: &str, args: &Value) -> Result<Value, String> {
     let dir = workspace.dir()?;
     let root = workspace.locate(
         &dir,

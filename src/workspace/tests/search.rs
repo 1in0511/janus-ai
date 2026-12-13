@@ -450,3 +450,28 @@ fn large_binary_files_do_not_use_up_what_search_reads_of_long_files() {
     assert_eq!(found["skipped_files"], 6);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_regular_expression_written_without_regex_is_searched_as_one_when_nothing_matches() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    fs::write(
+        root.join("main.rs"),
+        "fn main() {}\nfn run(x: u8) {}\nlet a = b || c;\n",
+    )
+    .unwrap();
+    let get = |args: serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(&workspace.execute("search_files", &args.to_string()).output).unwrap()
+    };
+    let found = get(json!({"pattern":"fn main|fn run"}));
+    assert_eq!(found["matches"].as_array().unwrap().len(), 2, "{found}");
+    assert!(found["note"].as_str().unwrap().contains("regex: true"));
+    // Text that is there as written is found as written, with no note.
+    let found = get(json!({"pattern":"b || c"}));
+    assert_eq!(found["matches"].as_array().unwrap().len(), 1, "{found}");
+    assert!(found["note"].is_null(), "{found}");
+    // One that as an expression matches an empty line, and so every line, is not tried.
+    let found = get(json!({"pattern":"x || y"}));
+    assert!(found["matches"].as_array().unwrap().is_empty(), "{found}");
+    let _ = fs::remove_dir_all(root);
+}
