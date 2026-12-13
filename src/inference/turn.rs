@@ -171,7 +171,10 @@ async fn recover(
                         first.clone_from(&last);
                     }
                     let shown = visible.swap(false, std::sync::atomic::Ordering::Relaxed);
-                    if !error.retryable
+                    // A key, balance or model this service refuses: the next service that
+                    // serves the model is asked straight away, where there is one.
+                    let elsewhere = !error.retryable && error.elsewhere && !final_route;
+                    if !error.retryable && !elsewhere
                         || shown && !limits.restart
                         || error.unusable && attempt >= UNUSABLE_TRIES - 1
                     {
@@ -179,6 +182,14 @@ async fn recover(
                     }
                     if !error.unusable {
                         super::recovery::failed(route);
+                    }
+                    if elsewhere {
+                        retries += 1;
+                        progress(TurnProgress::Retrying {
+                            attempt: retries,
+                            delay: Duration::ZERO,
+                        });
+                        break;
                     }
                     let again_here = attempt + 1 < tries;
                     if !again_here && final_route {
@@ -260,13 +271,12 @@ async fn attempt_turn(
         };
         let wire = codec.retry(settings, &body, status.as_u16(), &error)?;
         let Some(wire) = wire else {
-            let mut failure = super::recovery::Failure::http(
+            return Err(super::recovery::Failure::http(
                 status.as_u16(),
                 explained(status.as_u16(), error),
                 retry_after,
-            );
-            failure.retryable &= !quota;
-            return Err(failure);
+            )
+            .out_of_quota(quota));
         };
         progress(TurnProgress::Requesting);
         response = super::transport::send_wire(&http, settings, &codec, wire).await?;
@@ -278,13 +288,12 @@ async fn attempt_turn(
             // The other protocol not being there either says nothing new: the first
             // refusal, such as a model that does not exist, is the one to read.
             if matches!(second, 404 | 405 | 501) {
-                let mut failure = super::recovery::Failure::http(
+                return Err(super::recovery::Failure::http(
                     status.as_u16(),
                     explained(status.as_u16(), error),
                     retry_after,
-                );
-                failure.retryable &= !quota;
-                return Err(failure);
+                )
+                .out_of_quota(quota));
             }
             let retry_after = super::recovery::retry_after(response.headers());
             let refusal = super::errors::refusal(response, &Secrets::of(settings)).await;
@@ -296,13 +305,12 @@ async fn attempt_turn(
                 response = super::transport::send_wire(&http, settings, &codec, wire).await?;
                 continue;
             }
-            let mut failure = super::recovery::Failure::http(
+            return Err(super::recovery::Failure::http(
                 second,
                 explained(second, refusal.message),
                 retry_after.or(refusal.delay),
-            );
-            failure.retryable &= !refusal.quota;
-            return Err(failure);
+            )
+            .out_of_quota(refusal.quota));
         }
     }
     progress(TurnProgress::Connected);
@@ -359,6 +367,7 @@ async fn attempt_turn(
                 retryable: super::errors::transient(&value),
                 delay: None,
                 unusable: false,
+                elsewhere: false,
             });
         }
         if let Some(error) = decoder.error.take() {
@@ -535,11 +544,15 @@ async fn attempt_turn(
     Ok(turn)
 }
 
-/// A finished turn as it can be used. DeepSeek's "server busy" finish is tried again, as
-/// the next try usually goes through, and tool calls whose arguments are not JSON are
-/// asked for once more, as a model that garbled them once seldom does so twice.
+/// A finished turn as it can be used. DeepSeek's "server busy" finish, and the finishes
+/// that say the service failed partway, are tried again, as the next try usually goes
+/// through, and tool calls whose arguments are not JSON are asked for once more, as a
+/// model that garbled them once seldom does so twice.
 fn checked(turn: Turn) -> super::recovery::Result<Turn> {
-    let busy = turn.finish_reason.as_deref() == Some("insufficient_system_resource");
+    let busy = matches!(
+        turn.finish_reason.as_deref(),
+        Some("insufficient_system_resource" | "network_error" | "abort" | "error")
+    );
     let garbled = turn.calls.iter().any(|call| {
         !call.arguments.trim().is_empty()
             && serde_json::from_str::<serde_json::Value>(&call.arguments).is_err()
@@ -571,5 +584,6 @@ fn stream_failure(decoder: &Decoder, error: &str, secrets: &Secrets) -> super::r
         retryable: decoder.error_transient,
         delay: None,
         unusable: false,
+        elsewhere: false,
     }
 }

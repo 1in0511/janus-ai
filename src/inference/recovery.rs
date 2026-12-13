@@ -13,6 +13,10 @@ pub(super) struct Failure {
     /// The service answered, but the model's answer was unusable, as an empty one: asked
     /// again once on the same service, which is not held to be failing for it.
     pub unusable: bool,
+    /// This service will not take the request soon, but another one may: a key it
+    /// refuses, a balance or quota used up, a model it does not have. Not tried again
+    /// here, but on the next service that serves the model.
+    pub elsewhere: bool,
 }
 impl Failure {
     pub(super) fn transient(message: impl Into<String>) -> Self {
@@ -21,6 +25,7 @@ impl Failure {
             retryable: true,
             delay: None,
             unusable: false,
+            elsewhere: false,
         }
     }
     pub(super) fn unusable(message: impl Into<String>) -> Self {
@@ -40,7 +45,16 @@ impl Failure {
             retryable: matches!(status, 408 | 429 | 500 | 502..=504 | 520..=524 | 529) && !settled,
             delay: retry_after,
             unusable: false,
+            elsewhere: matches!(status, 401..=404),
         }
+    }
+    /// Out of credit, or a day's quota used up: no try soon goes through on this service.
+    pub(super) fn out_of_quota(mut self, quota: bool) -> Self {
+        if quota {
+            self.retryable = false;
+            self.elsewhere = true;
+        }
+        self
     }
     pub(super) fn connection(error: reqwest::Error) -> Self {
         // A dropped or reset connection, before or during the response, is worth
@@ -52,6 +66,7 @@ impl Failure {
             retryable,
             delay: None,
             unusable: false,
+            elsewhere: false,
         }
     }
 }
@@ -62,6 +77,7 @@ impl From<String> for Failure {
             retryable: false,
             delay: None,
             unusable: false,
+            elsewhere: false,
         }
     }
 }

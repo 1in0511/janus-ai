@@ -55,6 +55,7 @@ impl ModelService {
     /// gateway, and `Auto` detects its protocol from the address and model as before.
     pub(crate) fn protocol(&self) -> ApiProtocol {
         match self.protocol {
+            ApiProtocol::Auto if self.google_openai() => ApiProtocol::ChatCompletions,
             ApiProtocol::Auto if self.gateway() => ApiProtocol::Auto,
             ApiProtocol::Auto => self.provider.protocol(),
             pinned => pinned,
@@ -63,6 +64,16 @@ impl ModelService {
     /// An OpenAI-compatible service at an address other than OpenAI's own.
     pub(crate) fn gateway(&self) -> bool {
         self.provider == Provider::OpenAi && !self.official_openai()
+    }
+    /// Google's OpenAI-compatible address for Gemini, `…/v1beta/openai`, which most
+    /// tools give: it speaks Chat Completions, not Gemini's own API at the same host.
+    pub(crate) fn google_openai(&self) -> bool {
+        reqwest::Url::parse(&self.base_url).is_ok_and(|url| {
+            url.host_str() == Some("generativelanguage.googleapis.com")
+                && url
+                    .path_segments()
+                    .is_some_and(|mut parts| parts.any(|part| part == "openai"))
+        })
     }
     pub(crate) fn official_openai(&self) -> bool {
         self.provider == Provider::OpenAi && self.base_url.starts_with(Provider::OpenAi.base_url())

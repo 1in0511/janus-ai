@@ -155,6 +155,13 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Model requests, from a review of how they are made:
+  - Google's OpenAI-compatible address for Gemini, `https://generativelanguage.googleapis.com/v1beta/openai`, which most tools give, was sent Gemini's own requests, so listing models failed and every chat answered 404 unless Chat Completions was set by hand; it now speaks Chat Completions.
+  - Gemini 3 over that protocol gets its calls' signatures back on the next request, which it otherwise refuses with "Function call is missing a thought_signature"; calls it did not make there get Google's stand-in.
+  - A chat whose earlier tool calls another service made, such as Kimi's `functions.search:0`, no longer fails every request once Claude or Mistral answers it: their ids are fitted to the rules those services keep.
+  - A refused key, an empty balance or a used-up quota on one service no longer ends the request where another configured service serves the model: that service is asked straight away. A request no service would take is still not sent on.
+  - Replies a service ended abnormally were taken as finished: Zhipu's `sensitive`, `network_error` and `model_context_window_exceeded`, vLLM's and SGLang's `abort` and OpenRouter's `error`. They are now reported, those that say the service failed partway are tried again, and a full context window is fitted as Claude's is.
+
 - Chats, from a review of how the window handles them:
   - Undoing a reply's file changes after the chat moved to another folder put the files back there, recreating deleted ones in a folder they never were in. A reply's changes are now undone only in the folder they were made in; elsewhere, or without a folder, the reply offers no undo, and back in that folder it does again.
   - Quitting while the history could not be read, so that nothing was being saved, closed the window without a word and lost the session's chats; it now asks first, as it does when a save fails.

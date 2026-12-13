@@ -104,7 +104,8 @@ impl Turn {
 
     pub(super) fn validate(mut self) -> Result<Self> {
         match self.finish_reason.as_deref() {
-            Some("context_window_exceeded") => {
+            // Zhipu names it `model_context_window_exceeded`.
+            Some("context_window_exceeded" | "model_context_window_exceeded") => {
                 return Err(tf!(
                     "模型上下文窗口超限（context_window_exceeded），未执行本轮工具。 {}",
                     "The model's context window was exceeded (context_window_exceeded), so no tools were run this turn. {}",
@@ -115,7 +116,18 @@ impl Turn {
             Some("length") => {
                 return Err(t!("模型输出达到长度限制（finish_reason=length），本轮未完成，未执行本轮工具；已保留收到的文本，可继续或调整模型输出限制。", "The model output hit the length limit (finish_reason=length), so this turn is incomplete and no tools were run; the received text is kept, and you can continue or raise the output limit.").into());
             }
-            Some(reason @ ("content_filter" | "insufficient_system_resource" | "pause_turn")) => {
+            // Zhipu ends with `sensitive` where others say `content_filter`, and with
+            // `network_error` for its own failures; vLLM and SGLang with `abort`, and
+            // OpenRouter with `error`, where the request failed partway.
+            Some(
+                reason @ ("content_filter"
+                | "sensitive"
+                | "insufficient_system_resource"
+                | "network_error"
+                | "abort"
+                | "error"
+                | "pause_turn"),
+            ) => {
                 return Err(tf!(
                     "模型服务中断了输出（finish_reason={reason}），本轮未完成，未执行本轮工具。",
                     "The model service cut off the output (finish_reason={reason}), so this turn is incomplete and no tools were run."

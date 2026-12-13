@@ -407,6 +407,28 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
         }
         if let Some(delta) = value.pointer("/choices/0/delta").filter(|v| v.is_object()) {
             patch(&mut patches, "/0/role".into(), json!("assistant"), false);
+            // Gemini 3 signs its calls (`extra_content.google.thought_signature`) and
+            // refuses a next request whose calls come back unsigned; the signature is
+            // kept by the call's id, which only a call's first part may carry.
+            for call in delta["tool_calls"].as_array().into_iter().flatten() {
+                let index = call["index"].as_u64().unwrap_or(0).to_string();
+                if let Some(id) = call["id"].as_str().filter(|id| !id.is_empty()) {
+                    state["call_ids"][&index] = json!(id);
+                }
+                if call["extra_content"].is_object()
+                    && let Some(id) = state["call_ids"][&index].as_str()
+                {
+                    patch(
+                        &mut patches,
+                        format!(
+                            "/0/call_extras/{}",
+                            id.replace('~', "~0").replace('/', "~1")
+                        ),
+                        call["extra_content"].clone(),
+                        false,
+                    );
+                }
+            }
             if let Some(s) = delta["encrypted_content"].as_str() {
                 patch(&mut patches, "/0/encrypted_content".into(), json!(s), true);
             }

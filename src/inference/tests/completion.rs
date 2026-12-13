@@ -4,7 +4,15 @@ use crate::domain::execution::{StepKind, StepStatus};
 #[test]
 fn interrupted_chat_turns_keep_text_and_never_execute_even_complete_tool_arguments() {
     for streaming in [false, true] {
-        for reason in ["length", "content_filter", "insufficient_system_resource"] {
+        for reason in [
+            "length",
+            "content_filter",
+            "sensitive",
+            "insufficient_system_resource",
+            "network_error",
+            "abort",
+            "error",
+        ] {
             let root = crate::workspace::fixture();
             let call = json!({
                 "index":0,"id":"write-1","type":"function",

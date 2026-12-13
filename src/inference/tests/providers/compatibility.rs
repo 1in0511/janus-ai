@@ -28,12 +28,12 @@ fn tool_roundtrip(provider: Provider, content_type: &str, first: &str) -> (Value
     fs::remove_dir_all(root).unwrap();
     let followup = body(&requests[1]);
     let history = followup["messages"].as_array().unwrap();
-    assert_eq!(history.last().unwrap()["tool_call_id"], "list-fixture");
+    assert_eq!(history.last().unwrap()["tool_call_id"], "listFix01");
     (history[history.len() - 2].clone(), steps)
 }
 
 fn call() -> Value {
-    json!({"index":0,"id":"list-fixture","type":"function","function":{"name":"list_directory","arguments":"{\"path\":\".\"}"}})
+    json!({"index":0,"id":"listFix01","type":"function","function":{"name":"list_directory","arguments":"{\"path\":\".\"}"}})
 }
 
 #[test]

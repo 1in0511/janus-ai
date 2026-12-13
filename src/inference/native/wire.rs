@@ -132,6 +132,14 @@ pub(crate) fn request(
     let messages = source["messages"]
         .as_array()
         .ok_or("Missing canonical messages")?;
+    let fitted;
+    let messages = match id_rule(service, api) {
+        Some(rule) => {
+            fitted = fit_call_ids(messages, rule);
+            &fitted
+        }
+        None => messages,
+    };
     let mut output = Vec::new();
     let mut system = Vec::new();
     let mut turn = 0;
@@ -171,6 +179,7 @@ pub(crate) fn request(
                     .filter(|m| m.is_object())
                     .cloned()
                     .unwrap_or_else(|| message.clone());
+                let extras = call_extras(&mut m);
                 if let Some(fields) = message.as_object() {
                     for (key, value) in fields {
                         if key != "content" || m.get("content").is_none() {
@@ -178,6 +187,7 @@ pub(crate) fn request(
                         }
                     }
                 }
+                sign_chat_calls(service, &mut m, &extras);
                 for key in ["content", "reasoning_details"] {
                     if let Some(items) = m[key].as_object() {
                         let mut items = items
@@ -639,6 +649,129 @@ fn openai_reasoning(model: &str) -> bool {
 /// Gemini 3 refuses a function call of the turn in progress without the thought
 /// signature it was written with, which a call written at another service or model
 /// never had. Google documents this stand-in for such calls.
+/// What a service requires of a tool call's id.
+#[derive(Clone, Copy)]
+enum IdRule {
+    /// Claude: letters, digits, `_` and `-`.
+    Anthropic,
+    /// Mistral: nine letters or digits.
+    Mistral,
+}
+
+fn id_rule(service: &ModelService, api: Api) -> Option<IdRule> {
+    match api {
+        Api::Anthropic => Some(IdRule::Anthropic),
+        Api::Chat if service.provider == Provider::Mistral => Some(IdRule::Mistral),
+        _ => None,
+    }
+}
+
+/// The calls of a chat another service made, such as Kimi's `functions.search:0`, with
+/// ids this service takes: a service refuses the whole request over one it does not.
+/// An id it takes is kept; another is made from it, the same for the call and for its
+/// result.
+fn fit_call_ids(messages: &[Value], rule: IdRule) -> Vec<Value> {
+    let fit = |id: &mut Value| {
+        if let Some(fitted) = id.as_str().and_then(|text| fit_id(text, rule)) {
+            *id = json!(fitted);
+        }
+    };
+    let mut messages = messages.to_vec();
+    for message in &mut messages {
+        if let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) {
+            for call in calls {
+                if call.get("id").is_some() {
+                    fit(&mut call["id"]);
+                }
+            }
+        }
+        if message.get("tool_call_id").is_some() {
+            fit(&mut message["tool_call_id"]);
+        }
+    }
+    messages
+}
+
+fn fit_id(id: &str, rule: IdRule) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let hash = || {
+        Sha256::digest(id.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    match rule {
+        IdRule::Anthropic => {
+            let allowed = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+            if !id.is_empty() && id.chars().all(allowed) {
+                return None;
+            }
+            let kept: String = id
+                .chars()
+                .map(|c| if allowed(c) { c } else { '_' })
+                .take(64)
+                .collect();
+            Some(format!("{kept}_{}", &hash()[..8]))
+        }
+        IdRule::Mistral => {
+            if id.len() == 9 && id.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return None;
+            }
+            Some(hash()[..9].to_owned())
+        }
+    }
+}
+
+/// What Gemini 3 sent with each of its calls over Chat Completions, by the call's id:
+/// on the call in a reply read whole, and kept apart while a streamed one came in.
+fn call_extras(recorded: &mut Value) -> serde_json::Map<String, Value> {
+    let mut extras = recorded
+        .as_object_mut()
+        .and_then(|fields| fields.remove("call_extras"))
+        .and_then(|extras| match extras {
+            Value::Object(extras) => Some(extras),
+            _ => None,
+        })
+        .unwrap_or_default();
+    for call in recorded["tool_calls"].as_array().into_iter().flatten() {
+        if let (Some(id), Some(extra)) = (
+            call["id"].as_str(),
+            call.get("extra_content").filter(|extra| extra.is_object()),
+        ) {
+            extras.insert(id.into(), extra.clone());
+        }
+    }
+    extras
+}
+
+/// Gives a replayed call back what Gemini 3 sent with it, its signature above all, as
+/// Google's address for OpenAI's protocol refuses unsigned calls of the turn in
+/// progress. A call Gemini did not make there, as after a change of model, gets
+/// Google's stand-in, as on Gemini's own protocol.
+fn sign_chat_calls(
+    service: &ModelService,
+    message: &mut Value,
+    extras: &serde_json::Map<String, Value>,
+) {
+    let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for call in calls.iter_mut() {
+        if let Some(extra) = call["id"].as_str().and_then(|id| extras.get(id)) {
+            call["extra_content"] = extra.clone();
+        }
+    }
+    let gemini_3 =
+        service.google_openai() && service.model.to_ascii_lowercase().contains("gemini-3");
+    if gemini_3
+        && !calls.iter().any(|call| call.get("extra_content").is_some())
+        && let Some(first) = calls.first_mut()
+    {
+        first["extra_content"] =
+            json!({"google":{"thought_signature":"skip_thought_signature_validator"}});
+    }
+}
+
 fn sign_foreign_calls(contents: &mut [Value]) {
     const STAND_IN: &str = "skip_thought_signature_validator";
     let start = contents
@@ -674,6 +807,105 @@ fn sign_foreign_calls(contents: &mut [Value]) {
 #[cfg(test)]
 mod signature_tests {
     use super::*;
+
+    #[test]
+    fn call_ids_another_service_made_are_fitted_to_claude_s_and_mistral_s_rules() {
+        let chat = |id: &str| {
+            vec![
+                json!({"role":"assistant","tool_calls":[{"id":id,"type":"function","function":{"name":"search","arguments":"{}"}}]}),
+                json!({"role":"tool","tool_call_id":id,"content":"found"}),
+            ]
+        };
+        for (rule, id, kept) in [
+            (IdRule::Anthropic, "toolu_01AbC-x", true),
+            (IdRule::Anthropic, "functions.search:0", false),
+            (IdRule::Mistral, "Ab3dE6gH9", true),
+            (IdRule::Mistral, "call_0123456789abcdef", false),
+            (IdRule::Mistral, "toolu_01AbC", false),
+        ] {
+            let fitted = fit_call_ids(&chat(id), rule);
+            let call = fitted[0]["tool_calls"][0]["id"].as_str().unwrap();
+            // The result names the call by the same id.
+            assert_eq!(fitted[1]["tool_call_id"], call);
+            assert_eq!(call == id, kept, "{id} became {call}");
+            match rule {
+                IdRule::Anthropic => assert!(
+                    call.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                ),
+                IdRule::Mistral => {
+                    assert!(call.len() == 9 && call.chars().all(|c| c.is_ascii_alphanumeric()))
+                }
+            }
+        }
+        // Two ids that differ only in what is left out stay apart.
+        let first = fit_id("functions.search:0", IdRule::Anthropic);
+        let second = fit_id("functions.search:1", IdRule::Anthropic);
+        assert_ne!(first, second);
+        // As Claude is sent them.
+        let mut messages = vec![json!({"role":"user","content":"Search"})];
+        messages.extend(chat("functions.search:0"));
+        let service = ModelService {
+            provider: Provider::Anthropic,
+            model: "claude-fixture".into(),
+            ..Default::default()
+        };
+        let sent = request(
+            &service,
+            Api::Anthropic,
+            json!({"messages":messages}),
+            json!([]),
+            200_000,
+        )
+        .unwrap()
+        .body;
+        let text = sent.to_string();
+        assert!(!text.contains("functions.search:0"), "{text}");
+        let used = sent["messages"][1]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|block| block["type"] == "tool_use")
+            .unwrap()["id"]
+            .clone();
+        assert_eq!(
+            sent["messages"][2]["content"][0]["tool_use_id"], used,
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn gemini_3_calls_at_google_s_openai_address_without_a_signature_get_the_stand_in() {
+        let service = |base_url: &str, model: &str| ModelService {
+            base_url: base_url.into(),
+            model: model.into(),
+            ..Default::default()
+        };
+        let google = "https://generativelanguage.googleapis.com/v1beta/openai";
+        let calls = || json!({"tool_calls":[{"id":"a"},{"id":"b"}]});
+        let mut message = calls();
+        sign_chat_calls(
+            &service(google, "gemini-3-pro-preview"),
+            &mut message,
+            &Default::default(),
+        );
+        assert_eq!(
+            message["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            "skip_thought_signature_validator"
+        );
+        assert!(message["tool_calls"][1].get("extra_content").is_none());
+        for (base_url, model) in [
+            (google, "gemini-2.5-flash"),
+            (
+                "https://openrouter.ai/api/v1",
+                "google/gemini-3-pro-preview",
+            ),
+        ] {
+            let mut message = calls();
+            sign_chat_calls(&service(base_url, model), &mut message, &Default::default());
+            assert_eq!(message, calls(), "{base_url} {model}");
+        }
+    }
 
     #[test]
     fn calls_of_the_turn_in_progress_without_a_signature_get_the_stand_in() {

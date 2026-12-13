@@ -236,3 +236,65 @@ fn calls_gemini_gives_no_id_get_one_no_other_round_has() {
     assert!(ids[0].starts_with("gemini_"), "{ids:?}");
     assert_ne!(ids[0], ids[1]);
 }
+
+#[test]
+fn gemini_3_signatures_over_openai_s_protocol_go_back_with_their_calls() {
+    let signature = json!({"google":{"thought_signature":"sig-1"}});
+    for streaming in [false, true] {
+        let root = crate::workspace::fixture();
+        let arguments = json!({"path":"."}).to_string();
+        let (head, tail) = arguments.split_at(4);
+        let first = if streaming {
+            sse(&[
+                json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-a","type":"function","extra_content":signature,"function":{"name":"list_directory","arguments":head}}]}}]}),
+                json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":tail}}]},"finish_reason":"tool_calls"}]}),
+            ]) + "data: [DONE]\n\n"
+        } else {
+            json!({"choices":[{"message":{"tool_calls":[{"id":"call-a","type":"function","extra_content":signature,"function":{"name":"list_directory","arguments":arguments}}]},"finish_reason":"tool_calls"}]}).to_string()
+        };
+        let done =
+            json!({"choices":[{"message":{"content":"done"},"finish_reason":"stop"}]}).to_string();
+        let (mut settings, server) = scripted_service(vec![
+            (
+                "200 OK",
+                if streaming {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                },
+                &first,
+            ),
+            ("200 OK", "application/json", &done),
+        ]);
+        settings.model = "gemini-3-flash-preview".into();
+        run_request(crate::agent::run(
+            &settings,
+            &messages(),
+            &crate::workspace::Workspace::open(&root).unwrap(),
+            |_| {},
+            |_| {},
+        ))
+        .unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        let sent = body(&requests[1]);
+        let call = sent["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|message| message["tool_calls"].get(0))
+            .unwrap_or_else(|| panic!("{sent}"))
+            .clone();
+        assert_eq!(call["id"], "call-a");
+        assert_eq!(call["extra_content"], signature, "streaming: {streaming}");
+        assert!(
+            sent["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|message| message.get("call_extras").is_none()),
+            "{sent}"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}

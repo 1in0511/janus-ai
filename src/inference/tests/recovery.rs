@@ -168,6 +168,62 @@ fn failover_pins_the_continuation_and_does_not_repeat_executed_tools() {
 }
 
 #[test]
+fn a_key_balance_or_quota_one_service_refuses_moves_on_to_the_next_that_serves_the_model() {
+    for (status, body) in [
+        ("401 Unauthorized", r#"{"error":{"message":"invalid key"}}"#),
+        (
+            "402 Payment Required",
+            r#"{"error":{"message":"Insufficient Balance"}}"#,
+        ),
+        (
+            "429 Too Many Requests",
+            r#"{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","code":"insufficient_quota"}}"#,
+        ),
+    ] {
+        let (mut settings, refused) = scripted_service(vec![(status, "application/json", body)]);
+        let (mut fallback, healthy) = scripted_service(vec![("200 OK", "application/json", DONE)]);
+        settings.model = "elsewhere-fixture".into();
+        fallback.id = 2;
+        fallback.model = settings.model.clone();
+        settings.other_services.push(fallback.connection);
+        let turn = run_request(super::super::request_turn(
+            &settings,
+            || crate::inference::request_body(&settings, &[]),
+            |_| {},
+            |_| {},
+        ))
+        .unwrap();
+        assert_eq!(turn.text, "done", "{status}");
+        assert_eq!(turn.service_id, Some(2));
+        assert_eq!(refused.join().unwrap().len(), 1);
+        assert_eq!(healthy.join().unwrap().len(), 1);
+    }
+    // A request no service would take is not sent to the next.
+    let (mut settings, refused) = scripted_service(vec![(
+        "400 Bad Request",
+        "application/json",
+        r#"{"error":{"message":"bad field"}}"#,
+    )]);
+    let (mut fallback, unused) = scripted_service(vec![]);
+    settings.model = "elsewhere-fixture".into();
+    fallback.id = 2;
+    fallback.model = settings.model.clone();
+    settings.other_services.push(fallback.connection);
+    let error = run_request(super::super::request_turn(
+        &settings,
+        || crate::inference::request_body(&settings, &[]),
+        |_| {},
+        |_| {},
+    ))
+    .err()
+    .unwrap();
+    assert!(error.contains("bad field"), "{error}");
+    assert!(!error.contains("自动恢复"), "{error}");
+    assert_eq!(refused.join().unwrap().len(), 1);
+    assert!(unused.join().unwrap().is_empty());
+}
+
+#[test]
 fn retry_after_respects_dates_and_cancellation_interrupts_backoff() {
     use super::super::recovery::{delay, retry_after};
     let mut headers = reqwest::header::HeaderMap::new();
@@ -496,16 +552,23 @@ fn an_empty_answer_is_asked_for_once_more_and_used_up_quota_not_at_all() {
     assert_eq!(requests, 1);
     // DeepSeek's "server busy" finish is tried again (here before it showed anything:
     // text already shown is taken back only where the caller allows restarts).
-    let (result, requests) = ask(vec![
-        (
-            "200 OK",
-            "application/json",
-            r#"{"choices":[{"message":{"content":""},"finish_reason":"insufficient_system_resource"}]}"#,
-        ),
-        ("200 OK", "application/json", DONE),
-    ]);
-    assert_eq!(result.unwrap().text, "done");
-    assert_eq!(requests, 2);
+    // So are the finishes that say the service failed partway: Zhipu's, vLLM's and
+    // SGLang's, and OpenRouter's.
+    for reason in [
+        "insufficient_system_resource",
+        "network_error",
+        "abort",
+        "error",
+    ] {
+        let failed =
+            format!(r#"{{"choices":[{{"message":{{"content":""}},"finish_reason":"{reason}"}}]}}"#);
+        let (result, requests) = ask(vec![
+            ("200 OK", "application/json", failed.leak()),
+            ("200 OK", "application/json", DONE),
+        ]);
+        assert_eq!(result.unwrap().text, "done", "{reason}");
+        assert_eq!(requests, 2);
+    }
     // Tool arguments that are not JSON are asked for once more.
     let (result, requests) = ask(vec![
         (

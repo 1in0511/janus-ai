@@ -236,16 +236,18 @@ fn a_request_too_long_said_inside_the_stream_is_marked_for_refitting() {
         .unwrap();
     assert!(decoder.error_context_limit);
     assert!(!decoder.error_transient);
-    // Claude stops when the window fills up.
-    let turn = crate::inference::types::Turn {
-        finish_reason: Some("context_window_exceeded".into()),
-        ..Default::default()
-    };
-    let error = turn.validate().err().unwrap();
-    assert!(
-        error.contains(crate::inference::CONTEXT_LIMIT_TAG),
-        "{error}"
-    );
+    // Claude stops when the window fills up, and Zhipu's GLM.
+    for reason in ["context_window_exceeded", "model_context_window_exceeded"] {
+        let turn = crate::inference::types::Turn {
+            finish_reason: Some(reason.into()),
+            ..Default::default()
+        };
+        let error = turn.validate().err().unwrap();
+        assert!(
+            error.contains(crate::inference::CONTEXT_LIMIT_TAG),
+            "{error}"
+        );
+    }
     // Words other services use.
     for text in [
         "Invalid request: Your request exceeded model token limit: 131072",

@@ -48,7 +48,7 @@ fn qwen_kimi_glm_deepseek_and_other_official_compatible_apis_keep_tools_and_reas
         Provider::HuggingFace,
         Provider::ModelScope,
     ] {
-        let first = json!({"choices":[{"message":{"content":"","reasoning_content":"Check the directory","tool_calls":[{"id":"list-fixture","type":"function","function":{"name":"list_directory","arguments":"{\"path\":\".\"}"}}]},"finish_reason":"tool_calls"}]});
+        let first = json!({"choices":[{"message":{"content":"","reasoning_content":"Check the directory","tool_calls":[{"id":"listFix01","type":"function","function":{"name":"list_directory","arguments":"{\"path\":\".\"}"}}]},"finish_reason":"tool_calls"}]});
         let first = first.to_string();
         let (mut settings, server) = scripted_service(vec![
             ("200 OK", "application/json", &first),
@@ -87,7 +87,7 @@ fn qwen_kimi_glm_deepseek_and_other_official_compatible_apis_keep_tools_and_reas
             history[history.len() - 2]["reasoning_content"],
             "Check the directory"
         );
-        assert_eq!(history.last().unwrap()["tool_call_id"], "list-fixture");
+        assert_eq!(history.last().unwrap()["tool_call_id"], "listFix01");
         assert_eq!(
             followup.get("stream_options").is_none(),
             matches!(
@@ -134,6 +134,43 @@ fn native_json_errors_are_reported_and_credentials_are_redacted() {
         assert!(!error.contains("test-credential"));
         assert!(error.contains("invalid"));
         server.join().unwrap();
+    }
+}
+
+#[test]
+fn google_s_openai_compatible_address_for_gemini_speaks_chat_completions() {
+    for (provider, base, expected) in [
+        (
+            Provider::Gemini,
+            "https://generativelanguage.googleapis.com/v1beta",
+            Api::Gemini,
+        ),
+        (
+            Provider::Gemini,
+            "https://generativelanguage.googleapis.com/v1beta/openai/",
+            Api::Chat,
+        ),
+        (
+            Provider::OpenAi,
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            Api::Chat,
+        ),
+        (
+            Provider::OpenAi,
+            "https://generativelanguage.googleapis.com/v1beta",
+            Api::Gemini,
+        ),
+    ] {
+        let settings = Settings {
+            connection: crate::domain::settings::ModelService {
+                provider,
+                base_url: base.into(),
+                model: "gemini-2.5-flash".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(support::wire_api(&settings), expected, "{base}");
     }
 }
 
