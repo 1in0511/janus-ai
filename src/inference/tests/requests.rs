@@ -252,7 +252,7 @@ fn an_output_limit_the_service_refuses_is_left_to_its_own_default() {
         let received = server.join().unwrap();
         assert_eq!(received.len(), 3);
         assert!(
-            received[0].contains(r#""max_tokens":32000"#),
+            received[0].contains(r#""max_tokens":32768"#),
             "{}",
             received[0]
         );

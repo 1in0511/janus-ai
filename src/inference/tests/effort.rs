@@ -346,8 +346,12 @@ fn a_reply_may_be_as_long_as_the_model_writes_where_the_service_would_stop_it_sh
         crate::inference::requested_output(&deepseek.connection),
         Some(8192)
     );
-    // Within a quarter of the window, and 32K.
-    for (window, output, asked) in [(131_072, 65_536, 32_000), (16_384, 16_384, 4096)] {
+    // Within a quarter of the window, and 64K.
+    for (window, output, asked) in [
+        (131_072, 65_536, 32_768),
+        (16_384, 16_384, 4096),
+        (1_048_576, 393_216, 64_000),
+    ] {
         let mut kimi = listed(
             Provider::Moonshot,
             "kimi-fixture",

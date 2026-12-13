@@ -429,7 +429,7 @@ pub(crate) fn request(
             b
         }
         Api::Anthropic => {
-            let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"max_tokens":service.max_output_tokens.or(service.default_output).unwrap_or(8192)});
+            let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"max_tokens":service.max_output_tokens.or_else(|| default_output(service, Api::Anthropic)).unwrap_or(8192)});
             if !system.is_empty() {
                 // Claude caches only up to explicit breakpoints. One closes the stable
                 // tools + system prefix, so every request of the conversation reads it.
@@ -591,7 +591,10 @@ pub(crate) fn validate(service: &ModelService, api: Api, has_pdf: bool) -> Resul
 pub(crate) fn default_output(service: &ModelService, api: Api) -> Option<u32> {
     match api {
         Api::Chat if !service.official_openai() => service.default_output,
-        Api::Anthropic => service.default_output,
+        // As much as Claude is given to think adaptively.
+        Api::Anthropic => service
+            .default_output
+            .map(|tokens| tokens.min(super::reasoning::ANTHROPIC_MAX_TOKENS)),
         _ => None,
     }
 }

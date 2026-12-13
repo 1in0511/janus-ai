@@ -210,14 +210,15 @@ impl ModelService {
 
     /// How long a reply to ask for when no output limit is set: as long as the model
     /// writes, where the service or catalog says, within a quarter of its window and
-    /// 32K. Some services otherwise stop replies at a default of a few thousand tokens,
-    /// or even 1024, cutting off a file being written in one tool call.
+    /// 64K, what DeepSeek gives a thinking model. Some services otherwise stop replies at
+    /// a default of a few thousand tokens, or even 1024, cutting off a file being written
+    /// in one tool call.
     pub(crate) fn default_output(&self) -> Option<u32> {
         if self.max_output_tokens.is_some() {
             return None;
         }
         let output = self.model_contexts.get(&self.model)?.output?;
-        Some(output.min(self.context_window() / 4).min(32_000))
+        Some(output.min(self.context_window() / 4).min(64_000))
     }
 
     /// The service now comes from another provider: its official URL is filled in, and
