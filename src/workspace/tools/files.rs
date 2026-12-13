@@ -297,6 +297,8 @@ fn document(path: &Path) -> Option<&'static str> {
         Some(crate::office::Kind::Email) => Some(t!("电子邮件", "Email message")),
         Some(crate::office::Kind::Outlook) => Some(t!("Outlook 邮件", "Outlook message")),
         Some(crate::office::Kind::Zip) => Some(t!("ZIP 压缩包", "ZIP archive")),
+        Some(crate::office::Kind::Tar) => Some(t!("tar 归档", "tar archive")),
+        Some(crate::office::Kind::Gzip) => Some(t!("gzip 压缩文件", "gzip file")),
         None => None,
     }
 }

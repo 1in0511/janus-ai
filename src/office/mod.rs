@@ -17,6 +17,7 @@ mod mail;
 mod open;
 mod ppt;
 mod rtf;
+mod tar;
 #[cfg(test)]
 pub(crate) mod tests;
 mod xls;
@@ -50,6 +51,8 @@ pub(crate) enum Kind {
     Outlook,
     /// A ZIP archive, its files listed and read.
     Zip,
+    Tar,
+    Gzip,
 }
 
 impl Kind {
@@ -68,6 +71,8 @@ impl Kind {
             Kind::Ppt => compound::compound(bytes) || bytes.starts_with(b"PK\x03\x04"),
             Kind::Outlook => compound::compound(bytes),
             Kind::Zip => bytes.starts_with(b"PK\x03\x04"),
+            Kind::Tar => tar::header(bytes),
+            Kind::Gzip => bytes.starts_with(b"\x1f\x8b"),
             Kind::Email => mail::message_like(bytes),
             _ => bytes.starts_with(b"PK\x03\x04"),
         }
@@ -92,6 +97,8 @@ pub(crate) fn kind(name: &str) -> Option<Kind> {
         "eml" => Some(Kind::Email),
         "msg" => Some(Kind::Outlook),
         "zip" => Some(Kind::Zip),
+        "tar" => Some(Kind::Tar),
+        "gz" | "tgz" => Some(Kind::Gzip),
         _ => None,
     }
 }
@@ -144,7 +151,12 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
         }
     }
     let depth = NESTING.get();
-    if depth >= 3 && matches!(kind, Kind::Zip | Kind::Email | Kind::Outlook) {
+    if depth >= 3
+        && matches!(
+            kind,
+            Kind::Zip | Kind::Tar | Kind::Gzip | Kind::Email | Kind::Outlook
+        )
+    {
         return Err(t!("文件嵌套太深", "The file is nested too deeply").into());
     }
     NESTING.set(depth + 1);
@@ -199,7 +211,9 @@ fn read(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, String> {
         },
         Kind::Email => mail::eml(bytes, budget).or_else(|| web_page(bytes, budget)),
         Kind::Outlook => mail::msg(bytes, budget),
-        Kind::Zip => bundle::text(bytes, budget),
+        Kind::Zip => bundle::zip(bytes, budget),
+        Kind::Tar => bundle::tar(bytes, budget),
+        Kind::Gzip => bundle::gzip(bytes, budget),
         Kind::Doc => Some(doc::text(bytes, budget).map_err(|problem| {
             match problem {
                 doc::Problem::Encrypted => t!(
@@ -226,7 +240,9 @@ fn read(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, String> {
                 | Kind::Ppt
                 | Kind::Email
                 | Kind::Outlook
-                | Kind::Zip => None,
+                | Kind::Zip
+                | Kind::Tar
+                | Kind::Gzip => None,
             }
         }
     }

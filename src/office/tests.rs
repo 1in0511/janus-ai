@@ -1768,7 +1768,7 @@ fn zip_archives_list_their_files_and_give_the_text_of_those_janus_reads() {
         .map(|(name, content)| (name.as_slice(), content.as_slice(), 0))
         .collect();
     let archive = zip_files(&entries);
-    let limited = super::bundle::text(&archive, 2000).unwrap();
+    let limited = super::bundle::zip(&archive, 2000).unwrap();
     assert!(
         limited.contains("[41 more files are not shown"),
         "{limited}"
@@ -1777,5 +1777,166 @@ fn zip_archives_list_their_files_and_give_the_text_of_those_janus_reads() {
         text(Kind::Zip, &archive, 2000)
             .unwrap()
             .contains("The text stops here")
+    );
+}
+
+/// A tar header for a file of that name and size field, with its checksum.
+fn tar_header(name: &[u8], size: [u8; 12], kind: u8, prefix: &[u8]) -> Vec<u8> {
+    let mut header = vec![0u8; 512];
+    header[..name.len().min(100)].copy_from_slice(&name[..name.len().min(100)]);
+    header[100..108].copy_from_slice(b"0000644\0");
+    header[124..136].copy_from_slice(&size);
+    header[156] = kind;
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    header[345..345 + prefix.len()].copy_from_slice(prefix);
+    header[148..156].copy_from_slice(b"        ");
+    let sum: u32 = header.iter().map(|&byte| u32::from(byte)).sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    header
+}
+
+fn octal_size(size: usize) -> [u8; 12] {
+    format!("{size:011o}\0").into_bytes().try_into().unwrap()
+}
+
+/// A tar archive of `(name, content, kind)` entries, each after its header and padded to
+/// whole blocks.
+fn tar_entries(entries: &[(&[u8], &[u8], u8)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, content, kind) in entries {
+        out.extend(tar_header(name, octal_size(content.len()), *kind, b""));
+        out.extend(*content);
+        out.resize(out.len().div_ceil(512) * 512, 0);
+    }
+    out.extend([0; 1024]);
+    out
+}
+
+fn gzipped(bytes: &[u8], name: Option<&str>) -> Vec<u8> {
+    use std::io::Write;
+    let mut builder = flate2::GzBuilder::new();
+    if let Some(name) = name {
+        builder = builder.filename(name);
+    }
+    let mut encoder = builder.write(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[test]
+fn tar_and_gzip_archives_list_their_files_and_give_the_text_of_those_janus_reads() {
+    let docx = zip(
+        &[(
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:r><w:t>报告正文</w:t></w:r></w:p></w:body></w:document>",
+        )],
+        &[],
+    );
+    let long = format!("{}deep.txt", "a/".repeat(60));
+    let mut long_body = long.clone().into_bytes();
+    long_body.push(0);
+    let record = "path=资料/计划.md\n";
+    let pax = format!("{} {record}", record.len() + 3);
+    let mut archive = tar_entries(&[
+        (b"./", b"", b'5'),
+        (b"./notes.txt", "会议纪要\n第二行".as_bytes(), b'0'),
+        (b"./._notes.txt", b"\0\x05\x16\x07", b'0'),
+        (b"././@LongLink", &long_body, b'L'),
+        (long.as_bytes(), b"long file", b'0'),
+        (b"PaxHeader/x", pax.as_bytes(), b'x'),
+        (b"x", "# 计划".as_bytes(), b'0'),
+        (b"link", b"", b'2'),
+        (b"dup.txt", b"old", b'0'),
+        (b"dup.txt", b"new", b'0'),
+        (b"data/report.docx", &docx, b'0'),
+    ]);
+    // A POSIX name too long for its field keeps its start in the prefix.
+    let end = archive.len() - 1024;
+    let mut prefixed = tar_header(b"file.txt", octal_size(8), b'0', b"very/long/prefix");
+    prefixed.extend(b"prefixed");
+    prefixed.resize(1024, 0);
+    archive.splice(end..end, prefixed);
+    let expected = format!(
+        "# Files (6)\n- notes.txt (22 B)\n- {long} (9 B)\n- 资料/计划.md (8 B)\n- dup.txt (3 B)\n\
+         - data/report.docx (205 B)\n- very/long/prefix/file.txt (8 B)\n\n\
+         ## notes.txt\n会议纪要\n第二行\n\n## {long}\nlong file\n\n## 资料/计划.md\n# 计划\n\n\
+         ## dup.txt\nnew\n\n## data/report.docx\n报告正文\n\n## very/long/prefix/file.txt\nprefixed"
+    );
+    assert_eq!(kind("源码.TAR"), Some(Kind::Tar));
+    assert_eq!(text(Kind::Tar, &archive, usize::MAX).unwrap(), expected);
+    // Compressed, as `tar -z` writes `.tar.gz` and `.tgz` files.
+    assert_eq!(kind("源码.tar.gz"), Some(Kind::Gzip));
+    assert_eq!(kind("源码.tgz"), Some(Kind::Gzip));
+    let tgz = gzipped(&archive, Some("源码.tar"));
+    assert!(Kind::Gzip.holds(&tgz));
+    assert_eq!(text(Kind::Gzip, &tgz, usize::MAX).unwrap(), expected);
+    // One compressed file, by the name gzip keeps of it.
+    let log = gzipped("启动完成\nready".as_bytes(), Some("server.log"));
+    assert_eq!(
+        text(Kind::Gzip, &log, usize::MAX).unwrap(),
+        "# server.log\n\n启动完成\nready"
+    );
+    let unnamed = gzipped(b"plain words", None);
+    assert_eq!(
+        text(Kind::Gzip, &unnamed, usize::MAX).unwrap(),
+        "plain words"
+    );
+    // A cut-off file gives what is there.
+    let lines: String = (0..5000)
+        .map(|line| format!("line {line} of the log\n"))
+        .collect();
+    let whole = gzipped(lines.as_bytes(), Some("app.log"));
+    let cut = &whole[..whole.len() / 2];
+    let partial = text(Kind::Gzip, cut, usize::MAX).unwrap();
+    assert!(
+        partial.starts_with("# app.log\n\nline 0 of the log"),
+        "{partial}"
+    );
+    // A long one is read no further than the limit.
+    let big = gzipped(&lines.repeat(40).into_bytes(), Some("big.log"));
+    let start = text(Kind::Gzip, &big, 1000).unwrap();
+    assert!(
+        start.starts_with("# big.log\n\nline 0 of the log"),
+        "{start}"
+    );
+    assert!(start.len() < 1200 && start.contains("left out"), "{start}");
+    // A size past 8 GB is in binary; a cut-off archive gives the files before the cut.
+    let mut binary = [0u8; 12];
+    binary[0] = 0x80;
+    binary[11] = 5;
+    let mut sized = tar_header(b"five.txt", binary, b'0', b"");
+    sized.extend(b"12345");
+    sized.resize(1024, 0);
+    sized.extend(tar_header(b"cut.txt", octal_size(4000), b'0', b""));
+    sized.extend(b"the start");
+    assert_eq!(
+        text(Kind::Tar, &sized, usize::MAX).unwrap(),
+        "# Files (2)\n- five.txt (5 B)\n- cut.txt (9 B)\n\n## five.txt\n12345\n\n## cut.txt\nthe start"
+    );
+    // A size near the end of memory does not wrap around.
+    let mut huge = [0u8; 12];
+    huge[0] = 0x80;
+    huge[4..].copy_from_slice(&(u64::MAX - 1099).to_be_bytes());
+    let mut wrapping = tar_header(b"huge.bin", huge, b'0', b"");
+    wrapping.extend([0; 1024]);
+    assert!(
+        text(Kind::Tar, &wrapping, usize::MAX)
+            .unwrap()
+            .contains("huge.bin")
+    );
+    // Other files are not taken for archives, and binary data is not text.
+    assert!(!Kind::Tar.holds(&[b'x'; 600]));
+    assert!(text(Kind::Tar, &[b'x'; 600], usize::MAX).is_err());
+    assert!(!Kind::Gzip.holds(b"plain words"));
+    let noise: Vec<u8> = (0..1024).map(|at| (at * 7 % 256) as u8).collect();
+    assert!(text(Kind::Gzip, &gzipped(&noise, None), usize::MAX).is_err());
+    // Inside a ZIP archive.
+    let outer = zip_files(&[(b"src.tgz", &tgz, 0)]);
+    let nested = text(Kind::Zip, &outer, usize::MAX).unwrap();
+    assert!(nested.contains("## src.tgz\n# Files (6)"), "{nested}");
+    assert!(
+        nested.contains("## very/long/prefix/file.txt\nprefixed"),
+        "{nested}"
     );
 }
