@@ -178,25 +178,13 @@ pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, Str
     let mut archive = match parsed {
         Some(archive) => archive,
         None => {
-            let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
-                t!(
+            return foreign::chats(&bytes, &repository).unwrap_or_else(|| {
+                Err(t!(
                     "不是有效的 Janus 对话文件，也不是 ChatGPT 或 Claude 的导出",
                     "Not a valid Janus chat file, nor a ChatGPT or Claude export"
                 )
-            })?;
-            drop(bytes);
-            let chats = foreign::chats(&value, &repository).ok_or(t!(
-                "不是有效的 Janus 对话文件，也不是 ChatGPT 或 Claude 的导出",
-                "Not a valid Janus chat file, nor a ChatGPT or Claude export"
-            ))??;
-            if chats.len() > 10_000 {
-                return Err(t!(
-                    "一次最多导入 10000 个对话",
-                    "You can import up to 10000 chats at once"
-                )
-                .into());
-            }
-            return Ok(chats);
+                .into())
+            });
         }
     };
     if archive.version != VERSION {
@@ -206,12 +194,12 @@ pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, Str
         )
         .into());
     }
-    if archive.chats.len() > 10_000 {
-        return Err(t!(
-            "一次最多导入 10000 个对话",
-            "You can import up to 10000 chats at once"
-        )
-        .into());
+    if archive.chats.len() > foreign::MAX_CHATS {
+        return Err(tf!(
+            "一次最多导入 {} 个对话",
+            "You can import up to {} chats at once",
+            foreign::MAX_CHATS
+        ));
     }
     let mut imported = BTreeMap::new();
     for chat in &archive.chats {

@@ -35,29 +35,89 @@ pub(super) fn conversations_in_zip(
     Ok(bytes)
 }
 
-/// The chats in a ChatGPT or Claude export, oldest first; `None` when `value` is neither.
-pub(super) fn chats(value: &Value, repository: &Repository) -> Option<Result<Vec<Chat>, String>> {
-    let conversations = value.as_array()?;
-    let first = conversations.first()?;
-    let chatgpt = first.get("mapping").is_some();
-    if !chatgpt && first.get("chat_messages").is_none() {
-        return None;
-    }
-    let mut chats = Vec::new();
-    for conversation in conversations {
-        let chat = if chatgpt {
-            Ok(from_chatgpt(conversation))
-        } else {
-            from_claude(conversation, repository)
-        };
-        match chat {
-            Ok(Some(chat)) => chats.push(chat),
-            Ok(None) => {}
-            Err(error) => return Some(Err(error)),
+/// The most chats one import adds.
+pub(super) const MAX_CHATS: usize = 10_000;
+
+/// The chats in the ChatGPT or Claude export `bytes` hold, oldest first; `None` when they
+/// hold neither. Conversations are parsed one at a time, so a large export is never held
+/// whole as parsed JSON, which takes several times the room of its text.
+pub(super) fn chats(bytes: &[u8], repository: &Repository) -> Option<Result<Vec<Chat>, String>> {
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let outcome =
+        serde::Deserializer::deserialize_seq(&mut deserializer, Conversations { repository })
+            .ok()?;
+    deserializer.end().ok()?;
+    match outcome {
+        Outcome::Neither => None,
+        Outcome::Failed(error) => Some(Err(error)),
+        Outcome::Chats(mut chats) => {
+            chats.sort_by_key(|chat| chat.updated_at);
+            Some(Ok(chats))
         }
     }
-    chats.sort_by_key(|chat| chat.updated_at);
-    Some(Ok(chats))
+}
+
+enum Outcome {
+    Neither,
+    Failed(String),
+    Chats(Vec<Chat>),
+}
+
+/// Reads the list of conversations, turning each into a chat as it comes.
+struct Conversations<'a> {
+    repository: &'a Repository,
+}
+
+impl<'de> serde::de::Visitor<'de> for Conversations<'_> {
+    type Value = Outcome;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a list of conversations")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Outcome, A::Error> {
+        // The rest is passed over without being kept, so the list still ends as it should.
+        fn rest<'de, A: serde::de::SeqAccess<'de>>(
+            mut seq: A,
+            outcome: Outcome,
+        ) -> Result<Outcome, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(outcome)
+        }
+        // Told by the first conversation: ChatGPT's have a mapping, Claude's messages.
+        let mut kind = None;
+        let mut chats = Vec::new();
+        while let Some(conversation) = seq.next_element::<Value>()? {
+            let chatgpt = match kind {
+                Some(chatgpt) => chatgpt,
+                None if conversation.get("mapping").is_some() => true,
+                None if conversation.get("chat_messages").is_some() => false,
+                None => return rest(seq, Outcome::Neither),
+            };
+            kind = Some(chatgpt);
+            let chat = match chatgpt {
+                true => Ok(from_chatgpt(&conversation)),
+                false => from_claude(&conversation, self.repository),
+            };
+            match chat {
+                Ok(Some(_)) if chats.len() == MAX_CHATS => {
+                    let error = tf!(
+                        "一次最多导入 {} 个对话",
+                        "You can import up to {} chats at once",
+                        MAX_CHATS
+                    );
+                    return rest(seq, Outcome::Failed(error));
+                }
+                Ok(Some(chat)) => chats.push(chat),
+                Ok(None) => {}
+                Err(error) => return rest(seq, Outcome::Failed(error)),
+            }
+        }
+        Ok(match kind {
+            Some(_) => Outcome::Chats(chats),
+            None => Outcome::Neither,
+        })
+    }
 }
 
 fn from_chatgpt(conversation: &Value) -> Option<Chat> {
@@ -387,7 +447,9 @@ mod tests {
                       "parent": "c2", "children": []}
             }
         }]);
-        let chats = chats(&export, &repository()).unwrap().unwrap();
+        let chats = chats(export.to_string().as_bytes(), &repository())
+            .unwrap()
+            .unwrap();
         assert_eq!(chats.len(), 1);
         let chat = &chats[0];
         assert_eq!(chat.title, "Rust 生命周期");
@@ -407,6 +469,42 @@ mod tests {
     }
 
     #[test]
+    fn exports_are_read_a_conversation_at_a_time_up_to_the_limit() {
+        let repository = repository();
+        let said = |text: &str| {
+            json!({"uuid": text, "name": text, "chat_messages": [
+                {"sender": "human", "text": text, "content": []}
+            ]})
+        };
+        let export = Value::Array((0..3).map(|at| said(&at.to_string())).collect());
+        let found = chats(export.to_string().as_bytes(), &repository)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.len(), 3);
+        // One past the limit is said before any further conversation is turned into a
+        // chat, and the rest of the list is still read through.
+        let export = Value::Array(
+            (0..=MAX_CHATS)
+                .map(|at| said(&at.to_string()))
+                .chain([json!({"not": "a conversation"})])
+                .collect(),
+        );
+        let Some(Err(error)) = chats(export.to_string().as_bytes(), &repository) else {
+            panic!("one past the limit is refused");
+        };
+        assert!(error.contains("10000"), "{error}");
+        // Neither kind, an empty list, broken JSON or text after the list is no export.
+        for neither in [
+            &b"[]"[..],
+            b"[{\"other\": 1}, {\"mapping\": {}}]",
+            b"[{\"chat_messages\": []",
+            b"[] x",
+        ] {
+            assert!(chats(neither, &repository).is_none());
+        }
+    }
+
+    #[test]
     fn claude_exports_keep_attachments_as_text_files() {
         let repository = repository();
         let export = json!([
@@ -423,7 +521,9 @@ mod tests {
             ]},
             {"uuid": "2", "name": "Empty", "created_at": "2023-01-01T00:00:00Z", "chat_messages": []}
         ]);
-        let chats = chats(&export, &repository).unwrap().unwrap();
+        let chats = chats(export.to_string().as_bytes(), &repository)
+            .unwrap()
+            .unwrap();
         assert_eq!(chats.len(), 1, "a chat without messages is left out");
         let chat = &chats[0];
         assert_eq!(chat.title, "Summarize this");
@@ -447,8 +547,8 @@ mod tests {
             chat.messages[1].content,
             "Part one.\n\nPart two.\n\nAnd more."
         );
-        assert!(super::chats(&json!({"version": 2}), &repository).is_none());
-        assert!(super::chats(&json!([{"other": 1}]), &repository).is_none());
+        assert!(super::chats(br#"{"version": 2}"#, &repository).is_none());
+        assert!(super::chats(br#"[{"other": 1}]"#, &repository).is_none());
     }
 
     #[test]
