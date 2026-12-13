@@ -1,68 +1,91 @@
 //! Keys that belong to an input method rather than to Janus.
 
-use eframe::egui::{self, Event, ImeEvent, Key};
+use eframe::egui::{self, Event, ImeEvent};
 
-/// Takes out an Enter that picks or confirms what an input method is composing.
+/// Takes out the key presses an input method used for what it is composing.
 ///
-/// On Windows that key reaches egui as a plain Enter (the system reports it as
-/// "processed by the input method", and egui falls back to the physical key), so
-/// confirming Chinese or Japanese text would also send the message, add a line
-/// or close a dialog. An Enter is the input method's while a composition shows
-/// text, or when this frame's events commit or change one. `composing` carries
+/// On Windows such a key reaches egui as if it were typed (the system reports it
+/// as "processed by the input method", and egui falls back to the physical key),
+/// so Enter confirming Chinese or Japanese text would also send the message, Esc
+/// cancelling it would stop the reply or close a dialog, and Backspace would
+/// take a character out of the field as well. A key is the input method's while
+/// a composition shows text, or when what comes right after it in the frame is
+/// the input method committing or closing its composition. `composing` carries
 /// whether a composition was still showing at the end of the last frame.
-pub(crate) fn hold_composing_enter(events: &mut Vec<Event>, composing: &mut bool) {
+pub(crate) fn hold_input_method_keys(events: &mut Vec<Event>, composing: &mut bool) {
     if events
         .iter()
         .any(|event| matches!(event, Event::WindowFocused(false)))
     {
         *composing = false;
     }
-    let composed = events.iter().any(|event| {
-        matches!(
-            event,
-            Event::Ime(ImeEvent::Commit(_)) | Event::Ime(ImeEvent::Preedit(_))
-        )
-    });
+    // Whether the next key or input method event after each one ends a composition.
+    let mut ends_next = false;
+    let mut ended = vec![false; events.len()];
+    for (at, event) in events.iter().enumerate().rev() {
+        match event {
+            Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) => ends_next = true,
+            Event::Ime(ImeEvent::Preedit(_) | ImeEvent::Enabled) | Event::Text(_) => {
+                ends_next = false;
+            }
+            Event::Key { pressed: true, .. } => {
+                ended[at] = ends_next;
+                ends_next = false;
+            }
+            _ => {}
+        }
+    }
     let mut showing = *composing;
-    events.retain(|event| match event {
-        Event::Ime(ImeEvent::Preedit(text)) => {
-            showing = !text.is_empty();
-            true
+    let mut at = 0;
+    events.retain(|event| {
+        let used = ended[at];
+        at += 1;
+        match event {
+            Event::Ime(ImeEvent::Preedit(text)) => {
+                showing = !text.is_empty();
+                true
+            }
+            Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) => {
+                showing = false;
+                true
+            }
+            Event::Key { pressed: true, .. } => !(showing || used),
+            _ => true,
         }
-        Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) => {
-            showing = false;
-            true
-        }
-        Event::Key {
-            key: Key::Enter,
-            pressed: true,
-            ..
-        } => !(showing || composed),
-        _ => true,
     });
     *composing = showing;
 }
 
-/// [`hold_composing_enter`] for the window's input, with what is composing kept
-/// from one frame to the next. Nothing composes without a focused field.
-pub(crate) fn hold_window_composing_enter(context: &egui::Context, input: &mut egui::RawInput) {
+/// [`hold_input_method_keys`] for the window's input, with what is composing
+/// kept from one frame to the next. Nothing composes without a focused field.
+pub(crate) fn hold_window_input_method_keys(context: &egui::Context, input: &mut egui::RawInput) {
     let id = egui::Id::new("input-method-composing");
     let focused = context.memory(|memory| memory.focused().is_some());
     let mut composing = focused && context.data(|data| data.get_temp(id).unwrap_or(false));
-    hold_composing_enter(&mut input.events, &mut composing);
+    hold_input_method_keys(&mut input.events, &mut composing);
     context.data_mut(|data| data.insert_temp(id, composing));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::Modifiers;
+    use eframe::egui::{Key, Modifiers};
 
-    fn enter() -> Event {
+    fn press(key: Key) -> Event {
         Event::Key {
-            key: Key::Enter,
-            physical_key: Some(Key::Enter),
+            key,
+            physical_key: Some(key),
             pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn release(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
             repeat: false,
             modifiers: Modifiers::NONE,
         }
@@ -72,85 +95,146 @@ mod tests {
         Event::Ime(event)
     }
 
-    fn enters(events: &[Event]) -> usize {
+    fn presses(events: &[Event]) -> Vec<Key> {
         events
             .iter()
-            .filter(|event| {
-                matches!(
-                    event,
-                    Event::Key {
-                        key: Key::Enter,
-                        ..
-                    }
-                )
+            .filter_map(|event| match event {
+                Event::Key {
+                    key, pressed: true, ..
+                } => Some(*key),
+                _ => None,
             })
-            .count()
+            .collect()
+    }
+
+    fn frame(events: Vec<Event>, composing: &mut bool) -> Vec<Event> {
+        let mut events = events;
+        hold_input_method_keys(&mut events, composing);
+        events
     }
 
     #[test]
     fn the_enter_that_confirms_a_composition_on_windows_is_left_to_the_input_method() {
         // Windows: the key comes first, then the input method ends and commits.
         let mut composing = false;
-        let mut events = vec![
-            enter(),
-            ime(ImeEvent::Disabled),
-            ime(ImeEvent::Commit("nihao".into())),
-            ime(ImeEvent::Disabled),
-        ];
-        hold_composing_enter(&mut events, &mut composing);
-        assert_eq!(enters(&events), 0);
-        assert_eq!(events.len(), 3, "the commit still reaches the field");
+        let events = frame(
+            vec![
+                press(Key::Enter),
+                ime(ImeEvent::Disabled),
+                ime(ImeEvent::Commit("nihao".into())),
+                ime(ImeEvent::Disabled),
+                release(Key::Enter),
+            ],
+            &mut composing,
+        );
+        assert!(presses(&events).is_empty());
+        assert_eq!(events.len(), 4, "the commit still reaches the field");
         assert!(!composing);
 
         // The next Enter is the user's own and sends.
-        let mut events = vec![enter()];
-        hold_composing_enter(&mut events, &mut composing);
-        assert_eq!(enters(&events), 1);
+        let events = frame(vec![press(Key::Enter)], &mut composing);
+        assert_eq!(presses(&events), [Key::Enter]);
     }
 
     #[test]
-    fn an_enter_while_a_composition_shows_waits_even_when_the_commit_comes_later() {
+    fn esc_and_backspace_that_change_a_composition_on_windows_stay_with_it() {
         let mut composing = false;
-        let mut events = vec![ime(ImeEvent::Enabled), ime(ImeEvent::Preedit("ni".into()))];
-        hold_composing_enter(&mut events, &mut composing);
+        // Cancelling: the input method closes its composition with no commit.
+        let events = frame(
+            vec![
+                press(Key::Escape),
+                ime(ImeEvent::Disabled),
+                ime(ImeEvent::Disabled),
+            ],
+            &mut composing,
+        );
+        assert!(presses(&events).is_empty());
+        // Deleting a letter from it, when the input method gives no cursor.
+        let events = frame(
+            vec![press(Key::Backspace), ime(ImeEvent::Disabled)],
+            &mut composing,
+        );
+        assert!(presses(&events).is_empty());
+    }
+
+    #[test]
+    fn a_key_typed_before_a_composition_starts_in_the_same_frame_is_kept() {
+        let mut composing = false;
+        // Windows: Enter sends, then the first letter of the next words.
+        let events = frame(
+            vec![
+                press(Key::Enter),
+                press(Key::N),
+                ime(ImeEvent::Enabled),
+                ime(ImeEvent::Disabled),
+            ],
+            &mut composing,
+        );
+        assert_eq!(presses(&events), [Key::Enter, Key::N]);
+        // macOS: the letter goes to the input method alone.
+        let events = frame(
+            vec![
+                press(Key::Enter),
+                ime(ImeEvent::Preedit("n".into())),
+                ime(ImeEvent::Commit("n".into())),
+            ],
+            &mut composing,
+        );
+        assert_eq!(presses(&events), [Key::Enter]);
+        // Korean: the syllable is committed, then Enter arrives as itself.
+        let events = frame(
+            vec![
+                ime(ImeEvent::Preedit("한".into())),
+                ime(ImeEvent::Disabled),
+                ime(ImeEvent::Commit("한".into())),
+                press(Key::Enter),
+            ],
+            &mut composing,
+        );
+        assert_eq!(presses(&events), [Key::Enter]);
+    }
+
+    #[test]
+    fn a_key_while_a_composition_shows_waits_even_when_the_commit_comes_later() {
+        let mut composing = false;
+        frame(
+            vec![ime(ImeEvent::Enabled), ime(ImeEvent::Preedit("ni".into()))],
+            &mut composing,
+        );
         assert!(composing);
 
-        let mut events = vec![enter()];
-        hold_composing_enter(&mut events, &mut composing);
-        assert_eq!(enters(&events), 0);
+        let events = frame(vec![press(Key::Enter), press(Key::Escape)], &mut composing);
+        assert!(presses(&events).is_empty());
         assert!(composing);
 
-        let mut events = vec![ime(ImeEvent::Commit("你".into()))];
-        hold_composing_enter(&mut events, &mut composing);
+        frame(vec![ime(ImeEvent::Commit("你".into()))], &mut composing);
         assert!(!composing);
     }
 
     #[test]
-    fn enter_works_once_a_composition_is_cancelled_or_the_window_left() {
+    fn keys_work_once_a_composition_is_cancelled_or_the_window_left() {
         for end in [
             ime(ImeEvent::Preedit(String::new())),
             ime(ImeEvent::Disabled),
             Event::WindowFocused(false),
         ] {
             let mut composing = false;
-            hold_composing_enter(
-                &mut vec![ime(ImeEvent::Preedit("ni".into()))],
-                &mut composing,
-            );
-            hold_composing_enter(&mut vec![end.clone()], &mut composing);
-            let mut events = vec![enter()];
-            hold_composing_enter(&mut events, &mut composing);
-            assert_eq!(enters(&events), 1, "{end:?}");
+            frame(vec![ime(ImeEvent::Preedit("ni".into()))], &mut composing);
+            frame(vec![end.clone()], &mut composing);
+            let events = frame(vec![press(Key::Enter)], &mut composing);
+            assert_eq!(presses(&events), [Key::Enter], "{end:?}");
         }
     }
 
     #[test]
-    fn an_input_method_that_is_only_switched_on_leaves_enter_alone() {
+    fn an_input_method_that_is_only_switched_on_leaves_keys_alone() {
         // macOS reports the input method as enabled as soon as a field has focus.
         let mut composing = false;
-        let mut events = vec![ime(ImeEvent::Enabled), enter()];
-        hold_composing_enter(&mut events, &mut composing);
-        assert_eq!(enters(&events), 1);
+        let events = frame(
+            vec![ime(ImeEvent::Enabled), press(Key::Enter)],
+            &mut composing,
+        );
+        assert_eq!(presses(&events), [Key::Enter]);
         assert!(!composing);
     }
 
@@ -162,15 +246,15 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            hold_window_composing_enter(&context, &mut input);
-            enters(&input.events)
+            hold_window_input_method_keys(&context, &mut input);
+            presses(&input.events).len()
         };
         let field = egui::Id::new("field");
         context.memory_mut(|memory| memory.request_focus(field));
         frame(vec![ime(ImeEvent::Preedit("ni".into()))]);
-        assert_eq!(frame(vec![enter()]), 0);
+        assert_eq!(frame(vec![press(Key::Enter)]), 0);
 
         context.memory_mut(|memory| memory.surrender_focus(field));
-        assert_eq!(frame(vec![enter()]), 1);
+        assert_eq!(frame(vec![press(Key::Enter)]), 1);
     }
 }
