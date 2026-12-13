@@ -102,8 +102,8 @@ impl Runtime {
             .map(PathBuf::from)
             .find(|path| path.is_file())
             .ok_or(t!(
-                "Linux 工作区命令需要安装 Bubblewrap（bwrap）",
-                "Linux workspace commands need Bubblewrap (bwrap) installed"
+                "Linux 工作区命令需要安装 Bubblewrap（bwrap），即 bubblewrap 软件包：sudo apt install bubblewrap（Debian、Ubuntu），sudo dnf install bubblewrap（Fedora），sudo pacman -S bubblewrap（Arch）",
+                "Linux workspace commands need Bubblewrap (bwrap), the bubblewrap package: sudo apt install bubblewrap (Debian, Ubuntu), sudo dnf install bubblewrap (Fedora) or sudo pacman -S bubblewrap (Arch)"
             ))?;
         let disable_userns = usable(&executable)?;
         let directory = tempfile::Builder::new()
