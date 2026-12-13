@@ -649,6 +649,7 @@ fn file_row(ui: &mut egui::Ui, path: &str, selected: bool) -> egui::Response {
     job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width() - 16.);
     ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
         ui.spacing_mut().button_padding.y = 5.;
+        crate::ui::theme::quiet_selection(ui);
         ui.add(egui::SelectableLabel::new(selected, job))
     })
     .inner
@@ -684,6 +685,7 @@ fn prompt_row(
     // Full width and left aligned, like a menu.
     ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
         ui.spacing_mut().button_padding.y = 5.;
+        crate::ui::theme::quiet_selection(ui);
         ui.add(egui::SelectableLabel::new(selected, job))
     })
     .inner

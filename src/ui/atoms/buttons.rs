@@ -125,13 +125,18 @@ pub(crate) fn icon_button(
 }
 
 pub(crate) fn nav_button(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> Response {
-    let response = ui.add_sized(
-        [ui.available_width(), 42.],
-        egui::Button::new("")
-            .selected(selected)
-            .corner_radius(theme::palette(ui.ctx()).radius)
-            .stroke(egui::Stroke::NONE),
-    );
+    let response = ui
+        .scope(|ui| {
+            theme::quiet_selection(ui);
+            ui.add_sized(
+                [ui.available_width(), 42.],
+                egui::Button::new("")
+                    .selected(selected)
+                    .corner_radius(theme::palette(ui.ctx()).radius)
+                    .stroke(egui::Stroke::NONE),
+            )
+        })
+        .inner;
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });

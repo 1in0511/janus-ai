@@ -57,11 +57,15 @@ pub(crate) enum Action {
 /// search, otherwise every chat with something in it; pinned ones first, each part
 /// newest first.
 pub(crate) fn listed<'a>(chats: &'a [Chat], matches: Option<&[u64]>) -> Vec<&'a Chat> {
+    let matches: Option<std::collections::HashSet<u64>> =
+        matches.map(|matches| matches.iter().copied().collect());
     let mut listed: Vec<_> = chats
         .iter()
-        .filter(|c| match matches {
-            Some(matches) => matches.contains(&c.id),
-            None => !c.is_blank(),
+        .filter(|c| {
+            !c.is_blank()
+                && matches
+                    .as_ref()
+                    .is_none_or(|matches| matches.contains(&c.id))
         })
         .collect();
     listed.sort_by_key(|chat| (!chat.pinned, std::cmp::Reverse(chat.updated_at)));
@@ -69,7 +73,7 @@ pub(crate) fn listed<'a>(chats: &'a [Chat], matches: Option<&[u64]>) -> Vec<&'a 
 }
 
 /// Where a chat goes in the sidebar: pinned, by how recent it is, then by month this
-/// year and by year before.
+/// year and by year before, all by the days of this computer's clock.
 #[derive(Clone, Copy, PartialEq)]
 enum Group {
     Pinned,
@@ -81,19 +85,22 @@ enum Group {
 }
 
 impl Group {
-    fn of(chat: &Chat, now: u64) -> Self {
-        let age = now.saturating_sub(chat.updated_at);
+    /// `offset` is how many seconds the computer's clock is ahead of UTC.
+    fn of(chat: &Chat, now: u64, offset: i64) -> Self {
+        let day = |time: u64| (time as i64).saturating_add(offset).div_euclid(86_400);
+        let (today, updated) = (day(now), day(chat.updated_at));
+        let days = today - updated;
         if chat.pinned {
             Group::Pinned
-        } else if age < 86_400 {
+        } else if days <= 0 {
             Group::Today
-        } else if age < 7 * 86_400 {
+        } else if days < 7 {
             Group::Week
-        } else if age < 30 * 86_400 {
+        } else if days < 30 {
             Group::Month
         } else {
-            let (year, month, _) = crate::domain::date::civil((chat.updated_at / 86_400) as i64);
-            let (this_year, ..) = crate::domain::date::civil((now / 86_400) as i64);
+            let (year, month, _) = crate::domain::date::civil(updated);
+            let (this_year, ..) = crate::domain::date::civil(today);
             if year == this_year {
                 Group::InMonth(year, month)
             } else {
@@ -131,7 +138,7 @@ impl Group {
     }
 }
 
-/// Height of a chat's row in the sidebar.
+/// Height of a chat's row in the sidebar, at the least: larger text makes rows taller.
 const ROW_HEIGHT: f32 = 36.;
 
 pub(crate) fn show(
@@ -221,16 +228,22 @@ pub(crate) fn show(
 
             scroll::show(ui, "chat-history", ScrollArea::vertical(), |ui| {
                 let now = now();
+                let offset = crate::domain::date::utc_offset();
                 let mut previous_group = None;
-                // Rows out of view only take their space, so thousands of chats (an
-                // imported history) cost little each frame.
+                // Every row is one height, so that rows out of view only take their
+                // space and thousands of chats (an imported history) cost little each
+                // frame.
+                let row_height = ROW_HEIGHT.max(
+                    ui.text_style_height(&egui::TextStyle::Button)
+                        + 2. * ui.spacing().button_padding.y,
+                );
                 let visible = ui.clip_rect();
-                let step = ROW_HEIGHT + ui.spacing().item_spacing.y;
+                let step = row_height + ui.spacing().item_spacing.y;
                 let mut skipped = 0.;
                 for chat in &chats {
                     let id = chat.id;
                     let title = &chat.title;
-                    let group = Group::of(chat, now);
+                    let group = Group::of(chat, now, offset);
                     if previous_group != Some(group) {
                         ui.add_space(std::mem::take(&mut skipped));
                         ui.add_space(10.);
@@ -239,19 +252,12 @@ pub(crate) fn show(
                     }
                     let top = ui.cursor().top() + skipped;
                     let selected = state.page == Page::Chat && state.selected == Some(id);
-                    if (top + ROW_HEIGHT < visible.top() || top > visible.bottom()) && !selected {
+                    if (top + row_height < visible.top() || top > visible.bottom()) && !selected {
                         skipped += step;
                         continue;
                     }
                     ui.add_space(std::mem::take(&mut skipped));
-                    let response = ui.add(
-                        egui::Button::new(title.as_str())
-                            .min_size(egui::vec2(ui.available_width(), ROW_HEIGHT))
-                            .selected(selected)
-                            .truncate()
-                            .corner_radius(theme::palette(ui.ctx()).radius)
-                            .stroke(egui::Stroke::NONE),
-                    );
+                    let response = row(ui, id, title, selected, row_height);
                     if response.clicked() {
                         action = Some(Action::Select(id));
                     }
@@ -337,9 +343,66 @@ pub(crate) fn show(
     action
 }
 
+/// A chat's row. Its id follows the chat, not its place in the list: rows scrolled out
+/// of view are skipped, and a click or a menu on one row must stay with its chat as
+/// rows above it come and go.
+fn row(ui: &mut egui::Ui, chat: u64, title: &str, selected: bool, height: f32) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::hover(),
+    );
+    let response = ui.interact(
+        rect,
+        egui::Id::new(("chat-row", chat)),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), selected, title)
+    });
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&response);
+        let (fill, color) = if selected {
+            (
+                theme::palette(ui.ctx()).pressed,
+                ui.visuals().selection.stroke.color,
+            )
+        } else {
+            (visuals.weak_bg_fill, visuals.text_color())
+        };
+        ui.painter()
+            .rect_filled(rect, theme::palette(ui.ctx()).radius, fill);
+        let padding = ui.spacing().button_padding.x;
+        let text = egui::WidgetText::from(title).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            rect.width() - 2. * padding,
+            egui::TextStyle::Button,
+        );
+        let top = rect.center().y - text.size().y / 2.;
+        ui.painter()
+            .galley(egui::pos2(rect.left() + padding, top), text, color);
+    }
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_leaves_out_the_empty_new_chat() {
+        let blank = Chat::new(1);
+        let mut used = Chat::new(2);
+        used.messages.push(crate::domain::Message::text(
+            crate::domain::Role::User,
+            "hi",
+        ));
+        let chats = [blank, used];
+        let ids = |listed: Vec<&Chat>| listed.iter().map(|chat| chat.id).collect::<Vec<_>>();
+        assert_eq!(ids(listed(&chats, None)), [2]);
+        assert_eq!(ids(listed(&chats, Some(&[1, 2]))), [2]);
+        assert!(listed(&chats, Some(&[3])).is_empty());
+    }
 
     #[test]
     fn older_chats_are_grouped_by_month_this_year_and_by_year_before() {
@@ -349,7 +412,7 @@ mod tests {
             let mut chat = Chat::new(1);
             chat.updated_at = now - days_ago * 86_400;
             chat.pinned = pinned;
-            Group::of(&chat, now).label()
+            Group::of(&chat, now, 0).label()
         };
         assert_eq!(at(400, true), "已置顶");
         assert_eq!(at(0, false), "今天");
@@ -362,5 +425,16 @@ mod tests {
         let english = (at(45, false), at(800, false));
         crate::i18n::english_on_this_thread(false);
         assert_eq!(english, ("October 2026".into(), "2024".into()));
+        // In China, eight hours ahead: 01:00 on 12 December there, and a chat from
+        // 23:00 the day before is not today's; one from 1 November at 01:00 there,
+        // still 31 October in UTC, is November's.
+        let now = 20_799 * 86_400 + 3_600 - 8 * 3_600;
+        let mut chat = Chat::new(1);
+        chat.updated_at = now - 2 * 3_600;
+        assert!(Group::of(&chat, now, 8 * 3_600) == Group::Week);
+        assert!(Group::of(&chat, now, 0) == Group::Today);
+        chat.updated_at = 20_758 * 86_400 + 3_600 - 8 * 3_600;
+        assert!(Group::of(&chat, now, 8 * 3_600) == Group::InMonth(2026, 11));
+        assert!(Group::of(&chat, now, 0) == Group::InMonth(2026, 10));
     }
 }

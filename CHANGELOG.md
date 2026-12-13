@@ -144,6 +144,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - A login shell profile that could not be read at start-up is read again later without making commands wait, and MCP servers then find the tools it puts on the PATH; tcsh, csh, PowerShell and Nushell login shells are read too.
   - MCP servers get the variables the login shell exports, such as `JAVA_HOME`, also when Janus is opened from the Finder or a launcher.
   - If the window cannot open, Janus says why and saves a report, and opening it again on Linux or Windows while it runs says it is already running, instead of doing nothing.
+- Sidebar: a chat's right-click menu, or a click, no longer acts on the chat next to it when the list scrolls a little in between, as with a trackpad's momentum; rows keep one height at larger text sizes, so the list no longer jumps while scrolling; a search no longer lists the empty new chat; chats are grouped by the days of the computer's clock, so last night's are no longer under Today and a chat from early on the 1st is under its own month. Menus widen to fit their labels at larger text sizes.
+- Selected text is plainly marked in the light appearance; it was all but invisible on white.
 - PDF, Word, Excel and PowerPoint:
   - A small PDF whose object stream names one place many times, or whose fonts share one map naming every code, no longer takes gigabytes of memory; nor does one with a code space of millions of ranges take minutes.
   - A PDF encrypted with AES whose dictionary gives a short key no longer crashes Janus, and AES and RC4 files that give their key length only in the crypt filter open without a password.

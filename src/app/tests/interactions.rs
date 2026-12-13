@@ -1556,3 +1556,99 @@ fn a_saved_address_keeps_its_slash_in_the_field_while_it_is_typed() {
     app.save_settings();
     assert_eq!(app.state.settings.base_url, "https://api.example.com/v1");
 }
+
+#[test]
+fn a_sidebar_menu_stays_with_its_chat_while_the_list_scrolls() {
+    let mut app = app();
+    let now = crate::domain::now();
+    for id in 2..62 {
+        let mut chat = Chat::new(id);
+        chat.title = format!("Chat {id}");
+        chat.messages.push(Message::text(Role::User, "hello"));
+        chat.updated_at = now - id * 60;
+        app.state.chats.push(chat);
+    }
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let scroll = |app: &mut JanusApp, by: f32| {
+        frame(
+            app,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(60., 620.)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., -by),
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        for _ in 0..30 {
+            frame(app, vec![]);
+        }
+    };
+    frame(&mut app, vec![]);
+    scroll(&mut app, 400.);
+    let output = frame(&mut app, vec![]);
+    // A row well inside the list, after some have scrolled out of view above it.
+    let (target, pos) = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.job.text.starts_with("Chat ") => {
+                Some((t.galley.job.text.clone(), t.pos + t.galley.size() / 2.))
+            }
+            _ => None,
+        })
+        .filter(|(_, pos)| (380.0..480.0).contains(&pos.y))
+        .min_by(|a, b| a.1.y.total_cmp(&b.1.y))
+        .expect("a row in view");
+    frame(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let output = frame(&mut app, vec![]);
+    assert!(
+        output.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.job.text == "置顶")),
+        "the menu is open"
+    );
+    // The list moves on under the open menu, as with a trackpad's momentum.
+    scroll(&mut app, 130.);
+    let output = frame(&mut app, vec![]);
+    frame(&mut app, click(&output, "置顶"));
+    let pinned: Vec<_> = app
+        .state
+        .chats
+        .iter()
+        .filter(|chat| chat.pinned)
+        .map(|chat| chat.title.clone())
+        .collect();
+    assert_eq!(pinned, [target]);
+}

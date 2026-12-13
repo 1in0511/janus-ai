@@ -69,7 +69,7 @@ pub(crate) fn context_menu(ui: &Ui, response: &Response, items: &[MenuItem<'_>])
         &anchor,
         egui::popup::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
-            ui.set_width(164.);
+            ui.set_width(width(ui, items, 164.));
             ui.spacing_mut().item_spacing.y = 2.;
             for (index, item) in items.iter().enumerate() {
                 if row(ui, item).clicked() {
@@ -103,7 +103,7 @@ pub(crate) fn menu_below(
         response,
         egui::popup::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
-            ui.set_width(width);
+            ui.set_width(self::width(ui, items, width));
             ui.spacing_mut().item_spacing.y = 2.;
             for (index, item) in items.iter().enumerate() {
                 if row(ui, item).clicked() {
@@ -116,6 +116,25 @@ pub(crate) fn menu_below(
         ui.memory_mut(|memory| memory.close_popup());
     }
     selected
+}
+
+/// How wide a menu is: `least`, or wider where a label would not fit at the menu font
+/// size, up to a limit past which labels are cut short.
+fn width(ui: &Ui, items: &[MenuItem<'_>], least: f32) -> f32 {
+    let font = egui::FontId::proportional(theme::menu_font_size(ui.ctx()));
+    let widest = ui.fonts(|fonts| {
+        items
+            .iter()
+            .map(|item| {
+                fonts
+                    .layout_no_wrap(item.label.to_owned(), font.clone(), egui::Color32::WHITE)
+                    .size()
+                    .x
+            })
+            .fold(0., f32::max)
+    });
+    // The icon and the margins take 38 points beside the label.
+    least.max(widest + 42.).min(least.max(360.))
 }
 
 fn row(ui: &mut Ui, item: &MenuItem<'_>) -> Response {

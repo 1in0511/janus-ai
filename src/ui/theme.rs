@@ -120,6 +120,12 @@ pub(crate) fn apply_preferences(
     context.request_repaint();
 }
 
+/// Makes buttons and rows marked selected in `ui` use the quiet pressed fill rather than
+/// the text selection's colour.
+pub(crate) fn quiet_selection(ui: &mut egui::Ui) {
+    ui.visuals_mut().selection.bg_fill = palette(ui.ctx()).pressed;
+}
+
 /// Sets up the light and the dark style; which one shows follows
 /// [`Appearance`], and the system's choice when it has not been set.
 pub(crate) fn apply(context: &Context) {
@@ -170,7 +176,12 @@ fn configure(style: &mut egui::Style, theme: egui::Theme, pixels_per_point: f32)
     style.interaction.tooltip_delay = 0.45;
     let hover_fill = colors.hover;
     let pressed_fill = colors.pressed;
-    style.visuals.selection.bg_fill = pressed_fill;
+    // Selected text shows plainly; selected buttons and rows keep the quiet pressed fill
+    // (`quiet_selection`). On white the pressed fill would leave selected text unmarked.
+    style.visuals.selection.bg_fill = match theme {
+        egui::Theme::Light => Color32::from_rgba_unmultiplied(0, 100, 255, 46),
+        egui::Theme::Dark => pressed_fill,
+    };
     style.visuals.selection.stroke.color = style.visuals.text_color();
     style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     style.visuals.widgets.hovered.weak_bg_fill = hover_fill;

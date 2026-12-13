@@ -34,6 +34,71 @@ pub(crate) fn civil(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
+/// The days from 1970-01-01 to the date given by year, month and day.
+#[cfg(any(windows, test))]
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    // Howard Hinnant's days-from-civil.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let month_index = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// Seconds this computer's clock is ahead of UTC now, as 28,800 in China.
+#[cfg(unix)]
+// `tm_gmtoff` is a C long, 32 bits on some systems.
+#[allow(clippy::useless_conversion)]
+pub(crate) fn utc_offset() -> i64 {
+    // SAFETY: as in `local`.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return 0;
+        }
+        i64::from(tm.tm_gmtoff)
+    }
+}
+
+/// Seconds this computer's clock is ahead of UTC now, as 28,800 in China.
+#[cfg(windows)]
+pub(crate) fn utc_offset() -> i64 {
+    use windows_sys::Win32::{
+        Foundation::SYSTEMTIME,
+        System::SystemInformation::{GetLocalTime, GetSystemTime},
+    };
+    // SAFETY: both only fill in the structure they are given.
+    let (local, utc) = unsafe {
+        let mut local: SYSTEMTIME = std::mem::zeroed();
+        let mut utc: SYSTEMTIME = std::mem::zeroed();
+        GetLocalTime(&mut local);
+        GetSystemTime(&mut utc);
+        (local, utc)
+    };
+    let seconds = |time: &SYSTEMTIME| {
+        let day = days_from_civil(
+            i64::from(time.wYear),
+            i64::from(time.wMonth),
+            i64::from(time.wDay),
+        );
+        day * 86_400
+            + i64::from(time.wHour) * 3_600
+            + i64::from(time.wMinute) * 60
+            + i64::from(time.wSecond)
+    };
+    // Rounded to the minute: the two clocks are read a moment apart.
+    let offset = seconds(&local) - seconds(&utc);
+    (offset as f64 / 60.).round() as i64 * 60
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn utc_offset() -> i64 {
+    0
+}
+
 #[cfg(unix)]
 fn local() -> Option<(i32, u32, u32)> {
     // SAFETY: `time` with a null pointer only returns the time; `localtime_r` writes
@@ -75,6 +140,11 @@ mod tests {
 
     #[test]
     fn dates_count_from_1970_through_leap_days() {
+        for days in [-800_000, -1, 0, 59, 11_016, 20_799, 2_000_000] {
+            let (year, month, day) = civil(days);
+            assert_eq!(days_from_civil(year, month, day), days);
+        }
+        assert!(utc_offset().abs() <= 14 * 3_600);
         assert_eq!(date(0), "1970-01-01");
         assert_eq!(date(11_016), "2000-02-29");
         assert_eq!(date(20_799), "2026-12-12");

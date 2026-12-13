@@ -368,7 +368,7 @@ pub(crate) fn row(ui: &mut egui::Ui, item: &impl DropdownItem, selected: bool) -
     } else if response.hovered() || response.has_focus() {
         ui.visuals().widgets.hovered.weak_bg_fill
     } else if selected {
-        ui.visuals().selection.bg_fill
+        theme::palette(ui.ctx()).pressed
     } else {
         Color32::TRANSPARENT
     };

@@ -106,6 +106,7 @@ pub(crate) fn show(
                 ui.label(RichText::new(t!("设置", "Settings")).strong());
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
+                    theme::quiet_selection(ui);
                     for (value, label) in [
                         (Tab::Services, t!("模型服务", "Model services")),
                         (Tab::General, t!("通用", "General")),
