@@ -93,6 +93,12 @@ fn a_damaged_database_is_replaced_by_the_newest_copy_once_the_copy_opens() {
     store.load().unwrap();
     let damaged = backups(&store).join("state-2020-01-01.sqlite3");
     fs::write(&damaged, b"damaged too").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&damaged)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_577_836_800))
+        .unwrap();
     let latest = store.latest_backup().unwrap();
     assert_eq!(
         latest.file_name().unwrap().to_string_lossy(),
@@ -129,4 +135,43 @@ fn no_copy_is_made_where_it_would_leave_too_little_room_to_save() {
     assert!(!room_for_backup(500 * MIB, Some(1000 * MIB)));
     assert!(room_for_backup(500 * MIB, None));
     assert!(!room_for_backup(u64::MAX, Some(u64::MAX - 1)));
+}
+
+#[test]
+fn an_empty_or_misdated_copy_is_never_the_one_offered() {
+    let store = store();
+    let state = fixture();
+    store.save(&state).unwrap();
+    // Made while the clock was set years ahead: by when it was written, it is the oldest.
+    fs::create_dir_all(backups(&store)).unwrap();
+    let ahead = backups(&store).join("state-2099-01-01.sqlite3");
+    fs::copy(&store.path, &ahead).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&ahead)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+        .unwrap();
+    store.back_up();
+    store.load().unwrap();
+    let today = backups(&store).join(format!("state-{}.sqlite3", crate::domain::date::today()));
+    assert_eq!(store.latest_backup().unwrap(), today);
+
+    // One a power cut left empty under its name is passed over, and refused.
+    let empty = backups(&store).join("state-2000-01-01.sqlite3");
+    fs::write(&empty, b"").unwrap();
+    assert_eq!(store.latest_backup().unwrap(), today);
+    fs::write(&store.path, b"damaged ".repeat(200)).unwrap();
+    assert!(store.restore(&empty).is_err());
+    assert_eq!(fs::read(&store.path).unwrap(), b"damaged ".repeat(200));
+
+    // The next day's copy leaves out the empty one.
+    fs::remove_file(&store.path).unwrap();
+    let store = Store::new(store.path.clone());
+    store.save(&state).unwrap();
+    fs::remove_file(&today).unwrap();
+    store.back_up();
+    store.load().unwrap();
+    assert!(!empty.exists() && today.exists() && ahead.exists());
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }

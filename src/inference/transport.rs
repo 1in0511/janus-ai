@@ -467,6 +467,26 @@ mod key_tests {
             sent_key(&settings).as_deref(),
             Some("Bearer sk-moonshot-environment")
         );
+        // A key set with another service's address beside it is that service's.
+        settings.connection.provider = Provider::OpenAi;
+        settings.connection.base_url = "https://api.openai.com/v1".into();
+        VARIABLES.with_borrow_mut(|variables| {
+            variables.insert(
+                "OPENAI_BASE_URL".into(),
+                "https://api.deepseek.com/v1".into(),
+            )
+        });
+        assert_eq!(sent_key(&settings), None);
+        VARIABLES.with_borrow_mut(|variables| {
+            variables.insert(
+                "OPENAI_BASE_URL".into(),
+                "https://API.openai.com/v1/".into(),
+            )
+        });
+        assert_eq!(
+            sent_key(&settings).as_deref(),
+            Some("Bearer sk-environment-key")
+        );
         VARIABLES.with_borrow_mut(|variables| variables.clear());
         assert_eq!(sent_key(&settings), None);
     }

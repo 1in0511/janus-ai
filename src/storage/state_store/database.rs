@@ -1,7 +1,11 @@
 use super::Batch;
 use crate::domain::{Chat, SavedState, execution::Trace};
 use rusqlite::{Connection, OpenFlags, params};
-use std::{fs, io, path::Path, time::Duration};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 mod attachments;
 mod commands;
@@ -119,7 +123,11 @@ fn open(path: &Path, create: bool) -> io::Result<Connection> {
         let before = path
             .with_file_name("backups")
             .join(format!("before-upgrade-v{version}.sqlite3"));
+        let size = fs::metadata(path).map_or(0, |file| file.len());
+        let room = path.parent().and_then(crate::platform::disk::available);
         if !before.exists()
+            && size <= super::MAX_BACKUP_BYTES
+            && super::room_for_backup(size, room)
             && let Err(failure) = copy(&connection, &before)
         {
             eprintln!("Janus backup: {failure}");
@@ -171,26 +179,46 @@ pub(super) fn back_up(path: &Path, target: &Path, keep: usize) -> io::Result<()>
     let directory = target
         .parent()
         .ok_or_else(|| io::Error::other("invalid backup path"))?;
-    let mut copies = Vec::new();
     for file in fs::read_dir(directory)?.filter_map(|entry| entry.ok().map(|entry| entry.path())) {
-        let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if !name.starts_with("state-") {
-            continue;
-        }
-        if name.ends_with(".sqlite3") {
-            copies.push(file);
-        } else if name.ends_with(".partial") {
-            // A copy an earlier day's Janus was stopped in the middle of.
+        let name = file.file_name().and_then(|name| name.to_str());
+        // A copy an earlier day's Janus was stopped in the middle of.
+        if name.is_some_and(|name| name.starts_with("state-") && name.ends_with(".partial")) {
             let _ = fs::remove_file(file);
         }
     }
-    copies.sort();
-    for old in copies.iter().rev().skip(keep) {
+    let (copies, empty): (Vec<_>, Vec<_>) = daily_copies(directory)
+        .into_iter()
+        .partition(|(_, bytes)| *bytes > 0);
+    for (old, _) in empty.iter().chain(copies.iter().rev().skip(keep)) {
         let _ = fs::remove_file(old);
     }
     Ok(())
+}
+
+/// The daily copies in `directory` and their sizes, oldest first by when they were
+/// written: the day in their names is the clock's, which may have been set wrong.
+pub(super) fn daily_copies(directory: &Path) -> Vec<(PathBuf, u64)> {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut copies: Vec<_> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("state-") && name.ends_with(".sqlite3"))
+        })
+        .filter_map(|entry| {
+            let metadata = entry.metadata().ok().filter(fs::Metadata::is_file)?;
+            Some((metadata.modified().ok(), entry.path(), metadata.len()))
+        })
+        .collect();
+    copies.sort();
+    copies
+        .into_iter()
+        .map(|(_, path, bytes)| (path, bytes))
+        .collect()
 }
 
 /// Writes a consistent copy of the database `connection` reads to `target`, by way of
@@ -218,7 +246,16 @@ fn copy(connection: &Connection, target: &Path) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&partial, fs::Permissions::from_mode(0o600));
     }
-    fs::rename(&partial, target)
+    // SQLite does not flush what VACUUM INTO writes; a power cut could otherwise leave
+    // a copy under its final name that is empty, and the day's copy is never made again.
+    if let Err(failure) = fs::File::open(&partial).and_then(|file| file.sync_all()) {
+        let _ = fs::remove_file(&partial);
+        return Err(failure);
+    }
+    fs::rename(&partial, target)?;
+    #[cfg(unix)]
+    let _ = fs::File::open(directory).and_then(|folder| folder.sync_all());
+    Ok(())
 }
 
 pub(super) fn save(path: &Path, batch: &Batch) -> io::Result<()> {

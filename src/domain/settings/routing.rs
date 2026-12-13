@@ -144,10 +144,38 @@ impl ModelService {
             return None;
         }
         self.provider.key_variables().iter().find_map(|&name| {
+            if !meant_for(self.provider, name, wait) {
+                return None;
+            }
             let key = super::clean_key(&variable(name, wait)?);
             (!key.is_empty()).then_some((name, key))
         })
     }
+}
+
+/// Whether the key in variable `name` is for `provider`. One set with an address of
+/// another service beside it, as `OPENAI_BASE_URL` points the OpenAI tools at a
+/// compatible service, is that service's key, and never goes to the provider.
+fn meant_for(provider: Provider, name: &str, wait: bool) -> bool {
+    let Some(address) = name
+        .strip_suffix("_API_KEY")
+        .and_then(|stem| variable(&format!("{stem}_BASE_URL"), wait))
+    else {
+        return true;
+    };
+    let host = |url: &str| {
+        reqwest::Url::parse(url.trim())
+            .ok()?
+            .host_str()
+            .map(str::to_ascii_lowercase)
+    };
+    let Some(set) = host(&address) else {
+        return false;
+    };
+    [Some(provider.base_url()), provider.other_region()]
+        .into_iter()
+        .flatten()
+        .any(|own| host(own).as_deref() == Some(set.as_str()))
 }
 
 /// The first preset provider whose usual environment variable holds a key, and the

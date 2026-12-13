@@ -164,17 +164,13 @@ impl Store {
         Ok(backup)
     }
 
-    /// The newest daily copy of the database in `backups/` beside it, if there is one.
+    /// The daily copy of the database in `backups/` beside it written last, if there is
+    /// one that holds anything.
     pub(crate) fn latest_backup(&self) -> Option<PathBuf> {
-        fs::read_dir(self.path.with_file_name("backups"))
-            .ok()?
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|file| {
-                file.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with("state-") && name.ends_with(".sqlite3"))
-            })
-            .max()
+        database::daily_copies(&self.path.with_file_name("backups"))
+            .into_iter()
+            .rfind(|(_, bytes)| *bytes > 0)
+            .map(|(path, _)| path)
     }
 
     /// Puts the copy at `backup` in place of a database that could not be read, once
@@ -191,7 +187,12 @@ impl Store {
             let _ = fs::remove_file(journal);
         };
         discard();
-        let placed = fs::copy(backup, &trial).and_then(|_| {
+        let placed = fs::copy(backup, &trial).and_then(|bytes| {
+            // An empty file reads as no history at all, which would replace the damaged
+            // one with nothing.
+            if bytes == 0 {
+                return Err(io::Error::other(t!("这份副本是空的", "The copy is empty")));
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -210,7 +211,14 @@ impl Store {
                 return Err(error);
             }
         };
-        fs::rename(&trial, &self.path)?;
+        if let Err(error) = fs::rename(&trial, &self.path) {
+            // Put the damaged file back, so the notice and its buttons still apply.
+            if let Some(name) = self.path.file_name() {
+                let _ = fs::rename(aside.join(name), &self.path);
+            }
+            discard();
+            return Err(error);
+        }
         Ok(aside)
     }
 
