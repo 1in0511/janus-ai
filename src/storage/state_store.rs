@@ -18,6 +18,8 @@ const KEPT_BACKUPS: usize = 3;
 /// A database larger than this is not copied each day, so the copies do not crowd the
 /// disk.
 const MAX_BACKUP_BYTES: u64 = 1 << 30;
+/// Room a daily copy leaves free beyond as much again as the database, for saving.
+const ROOM_AFTER_BACKUP: u64 = 128 << 20;
 
 pub(crate) struct Store {
     pub path: PathBuf,
@@ -238,6 +240,11 @@ impl Store {
         if size == 0 || size > MAX_BACKUP_BYTES {
             return None;
         }
+        // On a disk nearly full, the copy would take the room the next saves need.
+        let room = crate::platform::disk::available(self.path.parent()?);
+        if !room_for_backup(size, room) {
+            return None;
+        }
         let target = self
             .path
             .parent()?
@@ -329,6 +336,13 @@ impl Drop for Store {
     fn drop(&mut self) {
         let _ = self.wait();
     }
+}
+
+/// Whether a copy of a database of `size` bytes leaves room to save on a disk with
+/// `room` bytes free: as much again as the database, and some. A disk that does not
+/// say is copied to.
+fn room_for_backup(size: u64, room: Option<u64>) -> bool {
+    room.is_none_or(|room| room >= size.saturating_mul(2).saturating_add(ROOM_AFTER_BACKUP))
 }
 
 #[cfg(test)]

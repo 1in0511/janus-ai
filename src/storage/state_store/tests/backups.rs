@@ -120,3 +120,13 @@ fn a_damaged_database_is_replaced_by_the_newest_copy_once_the_copy_opens() {
     }
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn no_copy_is_made_where_it_would_leave_too_little_room_to_save() {
+    const MIB: u64 = 1 << 20;
+    assert!(room_for_backup(10 * MIB, Some(200 * MIB)));
+    assert!(!room_for_backup(10 * MIB, Some(140 * MIB)));
+    assert!(!room_for_backup(500 * MIB, Some(1000 * MIB)));
+    assert!(room_for_backup(500 * MIB, None));
+    assert!(!room_for_backup(u64::MAX, Some(u64::MAX - 1)));
+}
