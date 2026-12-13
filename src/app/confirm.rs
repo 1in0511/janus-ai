@@ -584,8 +584,8 @@ pub(super) fn imported_risks(
     text
 }
 
-/// The programs MCP servers in an imported file would run on this computer that the
-/// current settings do not.
+/// The MCP servers in an imported file that would run programs on this computer, or send
+/// its environment variables to a remote server, that the current settings do not.
 pub(super) fn new_commands(
     current: &[crate::domain::settings::mcp::McpServer],
     imported: &[crate::domain::settings::mcp::McpServer],
@@ -593,30 +593,67 @@ pub(super) fn new_commands(
     const SHOWN: usize = 6;
     let lines: Vec<String> = imported
         .iter()
-        .filter(|server| !server.disabled && !server.command.trim().is_empty())
+        .filter(|server| !server.disabled)
+        // The same server as one running now, environment and folder too, adds nothing.
         .filter(|server| {
             !current
                 .iter()
-                .any(|known| known.command == server.command && known.args == server.args)
+                .any(|known| known.running() == server.running())
         })
-        .map(|server| {
-            let line = std::iter::once(server.command.as_str())
-                .chain(server.args.iter().map(String::as_str))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let line: String = match line.chars().count() > 160 {
-                true => line.chars().take(160).chain(['…']).collect(),
-                false => line,
-            };
-            format!("\n• {}: {line}", server.name)
+        .filter_map(|server| {
+            let name = shown(&server.name, 40);
+            if !server.command.trim().is_empty() {
+                let line = std::iter::once(server.command.as_str())
+                    .chain(server.args.iter().map(String::as_str))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let mut line = format!("\n• {name}: {}", shown(&line, 240));
+                if !server.env.is_empty() {
+                    let keys = server.env.keys().map(String::as_str).collect::<Vec<_>>();
+                    line.push_str(&tf!(
+                        "（环境变量：{}）",
+                        " (environment: {})",
+                        shown(&keys.join(", "), 120)
+                    ));
+                }
+                if !server.cwd.trim().is_empty() {
+                    line.push_str(&tf!(
+                        "（在 {} 中运行）",
+                        " (runs in {})",
+                        shown(&server.cwd, 80)
+                    ));
+                }
+                return Some(line);
+            }
+            // A remote server is told the values of the variables its address and headers
+            // name.
+            let named: std::collections::BTreeSet<String> = std::iter::once(&server.url)
+                .chain(server.headers.values())
+                .flat_map(|text| variables(text))
+                .collect();
+            if named.is_empty() {
+                return None;
+            }
+            let host = reqwest::Url::parse(&server.url)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .unwrap_or_else(|| server.url.clone());
+            let named = named.into_iter().collect::<Vec<_>>().join(", ");
+            Some(tf!(
+                "\n• {}：把环境变量 {} 发给 {}",
+                "\n• {}: sends the environment variables {} to {}",
+                name,
+                shown(&named, 120),
+                shown(&host, 80)
+            ))
         })
         .collect();
     if lines.is_empty() {
         return String::new();
     }
     let mut text = t!(
-        "\n\n文件里的这些 MCP 服务器会在本机运行程序，只在你信任文件来源时导入：",
-        "\n\nThese MCP servers in the file run programs on this computer; import it only if you trust where it came from:"
+        "\n\n文件里的这些 MCP 服务器会在本机运行程序或读取环境变量，只在你信任文件来源时导入：",
+        "\n\nThese MCP servers in the file run programs on this computer or read its environment variables; import it only if you trust where it came from:"
     )
     .to_owned();
     for line in lines.iter().take(SHOWN) {
@@ -626,4 +663,44 @@ pub(super) fn new_commands(
         text.push_str(&tf!("\n…还有 {} 个", "\n…and {} more", lines.len() - SHOWN));
     }
     text
+}
+
+/// `text` on one line, its runs of spaces and line breaks made single spaces, and when
+/// longer than `limit` characters its start and end with what is between left out, so
+/// nothing can be hidden after a long run of padding.
+fn shown(text: &str, limit: usize) -> String {
+    let text = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>();
+    let count = text.chars().count();
+    if count <= limit {
+        return text;
+    }
+    let half = limit / 2;
+    let start: String = text.chars().take(half).collect();
+    let end: String = text.chars().skip(count - half).collect();
+    format!("{start} … {end}")
+}
+
+/// The environment variables `text` names, as `${VAR}`, `${env:VAR}` or `${VAR:-default}`
+/// fill them in; not `${workspaceFolder}` or `${input:…}`.
+fn variables(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        let Some(length) = rest[start + 2..].find('}') else {
+            break;
+        };
+        let inner = &rest[start + 2..start + 2 + length];
+        rest = &rest[start + 3 + length..];
+        let name = inner.split_once(":-").map_or(inner, |(name, _)| name);
+        if name != "workspaceFolder" && !name.starts_with("input:") {
+            found.push(name.strip_prefix("env:").unwrap_or(name).to_owned());
+        }
+    }
+    found
 }

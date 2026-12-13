@@ -33,8 +33,9 @@ struct Endpoint {
     replies: Arc<tokio::sync::Semaphore>,
 }
 
-/// How many answers to a server's own requests are sent at once; more are not answered.
-const REPLIES: usize = 8;
+/// How many answers to a server's own requests may be on their way at once, each for
+/// `QUIET_WAIT` at most; past that a request is not answered.
+const REPLIES: usize = 64;
 
 /// Why a message was not taken.
 struct Refused {
@@ -111,6 +112,17 @@ impl Access {
             .send()
             .await
             .map_err(|error| describe(&error))?;
+        if response.status() == StatusCode::UNAUTHORIZED
+            && response.headers().contains_key(WWW_AUTHENTICATE)
+            && !self.headers.contains_key(AUTHORIZATION)
+            && !oauth::secure(&self.url)
+        {
+            return Err(t!(
+                "服务器要求登录，但它的地址是不加密的 http：Janus 只在 https（或本机）服务器上登录，以免令牌被人截获；请改用它的 https 地址，或在 headers 里填写 Authorization",
+                "The server asks to be signed in to, but its address is unencrypted http: Janus signs in only over https (or on this computer), so tokens cannot be read on the way. Use its https address, or put Authorization in headers"
+            )
+            .into());
+        }
         if response.status() != StatusCode::UNAUTHORIZED || !self.signs_in() {
             return Ok(response);
         }
@@ -490,10 +502,18 @@ fn within_site() -> reqwest::redirect::Policy {
         };
         let next = attempt.url();
         let upgrade = last.scheme() == "http" && next.scheme() == "https";
+        let downgrade = last.scheme() == "https" && next.scheme() != "https";
         let same = next.host_str() == last.host_str()
             && (next.port_or_known_default() == last.port_or_known_default() || upgrade)
             && (next.scheme() == last.scheme() || upgrade);
-        if attempt.previous().len() > 5 {
+        if downgrade {
+            let place = format!("{}{}", next.origin().ascii_serialization(), next.path());
+            let error = tf!(
+                "服务器把请求转到了不加密的地址（{place}），Janus 没有跟过去，因为 headers 和登录信息会以明文传输；请让服务器在 https 下直接回应这个地址",
+                "The server sent the request on to an unencrypted address ({place}); Janus did not follow, as headers and sign-ins would go in the clear there. Have the server answer this address over https itself"
+            );
+            attempt.error(error)
+        } else if attempt.previous().len() > 5 {
             let error = t!(
                 "服务器的重定向太多",
                 "The server redirected the request too many times"

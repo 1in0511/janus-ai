@@ -671,21 +671,25 @@ async fn discover(
             format!("{issuer_origin}{issuer_path}/.well-known/openid-configuration"),
         ]
     };
+    // Why the last details found were not used, if they were for another issuer.
+    let mut mismatch = None;
     for place in places {
         let Some(found) = metadata(network, &place).await else {
             continue;
         };
         let text = |key: &str| found[key].as_str().map(str::to_owned);
         // Metadata for another issuer than the one named is not to be used (RFC 8414):
-        // it could send the sign-in, and its code, somewhere else.
+        // it could send the sign-in, and its code, somewhere else. The next address
+        // may still have the right one.
         if let Some(stated) = text("issuer")
             && named.is_some()
             && !same_issuer(&stated, &issuer)
         {
-            return Err(tf!(
+            mismatch = Some(tf!(
                 "授权服务器的信息属于另一个签发者（{stated}），不是 {issuer}，所以没有使用",
                 "The authorization server's details belong to another issuer ({stated}), not {issuer}, so they were not used"
             ));
+            continue;
         }
         if let Some(methods) = found["code_challenge_methods_supported"].as_array()
             && !methods.iter().any(|method| method == "S256")
@@ -719,11 +723,13 @@ async fn discover(
             names_issuer: false,
         });
     }
-    Err(t!(
-        "找不到这个服务器的登录信息",
-        "Could not find how to sign in to this server"
-    )
-    .into())
+    Err(mismatch.unwrap_or_else(|| {
+        t!(
+            "找不到这个服务器的登录信息",
+            "Could not find how to sign in to this server"
+        )
+        .into()
+    }))
 }
 
 fn checked(endpoints: Endpoints) -> Result<Endpoints, String> {

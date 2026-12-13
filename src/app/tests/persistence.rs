@@ -148,6 +148,30 @@ fn chats_already_here_are_not_imported_again() {
     other.messages[0].role = crate::domain::Role::Assistant;
     app.import_chats(vec![other]);
     assert_eq!(app.state.chats.len(), 5);
+    // Nor is one whose role to play, attachments or earlier replies are not here.
+    let mut card = said(&["hi"]);
+    card.instructions = "You are a ship's cat.".into();
+    let mut attached = said(&["hi"]);
+    attached.messages[0]
+        .attachments
+        .push(crate::domain::attachment::Attachment {
+            id: "a".into(),
+            name: "notes.txt".into(),
+            media_type: "text/plain".into(),
+            byte_len: 5,
+            path: None,
+            data: None,
+        });
+    let mut retried = said(&["hi", "hello"]);
+    retried.versions.insert(
+        1,
+        crate::domain::ReplyVersions {
+            others: vec![Default::default()],
+            shown: 0,
+        },
+    );
+    app.import_chats(vec![card, attached, retried]);
+    assert_eq!(app.state.chats.len(), 8);
 }
 
 #[test]

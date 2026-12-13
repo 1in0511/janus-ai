@@ -44,6 +44,8 @@ struct Fake {
     refreshed: AtomicUsize,
     /// Whether its authorization server's metadata names another issuer.
     other_issuer: AtomicBool,
+    /// Whether that is so only at the first address tried, the right one being further on.
+    issuer_further: AtomicBool,
     done: AtomicBool,
 }
 
@@ -136,7 +138,9 @@ fn answer(mut stream: std::net::TcpStream, fake: &Fake, origin: &str) {
             "scopes_supported": ["tools"],
         })),
         ("GET", "/.well-known/oauth-authorization-server/auth") => json(json!({
-            "issuer": match fake.other_issuer.load(Ordering::Relaxed) {
+            "issuer": match fake.other_issuer.load(Ordering::Relaxed)
+                || fake.issuer_further.load(Ordering::Relaxed)
+            {
                 true => "https://elsewhere.example/auth".to_owned(),
                 false => format!("{origin}/auth/"),
             },
@@ -145,6 +149,16 @@ fn answer(mut stream: std::net::TcpStream, fake: &Fake, origin: &str) {
             "token_endpoint": format!("{origin}/auth/token"),
             "registration_endpoint": format!("{origin}/auth/register"),
         })),
+        ("GET", "/auth/.well-known/openid-configuration")
+            if fake.issuer_further.load(Ordering::Relaxed) =>
+        {
+            json(json!({
+                "issuer": format!("{origin}/auth"),
+                "authorization_endpoint": format!("{origin}/auth/authorize"),
+                "token_endpoint": format!("{origin}/auth/token"),
+                "registration_endpoint": format!("{origin}/auth/register"),
+            }))
+        }
         ("POST", "/auth/register") => {
             let request: Value = serde_json::from_str(&body).unwrap();
             assert!(
@@ -353,6 +367,47 @@ fn metadata_for_another_issuer_is_not_used() {
     assert!(error.contains("elsewhere.example"), "{error}");
     assert_eq!(fake.registered.load(Ordering::Relaxed), 0);
     fake.done.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn details_for_another_issuer_are_passed_over_for_the_next_address() {
+    let (url, fake) = fake_server();
+    fake.issuer_further.store(true, Ordering::Relaxed);
+    let network = Default::default();
+    let endpoints = run_request(discover(&network, &url, None)).unwrap();
+    assert!(
+        endpoints.token.ends_with("/auth/token"),
+        "{}",
+        endpoints.token
+    );
+    fake.done.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn a_plain_http_server_that_asks_for_a_sign_in_is_told_why_there_is_none() {
+    // Reached through a proxy on this computer, which answers for it.
+    let proxy = serve(vec![(
+        "401 Unauthorized",
+        "WWW-Authenticate: Bearer realm=\"mcp\"\r\n".into(),
+        String::new(),
+    )]);
+    let network = crate::domain::settings::NetworkSettings {
+        mode: crate::domain::settings::ProxyMode::Custom,
+        scope: crate::domain::settings::ProxyScope::Both,
+        proxy_url: proxy,
+        ..Default::default()
+    };
+    let url = "http://plain.example/mcp";
+    let config = McpServer {
+        url: url.into(),
+        ..Default::default()
+    };
+    let access = super::super::http::Access::new(&config, &network).unwrap();
+    let error =
+        run_request(access.send(|headers| access.client.post(url).headers(headers).body("{}")))
+            .unwrap_err();
+    assert!(error.contains("https"), "{error}");
+    assert!(!asks_sign_in(url));
 }
 
 #[test]

@@ -354,13 +354,26 @@ fn opening(chat: &crate::domain::Chat) -> Option<u64> {
 }
 
 /// Whether `chat` holds every message of `other`, in order, and maybe more after them.
+/// Its instructions, such as a role to play, the same attachments with each message, and
+/// at least as many earlier replies kept, count too: a chat that has more is not held.
 fn holds(chat: &crate::domain::Chat, other: &crate::domain::Chat) -> bool {
-    chat.messages.len() >= other.messages.len()
-        && chat
-            .messages
+    let files = |message: &crate::domain::Message| {
+        message
+            .attachments
             .iter()
-            .zip(&other.messages)
-            .all(|(one, two)| one.role == two.role && one.content == two.content)
+            .map(|attachment| (attachment.name.clone(), attachment.byte_len))
+            .collect::<Vec<_>>()
+    };
+    chat.messages.len() >= other.messages.len()
+        && chat.instructions == other.instructions
+        && chat.messages.iter().zip(&other.messages).all(|(one, two)| {
+            one.role == two.role && one.content == two.content && files(one) == files(two)
+        })
+        && other.versions.iter().all(|(position, kept)| {
+            chat.versions
+                .get(position)
+                .is_some_and(|here| here.others.len() >= kept.others.len())
+        })
 }
 
 /// How many copies of the data file at `path` are in `backups/` beside it, and their size.
