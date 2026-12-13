@@ -204,6 +204,14 @@ fn a_key_from_the_providers_other_region_is_tried_there_from_the_usual_address_o
         Provider::Moonshot.other_region(),
         Some("https://api.moonshot.cn/v1")
     );
+    assert_eq!(
+        Provider::Zhipu.other_region(),
+        Some(Provider::Zai.base_url())
+    );
+    assert_eq!(
+        Provider::Zai.other_region(),
+        Some(Provider::Zhipu.base_url())
+    );
     assert_eq!(Provider::DeepSeek.other_region(), None);
 }
 
@@ -304,6 +312,16 @@ fn a_key_refused_at_a_regional_providers_address_points_to_its_other_region() {
     assert!(
         minimax.contains("https://api.minimaxi.com/anthropic/v1"),
         "{minimax}"
+    );
+    let glm = hint("https://api.z.ai/api/paas/v4/chat/completions").unwrap();
+    assert!(
+        glm.contains("https://open.bigmodel.cn/api/paas/v4"),
+        "{glm}"
+    );
+    let doubao = hint("https://ark.ap-southeast.bytepluses.com/api/v3/models").unwrap();
+    assert!(
+        doubao.contains("https://ark.cn-beijing.volces.com/api/v3"),
+        "{doubao}"
     );
     for elsewhere in [
         "https://api.deepseek.com/v1/chat/completions",

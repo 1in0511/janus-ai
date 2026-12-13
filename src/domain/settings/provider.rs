@@ -93,13 +93,17 @@ impl Provider {
 
     /// The usual address of the same service in its other region, for providers whose
     /// accounts and API keys in mainland China and elsewhere are kept apart: a key from
-    /// one is refused at the other's address.
+    /// one is refused at the other's address. Zhipu and Z.ai are one such pair, with the
+    /// same API under two presets, and Doubao's international side is BytePlus ModelArk.
     pub(crate) fn other_region(self) -> Option<&'static str> {
         Some(match self {
             Self::Qwen => "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
             Self::Moonshot => "https://api.moonshot.cn/v1",
             Self::MiniMax => "https://api.minimaxi.com/anthropic/v1",
             Self::SiliconFlow => "https://api.siliconflow.com/v1",
+            Self::Zhipu => Self::Zai.base_url(),
+            Self::Zai => Self::Zhipu.base_url(),
+            Self::Doubao => "https://ark.ap-southeast.bytepluses.com/api/v3",
             _ => return None,
         })
     }
