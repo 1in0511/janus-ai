@@ -91,6 +91,55 @@ impl Spend {
     }
 }
 
+/// When a reply was written, in milliseconds since 1970, and how long writing it took.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Written {
+    pub at: u64,
+    pub took: u64,
+}
+
+impl Written {
+    /// The time alone for a reply written today, the date for one written another day;
+    /// `now` in milliseconds since 1970, `offset` the seconds the clock is ahead of UTC.
+    fn label(&self, now: u64, offset: i64) -> String {
+        let (date, hour, minute, _) = crate::domain::date::moment(self.at, offset);
+        let (today, ..) = crate::domain::date::moment(now, offset);
+        if date == today {
+            format!("{hour:02}:{minute:02}")
+        } else if date.get(..4) == today.get(..4) {
+            format!("{} {hour:02}:{minute:02}", date.get(5..).unwrap_or(&date))
+        } else {
+            date
+        }
+    }
+
+    fn details(&self, offset: i64) -> String {
+        let (date, hour, minute, second) = crate::domain::date::moment(self.at, offset);
+        let seconds = self.took / 1000;
+        let took = if seconds < 60 {
+            tf!("{:.1} 秒", "{:.1} s", self.took as f64 / 1000.)
+        } else if seconds < 3600 {
+            tf!("{} 分 {} 秒", "{} min {} s", seconds / 60, seconds % 60)
+        } else {
+            tf!(
+                "{} 小时 {} 分",
+                "{} h {} min",
+                seconds / 3600,
+                seconds / 60 % 60
+            )
+        };
+        tf!(
+            "写于 {} {:02}:{:02}:{:02}，用时 {}",
+            "Written {} {:02}:{:02}:{:02}, in {}",
+            date,
+            hour,
+            minute,
+            second,
+            took
+        )
+    }
+}
+
 /// A cost in US dollars, with enough digits to tell small amounts apart.
 pub(crate) fn dollars(cost: f64) -> String {
     match cost {
@@ -278,6 +327,7 @@ pub(crate) fn assistant_actions(
     text: &str,
     model: Option<ReplyModel<'_>>,
     spend: Option<Spend>,
+    when: Option<Written>,
     versions: Option<Versions>,
     busy: bool,
     undoable: bool,
@@ -405,6 +455,22 @@ pub(crate) fn assistant_actions(
                             .selectable(false),
                     )
                     .on_hover_text(spend.details());
+                }
+                if let Some(written) = when {
+                    let offset = crate::domain::date::utc_offset();
+                    ui.add_space(6.);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                written.label(crate::domain::execution::timestamp(), offset),
+                            )
+                            .small()
+                            .weak(),
+                        )
+                        .truncate()
+                        .selectable(false),
+                    )
+                    .on_hover_text(written.details(offset));
                 }
             });
         });

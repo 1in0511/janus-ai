@@ -299,3 +299,42 @@ fn a_reply_adds_up_its_calls_and_prices_them_only_when_every_model_has_a_price()
 fn spend_of(traces: &[&Trace], settings: &crate::domain::Settings) -> Option<f64> {
     spend(traces, settings).and_then(|spend| spend.cost)
 }
+
+#[test]
+fn a_reply_is_dated_from_its_first_step_and_timed_by_its_requests() {
+    let step = |id: &str, started: u64, finished: Option<u64>| {
+        let mut step = Step::new(id.into(), StepKind::Model, "模型决策".into());
+        step.started_at = started;
+        step.finished_at = finished;
+        step
+    };
+    let trace = |steps| Trace {
+        message: 1,
+        request: 1,
+        steps,
+    };
+    // A first request of 12 s with a tool step, continued an hour later for 3 s, and its
+    // changes undone the next day.
+    let first = trace(vec![
+        step("model:1", 1_000_000, Some(1_008_000)),
+        step("tool:1", 1_008_000, Some(1_012_000)),
+    ]);
+    let later = trace(vec![
+        step("model:2", 4_600_000, Some(4_603_000)),
+        step("undo:1", 90_000_000, Some(90_000_500)),
+    ]);
+    assert_eq!(
+        written(&[&first, &later]),
+        Some(message::Written {
+            at: 1_000_000,
+            took: 15_000,
+        })
+    );
+    // Older chats kept no times; a step still running counts until where it began.
+    assert_eq!(written(&[&trace(vec![step("model:1", 0, None)])]), None);
+    assert_eq!(written(&[]), None);
+    assert_eq!(
+        written(&[&trace(vec![step("model:1", 5_000, None)])]),
+        Some(message::Written { at: 5_000, took: 0 })
+    );
+}

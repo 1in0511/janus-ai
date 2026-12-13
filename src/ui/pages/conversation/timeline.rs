@@ -134,12 +134,14 @@ pub(super) fn show(
                 choices: models,
             });
         let spend = spend(traces, settings);
+        let written = written(traces);
         ui.push_id("reply-actions", |ui| {
             message::assistant_actions(
                 ui,
                 &message.content,
                 model,
                 spend,
+                written,
                 versions,
                 busy,
                 undoable,
@@ -159,6 +161,32 @@ fn spend(traces: &[&Trace], settings: &crate::domain::Settings) -> Option<messag
         settings.model_price(model)
     })
     .map(|(usage, cost)| message::Spend { usage, cost })
+}
+
+/// When the reply was started, and the time its requests took: a reply continued later
+/// counts each request's own time, and undoing its changes counts for nothing.
+fn written(traces: &[&Trace]) -> Option<message::Written> {
+    let mut at: Option<u64> = None;
+    let mut took = 0;
+    for trace in traces {
+        let mut steps = trace
+            .steps
+            .iter()
+            .filter(|step| step.started_at > 0 && !step.id.starts_with(crate::domain::UNDO_STEP))
+            .peekable();
+        let Some(first) = steps.peek() else {
+            continue;
+        };
+        let mut started = first.started_at;
+        let mut finished = started;
+        for step in steps {
+            started = started.min(step.started_at);
+            finished = finished.max(step.finished_at.unwrap_or(step.started_at));
+        }
+        at = Some(at.map_or(started, |at| at.min(started)));
+        took += finished - started;
+    }
+    at.map(|at| message::Written { at, took })
 }
 
 #[cfg(test)]

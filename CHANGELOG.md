@@ -17,6 +17,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Added
 
+- Each reply shows when it was written beside its tokens: the time for today's, the date for older ones; pointing at it shows the full time and how long the reply took, a reply continued later counting only its own requests.
 - The interface size set with Cmd or Ctrl and + or − is kept for the next start, and Settings → About lists those keys.
 - `janus ~/project` from a terminal opens a workspace chat in that folder, or in the folder of a file named instead: a chat with nothing in it yet that is already there, or a new one; the chat being written in keeps its draft. Where Janus already runs, the running window opens it and comes forward, instead of a second copy saying it is already running; one that is not being drawn, as a minimized window on Windows is not, opens it once it is shown again, which the launch says. A folder asked for while a dialog is open waits for it to close, and settings given for one launch on macOS, such as `-AppleLanguages '(en)'`, are not taken for a folder. `janus --version` and `janus --help` print the version and the options, on Windows too, in the terminal Janus was started from.
 - On Linux, app launchers show what Janus is under its name and find it by a search for "AI", "agent", "chat" or "聊天", in English and Chinese; and software centers, such as Ubuntu's App Center when the `.deb` is opened, show a description and screenshots, as `apt show janus` shows the description.

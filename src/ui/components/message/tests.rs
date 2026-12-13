@@ -79,6 +79,7 @@ impl Harness {
                                 None,
                                 None,
                                 None,
+                                None,
                                 busy,
                                 false,
                                 opacity,
@@ -117,6 +118,49 @@ impl Harness {
             ],
         )
     }
+}
+
+#[test]
+fn a_reply_says_when_it_was_written_and_how_long_it_took() {
+    // 2026-12-14 06:32:05 UTC; the clock is eight hours ahead, as in China.
+    let offset = 8 * 3_600;
+    let written = Written {
+        at: 1_797_229_925_000,
+        took: 12_340,
+    };
+    let now = written.at + 3_600_000;
+    assert_eq!(written.label(now, offset), "14:32");
+    // The next day, the date comes first; another year, the date alone.
+    assert_eq!(written.label(now + 86_400_000, offset), "12-14 14:32");
+    assert_eq!(written.label(now + 40 * 86_400_000, offset), "2026-12-14");
+    // Days start at midnight on the user's clock, not in UTC: 23:59 UTC on the 13th
+    // is the morning of the 14th in China, the same day as the reply.
+    let night = Written {
+        at: 1_797_206_340_000,
+        took: 0,
+    };
+    assert_eq!(night.label(now, offset), "07:59");
+    assert_eq!(night.label(now, 0), "12-13 23:59");
+    assert_eq!(
+        written.details(offset),
+        "写于 2026-12-14 14:32:05，用时 12.3 秒"
+    );
+    let long = Written {
+        took: 185_000,
+        ..written
+    };
+    assert!(long.details(offset).ends_with("用时 3 分 5 秒"));
+    let longer = Written {
+        took: 3_725_000,
+        ..written
+    };
+    assert!(longer.details(offset).ends_with("用时 1 小时 2 分"));
+    crate::i18n::english_on_this_thread(true);
+    assert_eq!(
+        written.details(offset),
+        "Written 2026-12-14 14:32:05, in 12.3 s"
+    );
+    crate::i18n::english_on_this_thread(false);
 }
 
 #[test]
@@ -297,6 +341,7 @@ fn picking_another_model_under_a_reply_asks_to_write_it_again_with_that_model() 
                         }),
                         None,
                         None,
+                        None,
                         false,
                         false,
                         1.,
@@ -366,7 +411,7 @@ fn a_reply_that_only_took_steps_keeps_undo_and_regenerate_but_not_copy() {
         },
         |context| {
             egui::CentralPanel::default().show(context, |ui| {
-                assistant_actions(ui, "", None, None, None, false, true, 1.);
+                assistant_actions(ui, "", None, None, None, None, false, true, 1.);
             });
         },
     );

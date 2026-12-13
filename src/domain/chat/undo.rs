@@ -10,7 +10,7 @@ use crate::domain::{
 
 /// The id of an undo step starts with this, which keeps it apart from the model's own
 /// tool calls.
-pub(super) const UNDO_STEP: &str = "undo:";
+pub(crate) const UNDO_STEP: &str = "undo:";
 
 /// What undoing a reply cannot put back, for the question before it.
 #[derive(Default, Debug, PartialEq)]

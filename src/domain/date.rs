@@ -14,6 +14,19 @@ pub(crate) fn date(days: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// A moment, in milliseconds since 1970, on a clock `offset` seconds ahead of UTC: the
+/// date, and the hours, minutes and seconds into that day.
+pub(crate) fn moment(milliseconds: u64, offset: i64) -> (String, i64, i64, i64) {
+    let seconds = (milliseconds / 1000) as i64 + offset;
+    let into_day = seconds.rem_euclid(86_400);
+    (
+        date(seconds.div_euclid(86_400)),
+        into_day / 3600,
+        into_day / 60 % 60,
+        into_day % 60,
+    )
+}
+
 /// The year, month and day `days` after 1970-01-01.
 pub(crate) fn civil(days: i64) -> (i64, i64, i64) {
     // Howard Hinnant's civil-from-days.
@@ -148,6 +161,16 @@ mod tests {
         assert_eq!(date(0), "1970-01-01");
         assert_eq!(date(11_016), "2000-02-29");
         assert_eq!(date(20_799), "2026-12-12");
+        // 2026-12-14 06:32:05.250 UTC, on clocks in China and New York.
+        assert_eq!(
+            moment(1_797_229_925_250, 8 * 3_600),
+            ("2026-12-14".into(), 14, 32, 5)
+        );
+        assert_eq!(
+            moment(1_797_229_925_250, -5 * 3_600),
+            ("2026-12-14".into(), 1, 32, 5)
+        );
+        assert_eq!(moment(0, -3_600), ("1969-12-31".into(), 23, 0, 0));
     }
 
     #[test]
