@@ -115,6 +115,15 @@ fn open(path: &Path, create: bool) -> io::Result<Connection> {
         .map_err(error)?;
     let migratable = MIGRATIONS.iter().position(|(from, _)| *from == version);
     if let Some(first) = migratable {
+        // The file as the earlier Janus left it, which only that version can open again.
+        let before = path
+            .with_file_name("backups")
+            .join(format!("before-upgrade-v{version}.sqlite3"));
+        if !before.exists()
+            && let Err(failure) = copy(&connection, &before)
+        {
+            eprintln!("Janus backup: {failure}");
+        }
         let migrated = connection.transaction().and_then(|transaction| {
             for (_, migration) in &MIGRATIONS[first..] {
                 transaction.execute_batch(migration)?;
@@ -148,11 +157,45 @@ fn open(path: &Path, create: bool) -> io::Result<Connection> {
     Ok(connection)
 }
 
-/// Writes a consistent copy of the database to `target`, by way of a file beside it so
-/// that a copy cut short never takes the name, then keeps the `keep` newest copies in
-/// its folder. The copy holds the API keys too, so it is kept to the user like the
-/// database.
+/// Writes a consistent copy of the database to `target`, then keeps the `keep` newest
+/// daily copies in its folder. The copy holds the API keys too, so it is kept to the
+/// user like the database.
 pub(super) fn back_up(path: &Path, target: &Path, keep: usize) -> io::Result<()> {
+    let connection =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(error)?;
+    connection
+        .busy_timeout(Duration::from_secs(5))
+        .map_err(error)?;
+    copy(&connection, target)?;
+    drop(connection);
+    let directory = target
+        .parent()
+        .ok_or_else(|| io::Error::other("invalid backup path"))?;
+    let mut copies = Vec::new();
+    for file in fs::read_dir(directory)?.filter_map(|entry| entry.ok().map(|entry| entry.path())) {
+        let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("state-") {
+            continue;
+        }
+        if name.ends_with(".sqlite3") {
+            copies.push(file);
+        } else if name.ends_with(".partial") {
+            // A copy an earlier day's Janus was stopped in the middle of.
+            let _ = fs::remove_file(file);
+        }
+    }
+    copies.sort();
+    for old in copies.iter().rev().skip(keep) {
+        let _ = fs::remove_file(old);
+    }
+    Ok(())
+}
+
+/// Writes a consistent copy of the database `connection` reads to `target`, by way of
+/// a file beside it so that a copy cut short never takes the name.
+fn copy(connection: &Connection, target: &Path) -> io::Result<()> {
     let directory = target
         .parent()
         .ok_or_else(|| io::Error::other("invalid backup path"))?;
@@ -166,45 +209,16 @@ pub(super) fn back_up(path: &Path, target: &Path, keep: usize) -> io::Result<()>
     }
     let partial = target.with_extension("partial");
     let _ = fs::remove_file(&partial);
-    let connection =
-        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(error)?;
-    connection
-        .busy_timeout(Duration::from_secs(5))
-        .map_err(error)?;
-    let copied = connection
-        .execute("VACUUM INTO ?1", [partial.to_string_lossy()])
-        .map_err(error);
-    drop(connection);
-    if let Err(failure) = copied {
+    if let Err(failure) = connection.execute("VACUUM INTO ?1", [partial.to_string_lossy()]) {
         let _ = fs::remove_file(&partial);
-        return Err(failure);
+        return Err(error(failure));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&partial, fs::Permissions::from_mode(0o600));
     }
-    fs::rename(&partial, target)?;
-    let mut copies = Vec::new();
-    for copy in fs::read_dir(directory)?.filter_map(|entry| entry.ok().map(|entry| entry.path())) {
-        let Some(name) = copy.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if !name.starts_with("state-") {
-            continue;
-        }
-        if name.ends_with(".sqlite3") {
-            copies.push(copy);
-        } else if name.ends_with(".partial") {
-            // A copy an earlier day's Janus was stopped in the middle of.
-            let _ = fs::remove_file(copy);
-        }
-    }
-    copies.sort();
-    for old in copies.iter().rev().skip(keep) {
-        let _ = fs::remove_file(old);
-    }
-    Ok(())
+    fs::rename(&partial, target)
 }
 
 pub(super) fn save(path: &Path, batch: &Batch) -> io::Result<()> {

@@ -37,6 +37,20 @@ fn data_saved_before_pinning_opens_and_a_pin_survives_a_restart() {
     assert!(!state.chats[0].pinned);
     let version = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
     assert_eq!(version(&db).unwrap(), 10);
+    // The file as 1.0 left it stays beside it, for going back to that version.
+    let before = Connection::open(
+        store
+            .path
+            .with_file_name("backups")
+            .join("before-upgrade-v6.sqlite3"),
+    )
+    .unwrap();
+    assert_eq!(version(&before).unwrap(), 6);
+    let title: String = before
+        .query_row("SELECT title FROM chats", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(title, "旧对话");
+    drop(before);
     state.chats[0].pinned = true;
     state.chats[0].touch();
     store.save(&state).unwrap();

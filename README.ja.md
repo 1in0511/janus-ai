@@ -129,7 +129,7 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 - Windows：`%LOCALAPPDATA%\Janus`
 - Linux：`$XDG_DATA_HOME/janus`
 
-その日最初の起動時に、Janus は同じディレクトリの `backups/` に `state.sqlite3` のコピーを保存し（本人だけが読めます）、新しい 3 つを残します。添付ファイルは含まれません。戻すときは Janus を終了し、そのコピーで `state.sqlite3` を置き換えてください。
+その日最初の起動時に、Janus は同じディレクトリの `backups/` に `state.sqlite3` のコピーを保存し（本人だけが読めます）、新しい 3 つを残します。添付ファイルは含まれません。戻すときは Janus を終了し、そのコピーで `state.sqlite3` を置き換えてください。新しいバージョンがデータ形式を変える前には、以前のバージョンが残したファイルも `before-upgrade-v6.sqlite3` などの名前でここに保存され、そのバージョンに戻すときに使えます。
 
 「Settings → Data」では、すべての会話を 1 つのファイルに書き出し、あとで読み込めます（既存の記録は上書きせず追加します）。ChatGPT や Claude のデータエクスポート（.zip ファイル、またはその中の conversations.json）も読み込めます。各会話は最後に表示されていた分岐のまま、ワークスペースのないチャットとして、テキストと Claude が抽出した添付ファイルとともに取り込まれます。同じ画面の「Export settings」は、モデルサービス（API キーとリクエストヘッダーを含む）、MCP サーバー、保存したプロンプトなどの設定を、本人だけが読めるファイルに書き出します。別のコンピューターで「Import settings」から読み込むと、確認のあとそこの設定を置き換えます。会話はそのままです。
 
