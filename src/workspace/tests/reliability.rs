@@ -223,8 +223,6 @@ fn command_output_truncated_inside_a_character_keeps_whole_characters() {
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "demonstrates bug: a grandchild that starts its own session (setsid) leaves the \
-            command's process group and survives the command's cleanup on macOS"]
 fn a_grandchild_in_its_own_session_is_still_stopped_with_its_command() {
     let root = fixture();
     let workspace = Workspace::open(&root).unwrap();
