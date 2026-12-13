@@ -50,6 +50,19 @@ pub(crate) fn path(service: &ModelService, api: Api, suffix: &str) -> String {
     };
     format!("{prefix}{suffix}")
 }
+/// A recorded call's arguments as the object the call ran with, for the protocols that
+/// replay them as one: mended as they were to run, and as none where they never parsed,
+/// rather than failing every later request of the chat (as after a change of model).
+fn recorded_arguments(call: &Value) -> Value {
+    match &call["function"]["arguments"] {
+        Value::String(source) => {
+            crate::workspace::tools::arguments(source).unwrap_or_else(|_| json!({}))
+        }
+        object @ Value::Object(_) => object.clone(),
+        _ => json!({}),
+    }
+}
+
 fn parts(content: &Value, role: &Value, api: Api) -> Result<Vec<Value>, String> {
     let mut parts = if let Some(text) = content.as_str() {
         vec![json!({"type":"text","text":text})]
@@ -225,10 +238,7 @@ pub(crate) fn request(
                     };
                     if let Some(calls) = calls {
                         for call in calls {
-                            let input: Value = serde_json::from_str(
-                                call["function"]["arguments"].as_str().unwrap_or("{}"),
-                            )
-                            .map_err(|_| "Invalid tool arguments")?;
+                            let input = recorded_arguments(call);
                             if let Some(block) = blocks
                                 .iter_mut()
                                 .find(|b| b["type"] == "tool_use" && b["id"] == call["id"])
@@ -307,7 +317,7 @@ pub(crate) fn request(
                             });
                         used.extend(position);
                         let original = position.map(|index| &blocks[index]["functionCall"]);
-                        let native=original.cloned().unwrap_or_else(||json!({"name":call["function"]["name"],"args":serde_json::from_str::<Value>(call["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or_default()}));
+                        let native=original.cloned().unwrap_or_else(||json!({"name":call["function"]["name"],"args":recorded_arguments(call)}));
                         names.insert(
                             call["id"].as_str().unwrap_or_default().to_owned(),
                             native.clone(),
@@ -367,7 +377,7 @@ pub(crate) fn request(
                             call["id"].as_str().unwrap_or_default().to_owned(),
                             call["function"]["name"].clone(),
                         );
-                        mapped.push(json!({"function":{"name":call["function"]["name"],"arguments":serde_json::from_str::<Value>(call["function"]["arguments"].as_str().unwrap_or("{}")).map_err(|_|"Invalid tool arguments")?}}));
+                        mapped.push(json!({"function":{"name":call["function"]["name"],"arguments":recorded_arguments(call)}}));
                     }
                     m["tool_calls"] = json!(mapped);
                 }

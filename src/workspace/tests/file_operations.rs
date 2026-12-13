@@ -1151,3 +1151,48 @@ fn numbers_and_yes_or_no_written_as_text_are_read_as_meant() {
     assert_eq!(boolean(&json!(1)), None);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn json_arguments_as_smaller_models_get_them_wrong_are_mended_where_the_meaning_is_plain() {
+    use crate::workspace::tools::arguments;
+    let mended = [
+        // Fenced as a Markdown code block.
+        (
+            "```json\n{\"path\":\"a.txt\"}\n```",
+            json!({"path":"a.txt"}),
+        ),
+        // A line break and a tab typed as is in a string.
+        (
+            "{\"path\":\"a.txt\",\"content\":\"one\ntwo\tthree\"}",
+            json!({"path":"a.txt","content":"one\ntwo\tthree"}),
+        ),
+        // A backslash that escapes nothing, as in a regular expression.
+        (
+            r#"{"pattern":"\.rs$","glob":"*.rs"}"#,
+            json!({"pattern":"\\.rs$","glob":"*.rs"}),
+        ),
+        // Commas before closing brackets.
+        (
+            "{\"edits\":[{\"path\":\"a\",},],}",
+            json!({"edits":[{"path":"a"}]}),
+        ),
+        // Text after the object.
+        ("{\"path\":\"a.txt\"}</tool_call>", json!({"path":"a.txt"})),
+        ("{\"path\":\"a.txt\"}}", json!({"path":"a.txt"})),
+    ];
+    for (source, meant) in mended {
+        assert_eq!(arguments(source).as_ref(), Ok(&meant), "{source}");
+    }
+    // Commas and line breaks inside strings are kept as written.
+    assert_eq!(
+        arguments("{\"content\":\"a, }\",\"x\":1,}").unwrap(),
+        json!({"content":"a, }","x":1})
+    );
+    // Two calls' arguments run together are not half run; what cannot be mended says why.
+    let two = arguments("{\"path\":\"a.txt\"}{\"path\":\"b.txt\"}").unwrap_err();
+    assert!(two.contains("不止一个"), "{two}");
+    for source in ["{'path': 'a.txt'}", "{\"path\":", "[1]"] {
+        let error = arguments(source).unwrap_err();
+        assert!(error.contains("JSON"), "{source}: {error}");
+    }
+}

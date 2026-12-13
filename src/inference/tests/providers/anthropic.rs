@@ -183,3 +183,55 @@ fn a_claude_tool_call_without_arguments_is_called_with_an_empty_object() {
     assert_eq!(turn.calls[0].arguments, "{}");
     server.join().unwrap();
 }
+
+#[test]
+fn a_recorded_call_whose_arguments_never_parsed_does_not_stop_the_chat_on_another_service() {
+    use crate::domain::transcript::{RecordedCall, RecordedTurn, Replay};
+    // Calls a local model made through an OpenAI-compatible server, replayed to Claude
+    // and to Ollama, which take the arguments as an object.
+    let call = |id: &str, arguments: &str| RecordedCall {
+        index: 0,
+        id: id.into(),
+        name: "read_file".into(),
+        arguments: arguments.into(),
+    };
+    let transcript = vec![
+        Message::text(Role::User, "读两个文件"),
+        Message {
+            replay: Some(Replay {
+                turn: RecordedTurn {
+                    origin: None,
+                    text: String::new(),
+                    calls: vec![
+                        call("call-1", "{\"path\":\"a.txt\",}"),
+                        call("call-2", "{'path': 'b.txt'}"),
+                    ],
+                    output: Vec::new(),
+                    reasoning: None,
+                },
+                results: vec!["一".into(), "二".into()],
+            }),
+            ..Message::text(Role::Assistant, "读完了")
+        },
+        Message::text(Role::User, "继续"),
+    ];
+    let claude = r#"{"content":[{"type":"text","text":"好"}],"stop_reason":"end_turn","usage":{"input_tokens":9,"output_tokens":1}}"#;
+    let ollama =
+        r#"{"message":{"role":"assistant","content":"好"},"done":true,"done_reason":"stop"}"#;
+    for (api, reply) in [(Api::Anthropic, claude), (Api::Ollama, ollama)] {
+        let (mut settings, server) = scripted_service(vec![("200 OK", "application/json", reply)]);
+        set_protocol(&mut settings, api);
+        settings.model = "fixture".into();
+        let request = crate::inference::protocol::request_body(&settings, &transcript);
+        let turn = run_request(crate::inference::request_turn(
+            &settings,
+            || request.clone(),
+            |_| {},
+            |_| {},
+        ));
+        assert_eq!(turn.map(|turn| turn.text).as_deref(), Ok("好"), "{api:?}");
+        let sent = body(&server.join().unwrap()[0]).to_string();
+        assert!(sent.contains(r#"{"path":"a.txt"}"#), "{api:?}: {sent}");
+        assert!(!sent.contains("b.txt"), "{api:?}: {sent}");
+    }
+}

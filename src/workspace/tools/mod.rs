@@ -59,12 +59,16 @@ pub(crate) fn arguments(source: &str) -> Result<Value, String> {
     if source.trim().is_empty() {
         return Ok(Value::Object(Default::default()));
     }
-    let mut value: Value = serde_json::from_str(source).map_err(|_| {
-        t!(
-            "工具参数不是有效 JSON",
-            "The tool arguments are not valid JSON"
-        )
-    })?;
+    let mut value: Value = match serde_json::from_str(source) {
+        Ok(value) => value,
+        Err(error) => mended(source).map_err(|why| match why {
+            Some(why) => why,
+            None => tf!(
+                "工具参数不是有效 JSON：{error}",
+                "The tool arguments are not valid JSON: {error}"
+            ),
+        })?,
+    };
     // The object encoded once more, as a string, as some servers pass it on.
     if let Value::String(inner) = &value
         && let Ok(object @ Value::Object(_)) = serde_json::from_str::<Value>(inner)
@@ -77,6 +81,72 @@ pub(crate) fn arguments(source: &str) -> Result<Value, String> {
             "The tool arguments must be a JSON object"
         )
         .into());
+    }
+    Ok(value)
+}
+
+/// Tool arguments as smaller models get JSON wrong, mended where what they meant is
+/// plain: the object fenced as a Markdown code block, a line break or tab typed as is in
+/// a string, a backslash that escapes nothing (`"\.rs$"`), a comma before a closing
+/// bracket, and text after the object. Two objects, as the arguments of two calls run
+/// together, are turned away with a reason rather than one of them run.
+fn mended(source: &str) -> Result<Value, Option<String>> {
+    let mut text = source.trim();
+    if let Some(fenced) = text.strip_prefix("```") {
+        let fenced = fenced.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+        text = fenced.trim().strip_suffix("```").unwrap_or(fenced).trim();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut mended = String::with_capacity(text.len() + 16);
+    let (mut quoted, mut escaped) = (false, false);
+    for (at, &c) in chars.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            if matches!(c, '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' | 'u') {
+                mended.push(c);
+                continue;
+            }
+            // The backslash itself, and then the character as in any string.
+            mended.push('\\');
+        } else if !quoted {
+            let closes = || {
+                chars[at + 1..]
+                    .iter()
+                    .find(|c| !c.is_whitespace())
+                    .is_some_and(|c| matches!(c, '}' | ']'))
+            };
+            match c {
+                '"' => quoted = true,
+                ',' if closes() => continue,
+                _ => {}
+            }
+            mended.push(c);
+            continue;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            quoted = false;
+        }
+        match c {
+            '\n' => mended.push_str("\\n"),
+            '\r' => mended.push_str("\\r"),
+            '\t' => mended.push_str("\\t"),
+            c if (c as u32) < 0x20 => mended.push_str(&format!("\\u{:04x}", c as u32)),
+            c => mended.push(c),
+        }
+    }
+    let mut values = serde_json::Deserializer::from_str(&mended).into_iter::<Value>();
+    let value @ Value::Object(_) = values.next().and_then(Result::ok).ok_or(None)? else {
+        return Err(None);
+    };
+    if mended[values.byte_offset()..]
+        .trim_start()
+        .starts_with(['{', '['])
+    {
+        return Err(Some(t!(
+            "工具参数里有不止一个 JSON 对象，像是把几次调用的参数写在了一起；请每次调用只传一个对象",
+            "The tool arguments hold more than one JSON object, as if several calls' arguments ran together; pass one object per call"
+        ).into()));
     }
     Ok(value)
 }
