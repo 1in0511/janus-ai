@@ -281,6 +281,14 @@ fn document(path: &Path) -> Option<&'static str> {
         Some(crate::office::Kind::PowerPoint) => {
             Some(t!("PowerPoint 演示文稿", "PowerPoint presentation"))
         }
+        Some(crate::office::Kind::OpenText) => Some(t!("OpenDocument 文本", "OpenDocument text")),
+        Some(crate::office::Kind::OpenSheet) => {
+            Some(t!("OpenDocument 电子表格", "OpenDocument spreadsheet"))
+        }
+        Some(crate::office::Kind::OpenSlides) => {
+            Some(t!("OpenDocument 演示文稿", "OpenDocument presentation"))
+        }
+        Some(crate::office::Kind::Epub) => Some(t!("EPUB 电子书", "EPUB book")),
         None if crate::office::legacy(&name) => Some(t!("Office 文档", "Office document")),
         None => None,
     }

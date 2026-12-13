@@ -4,9 +4,11 @@
 //! and tables (as Markdown-like lines); workbooks become one block of comma-separated
 //! rows per sheet, numbered as in Excel; presentations give each slide's text and
 //! speaker notes in the order they are shown; Word footnotes, endnotes and comments
-//! follow the document, numbered where they are referred to.
+//! follow the document, numbered where they are referred to. OpenDocument files, as
+//! LibreOffice saves them, are read the same way, and EPUB books chapter by chapter.
 
 mod dates;
+mod open;
 #[cfg(test)]
 pub(crate) mod tests;
 mod xml;
@@ -21,6 +23,11 @@ pub(crate) enum Kind {
     Word,
     Excel,
     PowerPoint,
+    /// OpenDocument text, spreadsheet and presentation.
+    OpenText,
+    OpenSheet,
+    OpenSlides,
+    Epub,
 }
 
 /// The kind of Office file `name` is, by its extension.
@@ -30,6 +37,10 @@ pub(crate) fn kind(name: &str) -> Option<Kind> {
         "docx" | "docm" => Some(Kind::Word),
         "xlsx" | "xlsm" => Some(Kind::Excel),
         "pptx" | "pptm" => Some(Kind::PowerPoint),
+        "odt" | "ott" => Some(Kind::OpenText),
+        "ods" | "ots" => Some(Kind::OpenSheet),
+        "odp" | "otp" => Some(Kind::OpenSlides),
+        "epub" => Some(Kind::Epub),
         _ => None,
     }
 }
@@ -48,8 +59,8 @@ pub(crate) fn legacy(name: &str) -> bool {
 pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, String> {
     let unreadable = || {
         t!(
-            "无法读取这个 Office 文件：它可能已损坏或加密",
-            "This Office file cannot be read: it may be damaged or encrypted"
+            "无法读取这个文件：它可能已损坏或加密",
+            "This file cannot be read: it may be damaged or encrypted"
         )
         .to_owned()
     };
@@ -61,6 +72,10 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
         Kind::Word => word(&archive, budget),
         Kind::Excel => excel(&archive, budget),
         Kind::PowerPoint => slides(&archive, budget),
+        Kind::OpenText => open::document(&archive, budget, false),
+        Kind::OpenSheet => open::spreadsheet(&archive, budget),
+        Kind::OpenSlides => open::document(&archive, budget, true),
+        Kind::Epub => open::book(&archive, budget),
     }
     .ok_or_else(unreadable)?;
     // Word keeps page breaks, field marks and the like as control characters.

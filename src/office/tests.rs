@@ -513,3 +513,128 @@ fn smartart_text_is_read_from_its_drawing_or_its_data() {
         "Steps\n\n## Diagrams\nAlpha\nBeta"
     );
 }
+
+const ODF: &str = r#"xmlns:office="o" xmlns:text="t" xmlns:table="tb" xmlns:draw="d" xmlns:presentation="p" xmlns:svg="s" xmlns:dc="dc""#;
+
+#[test]
+fn opendocument_text_keeps_headings_lists_tables_and_footnotes() {
+    let content = format!(
+        r#"<office:document-content {ODF}><office:body><office:text>
+        <text:sequence-decls><text:sequence-decl text:name="Table"/></text:sequence-decls>
+        <text:tracked-changes><text:changed-region><text:deletion><text:p>Removed</text:p></text:deletion></text:changed-region></text:tracked-changes>
+        <text:h text:outline-level="1">Plan</text:h>
+        <text:p>Two<text:s text:c="2"/>spaces,<text:tab/>a tab and a note<text:note text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>See the
+          appendix.</text:p></text:note-body></text:note>.<office:annotation><dc:creator>Ann</dc:creator><text:p>Fix this</text:p></office:annotation></text:p>
+        <text:list><text:list-item><text:p>First</text:p></text:list-item><text:list-item><text:p>Second</text:p></text:list-item></text:list>
+        <table:table table:name="T"><table:table-row><table:table-cell><text:p>a</text:p></table:table-cell><table:table-cell/><table:table-cell><text:p>c</text:p></table:table-cell></table:table-row></table:table>
+        <text:p><draw:frame><svg:title>Logo</svg:title></draw:frame>中文</text:p>
+        </office:text></office:body></office:document-content>"#
+    );
+    let file = zip(
+        &[
+            ("mimetype", "application/vnd.oasis.opendocument.text"),
+            ("content.xml", &content),
+        ],
+        &["mimetype"],
+    );
+    assert_eq!(
+        text(kind("报告.odt").unwrap(), &file, usize::MAX).unwrap(),
+        "# Plan\nTwo  spaces,\ta tab and a note[1].\n- First\n- Second\n| a |  | c |\n\n中文\n\n## Notes\n[1] See the appendix."
+    );
+}
+
+#[test]
+fn opendocument_spreadsheets_and_presentations_read_like_excel_and_powerpoint() {
+    let content = format!(
+        r#"<office:document-content {ODF}><office:body><office:spreadsheet>
+        <table:table table:name="Q1 &amp; Q2"><table:table-column table:number-columns-repeated="3"/>
+        <table:table-row><table:table-cell office:value-type="string"><text:p>Name</text:p></table:table-cell><table:table-cell table:number-columns-repeated="2" office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell></table:table-row>
+        <table:table-row table:number-rows-repeated="2"><table:table-cell table:number-columns-repeated="1024"/></table:table-row>
+        <table:table-row><table:table-cell table:number-columns-repeated="2"/><table:table-cell><text:p>a, b</text:p><office:annotation><text:p>note</text:p></office:annotation></table:table-cell></table:table-row>
+        <table:table-row table:number-rows-repeated="1048570"><table:table-cell table:number-columns-repeated="1024"/></table:table-row>
+        </table:table><table:table table:name="Empty"/>
+        </office:spreadsheet></office:body></office:document-content>"#
+    );
+    let file = zip(&[("content.xml", &content)], &[]);
+    assert_eq!(
+        text(kind("data.ods").unwrap(), &file, usize::MAX).unwrap(),
+        "## Sheet: Q1 & Q2\nRow,A,B,C\n1,Name,1,1\n4,,,\"a, b\"\n\n## Sheet: Empty\n(empty)"
+    );
+    let content = format!(
+        r#"<office:document-content {ODF}><office:body><office:presentation>
+        <draw:page draw:name="page1"><draw:frame presentation:class="title"><draw:text-box><text:p>Welcome</text:p></draw:text-box></draw:frame>
+        <draw:frame><draw:text-box><text:list><text:list-item><text:p>Point one</text:p></text:list-item></text:list></draw:text-box></draw:frame>
+        <presentation:notes><draw:page-thumbnail/><draw:frame><draw:text-box><text:p>Say hello</text:p></draw:text-box></draw:frame></presentation:notes></draw:page>
+        <draw:page draw:name="page2"><draw:frame><draw:text-box><text:p>Thanks</text:p></draw:text-box></draw:frame></draw:page>
+        </office:presentation></office:body></office:document-content>"#
+    );
+    let file = zip(&[("content.xml", &content)], &[]);
+    assert_eq!(
+        text(kind("talk.odp").unwrap(), &file, usize::MAX).unwrap(),
+        "## Slide 1\nWelcome\nPoint one\nNotes:\nSay hello\n\n## Slide 2\nThanks"
+    );
+}
+
+#[test]
+fn epub_books_give_their_chapters_in_reading_order() {
+    let container = r#"<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+        <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+    let package = r#"<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <metadata><dc:title>三体</dc:title></metadata>
+        <manifest>
+          <item id="c2" href="Text/chapter%202.xhtml#top" media-type="application/xhtml+xml"/>
+          <item id="c1" href="Text/chapter1.xhtml" media-type="application/xhtml+xml"/>
+          <item id="css" href="style.css" media-type="text/css"/>
+          <item id="cover" href="../cover.xhtml" media-type="application/xhtml+xml"/>
+        </manifest>
+        <spine><itemref idref="cover"/><itemref idref="c1"/><itemref idref="css"/><itemref idref="c2"/><itemref idref="c1"/></spine></package>"#;
+    let chapter = |heading: &str, body: &str| {
+        format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>x</title><style>p {{ color: red }}</style></head>
+            <body><h1>{heading}</h1><p>{body} <a href="https://example.com/">site</a> <a href="chapter1.xhtml#n1">1</a></p></body></html>"#
+        )
+    };
+    let (first, second) = (
+        chapter("第一章", "科学边界"),
+        chapter("第二章", "射手和农场主"),
+    );
+    let file = zip(
+        &[
+            ("mimetype", "application/epub+zip"),
+            ("META-INF/container.xml", container),
+            ("OEBPS/content.opf", package),
+            ("OEBPS/Text/chapter1.xhtml", &first),
+            ("OEBPS/Text/chapter 2.xhtml", &second),
+            (
+                "cover.xhtml",
+                "<html><body><img src='c.jpg'/></body></html>",
+            ),
+        ],
+        &["mimetype"],
+    );
+    assert_eq!(
+        text(kind("book.EPUB").unwrap(), &file, usize::MAX).unwrap(),
+        "# 三体\n\n# 第一章\n\n科学边界 [site](https://example.com/) 1\n\n# 第二章\n\n射手和农场主 [site](https://example.com/) 1"
+    );
+}
+
+#[test]
+fn spreadsheets_of_many_wide_empty_rows_read_quickly() {
+    let started = std::time::Instant::now();
+    let rows = r#"<table:table-row><table:table-cell table:number-columns-repeated="16384"/><table:table-cell table:number-columns-repeated="16384"><text:p/></table:table-cell></table:table-row>"#
+        .repeat(50_000);
+    let content = format!(
+        r#"<office:document-content {ODF}><office:body><office:spreadsheet><table:table table:name="S">{rows}
+        <table:table-row><table:table-cell><text:p>end</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#
+    );
+    let file = zip(&[("content.xml", &content)], &[]);
+    assert_eq!(
+        text(kind("wide.ods").unwrap(), &file, usize::MAX).unwrap(),
+        "## Sheet: S\nRow,A\n50001,end"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}

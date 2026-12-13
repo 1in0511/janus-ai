@@ -59,7 +59,7 @@ impl Repository {
     pub(crate) fn add_bytes(&self, name: &str, bytes: &[u8]) -> Result<Attachment, String> {
         let text;
         let (bytes, media_type) = match crate::office::kind(name) {
-            // Word, Excel and PowerPoint files are kept as their text, which every model
+            // Word, Excel, PowerPoint, OpenDocument and EPUB files are kept as their text, which every model
             // reads. One already kept that way, as in a backup, is text as it is.
             Some(kind) if bytes.starts_with(b"PK\x03\x04") => {
                 text = crate::office::text(kind, bytes, MAX_TEXT_BYTES - 1024)
@@ -302,8 +302,8 @@ fn text_type(name: &str, bytes: &[u8]) -> Result<&'static str, String> {
             .any(|b| *b < 0x20 && !matches!(b, b'\n' | b'\r' | b'\t' | 0x0c))
     {
         return Err(t!(
-            "目前支持图片、PDF、Word、Excel、PowerPoint 以及 UTF-8 文本和代码文件",
-            "Images, PDFs, Word, Excel and PowerPoint files, and UTF-8 text and code files are supported"
+            "目前支持图片、PDF、Word、Excel、PowerPoint、OpenDocument、EPUB 以及 UTF-8 文本和代码文件",
+            "Images, PDFs, Word, Excel, PowerPoint, OpenDocument and EPUB files, and UTF-8 text and code files are supported"
         )
         .into());
     }

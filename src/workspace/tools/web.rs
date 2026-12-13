@@ -469,6 +469,12 @@ const BLOCKS: [&str; 24] = [
     "body",
 ];
 
+/// The text of HTML that is not a web page, such as an EPUB chapter: as a page's, but
+/// with only links to the web kept as links.
+pub(crate) fn html_text(html: &str) -> String {
+    convert(html, &Url::parse("file:///").expect("valid URL"))
+}
+
 /// The page title and its readable text; the `main` element, or else the longest
 /// `article`, alone when it holds enough text to be the page's content.
 pub(super) fn readable(html: &str, base: &Url) -> (String, String) {

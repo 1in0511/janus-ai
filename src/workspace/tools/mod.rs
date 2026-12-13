@@ -9,7 +9,7 @@ mod transfer;
 mod undo;
 mod web;
 pub(crate) use web::{
-    Page, public, read_page,
+    Page, html_text, public, read_page,
     search::{Found, find},
 };
 
