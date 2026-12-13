@@ -87,25 +87,17 @@ impl Turn {
                 {
                     prose.push_str(&text);
                 }
+                Event::SoftBreak | Event::HardBreak if code == 0 && quote == 0 => {
+                    prose.push('\n');
+                }
                 _ => {}
             }
         }
-        let raw_call = ["<｜DSML｜", "<|DSML|"].iter().any(|marker| {
-            prose.split(marker).skip(1).any(|suffix| {
-                suffix
-                    .trim_start()
-                    .strip_prefix("invoke")
-                    .is_some_and(|attributes| {
-                        attributes.starts_with(char::is_whitespace)
-                            && attributes
-                                .trim_start()
-                                .strip_prefix("name")
-                                .is_some_and(|value| value.trim_start().starts_with('='))
-                    })
-            })
-        });
-        if raw_call {
-            return Err(t!("模型服务将 DSML 工具调用作为普通文本返回，未执行本轮工具。请检查模型服务的工具调用兼容性；停用或卸载的工具不会执行。", "The model service returned DSML tool calls as plain text, so no tools were run this turn. Check the service's tool call compatibility; disabled or uninstalled tools are not run.").into());
+        if let Some(format) = raw_tool_markup(&prose) {
+            return Err(tf!(
+                "模型把工具调用（{format} 格式）写成了普通文本，模型服务没有把它转为工具调用，未执行本轮工具。自己部署的模型服务要打开与模型相符的工具调用解析，如 vLLM 和 SGLang 的 --tool-call-parser、llama.cpp 的 --jinja；其他服务请检查它对工具调用的支持。停用或卸载的工具不会执行。",
+                "The model wrote its tool calls as plain text ({format} format) and the model service did not turn them into tool calls, so no tools were run this turn. A model service you host yourself needs tool-call parsing that matches the model turned on, such as --tool-call-parser for vLLM and SGLang or --jinja for llama.cpp; for other services, check their tool call support. Disabled or uninstalled tools are not run."
+            ));
         }
         Ok(())
     }
@@ -170,4 +162,78 @@ impl Turn {
         }
         Ok(self)
     }
+}
+
+/// The tool-call markup a model printed as prose, by the name of its format. Models
+/// print it when the service does not parse their calls: a self-hosted server started
+/// without the parser that matches the model, or a chat template that lacks tools.
+/// Each format must look like an actual call, not a mention of the token.
+fn raw_tool_markup(prose: &str) -> Option<&'static str> {
+    let after = |marker: &'static str| prose.split(marker).skip(1);
+    let dsml = ["<｜DSML｜", "<|DSML|"].into_iter().any(|marker| {
+        after(marker).any(|suffix| {
+            suffix
+                .trim_start()
+                .strip_prefix("invoke")
+                .is_some_and(|attributes| {
+                    attributes.starts_with(char::is_whitespace)
+                        && attributes
+                            .trim_start()
+                            .strip_prefix("name")
+                            .is_some_and(|value| value.trim_start().starts_with('='))
+                })
+        })
+    });
+    if dsml {
+        return Some("DSML");
+    }
+    // Hermes, used by Qwen and many others: a JSON object; Qwen3-Coder puts
+    // `<function=name>` inside, GLM a name followed by `<arg_key>` pairs.
+    let tagged = after("<tool_call>").any(|suffix| {
+        let call = suffix
+            .split("</tool_call>")
+            .next()
+            .unwrap_or_default()
+            .trim();
+        call.starts_with('{') || call.starts_with("<function=") || call.contains("<arg_key>")
+    });
+    if tagged {
+        return Some("<tool_call>");
+    }
+    if after("<function=").any(|suffix| suffix.contains("</function>")) {
+        return Some("<function=…>");
+    }
+    // Mistral: a JSON list, or a name followed by `[ARGS]` in newer models.
+    let mistral = after("[TOOL_CALLS]").any(|suffix| {
+        let suffix = suffix.trim_start();
+        suffix.starts_with(['[', '{']) || suffix.contains("[ARGS]")
+    });
+    if mistral {
+        return Some("[TOOL_CALLS]");
+    }
+    // Llama 3.1 and later: a JSON call or a built-in tool's `name.call(…)`.
+    let python_tag = after("<|python_tag|>").any(|suffix| {
+        let suffix = suffix.trim_start();
+        suffix.starts_with('{') || suffix.contains(".call(")
+    });
+    if python_tag {
+        return Some("<|python_tag|>");
+    }
+    [
+        ("<｜tool▁calls▁begin｜>", "DeepSeek"),
+        ("<｜tool▁call▁begin｜>", "DeepSeek"),
+        ("<|tool_calls_section_begin|>", "Kimi"),
+        ("<|tool_call_begin|>", "Kimi"),
+    ]
+    .into_iter()
+    .find(|(marker, _)| prose.contains(marker))
+    .map(|(_, format)| format)
+    .or_else(|| {
+        // Markdown reads `<minimax:tool_call>` as a link and drops the brackets.
+        (prose.contains("minimax:tool_call") && prose.contains("<invoke ")).then_some("MiniMax")
+    })
+    .or_else(|| {
+        // gpt-oss (Harmony): a message addressed to a function.
+        (prose.contains("to=functions.") && prose.contains("<|message|>")).then_some("Harmony")
+    })
 }

@@ -162,6 +162,7 @@ Janus は、メッセージと添付ファイル、ワークスペースのチ�
 - **コンテキストウィンドウを超える**：Janus は各モデルのウィンドウをサービスか Models.dev から読み取ります。プロキシやゲートウェイの上限がそれより小さいときは、「Advanced connection → Context window → Set manually」で設定します。
 - **プロキシ環境で接続できない**：Janus は `HTTPS_PROXY` などの一般的なプロキシ環境変数を読み取ります。Finder やランチャーから開いたときもシェルのプロファイルでエクスポートされたものを読み、その次にシステムのプロキシ設定を使います。どれもない場合は「Settings → Model services → Network proxy」で設定します。使えるのは HTTP プロキシだけです。`all_proxy=socks5://…` のような SOCKS プロキシしかない場合は、同じツールの HTTP アドレスを指定してください（Clash の mixed ポートは両方を受け付けます）。
 - **証明書が受け入れられない**：HTTPS を検査する社内ネットワークやプロキシ、独自の認証局を使うゲートウェイでは、そのルート証明書ファイル（PEM または DER）を「Settings → Model services → Network proxy → Extra trusted root certificates」で選びます。モデルへのリクエスト、Web ツール、ワークスペースのコマンド、MCP サーバー、更新の確認がそれを信頼するようになります。そこが空のときは、Node・curl・Python 向けに設定された `NODE_EXTRA_CA_CERTS` または `SSL_CERT_FILE` が指すファイルを、ワークスペースのコマンド以外が信頼します。
+- **自分で動かすモデルがツール呼び出しを文字として書く**：サーバーがツール呼び出しに変換していません。モデルに合ったツール呼び出しの解析を有効にして起動してください。vLLM の Qwen なら `--enable-auto-tool-choice --tool-call-parser hermes`、SGLang は `--tool-call-parser`、llama.cpp は `--jinja` です。Janus のエラーには見つかった形式が書かれます。
 - **Windows や Linux でコマンドが失敗する**：Bubblewrap が必要で、Windows では WSL2 の中に入れます（[ワークスペースのコマンド](#ワークスペースのコマンド)を参照）。Windows では「Settings → Workspace and tools」で、サンドボックスなしの PowerShell 実行に切り替えることもできます。
 - **履歴が壊れた、会話が見当たらない**：履歴を読み込めないときは、ウィンドウ下部のお知らせから最新の日次コピーに置き換えられます。さらに前の日に戻すには、Janus を終了し、[データの保存場所](#データの保存場所)の `backups/` にあるその日のコピーで `state.sqlite3` を置き換えてください。
 - **Janus が突然終了した**：[データの保存場所](#データの保存場所)の `crash-reports/` にレポートがあります。個人的な内容がないか確認してから issue に添付してください。
