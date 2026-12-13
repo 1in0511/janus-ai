@@ -596,7 +596,12 @@ pub(super) fn client_following(
         .is_some_and(|url| loopback(&url));
     builder = match network.for_tools() {
         _ if loopback => builder.no_proxy(),
-        ProxyMode::Auto => builder,
+        ProxyMode::Auto => match crate::domain::settings::NetworkSettings::auto_proxies() {
+            Some(proxies) => proxies
+                .into_iter()
+                .fold(builder.no_proxy(), |builder, proxy| builder.proxy(proxy)),
+            None => builder,
+        },
         ProxyMode::Direct => builder.no_proxy(),
         ProxyMode::Custom => {
             network.validate()?;

@@ -411,3 +411,88 @@ fn a_first_start_finds_the_first_provider_whose_variable_holds_a_key() {
     );
     VARIABLES.with_borrow_mut(|variables| variables.clear());
 }
+
+#[test]
+fn a_proxy_the_login_shell_exports_reaches_every_client_when_janus_has_none() {
+    use super::network::{auto_variables_from, client_proxies};
+    use std::ffi::OsString;
+    let none = |_: &str| None;
+    let login = |key: &str| match key {
+        "https_proxy" => Some("127.0.0.1:7890".to_owned()),
+        "no_proxy" => Some("corp.example".to_owned()),
+        _ => None,
+    };
+    let system = || {
+        (
+            vec![("HTTP_PROXY".to_owned(), "http://10.0.0.1:8080".to_owned())],
+            String::new(),
+        )
+    };
+    let shown = |variables: Vec<(OsString, OsString)>| -> Vec<String> {
+        variables
+            .into_iter()
+            .map(|(key, value)| format!("{}={}", key.to_string_lossy(), value.to_string_lossy()))
+            .collect()
+    };
+    // Opened from the Finder: Janus has none, the login shell has one.
+    let from_login = auto_variables_from(&none, &login, system);
+    assert_eq!(
+        shown(from_login),
+        [
+            "https_proxy=127.0.0.1:7890",
+            "HTTPS_PROXY=127.0.0.1:7890",
+            "NO_PROXY=corp.example,localhost,127.0.0.1,::1,[::1]",
+            "no_proxy=corp.example,localhost,127.0.0.1,::1,[::1]",
+        ]
+    );
+    // Janus's own goes first, the system's last.
+    let own = |key: &str| (key == "HTTPS_PROXY").then(|| "http://proxy.own:3128".to_owned());
+    assert!(shown(auto_variables_from(&own, &login, system))[0].contains("proxy.own"));
+    assert_eq!(
+        shown(auto_variables_from(&none, &none, system))[0],
+        "HTTP_PROXY=http://10.0.0.1:8080"
+    );
+    assert!(auto_variables_from(&none, &none, || (Vec::new(), String::new())).is_empty());
+    // A SOCKS proxy alone is left to the client, which cannot use it.
+    let socks = [("all_proxy".into(), "socks5://127.0.0.1:7891".into())];
+    assert!(client_proxies(&socks).is_none());
+
+    // The address without a scheme is used as an HTTP proxy.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let proxied = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 1024];
+        let read = stream.read(&mut request).unwrap();
+        let _ = stream.write_all(
+            b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        String::from_utf8_lossy(&request[..read]).into_owned()
+    });
+    let variables = [
+        ("http_proxy".into(), format!("{address}").into()),
+        ("NO_PROXY".into(), "localhost".into()),
+    ];
+    let client = client_proxies(&variables)
+        .unwrap()
+        .into_iter()
+        .fold(reqwest::Client::builder().no_proxy(), |builder, proxy| {
+            builder.proxy(proxy)
+        })
+        .build()
+        .unwrap();
+    let status = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(client.get("http://janus-proxy-test.invalid/models").send())
+        .unwrap()
+        .status();
+    assert_eq!(status, 204);
+    let request = proxied.join().unwrap();
+    assert!(
+        request.starts_with("GET http://janus-proxy-test.invalid/models HTTP/1.1"),
+        "{request}"
+    );
+}

@@ -215,36 +215,90 @@ impl NetworkSettings {
                     ("no_proxy".into(), bypass),
                 ])
             }
-            ProxyMode::Auto => {
-                // Janus's own environment, else the one the login shell exports (an app
-                // opened from the Finder has none), else the system's proxy settings.
-                let mut found = proxies_in(&|key| std::env::var(key).ok());
-                if found.0.is_empty() {
-                    found =
-                        proxies_in(&|key| crate::platform::login::environment().get(key).cloned());
-                }
-                if found.0.is_empty() {
-                    found = system_proxy();
-                }
-                let (proxies, bypass) = found;
-                let mut vars: Vec<(OsString, OsString)> = proxies
-                    .into_iter()
-                    .map(|(key, value)| (key.into(), value.into()))
-                    .collect();
-                if vars.is_empty() {
-                    return Ok(vars);
-                }
-                let bypass: OsString = format!("{bypass},localhost,127.0.0.1,::1,[::1]")
-                    .trim_start_matches(',')
-                    .into();
-                vars.extend([
-                    ("NO_PROXY".into(), bypass.clone()),
-                    ("no_proxy".into(), bypass),
-                ]);
-                Ok(vars)
-            }
+            ProxyMode::Auto => Ok(auto_variables_from(
+                &|key| std::env::var(key).ok(),
+                &|key| crate::platform::login::environment().get(key).cloned(),
+                system_proxy,
+            )),
         }
     }
+
+    /// The proxies Auto finds, as for commands (Janus's environment, else the login
+    /// shell's, else the system's), for an HTTP client; `None` leaves it to the client's
+    /// own reading of the system's. Read for every client: an app opened from the Finder
+    /// lacks a proxy exported in a shell profile, which model requests need as much as
+    /// commands do.
+    pub(crate) fn auto_proxies() -> Option<Vec<reqwest::Proxy>> {
+        client_proxies(&auto_variables_from(
+            &|key| std::env::var(key).ok(),
+            &|key| crate::platform::login::environment().get(key).cloned(),
+            system_proxy,
+        ))
+    }
+}
+
+/// Auto's proxy variables: those of Janus's own environment (`own`), else those the
+/// login shell exports, else the system's proxy settings, with what goes direct.
+pub(super) fn auto_variables_from(
+    own: &dyn Fn(&str) -> Option<String>,
+    login: &dyn Fn(&str) -> Option<String>,
+    system: impl FnOnce() -> Proxies,
+) -> Vec<(OsString, OsString)> {
+    let mut found = proxies_in(own);
+    if found.0.is_empty() {
+        found = proxies_in(login);
+    }
+    if found.0.is_empty() {
+        found = system();
+    }
+    let (proxies, bypass) = found;
+    let mut vars: Vec<(OsString, OsString)> = proxies
+        .into_iter()
+        .map(|(key, value)| (key.into(), value.into()))
+        .collect();
+    if vars.is_empty() {
+        return vars;
+    }
+    let bypass: OsString = format!("{bypass},localhost,127.0.0.1,::1,[::1]")
+        .trim_start_matches(',')
+        .into();
+    vars.extend([
+        ("NO_PROXY".into(), bypass.clone()),
+        ("no_proxy".into(), bypass),
+    ]);
+    vars
+}
+
+/// The HTTP client's proxies for proxy `variables`, or `None` when they name none it
+/// can use. An address without a scheme, as `127.0.0.1:7890`, is an HTTP proxy, as
+/// curl takes it.
+pub(super) fn client_proxies(variables: &[(OsString, OsString)]) -> Option<Vec<reqwest::Proxy>> {
+    let get = |name: &str| {
+        variables
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.to_string_lossy().trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .map(|value| match value.contains("://") {
+                true => value,
+                false => format!("http://{value}"),
+            })
+            .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
+    };
+    let bypass = variables
+        .iter()
+        .find(|(key, _)| key == "NO_PROXY")
+        .and_then(|(_, list)| reqwest::NoProxy::from_string(&list.to_string_lossy()));
+    let proxies: Vec<_> = [
+        get("http_proxy").and_then(|url| reqwest::Proxy::http(url).ok()),
+        get("https_proxy").and_then(|url| reqwest::Proxy::https(url).ok()),
+        get("all_proxy").and_then(|url| reqwest::Proxy::all(url).ok()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|proxy| proxy.no_proxy(bypass.clone()))
+    .collect();
+    (!proxies.is_empty()).then_some(proxies)
 }
 
 /// Each proxy variable in both cases: curl reads only `http_proxy`, other tools only

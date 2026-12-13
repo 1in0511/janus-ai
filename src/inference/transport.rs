@@ -130,7 +130,12 @@ pub(crate) fn client_for(settings: &Settings, target: &str) -> Result<Client> {
         builder = builder.no_proxy();
     } else {
         builder = match settings.network.for_model() {
-            ProxyMode::Auto => builder,
+            ProxyMode::Auto => match crate::domain::settings::NetworkSettings::auto_proxies() {
+                Some(proxies) => proxies
+                    .into_iter()
+                    .fold(builder.no_proxy(), |builder, proxy| builder.proxy(proxy)),
+                None => builder,
+            },
             ProxyMode::Direct => builder.no_proxy(),
             ProxyMode::Custom => {
                 settings.network.validate()?;

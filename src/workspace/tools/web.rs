@@ -515,7 +515,7 @@ fn client_with(
     });
     builder = match network.for_tools() {
         _ if loopback => builder.no_proxy(),
-        ProxyMode::Auto => match found_proxies(network) {
+        ProxyMode::Auto => match NetworkSettings::auto_proxies() {
             // The proxy commands get, so a page a command can reach the tool reaches too.
             Some(proxies) => proxies
                 .into_iter()
@@ -539,43 +539,6 @@ fn client_with(
         )
         .into()
     })
-}
-
-/// The proxies Auto finds for commands (Janus's environment, the login shell's, the
-/// system's), or `None` to leave it to the HTTP client's own reading of the system's.
-fn found_proxies(network: &NetworkSettings) -> Option<Vec<reqwest::Proxy>> {
-    let variables: Vec<(String, String)> = network
-        .tool_environment()
-        .ok()?
-        .into_iter()
-        .map(|(name, value)| {
-            (
-                name.to_string_lossy().into_owned(),
-                value.to_string_lossy().into_owned(),
-            )
-        })
-        .collect();
-    let get = |name: &str| {
-        variables
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.trim().to_owned())
-            .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
-    };
-    let bypass = variables
-        .iter()
-        .find(|(key, _)| key == "NO_PROXY")
-        .and_then(|(_, list)| reqwest::NoProxy::from_string(list));
-    let proxies: Vec<_> = [
-        get("http_proxy").and_then(|url| reqwest::Proxy::http(url).ok()),
-        get("https_proxy").and_then(|url| reqwest::Proxy::https(url).ok()),
-        get("all_proxy").and_then(|url| reqwest::Proxy::all(url).ok()),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|proxy| proxy.no_proxy(bypass.clone()))
-    .collect();
-    (!proxies.is_empty()).then_some(proxies)
 }
 
 fn describe(error: &reqwest::Error) -> String {

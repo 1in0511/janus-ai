@@ -112,7 +112,12 @@ fn client(settings: &NetworkSettings) -> Result<Client, String> {
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none());
     builder = match settings.mode {
-        ProxyMode::Auto => builder,
+        ProxyMode::Auto => match NetworkSettings::auto_proxies() {
+            Some(proxies) => proxies
+                .into_iter()
+                .fold(builder.no_proxy(), |builder, proxy| builder.proxy(proxy)),
+            None => builder,
+        },
         ProxyMode::Direct => builder.no_proxy(),
         ProxyMode::Custom => {
             settings.validate()?;
