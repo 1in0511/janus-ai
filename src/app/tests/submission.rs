@@ -1052,3 +1052,36 @@ fn long_pasted_text_is_attached_as_a_text_file() {
     assert_eq!(file.text(), Some(log.as_str()));
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn an_attachment_card_clicked_opens_its_preview_and_escape_closes_it() {
+    let mut app = app();
+    let context = egui::Context::default();
+    let file = crate::domain::attachment::Attachment {
+        id: "note".into(),
+        name: "note.txt".into(),
+        media_type: "text/plain".into(),
+        byte_len: 5,
+        path: None,
+        data: Some(std::sync::Arc::from(b"hello".as_slice())),
+    };
+    let _ = context.run(egui::RawInput::default(), |context| {
+        crate::ui::components::attachment_preview::request(context, &file);
+        app.attachment_preview_window(context);
+    });
+    assert!(app.attachment_preview.is_some() && app.dialog_open());
+    let _ = context.run(
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |context| app.escape(context),
+    );
+    assert!(app.attachment_preview.is_none());
+}

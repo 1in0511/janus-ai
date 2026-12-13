@@ -692,6 +692,18 @@ impl JanusApp {
         }
     }
 
+    pub(super) fn attachment_preview_window(&mut self, context: &egui::Context) {
+        use crate::ui::components::attachment_preview;
+        if let Some(attachment) = attachment_preview::requested(context) {
+            self.attachment_preview = Some(attachment_preview::Preview::new(context, attachment));
+        }
+        if let Some(preview) = &mut self.attachment_preview
+            && !attachment_preview::show(context, preview)
+        {
+            self.attachment_preview = None;
+        }
+    }
+
     pub(super) fn show_toast(&mut self, message: impl Into<String>, error: bool) {
         self.toast = Some(Toast::new(message, error));
     }

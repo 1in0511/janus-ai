@@ -14,6 +14,7 @@ mod thinking;
 pub(crate) mod toast;
 pub(crate) mod workspace_picker;
 
+pub(crate) mod attachment_preview;
 pub(crate) mod attachments;
 
 pub(crate) mod preference_fields;

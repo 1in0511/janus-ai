@@ -310,3 +310,54 @@ fn file_categories_keep_native_content_types_and_show_distinct_type_icons() {
     }
     assert_eq!(icons.len(), 4);
 }
+
+#[test]
+fn a_click_on_a_card_shows_the_attachment_and_its_text_as_the_model_gets_it() {
+    use crate::ui::components::attachment_preview::{Preview, requested, show as preview};
+    let root = crate::workspace::fixture();
+    let repository = Repository::new(&root.join("state.sqlite3"));
+    let pdf = crate::office::tests::pdf_saying("Quarterly revenue rose");
+    let files = vec![
+        repository
+            .add_bytes("notes.txt", b"first line\nsecond line")
+            .unwrap(),
+        repository.add_bytes("report.pdf", pdf.as_bytes()).unwrap(),
+        repository
+            .add_bytes("scan.pdf", b"%PDF-1.4 no pages")
+            .unwrap(),
+    ];
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let (output, _) = frame(&context, &files, vec![], 900.);
+    let card = cards(&output)[0];
+    // A click on the card asks to show it; one on its remove button does not.
+    let (_, removed) = frame(&context, &files, click(card.center()), 900.);
+    assert_eq!(removed, None);
+    assert_eq!(
+        requested(&context).map(|file| file.name),
+        Some("notes.txt".into())
+    );
+    frame(&context, &files, vec![], 900.);
+    let close = egui::pos2(card.right() - 16., card.center().y);
+    let (_, removed) = frame(&context, &files, click(close), 900.);
+    assert_eq!(removed, Some(0));
+    assert!(requested(&context).is_none());
+    // The preview reads the text off the UI thread: a PDF's as Janus takes it out.
+    for (file, expected) in [
+        (&files[0], "first line\nsecond line"),
+        (&files[1], "Quarterly revenue rose"),
+        (&files[2], "扫描件"),
+    ] {
+        let mut shown = Preview::new(&context, file.clone());
+        let until = Instant::now() + Duration::from_secs(5);
+        while shown.text().is_none() && Instant::now() < until {
+            let _ = context.run(egui::RawInput::default(), |context| {
+                assert!(preview(context, &mut shown));
+            });
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let text = shown.text().unwrap_or_default();
+        assert!(text.contains(expected), "{text}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

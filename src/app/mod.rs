@@ -124,6 +124,8 @@ pub(crate) struct JanusApp {
     editing: Option<MessageEdit>,
     /// A chat's instructions being edited, as typed so far.
     chat_instructions: Option<(u64, String)>,
+    /// The attachment shown over the window, after a click on its card.
+    attachment_preview: Option<crate::ui::components::attachment_preview::Preview>,
     rename: Option<(u64, String)>,
     /// What the sidebar searches the chats for, and the chats that last matched it.
     search: String,

@@ -21,7 +21,12 @@ pub(super) fn show(
 ) -> bool {
     let font = theme::font_size(ui.ctx());
     let colors = theme::palette(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    // A click on the card, not on its remove button, shows the attachment.
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if response.clicked() {
+        crate::ui::components::attachment_preview::request(ui.ctx(), attachment);
+    }
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.painter().rect(
         rect,
         8,
