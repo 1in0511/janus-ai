@@ -49,6 +49,8 @@ Installers for macOS, Windows and Linux are on the [Releases](https://github.com
 
 The installers are not signed with a paid developer certificate yet, so the system asks before the first start. On macOS, if Janus will not open, go to System Settings → Privacy & Security, scroll to Security and click Open Anyway (or run `xattr -dr com.apple.quarantine /Applications/Janus.app` once). On Windows, SmartScreen may say it protected your PC: click More info, then Run anyway.
 
+Releases after 1.0.2 list the SHA-256 checksum of each file in `SHA256SUMS`; to check a download, compare it with the output of `shasum -a 256 <file>` on macOS, `sha256sum <file>` on Linux or `certutil -hashfile <file> SHA256` on Windows.
+
 Run from source (Rust 1.88+):
 
 ```sh

@@ -49,6 +49,8 @@ macOS、Windows、Linux 安装包见 [Releases](https://github.com/1in0511/janus
 
 安装包暂未使用付费开发者证书签名，所以第一次启动时系统会拦一下。macOS 上如果打不开，到 系统设置 → 隐私与安全性，在“安全性”一栏点“仍要打开”（或运行一次 `xattr -dr com.apple.quarantine /Applications/Janus.app`）。Windows 上如果 SmartScreen 提示“已保护你的电脑”，点“更多信息”，再点“仍要运行”。
 
+1.0.2 之后的版本在 `SHA256SUMS` 中列出每个文件的 SHA-256 校验值；要核对下载的文件，把它与 macOS 上 `shasum -a 256 <文件>`、Linux 上 `sha256sum <文件>` 或 Windows 上 `certutil -hashfile <文件> SHA256` 的输出比较即可。
+
 从源码运行（需要 Rust 1.88+）：
 
 ```sh

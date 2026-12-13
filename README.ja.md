@@ -49,6 +49,8 @@ macOS・Windows・Linux 向けのインストーラーは [Releases](https://git
 
 インストーラーはまだ有料の開発者証明書で署名していないため、初回起動時にシステムが確認を求めます。macOS で開けない場合は、システム設定 → プライバシーとセキュリティ の「セキュリティ」欄で「このまま開く」をクリックしてください（または `xattr -dr com.apple.quarantine /Applications/Janus.app` を一度実行）。Windows で SmartScreen に「PC を保護しました」と表示された場合は、「詳細情報」→「実行」をクリックしてください。
 
+1.0.2 より後のリリースでは、各ファイルの SHA-256 チェックサムを `SHA256SUMS` に載せています。ダウンロードしたファイルを確かめるには、macOS では `shasum -a 256 <ファイル>`、Linux では `sha256sum <ファイル>`、Windows では `certutil -hashfile <ファイル> SHA256` の出力と比べてください。
+
 ソースから実行（Rust 1.88 以上）：
 
 ```sh
