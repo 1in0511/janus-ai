@@ -248,7 +248,12 @@ fn copy(connection: &Connection, target: &Path) -> io::Result<()> {
     }
     // SQLite does not flush what VACUUM INTO writes; a power cut could otherwise leave
     // a copy under its final name that is empty, and the day's copy is never made again.
-    if let Err(failure) = fs::File::open(&partial).and_then(|file| file.sync_all()) {
+    // Windows flushes only through a handle that may write.
+    let flushed = fs::OpenOptions::new()
+        .write(true)
+        .open(&partial)
+        .and_then(|file| file.sync_all());
+    if let Err(failure) = flushed {
         let _ = fs::remove_file(&partial);
         return Err(failure);
     }
