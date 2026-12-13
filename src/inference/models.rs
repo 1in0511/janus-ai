@@ -20,6 +20,9 @@ pub(crate) struct Discovery {
     pub contexts: ModelContexts,
     pub reasoning: std::collections::BTreeMap<String, crate::domain::settings::ReasoningProfile>,
     pub verified: bool,
+    /// The service is llama.cpp's server, by how it lists its models; port 8080, where
+    /// it listens, is taken by many other programs.
+    pub llama_cpp: bool,
 }
 
 #[cfg(test)]
@@ -118,6 +121,7 @@ async fn probe(settings: &Settings) -> Result<()> {
             contexts: Default::default(),
             reasoning: Default::default(),
             verified: false,
+            llama_cpp: false,
         },
         Err(error) => return Err(error),
     };

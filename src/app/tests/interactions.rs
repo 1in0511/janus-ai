@@ -1555,26 +1555,28 @@ fn a_folder_dropped_on_a_chat_becomes_its_workspace() {
 }
 
 #[test]
-fn a_local_lm_studio_is_set_up_as_an_openai_compatible_service() {
+fn a_local_lm_studio_or_llama_cpp_is_set_up_as_an_openai_compatible_service() {
     use crate::domain::settings::{ApiProtocol, LocalServer, Provider};
-    let mut app = app();
-    app.state.settings.base_url.clear();
-    app.settings_draft = app.state.settings.clone();
-    app.emit.as_ref()(crate::agent::Event::LocalServer {
-        server: LocalServer::LmStudio,
-        models: 2,
-    });
-    app.events();
-    assert_eq!(app.local_server, Some((LocalServer::LmStudio, 2)));
-    app.use_local_server(LocalServer::LmStudio);
-    let settings = &app.state.settings;
-    assert_eq!(settings.provider, Provider::OpenAi);
-    assert_eq!(settings.base_url, "http://localhost:1234/v1");
-    assert_eq!(settings.name, "LM Studio");
-    assert_eq!(settings.protocol, ApiProtocol::ChatCompletions);
-    assert!(settings.api_key.is_empty());
-    assert!(!app.needs_service());
-    assert_eq!(app.local_server, None);
+    for (server, address) in [
+        (LocalServer::LmStudio, "http://localhost:1234/v1"),
+        (LocalServer::LlamaCpp, "http://localhost:8080/v1"),
+    ] {
+        let mut app = app();
+        app.state.settings.base_url.clear();
+        app.settings_draft = app.state.settings.clone();
+        app.emit.as_ref()(crate::agent::Event::LocalServer { server, models: 2 });
+        app.events();
+        assert_eq!(app.local_server, Some((server, 2)));
+        app.use_local_server(server);
+        let settings = &app.state.settings;
+        assert_eq!(settings.provider, Provider::OpenAi);
+        assert_eq!(settings.base_url, address);
+        assert_eq!(settings.name, server.label());
+        assert_eq!(settings.protocol, ApiProtocol::ChatCompletions);
+        assert!(settings.api_key.is_empty());
+        assert!(!app.needs_service());
+        assert_eq!(app.local_server, None);
+    }
 }
 
 #[test]

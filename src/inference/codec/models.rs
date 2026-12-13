@@ -130,6 +130,7 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
                 contexts,
                 reasoning,
                 verified: true,
+                llama_cpp,
             });
         }
     }
@@ -427,5 +428,6 @@ fn parse_fallback(page: Page) -> Result<Discovery> {
         contexts: Default::default(),
         reasoning: Default::default(),
         verified: false,
+        llama_cpp: false,
     })
 }

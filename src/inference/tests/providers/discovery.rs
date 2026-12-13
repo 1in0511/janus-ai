@@ -411,6 +411,8 @@ fn llama_cpp_gives_the_context_it_was_started_with() {
         .unwrap()
         .0;
     assert_eq!(found.models, ["Qwen3-8B-Q4_K_M.gguf"]);
+    // Known as llama.cpp, so a first start may offer it.
+    assert!(found.llama_cpp);
     let context = &found.contexts["Qwen3-8B-Q4_K_M.gguf"];
     assert_eq!((context.window, context.images), (8192, Some(true)));
     let requests = server.join().unwrap();
@@ -524,6 +526,7 @@ fn lm_studio_models_are_described_by_its_own_api() {
     );
     // Version 0 names no reasoning options, so the names are judged as before.
     assert!(found.reasoning.is_empty());
+    assert!(!found.llama_cpp);
     let requests = server.join().unwrap();
     assert!(
         requests[2].starts_with("GET /api/v0/models HTTP/1.1"),

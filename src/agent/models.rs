@@ -102,6 +102,7 @@ pub(crate) fn spawn_local_servers(emit: Emit) {
             if let Ok((discovery, _)) = run_request(inference::fetch_models(&settings))
                 && discovery.verified
                 && !discovery.models.is_empty()
+                && (server != crate::domain::settings::LocalServer::LlamaCpp || discovery.llama_cpp)
             {
                 emit(Event::LocalServer {
                     server,

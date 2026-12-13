@@ -228,24 +228,27 @@ impl Provider {
 pub(crate) enum LocalServer {
     Ollama,
     LmStudio,
+    /// llama.cpp's own server, `llama-server`.
+    LlamaCpp,
 }
 
 impl LocalServer {
     /// In the order they are looked for.
-    pub(crate) const ALL: [Self; 2] = [Self::Ollama, Self::LmStudio];
+    pub(crate) const ALL: [Self; 3] = [Self::Ollama, Self::LmStudio, Self::LlamaCpp];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Ollama => "Ollama",
             Self::LmStudio => "LM Studio",
+            Self::LlamaCpp => "llama.cpp",
         }
     }
 
-    /// The preset it is set up with: LM Studio speaks OpenAI's API.
+    /// The preset it is set up with: LM Studio and llama.cpp speak OpenAI's API.
     pub(crate) fn provider(self) -> Provider {
         match self {
             Self::Ollama => Provider::Ollama,
-            Self::LmStudio => Provider::OpenAi,
+            Self::LmStudio | Self::LlamaCpp => Provider::OpenAi,
         }
     }
 
@@ -254,14 +257,16 @@ impl LocalServer {
         match self {
             Self::Ollama => Provider::Ollama.base_url(),
             Self::LmStudio => "http://localhost:1234/v1",
+            Self::LlamaCpp => "http://localhost:8080/v1",
         }
     }
 
-    /// LM Studio is spoken to through Chat Completions, which every version of it has.
+    /// LM Studio and llama.cpp are spoken to through Chat Completions, which every
+    /// version of them has.
     pub(crate) fn protocol(self) -> ApiProtocol {
         match self {
             Self::Ollama => ApiProtocol::Auto,
-            Self::LmStudio => ApiProtocol::ChatCompletions,
+            Self::LmStudio | Self::LlamaCpp => ApiProtocol::ChatCompletions,
         }
     }
 }
