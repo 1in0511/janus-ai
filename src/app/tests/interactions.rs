@@ -1634,8 +1634,29 @@ fn the_workspace_button_offers_the_folders_other_chats_used() {
         app.state.chats[0].workspace.as_deref(),
         Some(Workspace::open(&second).unwrap().root.as_path())
     );
+    // With a folder chosen, the menu also offers to show it in the file manager.
+    let reveal = crate::ui::components::workspace_picker::reveal_label();
+    let output = chat_frame(&mut app, &context, vec![]);
+    let shown = |output: &egui::FullOutput| {
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == reveal)
+        })
+    };
+    assert!(!shown(&output));
+    chat_frame(&mut app, &context, click(&output, &name));
+    assert!(shown(&chat_frame(&mut app, &context, vec![])));
     std::fs::remove_dir_all(first).unwrap();
     std::fs::remove_dir_all(second).unwrap();
+}
+
+#[test]
+fn a_folder_that_is_gone_is_not_handed_to_the_file_manager() {
+    let gone = crate::workspace::fixture();
+    std::fs::remove_dir_all(&gone).unwrap();
+    assert_eq!(
+        super::super::settings_data::show_folder(&gone),
+        Err("文件夹不存在")
+    );
 }
 
 #[test]

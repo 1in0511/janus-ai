@@ -8,6 +8,19 @@ pub(crate) enum Action {
     Clear,
     /// One of the folders other chats worked in.
     Open(PathBuf),
+    /// Show the chat's folder in the system's file manager.
+    Reveal,
+}
+
+/// What showing a folder in the file manager is called here.
+pub(crate) fn reveal_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        t!("在访达中显示", "Show in Finder")
+    } else if cfg!(windows) {
+        t!("在文件资源管理器中显示", "Show in File Explorer")
+    } else {
+        t!("在文件管理器中打开", "Open in file manager")
+    }
 }
 
 /// The chat's folder, with a click offering the `recent` folders other chats used,
@@ -65,12 +78,14 @@ pub(crate) fn show(
                 t!("选择其他文件夹…", "Choose another folder…"),
                 Icon::New,
             )))
+            .chain(workspace.map(|_| MenuItem::new(reveal_label(), Icon::Folder)))
             .collect();
         match atoms::menu_below(ui, &response, &items, 240.) {
             Some(index) if index < recent.len() => {
                 action = Some(Action::Open(recent[index].clone()))
             }
-            Some(_) => action = Some(Action::Choose),
+            Some(index) if index == recent.len() => action = Some(Action::Choose),
+            Some(_) => action = Some(Action::Reveal),
             None => {}
         }
     }
@@ -90,10 +105,12 @@ pub(crate) fn show(
             MenuItem::new(t!("更换工作区…", "Change workspace…"), Icon::Folder),
             MenuItem::new(t!("移除工作区", "Remove workspace"), Icon::Close)
                 .enabled(workspace.is_some()),
+            MenuItem::new(reveal_label(), Icon::Folder).enabled(workspace.is_some()),
         ],
     ) {
         Some(0) => action = Some(Action::Choose),
         Some(1) => action = Some(Action::Clear),
+        Some(2) => action = Some(Action::Reveal),
         _ => {}
     }
     response.tooltip(tooltip);

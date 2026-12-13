@@ -411,16 +411,27 @@ fn backups(path: &std::path::Path) -> (usize, u64) {
 pub(super) fn open_folder(directory: &std::path::Path) -> Result<(), &'static str> {
     std::fs::create_dir_all(directory)
         .map_err(|_| t!("无法创建数据目录", "Could not create the data folder"))?;
+    show_folder(directory)
+}
+
+/// Shows `directory`, which is there, in the system's file manager. A folder is only
+/// ever opened, never a file, which the system might run.
+pub(super) fn show_folder(directory: &std::path::Path) -> Result<(), &'static str> {
+    if !directory.is_dir() {
+        return Err(t!("文件夹不存在", "The folder is not there"));
+    }
     #[cfg(target_os = "macos")]
     let program = "/usr/bin/open";
     #[cfg(target_os = "windows")]
     let program = "explorer";
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let program = "xdg-open";
+    // Explorer does not take Windows' long-path form, `\\?\C:\…`, which a workspace's
+    // folder is kept in.
     let mut child = std::process::Command::new(program)
-        .arg(directory)
+        .arg(janus::paths::plain(directory))
         .spawn()
-        .map_err(|_| t!("无法打开数据目录", "Could not open the data folder"))?;
+        .map_err(|_| t!("无法打开文件夹", "Could not open the folder"))?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });

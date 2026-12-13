@@ -424,6 +424,18 @@ impl JanusApp {
                 self.change_workspace(Some(&path));
                 ui.ctx().request_repaint();
             }
+            Some(workspace_picker::Action::Reveal) => {
+                let folder = self
+                    .state
+                    .chats
+                    .get(index)
+                    .and_then(|chat| chat.workspace.clone());
+                if let Some(Err(error)) =
+                    folder.map(|folder| super::settings_data::show_folder(&folder))
+                {
+                    self.show_toast(error, true);
+                }
+            }
             None => {}
         }
         if action.stop {
