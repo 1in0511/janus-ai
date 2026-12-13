@@ -83,3 +83,40 @@ fn nothing_is_copied_before_there_is_a_database() {
     assert!(!store.is_saving());
     assert!(!backups(&store).exists());
 }
+
+#[test]
+fn a_damaged_database_is_replaced_by_the_newest_copy_once_the_copy_opens() {
+    let store = store();
+    let state = fixture();
+    store.save(&state).unwrap();
+    store.back_up();
+    store.load().unwrap();
+    let damaged = backups(&store).join("state-2020-01-01.sqlite3");
+    fs::write(&damaged, b"damaged too").unwrap();
+    let latest = store.latest_backup().unwrap();
+    assert_eq!(
+        latest.file_name().unwrap().to_string_lossy(),
+        format!("state-{}.sqlite3", crate::domain::date::today())
+    );
+    let garbage = b"no database here, only some text the disk left behind".repeat(40);
+    fs::write(&store.path, &garbage).unwrap();
+    assert!(store.load().is_err());
+
+    // A copy that cannot be read either changes nothing.
+    assert!(store.restore(&damaged).is_err());
+    assert_eq!(fs::read(&store.path).unwrap(), garbage);
+    assert!(!store.path.with_extension("restoring").exists());
+
+    let aside = store.restore(&latest).unwrap();
+    assert_eq!(fs::read(aside.join("state.sqlite3")).unwrap(), garbage);
+    assert_state(&Store::new(store.path.clone()).load().unwrap(), &state);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&store.path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}

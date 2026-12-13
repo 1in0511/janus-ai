@@ -145,6 +145,75 @@ fn an_unreadable_database_is_set_aside_from_the_notice_and_saving_resumes() {
 }
 
 #[test]
+fn an_unreadable_database_is_replaced_from_the_notice_by_the_newest_daily_copy() {
+    let mut app = app();
+    let directory = attach_store(&mut app);
+    let store = app.store.take().unwrap();
+    app.state.chats[0].title = "昨天的对话".into();
+    store.save(&app.state).unwrap();
+    store.back_up();
+    store.load().unwrap();
+    std::fs::write(
+        &store.path,
+        b"not a database, just what a failing disk left".repeat(40),
+    )
+    .unwrap();
+    assert!(store.load().is_err());
+    let path = store.path.clone();
+    app.state = crate::domain::SavedState::default();
+    app.unreadable = Some(store);
+    app.notice = Some("历史记录读取失败".into());
+
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let button = tf!(
+        "换上 {} 的副本",
+        "Restore the copy from {}",
+        crate::domain::date::today()
+    );
+    let drawn = |app: &mut JanusApp| {
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = context.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 800.),
+                    )),
+                    ..Default::default()
+                },
+                |context| app.draw(context),
+            );
+            texts = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+        }
+        texts.contains(&button)
+    };
+    assert!(drawn(&mut app));
+    // A file another program holds is not replaced, as it is not set aside.
+    app.data_kept = true;
+    assert!(!drawn(&mut app));
+    app.data_kept = false;
+
+    app.restore_backup();
+    assert!(app.unreadable.is_none() && app.store.is_none());
+    assert!(app.notice.as_ref().unwrap().contains("重新打开 Janus"));
+    assert!(!drawn(&mut app));
+    // Nothing this session holds is written over the copy before Janus opens it.
+    app.dirty = true;
+    app.save_state().unwrap_err();
+    let restored = Store::new(path).load().unwrap();
+    assert_eq!(restored.chats[0].title, "昨天的对话");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn the_confirmation_dialog_names_what_will_be_lost_and_its_button_confirms() {
     let mut app = app();
     exchanges(&mut app, 1);

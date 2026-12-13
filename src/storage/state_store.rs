@@ -162,6 +162,56 @@ impl Store {
         Ok(backup)
     }
 
+    /// The newest daily copy of the database in `backups/` beside it, if there is one.
+    pub(crate) fn latest_backup(&self) -> Option<PathBuf> {
+        fs::read_dir(self.path.with_file_name("backups"))
+            .ok()?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|file| {
+                file.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("state-") && name.ends_with(".sqlite3"))
+            })
+            .max()
+    }
+
+    /// Puts the copy at `backup` in place of a database that could not be read, once
+    /// the copy is known to open: the unreadable one is set aside first, as `set_aside`
+    /// does, and nothing changes when the copy cannot be read either. Returns the
+    /// folder the unreadable one went to.
+    pub(crate) fn restore(&self, backup: &Path) -> io::Result<PathBuf> {
+        self.wait()?;
+        let trial = self.path.with_extension("restoring");
+        let discard = || {
+            let _ = fs::remove_file(&trial);
+            let mut journal = OsString::from(trial.as_os_str());
+            journal.push("-journal");
+            let _ = fs::remove_file(journal);
+        };
+        discard();
+        let placed = fs::copy(backup, &trial).and_then(|_| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&trial, fs::Permissions::from_mode(0o600))?;
+            }
+            database::load(&trial).map(|_| ())
+        });
+        if let Err(error) = placed {
+            discard();
+            return Err(error);
+        }
+        let aside = match self.set_aside() {
+            Ok(aside) => aside,
+            Err(error) => {
+                discard();
+                return Err(error);
+            }
+        };
+        fs::rename(&trial, &self.path)?;
+        Ok(aside)
+    }
+
     /// Starts a copy of the database for today in `backups/` beside it, unless one is
     /// there already, and keeps the newest few: a file that a failing disk or a bad
     /// upgrade damaged can be replaced by an earlier day's. It runs as the store's

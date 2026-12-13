@@ -70,6 +70,35 @@ impl JanusApp {
         }
     }
 
+    /// Puts the newest daily copy in place of the database that could not be read.
+    /// What this session holds is not the copy's, so nothing is saved until Janus
+    /// opens again and reads it.
+    pub(super) fn restore_backup(&mut self) {
+        let Some(store) = &self.unreadable else {
+            return;
+        };
+        let Some(backup) = store.latest_backup() else {
+            return;
+        };
+        match store.restore(&backup) {
+            Ok(_) => {
+                self.unreadable = None;
+                self.notice = Some(tf!(
+                    "已换上 {} 的副本。重新打开 Janus 即可看到其中的对话；在此之前的修改不会保存。",
+                    "The copy from {} is in place. Reopen Janus to see its chats; changes made until then are not saved.",
+                    backup_day(&backup)
+                ));
+            }
+            Err(error) => self.show_toast(
+                tf!(
+                    "无法换上这份副本：{error}",
+                    "Could not restore this copy: {error}"
+                ),
+                true,
+            ),
+        }
+    }
+
     /// Saves now what is not saved yet. A save still running in the background counts:
     /// its result is not known, and closing on a failure no one heard of loses it.
     pub(super) fn save_state(&mut self) -> Result<(), String> {
@@ -92,4 +121,13 @@ impl JanusApp {
         }
         Ok(())
     }
+}
+
+/// The day a daily copy was made, from its name, such as `state-2026-12-12.sqlite3`.
+pub(super) fn backup_day(backup: &std::path::Path) -> String {
+    let stem = backup
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    stem.strip_prefix("state-").unwrap_or(&stem).to_owned()
 }

@@ -221,11 +221,30 @@ impl JanusApp {
         if let Some(notice) = self.notice.clone() {
             let unreadable = self.unreadable.is_some();
             let kept = self.data_kept;
-            let (mut set_aside, mut open) = (false, false);
+            // Only a damaged file is replaced, as only one is set aside.
+            let backup = self
+                .unreadable
+                .as_ref()
+                .filter(|_| !kept)
+                .and_then(crate::storage::Store::latest_backup);
+            let (mut set_aside, mut open, mut restore) = (false, false, false);
             egui::TopBottomPanel::bottom("notice").show(context, |ui| {
                 ui.add(egui::Label::new(notice).wrap());
                 if unreadable {
                     ui.horizontal(|ui| {
+                        if let Some(backup) = &backup {
+                            restore = ui
+                                .button(tf!(
+                                    "换上 {} 的副本",
+                                    "Restore the copy from {}",
+                                    super::persistence::backup_day(backup)
+                                ))
+                                .on_hover_text(t!(
+                                    "把读不出的数据库移到数据目录下的 unreadable-时间 文件夹，换上每天自动保存的这份副本，然后请重新打开 Janus。这一天之后的对话不在其中。",
+                                    "Moves the unreadable database to an unreadable-<time> folder in the data folder and puts this daily copy in its place; then reopen Janus. Chats after that day are not in it."
+                                ))
+                                .clicked();
+                        }
                         set_aside = !kept
                             && ui
                             .button(t!("备份原数据并新建", "Back up old data and start fresh"))
@@ -240,7 +259,9 @@ impl JanusApp {
                     });
                 }
             });
-            if set_aside {
+            if restore {
+                self.restore_backup();
+            } else if set_aside {
                 self.set_aside_unreadable();
             }
             if open {

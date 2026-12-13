@@ -159,7 +159,7 @@ Commands the model runs reach the network too, unless Commands can use the netwo
 - **The context window is exceeded**: Janus takes each model's window from the service or models.dev. Where a proxy or gateway allows less, set it under Advanced connection → Context window → Set manually.
 - **No connection behind a proxy**: Janus reads the usual proxy environment variables, such as `HTTPS_PROXY`; otherwise set one under Settings → Model services → Network proxy.
 - **Commands fail on Windows or Linux**: they need Bubblewrap, in WSL2 on Windows, as [Workspace commands](#workspace-commands) describes; on Windows, Settings → Workspace and tools can run them in PowerShell instead, without a sandbox.
-- **The history is damaged or chats are missing**: quit Janus and put the copy from an earlier day in `backups/` in the [data folder](#data-location) in place of `state.sqlite3`.
+- **The history is damaged or chats are missing**: when the history cannot be read, the notice at the bottom of the window offers to put the newest daily copy in its place. To go back further, quit Janus and put the copy from an earlier day in `backups/` in the [data folder](#data-location) in place of `state.sqlite3`.
 - **Janus closed unexpectedly**: a report is in `crash-reports/` in the [data folder](#data-location); attach it to an issue after checking it for anything private.
 
 ## Contributing
