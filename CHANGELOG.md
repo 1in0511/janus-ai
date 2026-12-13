@@ -76,7 +76,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - PDFs work with every model: where a service cannot read PDFs itself (DeepSeek, Ollama and other Chat Completions services), Janus takes out the text, page by page, and sends that instead; a scanned or encrypted PDF says why it cannot be read. In workspace chats, `read_file` reads a PDF as its text, page by page, with any model.
 - Writing the last reply again in a chat without a workspace keeps the earlier replies; arrows beside the reply switch between them (up to ten), and the next message follows the one shown. The data format moves to version 10.
 - Windows without WSL: commands can run in Windows PowerShell instead, chosen under Settings → Workspace and tools; there is no sandbox then, so every command asks first, and the model is told to write PowerShell.
-- Optional approval before commands, MCP tools or file changes run; MCP tools their server marks read-only (`readOnlyHint`) run without asking.
+- Optional approval before commands, MCP tools or file changes run. Every MCP tool asks, also one its server marks read-only (`readOnlyHint`): the mark is the server's word, which it can change at any time.
 - Undo for the file changes a reply made with the file tools, and, when Git is installed, for the text files its shell commands changed or deleted; a command's step shows the files it changed, and lists the files it created, which undo keeps.
 - Find in the open chat with Cmd+F (Ctrl+F), with matches marked in replies, code and your own messages; chat search from the sidebar with Cmd+K (Ctrl+K), opening the chat on the match; it also finds chats by the name of their workspace folder.
 - Drop a folder on the window to make it the chat's workspace; a folder dropped with files is not attached, and says how.
@@ -150,6 +150,15 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A command's long output keeps its first 16 KiB beside its end, with a note of how much was left out between them, so the first error of a long build is not lost.
 
 ### Fixed
+
+- MCP servers, from a review of the client:
+  - A local server that writes a lot before it reads, as a Node server does when a large answer and a large call cross, no longer holds up every call to it for good: what Janus sends it is written apart from what it reads.
+  - Over HTTP, a cancellation sent to a server that stopped answering no longer holds up every chat's next call to it for up to 30 seconds.
+  - A server given proxy variables of its own in `env` keeps them instead of the proxy settings for tools, and `${PATH}` there is the login shell's PATH, the one the server is started with, not the shorter one an app opened from the Finder gets.
+  - What a server program printed as it failed, which can hold a token, stays on the settings page; the model is told why it stopped and pointed there.
+  - A line of JSON a server logs to its output with an `id` of its own is no longer taken for the answer to the call with that number.
+  - A chat still holding a server that crashed takes the one another chat started in its place, and starts none once the server has left the settings.
+  - Two tools whose names read the same once cut to the characters every provider takes, as two named in Chinese do, are both offered; the later one used to be left out without a word.
 
 - llama.cpp's server started without its chat templates refuses tools with HTTP 500 ("tools param requires --jinja flag"). Janus took that for a passing server error and tried again several times; now a chat without a workspace goes on at once without tools, and a workspace chat says to drop `--no-jinja` (or a `jinja = 0` in llama.cpp's config file), or to start older builds with `--jinja`.
 - vLLM started without a tool-call parser refuses tools ("\"auto\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set"). A chat without a workspace now goes on without tools, as with Ollama models that take none, and a workspace chat names the two flags with the parser for common models.

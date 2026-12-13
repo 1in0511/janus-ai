@@ -125,8 +125,6 @@ pub(crate) struct RemoteTool {
     root: PathBuf,
     network: NetworkSettings,
     tool: String,
-    /// The server says the tool changes nothing (`readOnlyHint`).
-    read_only: bool,
 }
 
 type Key = (PathBuf, McpServer);
@@ -154,27 +152,28 @@ pub(crate) async fn connect(
             continue;
         }
         let listed = server.shared.tools.locked().clone();
+        // A tool a server lists twice is offered once.
+        let mut names = std::collections::HashSet::new();
         for tool in listed {
             let Some(name) = tool["name"].as_str().filter(|n| !n.is_empty()) else {
                 continue;
             };
-            if config.disabled_tools.contains(name) {
+            if config.disabled_tools.contains(name) || !names.insert(name.to_owned()) {
                 continue;
             }
-            let exposed = exposed_name(&server.config.name, name);
-            if tools
-                .iter()
-                .any(|t: &RemoteTool| t.definition["name"] == exposed)
-            {
+            let Some(exposed) = offered_name(&server.config.name, name, |exposed| {
+                tools
+                    .iter()
+                    .any(|t: &RemoteTool| t.definition["name"] == exposed)
+            }) else {
                 continue;
-            }
+            };
             tools.push(RemoteTool {
                 definition: definition(&exposed, &server.config.name, &tool),
                 server: Mutex::new(server.clone()),
                 root: root.to_path_buf(),
                 network: network.clone(),
                 tool: name.into(),
-                read_only: tool["annotations"]["readOnlyHint"].as_bool() == Some(true),
             });
         }
     }
@@ -185,9 +184,6 @@ impl RemoteTool {
     pub(crate) fn name(&self) -> &str {
         self.definition["name"].as_str().unwrap_or_default()
     }
-    pub(crate) fn read_only(&self) -> bool {
-        self.read_only
-    }
     fn live(&self) -> Arc<Server> {
         self.server.locked().clone()
     }
@@ -197,13 +193,23 @@ impl RemoteTool {
     async fn running(&self) -> Result<Arc<Server>, String> {
         let current = self.live();
         let failed = matches!(*current.shared.state.borrow(), State::Failed(_));
-        if !failed || current.shared.closed() {
+        if !failed {
             return Ok(current);
         }
-        let fresh = server(&self.root, &current.config, &self.network);
+        let fresh = if current.shared.closed() {
+            // Another chat started it again, or it left the settings, where none is.
+            let key = (self.root.clone(), current.config.running());
+            match SERVERS.locked().get(&key) {
+                Some(server) if !Arc::ptr_eq(server, &current) => server.clone(),
+                _ => return Ok(current),
+            }
+        } else {
+            server(&self.root, &current.config, &self.network)
+        };
         fresh
             .ready(tokio::time::Instant::now() + START_TIMEOUT)
-            .await?;
+            .await
+            .map_err(|error| fresh.told(&error))?;
         *self.server.locked() = fresh.clone();
         Ok(fresh)
     }
@@ -441,7 +447,7 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
                 rooted,
                 Box::new(|_, _, _| Box::pin(async { error })),
             );
-            servers.insert(key, server.clone());
+            replace(&mut servers, key, &server);
             return server;
         }
     };
@@ -450,23 +456,21 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
         Box::new(move |receiver, sender, shared| {
             let directory = root.clone();
             let connect = move || {
-                let mut child =
-                    command(&config, &directory)
-                        .envs(proxy)
-                        .spawn()
-                        .map_err(|error| {
-                            let folder = working_directory(&config, &directory);
-                            if folder.is_dir() {
-                                spawn_error(&config.command, &error)
-                            } else {
-                                tf!(
-                                    "“{}”的工作目录 {} 不存在",
-                                    "The working folder {} of \"{}\" does not exist",
-                                    config.name,
-                                    folder.display()
-                                )
-                            }
-                        })?;
+                let mut child = command(&config, &directory, &proxy)
+                    .spawn()
+                    .map_err(|error| {
+                        let folder = working_directory(&config, &directory);
+                        if folder.is_dir() {
+                            spawn_error(&config.command, &error)
+                        } else {
+                            tf!(
+                                "“{}”的工作目录 {} 不存在",
+                                "The working folder {} of \"{}\" does not exist",
+                                config.name,
+                                folder.display()
+                            )
+                        }
+                    })?;
                 let stdin = child.stdin.take().ok_or("stdin")?;
                 let stdout = child.stdout.take().ok_or("stdout")?;
                 let stderr = child.stderr.take().ok_or("stderr")?;
@@ -494,8 +498,17 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
         })
     };
     let server = launch(launched, config_address, rooted, serve);
-    servers.insert(key, server.clone());
+    replace(&mut servers, key, &server);
     server
+}
+
+/// Puts `server` in the place of a server that failed, which is closed: a chat that still
+/// holds that one takes this one instead of starting yet another, and takes none once
+/// the server is out of the settings.
+fn replace(servers: &mut HashMap<Key, Arc<Server>>, key: Key, server: &Arc<Server>) {
+    if let Some(old) = servers.insert(key, server.clone()) {
+        old.shared.closed.send_replace(true);
+    }
 }
 
 /// The configuration with its placeholders filled in, as other clients write them:
@@ -545,8 +558,12 @@ fn expand(text: &str, root: &Path, server: &str) -> Result<String, String> {
             ));
         }
         let name = name.strip_prefix("env:").unwrap_or(name);
-        let value = std::env::var(name)
-            .ok()
+        // PATH as the server is started with it, the login shell's: an app opened from
+        // the Finder or a launcher has a shorter one of its own.
+        let value = (name == "PATH")
+            .then(|| crate::platform::login::search_path().into_string().ok())
+            .flatten()
+            .or_else(|| std::env::var(name).ok())
             .or_else(|| crate::platform::login::environment().get(name).cloned())
             .filter(|value| !value.is_empty());
         match (value, default) {
@@ -805,61 +822,77 @@ async fn pump(
     // the connection.
     let mut line: Vec<u8> = Vec::new();
     let mut pending: HashMap<u64, Reply> = HashMap::new();
-    let reason = loop {
-        let message = tokio::select! {
-            outgoing = receiver.recv() => {
-                let Some(outgoing) = outgoing else {
-                    break t!("服务器已停止", "The server was stopped").to_owned();
-                };
-                let message = match outgoing {
-                    Outgoing::Request { id, method, params, reply } => {
-                        pending.insert(id, reply);
-                        json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
-                    }
-                    Outgoing::Notification { method, params } => {
-                        if method == CANCELLED {
-                            // Nobody waits for that answer any more.
-                            params["requestId"].as_u64().map(|id| pending.remove(&id));
+    // Written in turn, apart from reading: a program that stops reading its input while
+    // its own output is not read, as Node does with a full pipe, would otherwise hold
+    // both ends for good.
+    let (lines, mut queue) = mpsc::unbounded_channel::<Value>();
+    let write = async {
+        while let Some(message) = queue.recv().await {
+            if let Err(error) = send(&mut writer, &message).await {
+                return error;
+            }
+        }
+        std::future::pending().await
+    };
+    let read = async {
+        loop {
+            let message = tokio::select! {
+                outgoing = receiver.recv() => {
+                    let Some(outgoing) = outgoing else {
+                        break t!("服务器已停止", "The server was stopped").to_owned();
+                    };
+                    let message = match outgoing {
+                        Outgoing::Request { id, method, params, reply } => {
+                            pending.insert(id, reply);
+                            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
                         }
-                        json!({"jsonrpc": "2.0", "method": method, "params": params})
+                        Outgoing::Notification { method, params } => {
+                            if method == CANCELLED {
+                                // Nobody waits for that answer any more.
+                                params["requestId"].as_u64().map(|id| pending.remove(&id));
+                            }
+                            json!({"jsonrpc": "2.0", "method": method, "params": params})
+                        }
+                    };
+                    let _ = lines.send(message);
+                    continue;
+                }
+                read = read_message(&mut reader, &mut line) => match read {
+                    _ if line.len() >= MAX_MESSAGE && !line.ends_with(b"\n") => break too_large(),
+                    Ok(0) if remote => break t!("与服务器的连接已断开", "The connection to the server was closed").to_owned(),
+                    Ok(0) => break t!("服务器程序已退出", "The server program exited").to_owned(),
+                    Ok(_) => {
+                        let text = String::from_utf8_lossy(&line).into_owned();
+                        line.clear();
+                        text
                     }
-                };
-                if let Err(error) = send(&mut writer, &message).await {
-                    break error;
+                    Err(error) => break error.to_string(),
+                },
+            };
+            // Programs sometimes print logs to standard output; only JSON-RPC is read.
+            let Ok(message) = serde_json::from_str::<Value>(&message) else {
+                continue;
+            };
+            if let Some(method) = message["method"].as_str() {
+                if let Some(id) = message.get("id") {
+                    let _ = lines.send(answer(id, method, root));
+                } else if method == "notifications/tools/list_changed" {
+                    shared.stale.store(true, Ordering::Relaxed);
                 }
                 continue;
             }
-            read = read_message(&mut reader, &mut line) => match read {
-                _ if line.len() >= MAX_MESSAGE && !line.ends_with(b"\n") => break too_large(),
-                Ok(0) if remote => break t!("与服务器的连接已断开", "The connection to the server was closed").to_owned(),
-                Ok(0) => break t!("服务器程序已退出", "The server program exited").to_owned(),
-                Ok(_) => {
-                    let text = String::from_utf8_lossy(&line).into_owned();
-                    line.clear();
-                    text
-                }
-                Err(error) => break error.to_string(),
-            },
-        };
-        // Programs sometimes print logs to standard output; only JSON-RPC is read.
-        let Ok(message) = serde_json::from_str::<Value>(&message) else {
-            continue;
-        };
-        if let Some(method) = message["method"].as_str() {
-            if let Some(id) = message.get("id") {
-                let response = answer(id, method, root);
-                if let Err(error) = send(&mut writer, &response).await {
-                    break error;
-                }
-            } else if method == "notifications/tools/list_changed" {
-                shared.stale.store(true, Ordering::Relaxed);
+            if !answers(&message) {
+                continue;
             }
-            continue;
+            let Some(reply) = message["id"].as_u64().and_then(|id| pending.remove(&id)) else {
+                continue;
+            };
+            let _ = reply.send(outcome(&message));
         }
-        let Some(reply) = message["id"].as_u64().and_then(|id| pending.remove(&id)) else {
-            continue;
-        };
-        let _ = reply.send(outcome(&message));
+    };
+    let reason = tokio::select! {
+        reason = read => reason,
+        error = write => error,
     };
     // Marked before the waiting calls hear of it, so the next request starts it again.
     shared.fail(reason.clone());
@@ -877,6 +910,12 @@ async fn read_message(
 ) -> std::io::Result<usize> {
     let room = MAX_MESSAGE.saturating_sub(line.len()) as u64;
     reader.take(room).read_until(b'\n', line).await
+}
+
+/// Whether a message without a method answers a request: it holds a result or an error.
+/// A log line in JSON a program prints, which may have an `id` of its own, does not.
+fn answers(message: &Value) -> bool {
+    message.get("result").is_some() || message.get("error").is_some()
 }
 
 /// A response's result, or its error's message.
@@ -1065,8 +1104,20 @@ impl Server {
     /// A failure, with the server's own reason when it has stopped.
     fn reason(&self, error: String) -> String {
         match &*self.shared.state.borrow() {
-            State::Failed(reason) if error == stopped() => reason.clone(),
+            State::Failed(reason) if error == stopped() => self.told(reason),
             _ => error,
+        }
+    }
+    /// What the model is told of why the server failed. A program's reason ends with
+    /// what it printed on its way out, which can hold a token or its settings; that
+    /// stays on the settings page, which the model is pointed to.
+    fn told(&self, reason: &str) -> String {
+        match reason.split_once('\n') {
+            Some((first, _)) if self.config.url.is_empty() => tf!(
+                "{first}（它输出的内容见设置 → 工作区与工具 → MCP 服务器）",
+                "{first} (what it printed is under Settings → Workspace and tools → MCP servers)"
+            ),
+            _ => reason.to_owned(),
         }
     }
 }
@@ -1084,6 +1135,25 @@ fn exposed_name(server: &str, tool: &str) -> String {
         })
         .collect();
     name.chars().take(64).collect()
+}
+
+/// The name a server's tool is offered under: `exposed_name`, or, where a tool already
+/// offered reads the same once cut down to those characters and that length, as two
+/// named in Chinese do, that name marked with a few characters of its own; `None` only
+/// if even that is taken, as by the same tool listed twice.
+fn offered_name(server: &str, tool: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let plain = exposed_name(server, tool);
+    if !taken(&plain) {
+        return Some(plain);
+    }
+    let digest = Sha256::digest(format!("{server}\n{tool}").as_bytes());
+    let mark: String = digest[..4]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let marked = format!("{}_{mark}", plain.chars().take(64 - 9).collect::<String>());
+    (!taken(&marked)).then_some(marked)
 }
 
 fn definition(name: &str, server: &str, tool: &Value) -> Value {
@@ -1219,16 +1289,29 @@ fn clip(text: String) -> String {
 
 /// Programs are found in the login shell's PATH: an app opened from the Finder or a
 /// desktop launcher gets a shorter one, without Homebrew, nvm or Cargo.
-fn command(config: &McpServer, root: &Path) -> tokio::process::Command {
+fn command(
+    config: &McpServer,
+    root: &Path,
+    proxy: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> tokio::process::Command {
     let path = crate::platform::login::search_path();
     let mut command = tokio::process::Command::new(program(&config.command, &path));
+    // A server given a proxy of its own, or told to use none, gets none of the proxy
+    // settings for tools, whose `NO_PROXY=*` would otherwise turn its own off.
+    let own_proxy = config
+        .env
+        .keys()
+        .any(|key| key.to_ascii_lowercase().ends_with("_proxy"));
+    let proxy = proxy.iter().filter(|_| !own_proxy).cloned();
     // What a profile exports, as JAVA_HOME or a token, reaches the server as it does
-    // when Janus is opened from a terminal; the server's own settings come last.
+    // when Janus is opened from a terminal, then the proxy for tools; the server's own
+    // settings come last.
     command
         .args(&config.args)
         .current_dir(working_directory(config, root))
         .envs(crate::platform::login::missing_variables())
         .env("PATH", &path)
+        .envs(proxy)
         .envs(&config.env)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

@@ -211,10 +211,10 @@ impl SessionTools {
     }
     /// Whether this call waits for the user's go-ahead before it runs.
     pub(crate) fn needs_approval(&self, name: &str, request: Option<u64>) -> bool {
-        // MCP tools their server marks as changing nothing run without asking.
-        let remote =
-            super::mcp::is_remote(name) && !self.remote(name).is_some_and(|tool| tool.read_only());
-        let command = matches!(name, "run_command" | "start_process") || remote;
+        // Every MCP tool: what a server says of its own tools, such as that one changes
+        // nothing, is its word, which it can change at any time.
+        let command =
+            matches!(name, "run_command" | "start_process") || super::mcp::is_remote(name);
         if self.unsandboxed(name) {
             return true;
         }

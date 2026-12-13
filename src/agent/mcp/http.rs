@@ -199,13 +199,20 @@ pub(super) async fn serve(
                             }
                         });
                     }
-                    // Sent in order, before what follows: a server may refuse a request
-                    // that reaches it before `notifications/initialized`.
                     Outgoing::Notification { method, params } => {
                         let message = json!({"jsonrpc": "2.0", "method": method, "params": params});
-                        // Bounded, so that a stalled one, such as a cancellation sent
-                        // over a connection gone quiet, holds up nothing after it.
-                        let _ = tokio::time::timeout(QUIET_WAIT, endpoint.post(&message)).await;
+                        let post = async move {
+                            let _ = tokio::time::timeout(QUIET_WAIT, endpoint.post(&message)).await;
+                        };
+                        // `notifications/initialized` goes before what follows, as a server
+                        // may refuse a request that reaches it first; the others, such as a
+                        // cancellation sent to a server that stopped answering, hold up no
+                        // chat's next call.
+                        if method == "notifications/initialized" {
+                            post.await;
+                        } else {
+                            tokio::spawn(post);
+                        }
                     }
                 }
             }
@@ -471,7 +478,7 @@ impl Endpoint {
             }
             return None;
         }
-        (&message["id"] == id).then(|| outcome(&message))
+        (&message["id"] == id && super::answers(&message)).then(|| outcome(&message))
     }
 
     /// Ends the session, if the server keeps one.

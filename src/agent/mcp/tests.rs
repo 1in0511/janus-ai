@@ -373,6 +373,27 @@ fn results_become_text_and_marked_errors_fail() {
     );
     assert!(output(&json!({"isError":true}), |_| None).is_err());
     assert_eq!(exposed_name("a", &"x".repeat(80)).len(), 64);
+    // Names that read the same once cut down are both offered, the later one marked.
+    let mut offered: Vec<String> = Vec::new();
+    for tool in [
+        "查询",
+        "搜索",
+        &"y".repeat(80),
+        &format!("{}z", "y".repeat(80)),
+    ] {
+        if let Some(name) = offered_name("srv", tool, |name| offered.iter().any(|n| n == name)) {
+            offered.push(name);
+        }
+    }
+    assert_eq!(offered.len(), 4, "{offered:?}");
+    assert_eq!(offered[0], "mcp__srv____");
+    assert!(offered[1].starts_with("mcp__srv_____") && offered[1].len() == 21);
+    assert!(offered.iter().all(|name| {
+        name.len() <= 64
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    }));
     assert_eq!(
         behavior("mcp__github__create_issue").unwrap().label,
         "github · create_issue"
@@ -416,10 +437,11 @@ async fn a_workspace_chat_offers_and_runs_server_tools_unless_they_are_turned_of
     )
     .unwrap();
     assert_eq!(failed["error"], "broken");
-    // Asked about first, unless the server says the tool changes nothing.
+    // Asked about first, even where the server says the tool changes nothing: that is
+    // its word, not the user's.
     session.set_approval(crate::domain::settings::Approval::Commands);
     assert!(session.needs_approval("mcp__session__echo", None));
-    assert!(!session.needs_approval("mcp__session__where_am_i", None));
+    assert!(session.needs_approval("mcp__session__where_am_i", None));
     session.set_approval(crate::domain::settings::Approval::Never);
     // A picture goes along only for a model that takes pictures.
     let picture = r#"{"text":"picture"}"#;
@@ -744,11 +766,16 @@ fn a_server_without_tools_is_ready_and_one_can_start_elsewhere() {
 #[test]
 fn placeholders_are_filled_in_as_other_clients_write_them() {
     let root = PathBuf::from("/work/site");
-    // PATH is set everywhere, Windows included.
-    let path = std::env::var("PATH").unwrap();
+    // HOME, or USERPROFILE on Windows, is set everywhere; PATH is the login shell's.
+    let (name, value) = ["HOME", "USERPROFILE"]
+        .into_iter()
+        .find_map(|name| Some((name, std::env::var(name).ok()?)))
+        .unwrap();
+    let path = crate::platform::login::search_path();
+    let path = path.to_string_lossy();
     assert_eq!(
-        expand("Bearer ${env:PATH}/${PATH}", &root, "s").unwrap(),
-        format!("Bearer {path}/{path}")
+        expand(&format!("Bearer ${{env:{name}}}/${{PATH}}"), &root, "s").unwrap(),
+        format!("Bearer {value}/{path}")
     );
     assert_eq!(
         expand(
@@ -826,15 +853,7 @@ fn a_huge_result_keeps_its_start_and_end() {
 #[test]
 fn a_message_that_never_ends_stops_the_connection_instead_of_filling_memory() {
     use tokio::io::AsyncWriteExt;
-    let shared = Shared {
-        rooted: false,
-        state: watch::channel(State::Starting).0,
-        worked: AtomicBool::new(false),
-        failed_at: Mutex::default(),
-        tools: Mutex::default(),
-        stale: AtomicBool::new(false),
-        closed: watch::channel(false).0,
-    };
+    let shared = fresh_shared();
     let (ours, mut theirs) = tokio::io::duplex(1 << 16);
     let (reader, writer) = tokio::io::split(ours);
     let (_sender, receiver) = mpsc::unbounded_channel();
@@ -854,6 +873,73 @@ fn a_message_that_never_ends_stops_the_connection_instead_of_filling_memory() {
     .unwrap();
     assert_eq!(reason, too_large());
     assert!(matches!(&*shared.state.borrow(), State::Failed(error) if *error == reason));
+}
+
+fn fresh_shared() -> Shared {
+    Shared {
+        rooted: false,
+        state: watch::channel(State::Starting).0,
+        worked: AtomicBool::new(false),
+        failed_at: Mutex::default(),
+        tools: Mutex::default(),
+        stale: AtomicBool::new(false),
+        closed: watch::channel(false).0,
+    }
+}
+
+#[test]
+fn a_program_that_writes_before_it_reads_its_input_is_not_held_up() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let shared = fresh_shared();
+    // Pipes far smaller than what goes through them either way.
+    let (ours, theirs) = tokio::io::duplex(1024);
+    let (reader, writer) = tokio::io::split(ours);
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let (reply, answer) = oneshot::channel();
+    sender
+        .send(Outgoing::Request {
+            id: 1,
+            method: "tools/call",
+            params: json!({"text": "y".repeat(1 << 17)}),
+            reply,
+        })
+        .unwrap();
+    let answer = run_request(async {
+        let (their_reader, mut their_writer) = tokio::io::split(theirs);
+        // Logs a good deal before reading anything, as a program starting up may, and
+        // stops reading while it writes, as Node does with a full pipe.
+        let server = async move {
+            let note = json!({"jsonrpc": "2.0", "method": "notifications/message",
+                "params": {"data": "x".repeat(1 << 17)}});
+            for _ in 0..8 {
+                their_writer
+                    .write_all(format!("{note}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            let mut lines = tokio::io::BufReader::new(their_reader).lines();
+            let request: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            let length = request["params"]["text"].as_str().unwrap().len();
+            let reply = json!({"jsonrpc": "2.0", "id": request["id"], "result": {"read": length}});
+            their_writer
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+            std::future::pending::<()>().await;
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::select! {
+                _ = pump(reader, writer, receiver, Path::new(""), &shared, false) => unreachable!(),
+                _ = server => unreachable!(),
+                answer = answer => answer.unwrap(),
+            }
+        })
+        .await
+        .map_err(|_| "both ends held each other up".to_owned())
+    })
+    .unwrap();
+    assert_eq!(answer.unwrap()["read"], 1 << 17);
 }
 
 #[test]
@@ -926,4 +1012,187 @@ fn a_request_that_panicked_while_holding_the_servers_does_not_take_the_window_wi
     assert_eq!(address(&config), config.url);
     stop(|_, _| false);
     SERVERS.clear_poison();
+}
+
+#[test]
+fn a_servers_own_proxy_settings_and_the_login_shells_path_are_kept() {
+    use std::{collections::HashMap, ffi::OsString};
+    let proxy: Vec<(OsString, OsString)> = vec![
+        ("HTTPS_PROXY".into(), "http://tools-proxy:1".into()),
+        ("NO_PROXY".into(), "*".into()),
+    ];
+    let envs = |config: &McpServer| -> HashMap<String, Option<String>> {
+        command(config, Path::new(""), &proxy)
+            .as_std()
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect()
+    };
+    let mut config = McpServer {
+        name: "files".into(),
+        command: "node".into(),
+        ..Default::default()
+    };
+    // Without settings of its own, a server goes through the proxy for tools.
+    let given = envs(&config);
+    assert_eq!(
+        given["HTTPS_PROXY"].as_deref(),
+        Some("http://tools-proxy:1")
+    );
+    assert_eq!(given["NO_PROXY"].as_deref(), Some("*"));
+    // With a proxy of its own, it keeps that one, which NO_PROXY would turn off.
+    config
+        .env
+        .insert("https_proxy".into(), "http://corp:8080".into());
+    let given = envs(&config);
+    assert_eq!(given["https_proxy"].as_deref(), Some("http://corp:8080"));
+    assert!(!given.contains_key("NO_PROXY") && !given.contains_key("HTTPS_PROXY"));
+    // `${PATH}` is the PATH the server is started with, the login shell's.
+    let path = crate::platform::login::search_path();
+    assert_eq!(
+        expand("/opt/tool/bin:${PATH}", Path::new(""), "files").unwrap(),
+        format!("/opt/tool/bin:{}", path.to_string_lossy())
+    );
+}
+
+#[test]
+fn what_a_program_printed_as_it_failed_stays_on_the_settings_page() {
+    let printed = "The server program exited\nauth failed for token ghp_0123456789";
+    let failing = |url: &str| {
+        launch(
+            McpServer {
+                name: "leaky".into(),
+                command: "leaky-server".into(),
+                url: url.into(),
+                ..Default::default()
+            },
+            String::new(),
+            false,
+            Box::new(move |_, _, _| Box::pin(async move { printed.to_owned() })),
+        )
+    };
+    let program = failing("");
+    let shown = run_request(async {
+        Ok::<_, String>(
+            program
+                .ready(tokio::time::Instant::now() + Duration::from_secs(10))
+                .await,
+        )
+    })
+    .unwrap()
+    .unwrap_err();
+    // The settings page shows all of it.
+    assert_eq!(shown, printed);
+    // The model hears why, and where to look, not what it printed.
+    let told = program.reason(stopped());
+    assert!(told.starts_with("The server program exited") || told.starts_with("服务器"));
+    assert!(!told.contains("ghp_"), "{told}");
+    assert!(told.contains("MCP"), "{told}");
+    // A remote server's reason is what the connection said, which holds no output.
+    let remote = failing("https://mcp.example.com/mcp");
+    run_request(async {
+        Ok::<_, String>(
+            remote
+                .ready(tokio::time::Instant::now() + Duration::from_secs(10))
+                .await,
+        )
+    })
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(remote.reason(stopped()), printed);
+}
+
+#[test]
+fn a_log_line_in_json_with_an_id_is_not_taken_for_the_answer() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let shared = fresh_shared();
+    let (ours, theirs) = tokio::io::duplex(1 << 16);
+    let (reader, writer) = tokio::io::split(ours);
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let (reply, answer) = oneshot::channel();
+    sender
+        .send(Outgoing::Request {
+            id: 7,
+            method: "tools/call",
+            params: json!({}),
+            reply,
+        })
+        .unwrap();
+    let answer = run_request(async {
+        let (their_reader, mut their_writer) = tokio::io::split(theirs);
+        let server = async move {
+            let mut lines = tokio::io::BufReader::new(their_reader).lines();
+            lines.next_line().await.unwrap().unwrap();
+            for line in [
+                json!({"level": "debug", "id": 7, "msg": "handling"}),
+                json!({"jsonrpc": "2.0", "id": 7, "result": {"done": true}}),
+            ] {
+                their_writer
+                    .write_all(format!("{line}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            std::future::pending::<()>().await;
+        };
+        Ok::<_, String>(tokio::select! {
+            _ = pump(reader, writer, receiver, Path::new(""), &shared, false) => unreachable!(),
+            _ = server => unreachable!(),
+            answer = answer => answer.unwrap(),
+        })
+    })
+    .unwrap();
+    assert_eq!(answer.unwrap(), json!({"done": true}));
+}
+
+#[test]
+fn a_chat_still_holding_a_crashed_server_takes_the_one_started_in_its_place() {
+    let root = workspace_root();
+    let config = fake("handed");
+    let held = || {
+        run_request(async {
+            Ok::<_, String>(
+                connect(&root, std::slice::from_ref(&config), &Default::default()).await,
+            )
+        })
+        .unwrap()
+    };
+    let (first_chat, second_chat, third_chat) = (held(), held(), held());
+    let first = first_chat[0].live();
+    let crash = |server: &Arc<Server>| {
+        server
+            .outgoing
+            .send(Outgoing::Notification {
+                method: "exit",
+                params: json!({}),
+            })
+            .unwrap();
+        let mut state = server.shared.state.subscribe();
+        run_request(async move {
+            state
+                .wait_for(|state| matches!(state, State::Failed(_)))
+                .await
+                .map(drop)
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+    };
+    crash(&first);
+    // One chat's next call starts it again; the one it replaces is closed.
+    run_request(first_chat[0].run(json!({"text": "a"}))).unwrap();
+    let second = first_chat[0].live();
+    assert!(!Arc::ptr_eq(&second, &first) && first.shared.closed());
+    // Another chat takes that one rather than a third.
+    run_request(third_chat[0].run(json!({"text": "c"}))).unwrap();
+    assert!(Arc::ptr_eq(&third_chat[0].live(), &second));
+    // Once the server leaves the settings, a chat still holding the crashed one starts
+    // nothing.
+    retain_for(&root, &[]);
+    assert!(run_request(second_chat[0].run(json!({"text": "b"}))).is_err());
+    assert!(SERVERS.locked().keys().all(|(r, _)| r != &root));
+    let _ = std::fs::remove_dir_all(&root);
 }
