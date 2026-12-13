@@ -185,7 +185,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
                 (ProxyMode::Custom, t!("自定义", "Custom")),
             ],
         );
-        ui.label(RichText::new(t!("自动读取代理环境变量；没有时，命令使用登录 shell 或系统设置里的代理。本地模型地址始终直连。", "Reads proxy environment variables automatically; without them, commands use the proxy your login shell or system settings set. Local model URLs always connect directly.")).weak());
+        ui.label(RichText::new(t!("自动读取代理环境变量；没有时使用登录 shell 或系统设置里的代理。本地模型地址始终直连。只能使用 HTTP 代理，不能使用 SOCKS 代理。", "Reads proxy environment variables, else the proxy your login shell or system settings set. Local model URLs always connect directly. Only HTTP proxies can be used, not SOCKS ones.")).weak());
         action.edited |= controls::choice(
             ui,
             t!("作用范围", "Applies to"),

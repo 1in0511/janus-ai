@@ -34,9 +34,9 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
             settings,
         )?
         .timeout(Duration::from_secs(settings.requests.response_seconds));
-        let response = transport::send(request)
-            .await
-            .map_err(transport::connection_error)?;
+        let response = transport::send(request).await.map_err(|error| {
+            transport::connection_error(error) + &transport::proxy_note(settings)
+        })?;
         let page: Page = if !response.status().is_success() {
             let status = response.status();
             // No model list here: the provider's known models and those named by hand.

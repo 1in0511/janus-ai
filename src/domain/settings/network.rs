@@ -237,6 +237,32 @@ impl NetworkSettings {
     }
 }
 
+/// With no proxy Auto finds that the HTTP client can use, a SOCKS one it found, as
+/// `all_proxy=socks5://127.0.0.1:7890`: why a connection that went direct may have
+/// failed.
+pub(crate) fn unusable_proxy() -> Option<String> {
+    // Tests never read the real environment, which may hold the developer's proxy.
+    if cfg!(test) {
+        return None;
+    }
+    socks_only(&auto_variables_from(
+        &|key| std::env::var(key).ok(),
+        &|key| crate::platform::login::environment().get(key).cloned(),
+        system_proxy,
+    ))
+}
+
+pub(super) fn socks_only(variables: &[(OsString, OsString)]) -> Option<String> {
+    if client_proxies(variables).is_some() {
+        return None;
+    }
+    variables.iter().find_map(|(name, value)| {
+        let (name, value) = (name.to_string_lossy(), value.to_string_lossy());
+        (name.ends_with("_proxy") && value.trim().to_ascii_lowercase().starts_with("socks"))
+            .then(|| format!("{name}={}", value.trim()))
+    })
+}
+
 /// Auto's proxy variables: those of Janus's own environment (`own`), else those the
 /// login shell exports, else the system's proxy settings, with what goes direct.
 pub(super) fn auto_variables_from(

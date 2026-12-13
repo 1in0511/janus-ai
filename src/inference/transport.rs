@@ -257,6 +257,21 @@ impl Unreachable {
     }
 }
 
+/// What a failed connection to the service adds when Auto found only a SOCKS proxy,
+/// which Janus cannot use, so the request went direct.
+pub(super) fn proxy_note(settings: &Settings) -> String {
+    if loopback(&settings.base_url) || settings.network.for_model() != ProxyMode::Auto {
+        return String::new();
+    }
+    match crate::domain::settings::unusable_proxy() {
+        Some(variable) => tf!(
+            "找到的代理 {variable} 是 SOCKS 代理，Janus 只能使用 HTTP 代理：请在“设置 → 模型服务 → 网络代理”中选择“自定义”并填写 HTTP 代理地址，或设置 https_proxy=http://…（Clash 等工具的混合端口也接受 HTTP）。",
+            " The proxy found, {variable}, is a SOCKS proxy, and Janus can use only HTTP proxies: choose Custom under Settings → Model services → Network proxy and enter an HTTP proxy address, or set https_proxy=http://… (the mixed port of tools such as Clash takes HTTP too)."
+        ),
+        None => String::new(),
+    }
+}
+
 /// What the user is told when a request gets no answer. Only the host is named: the
 /// full URL can carry a key in its query.
 pub(super) fn connection_error(error: reqwest::Error) -> String {
@@ -345,7 +360,11 @@ pub(super) async fn send_wire(
                 "The model protocol request timed out waiting for a response"
             ))
         })?
-        .map_err(super::recovery::Failure::connection)?;
+        .map_err(|error| {
+            let mut failure = super::recovery::Failure::connection(error);
+            failure.message.push_str(&proxy_note(settings));
+            failure
+        })?;
     if response.status().is_success() {
         codec.remember();
     }

@@ -496,3 +496,23 @@ fn a_proxy_the_login_shell_exports_reaches_every_client_when_janus_has_none() {
         "{request}"
     );
 }
+
+#[test]
+fn a_socks_proxy_alone_is_named_as_why_a_direct_connection_may_have_failed() {
+    use super::network::{auto_variables_from, socks_only};
+    let none = |_: &str| None;
+    let nothing = || (Vec::new(), String::new());
+    let socks = |key: &str| (key == "all_proxy").then(|| " socks5://127.0.0.1:7890 ".to_owned());
+    assert_eq!(
+        socks_only(&auto_variables_from(&none, &socks, nothing)).as_deref(),
+        Some("all_proxy=socks5://127.0.0.1:7890")
+    );
+    // Beside an HTTP proxy it is no reason: that one is used.
+    let both = |key: &str| match key {
+        "all_proxy" => Some("socks5h://127.0.0.1:7890".to_owned()),
+        "https_proxy" => Some("http://127.0.0.1:7890".to_owned()),
+        _ => None,
+    };
+    assert!(socks_only(&auto_variables_from(&none, &both, nothing)).is_none());
+    assert!(socks_only(&auto_variables_from(&none, &none, nothing)).is_none());
+}
