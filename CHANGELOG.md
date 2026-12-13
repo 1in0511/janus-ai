@@ -4,6 +4,17 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ## 1.1.0
 
+### Highlights
+
+- **English interface and dark appearance**, both following the system.
+- **MCP tools**: local servers and remote ones (Streamable HTTP or SSE, with OAuth sign-in), in chats with or without a workspace, with common servers a click away.
+- **Safer workspaces**: optional approval before commands, MCP tools or file changes; read-only chats; undo for a reply's file changes; `.git` hooks and settings kept out of the model's reach; remote pictures load only on a click.
+- **More files read**: Word, Excel, PowerPoint (old and new), OpenDocument, EPUB, emails, archives and notebooks, and PDFs with every model.
+- **Web pages and search**: `fetch_url` and `web_search` in workspace chats, linked pages and an optional search in other chats.
+- **Chat tools**: find with Cmd+F (Ctrl+F), pinned chats, branches, earlier replies kept, chat instructions, saved prompts with `/`, `@` file mentions, usage and cost.
+- **Easier setup**: keys from environment variables such as `OPENAI_API_KEY`, one-click Ollama or LM Studio, custom models and headers, the other region's address tried by itself, and imports from ChatGPT and Claude.
+- **Your data kept**: a copy of the history each day, the 1.0 file kept before the upgrade, and confirmation before deleting a chat or later messages.
+
 ### Added
 
 - A copy of the history each day: on the first start of a day, Janus writes a consistent copy of `state.sqlite3` to `backups/` in the data folder, readable only by you, and keeps the newest three, so a file a failing disk, a full disk or a bad upgrade damaged can be replaced by an earlier day's. It runs in the background, saves wait for it, and a copy that fails never pauses saving; a database over 1 GiB and attachments are not copied. Settings → Data says how many copies there are and their size. Before a new version changes the file's format, the file as the earlier version left it is kept there as well, as `before-upgrade-v6.sqlite3` for data from 1.0, so that version can open it again.
