@@ -777,12 +777,10 @@
   },
   {
     "name": "list_directory",
-    "description": "List a workspace directory, sorted by name. 200 entries per page; path '.' is the workspace root.",
+    "description": "List a workspace directory, sorted by name. 200 entries per page; path '.', the default, is the workspace root.",
     "parameters": {
       "additionalProperties": false,
-      "required": [
-        "path"
-      ],
+      "required": [],
       "type": "object",
       "properties": {
         "offset": {

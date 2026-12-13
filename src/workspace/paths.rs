@@ -157,6 +157,9 @@ impl Workspace {
                     })?
                     .join(name)
             }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(self.missing(relative));
+            }
             Err(error) => {
                 return Err(denied(
                     &error,
@@ -168,6 +171,63 @@ impl Workspace {
             }
         };
         Ok(here(&resolved).to_path_buf())
+    }
+
+    /// What a model is told of a path that does not exist: where entries of its name are
+    /// in the workspace, for one that guessed where a file is.
+    fn missing(&self, relative: &str) -> String {
+        let found = self.namesakes(relative);
+        if found.is_empty() {
+            tf!(
+                "{relative} 不存在；可以用 glob_files 或 list_directory 查找",
+                "{relative} does not exist; glob_files or list_directory can find it"
+            )
+        } else {
+            tf!(
+                "{relative} 不存在。工作区里同名的有：{}",
+                "{relative} does not exist. Entries of that name in the workspace: {}",
+                found.join(", ")
+            )
+        }
+    }
+
+    /// Entries elsewhere in the workspace with the name a missing path ends in, nearest the
+    /// root first and at most five. Only names are read, of at most 20,000 entries, past
+    /// hidden folders, links and dependency and build folders.
+    fn namesakes(&self, relative: &str) -> Vec<String> {
+        let Some(name) = Path::new(relative).file_name() else {
+            return Vec::new();
+        };
+        let name = name.to_string_lossy().to_lowercase();
+        let (mut found, mut seen) = (Vec::new(), 0);
+        let mut folders = std::collections::VecDeque::from([PathBuf::new()]);
+        while let Some(folder) = folders.pop_front() {
+            let Ok(entries) = std::fs::read_dir(self.root.join(&folder)) else {
+                continue;
+            };
+            let mut entries: Vec<_> = entries.flatten().collect();
+            entries.sort_by_key(|entry| entry.file_name());
+            for entry in entries {
+                seen += 1;
+                if seen > 20_000 || found.len() == 5 {
+                    return found;
+                }
+                let entry_name = entry.file_name().to_string_lossy().into_owned();
+                let path = folder.join(&entry_name);
+                if entry_name.to_lowercase() == name {
+                    found.push(path.to_string_lossy().replace('\\', "/"));
+                }
+                let skipped = entry_name.starts_with('.')
+                    || matches!(
+                        entry_name.as_str(),
+                        "node_modules" | "target" | "__pycache__" | "venv"
+                    );
+                if !skipped && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    folders.push_back(path);
+                }
+            }
+        }
+        found
     }
 
     /// `path` with its links resolved, relative to the root. The directory handle refuses

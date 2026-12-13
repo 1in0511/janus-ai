@@ -278,6 +278,15 @@ pub(crate) fn fit(parameters: &Value, args: &mut Value) {
             args.insert((*wanted).to_owned(), value);
         }
     }
+    // A command as a list of arguments, as Codex's shell tool takes it.
+    if properties
+        .get("command")
+        .is_some_and(|p| p["type"] == "string")
+        && let Some(Value::Array(parts)) = args.get("command")
+        && let Some(line) = command_line(parts)
+    {
+        args.insert("command".into(), line.into());
+    }
     for (key, value) in args.iter_mut() {
         let Some(property) = properties.get(key) else {
             continue;
@@ -312,6 +321,35 @@ pub(crate) fn fit(parameters: &Value, args: &mut Value) {
             *value = fitted;
         }
     }
+}
+/// A command given as a list of arguments as one command line: the script itself where
+/// the list runs one in a shell (`["bash", "-lc", "ls"]`), else the arguments joined, each
+/// in single quotes where it needs them. A list with an argument that holds a single
+/// quote, or anything but text, is left for the schema to turn away.
+fn command_line(parts: &[Value]) -> Option<String> {
+    let parts: Vec<&str> = parts.iter().map(Value::as_str).collect::<Option<_>>()?;
+    if let [shell, "-c" | "-lc", script] = parts.as_slice()
+        && matches!(shell.rsplit('/').next(), Some("sh" | "bash" | "zsh"))
+    {
+        return Some((*script).to_owned());
+    }
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-./=:,+%@".contains(c))
+    };
+    let mut line = Vec::new();
+    for part in parts {
+        if plain(part) {
+            line.push(part.to_owned());
+        } else if part.contains('\'') {
+            return None;
+        } else {
+            line.push(format!("'{part}'"));
+        }
+    }
+    (!line.is_empty()).then(|| line.join(" "))
 }
 /// The JSON Schema type of a value; a whole number is an `integer`.
 fn value_type(value: &Value) -> &'static str {

@@ -824,6 +824,12 @@ pub(super) fn execute(
         writable(&path)?;
     }
     let exists = match dir.metadata(&path) {
+        Ok(metadata) if metadata.is_dir() => {
+            return Err(tf!(
+                "{relative} 是目录，不是文件；要看其中的内容请用 list_directory",
+                "{relative} is a directory, not a file; list_directory shows what it holds"
+            ));
+        }
         Ok(metadata) if !metadata.is_file() => {
             return Err(t!("只能操作普通文件", "Only regular files can be operated on").into());
         }

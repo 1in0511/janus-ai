@@ -630,3 +630,75 @@ fn arguments_are_fitted_to_any_tools_schema_by_the_types_it_names() {
     catalog::fit(&schema, &mut args);
     assert_eq!(args, untouched);
 }
+
+#[tokio::test]
+async fn a_misused_tool_says_what_to_use_and_where_a_file_of_that_name_is() {
+    let fixture = Fixture::new();
+    let root = fixture.session.workspace().root.clone();
+    fs::create_dir_all(root.join("app/core")).unwrap();
+    fs::create_dir_all(root.join("node_modules/x")).unwrap();
+    fs::write(root.join("app/core/main.py"), "print(1)\n").unwrap();
+    fs::write(root.join("node_modules/x/main.py"), "").unwrap();
+    fs::write(root.join("a.txt"), "x\n").unwrap();
+    let error = |out: Value| out["error"].as_str().unwrap_or_default().to_owned();
+    let told = error(fixture.call("read_file", json!({"path":"main.py"})).await);
+    assert!(
+        told.contains("main.py 不存在")
+            && told.contains("app/core/main.py")
+            && !told.contains("node_modules"),
+        "{told}"
+    );
+    let told = error(
+        fixture
+            .call("read_file", json!({"path":"src/lib.rs"}))
+            .await,
+    );
+    assert!(told.contains("glob_files"), "{told}");
+    let told = error(fixture.call("read_file", json!({"path":"app"})).await);
+    assert!(
+        told.contains("是目录") && told.contains("list_directory"),
+        "{told}"
+    );
+    let told = error(
+        fixture
+            .call("list_directory", json!({"path":"a.txt"}))
+            .await,
+    );
+    assert!(
+        told.contains("是文件") && told.contains("read_file"),
+        "{told}"
+    );
+    // Listing without naming a folder lists the root.
+    let listed = fixture.call("list_directory", json!({})).await.to_string();
+    assert!(
+        listed.contains("a.txt") && listed.contains("app"),
+        "{listed}"
+    );
+}
+
+#[test]
+fn a_command_given_as_a_list_of_arguments_runs_as_one_line() {
+    let schema = catalog::get("run_command").unwrap().parameters.clone();
+    for (list, line) in [
+        (
+            json!(["bash", "-lc", "ls -la | head"]),
+            Some("ls -la | head"),
+        ),
+        (json!(["/bin/sh", "-c", "echo hi"]), Some("echo hi")),
+        (
+            json!(["git", "commit", "-m", "fix the bug"]),
+            Some("git commit -m 'fix the bug'"),
+        ),
+        (json!(["rg", "-n", "a;b", "src/"]), Some("rg -n 'a;b' src/")),
+        (json!(["echo", "it's"]), None),
+        (json!(["echo", 1]), None),
+        (json!([]), None),
+    ] {
+        let mut args = json!({ "command": list });
+        catalog::fit(&schema, &mut args);
+        match line {
+            Some(line) => assert_eq!(args["command"], line, "{list}"),
+            None => assert_eq!(args["command"], list),
+        }
+    }
+}

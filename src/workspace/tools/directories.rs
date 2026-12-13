@@ -24,7 +24,11 @@ pub(super) fn execute(
     args: &Value,
     changes: &mut Vec<FileChange>,
 ) -> Result<Value, String> {
-    let relative = string(args, "path")?;
+    let relative = match name {
+        // The workspace root, where a model lists without naming a folder.
+        "list_directory" => args.get("path").and_then(Value::as_str).unwrap_or("."),
+        _ => string(args, "path")?,
+    };
     let dir = workspace.dir()?;
     if name == "delete_directory" {
         let path = workspace.locate_entry(&dir, relative, false)?;
@@ -104,6 +108,12 @@ pub(super) fn execute(
     let mut all = Vec::new();
     let offset = super::number(args, "offset").unwrap_or(0).min(100_000) as usize;
     let path = workspace.locate(&dir, relative, false)?;
+    if dir.metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+        return Err(tf!(
+            "{relative} 是文件，不是目录；用 read_file 读取它",
+            "{relative} is a file, not a directory; read_file reads it"
+        ));
+    }
     for entry in dir
         .read_dir(&path)
         .map_err(|error| denied(&error, t!("无法读取目录", "Cannot read the directory")))?
