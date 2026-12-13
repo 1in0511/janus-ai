@@ -167,10 +167,15 @@ fn parallel_gemini_calls_to_one_function_are_each_answered() {
         name: "read_file".into(),
         arguments: json!({"path":path}).to_string(),
     };
-    // With the ids Gemini gave its calls, and without them.
-    for ids in [true, false] {
+    // With the ids Gemini gave its calls, and without them; and under a name Janus took
+    // as that of the tool meant.
+    for (ids, made) in [
+        (true, "read_file"),
+        (false, "read_file"),
+        (false, "default_api.read_file"),
+    ] {
         let block = |id: &str, path: &str| {
-            let mut call = json!({"name":"read_file","args":{"path":path}});
+            let mut call = json!({"name":made,"args":{"path":path}});
             if ids {
                 call["id"] = json!(id);
             }

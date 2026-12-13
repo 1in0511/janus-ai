@@ -1,6 +1,22 @@
 pub(crate) mod catalog;
 mod patch_text;
 
+/// A tool call's arguments that are not JSON as JSON, where what was meant is plain (see
+/// `workspace::tools::arguments`), and a patch given as text to `apply_patch` as its
+/// argument; none where they cannot be mended.
+pub(crate) fn mended_arguments(name: &str, source: &str) -> Option<String> {
+    match crate::workspace::tools::arguments(source) {
+        Ok(args) => Some(args.to_string()),
+        Err(_)
+            if catalog::key(catalog::bare(name)) == "applypatch"
+                && patch_text::looks_like(source) =>
+        {
+            Some(json!({ "patch": source }).to_string())
+        }
+        Err(_) => None,
+    }
+}
+
 use super::{Emit, Event};
 use crate::{
     domain::{
@@ -544,6 +560,15 @@ impl SessionTools {
             && let Err(error) = patch_text::adopt(&mut args)
         {
             return ToolResult::new(Err(error), Vec::new());
+        }
+        // A command as a list of arguments, joined as a POSIX shell reads it: commands
+        // run in one everywhere but in PowerShell on Windows.
+        if matches!(name, "run_command" | "start_process")
+            && !(cfg!(windows) && self.native_commands())
+            && let Some(Value::Array(parts)) = args.get("command")
+            && let Some(line) = catalog::command_line(parts)
+        {
+            args["command"] = line.into();
         }
         // Fitted before it is shown for approval, so what is approved is what runs.
         if let Some(tool) = catalog::get(name) {

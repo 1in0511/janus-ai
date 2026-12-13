@@ -1171,6 +1171,12 @@ fn json_arguments_as_smaller_models_get_them_wrong_are_mended_where_the_meaning_
             r#"{"pattern":"\.rs$","glob":"*.rs"}"#,
             json!({"pattern":"\\.rs$","glob":"*.rs"}),
         ),
+        // `\b`, and `\u` with no code after it, are meant as written in such text.
+        (
+            r#"{"pattern":"\bfn\s+main\b","regex":true}"#,
+            json!({"pattern":"\\bfn\\s+main\\b","regex":true}),
+        ),
+        (r#"{"path":"C:\users\x"}"#, json!({"path":"C:\\users\\x"})),
         // Commas before closing brackets.
         (
             "{\"edits\":[{\"path\":\"a\",},],}",

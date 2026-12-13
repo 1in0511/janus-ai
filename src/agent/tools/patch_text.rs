@@ -72,6 +72,11 @@ fn edits(text: &str) -> Result<Vec<Value>, String> {
                 continue;
             }
         } else {
+            for (mark, tool) in [("rename from ", "move_path"), ("copy from ", "copy_file")] {
+                if let Some(name) = line.strip_prefix(mark) {
+                    return Err(other_tool(tool, name.trim()));
+                }
+            }
             if line.starts_with("diff --git")
                 || line.starts_with("index ")
                 || line.starts_with("similarity index")
@@ -87,6 +92,18 @@ fn edits(text: &str) -> Result<Vec<Value>, String> {
             {
                 hunk.close(path.as_deref(), &mut edits)?;
                 let (from, to) = (file_name(from), file_name(to));
+                // git's `a/` and `b/`, taken off only where both names have theirs: a
+                // plain diff's `b/` may be a folder.
+                let git = (from.is_some() || to.is_some())
+                    && from.as_deref().is_none_or(|name| name.starts_with("a/"))
+                    && to.as_deref().is_none_or(|name| name.starts_with("b/"));
+                let (from, to) = match git {
+                    true => (
+                        from.map(|n| n[2..].to_owned()),
+                        to.map(|n| n[2..].to_owned()),
+                    ),
+                    false => (from, to),
+                };
                 lines.next();
                 match (from, to) {
                     (None, Some(to)) => return Err(other_tool("write_file", &to)),
@@ -104,15 +121,12 @@ fn edits(text: &str) -> Result<Vec<Value>, String> {
             continue;
         }
         match line.chars().next() {
-            Some('+') => hunk.new.push(&line[1..]),
-            Some('-') => hunk.old.push(&line[1..]),
-            Some('\\') => {}
+            Some('+') => hunk.push(&line[1..], Side::New),
+            Some('-') => hunk.push(&line[1..], Side::Old),
+            // `\ No newline at end of file`: the line before ends the file.
+            Some('\\') => hunk.unterminated(),
             // A context line, as written or with its leading space left out.
-            _ => {
-                let line = line.strip_prefix(' ').unwrap_or(line);
-                hunk.old.push(line);
-                hunk.new.push(line);
-            }
+            _ => hunk.push(line.strip_prefix(' ').unwrap_or(line), Side::Both),
         }
     }
     hunk.close(path.as_deref(), &mut edits)?;
@@ -122,27 +136,47 @@ fn edits(text: &str) -> Result<Vec<Value>, String> {
     Ok(edits)
 }
 
-/// A unified diff's file name without its `a/` or `b/`, or none for `/dev/null`.
+/// A unified diff's file name, or none for `/dev/null`.
 fn file_name(header: &str) -> Option<String> {
     // A date may follow the name after a tab.
     let name = header.split('\t').next().unwrap_or(header).trim();
-    if name == "/dev/null" {
-        return None;
-    }
-    let name = name
-        .strip_prefix("a/")
-        .or_else(|| name.strip_prefix("b/"))
-        .unwrap_or(name);
-    Some(name.to_owned())
+    (name != "/dev/null").then(|| name.to_owned())
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Side {
+    Old,
+    New,
+    #[default]
+    Both,
+}
+
+/// A hunk's text before and after, whole lines each, so an edit made of it replaces
+/// lines and never part of one.
 #[derive(Default)]
-struct Hunk<'a> {
-    old: Vec<&'a str>,
-    new: Vec<&'a str>,
+struct Hunk {
+    old: String,
+    new: String,
+    last: Side,
 }
 
-impl Hunk<'_> {
+impl Hunk {
+    fn push(&mut self, line: &str, side: Side) {
+        for (text, on) in [(&mut self.old, Side::Old), (&mut self.new, Side::New)] {
+            if side == on || side == Side::Both {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        self.last = side;
+    }
+    fn unterminated(&mut self) {
+        for (text, on) in [(&mut self.old, Side::Old), (&mut self.new, Side::New)] {
+            if (self.last == on || self.last == Side::Both) && text.ends_with('\n') {
+                text.pop();
+            }
+        }
+    }
     fn close(&mut self, path: Option<&str>, edits: &mut Vec<Value>) -> Result<(), String> {
         let (old, new) = (std::mem::take(&mut self.old), std::mem::take(&mut self.new));
         if old == new {
@@ -155,17 +189,13 @@ impl Hunk<'_> {
             )
             .into());
         };
-        if old.iter().all(|line| line.trim().is_empty()) {
+        if old.trim().is_empty() {
             return Err(tf!(
                 "补丁中对 {path} 的一段只有新增的行，没有上下文，无法确定位置；请带上它前后的几行",
                 "A hunk for {path} only adds lines and has no context to place them by; include a few lines around it"
             ));
         }
-        edits.push(json!({
-            "path": path,
-            "old_text": old.join("\n"),
-            "new_text": new.join("\n"),
-        }));
+        edits.push(json!({ "path": path, "old_text": old, "new_text": new }));
         Ok(())
     }
 }

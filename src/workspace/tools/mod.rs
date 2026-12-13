@@ -87,7 +87,8 @@ pub(crate) fn arguments(source: &str) -> Result<Value, String> {
 
 /// Tool arguments as smaller models get JSON wrong, mended where what they meant is
 /// plain: the object fenced as a Markdown code block, a line break or tab typed as is in
-/// a string, a backslash that escapes nothing (`"\.rs$"`), a comma before a closing
+/// a string, a backslash that escapes nothing (`"\.rs$"`, and `\b` and `\f`, which
+/// such text means as written), a comma before a closing
 /// bracket, and text after the object. Two objects, as the arguments of two calls run
 /// together, are turned away with a reason rather than one of them run.
 fn mended(source: &str) -> Result<Value, Option<String>> {
@@ -102,7 +103,13 @@ fn mended(source: &str) -> Result<Value, Option<String>> {
     for (at, &c) in chars.iter().enumerate() {
         if escaped {
             escaped = false;
-            if matches!(c, '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' | 'u') {
+            // `\b` and `\f` are kept as written: in text a model forgot to escape they
+            // are a regular expression's word boundary or a Windows path, never a
+            // backspace or a form feed.
+            let unicode = || {
+                chars.len() > at + 4 && chars[at + 1..=at + 4].iter().all(char::is_ascii_hexdigit)
+            };
+            if matches!(c, '"' | '\\' | '/' | 'n' | 'r' | 't') || c == 'u' && unicode() {
                 mended.push(c);
                 continue;
             }

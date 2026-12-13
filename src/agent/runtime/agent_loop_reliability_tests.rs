@@ -873,3 +873,45 @@ fn a_tool_name_written_with_a_namespace_runs_the_tool_meant_and_an_unknown_one_i
         "{told}"
     );
 }
+
+#[test]
+fn tool_arguments_a_server_passes_on_as_written_are_mended_run_and_replayed_mended() {
+    // As a server with no tool-call grammar passes on what a smaller model wrote: a line
+    // break typed in a string and a comma before the brace, then a patch with no JSON.
+    let raw = |id: &str, name: &str, arguments: &str| {
+        json!({"choices":[{"message":{"tool_calls":[{"id":id,"type":"function",
+            "function":{"name":name,"arguments":arguments}}]},"finish_reason":"tool_calls"}]})
+        .to_string()
+    };
+    let (result, sent) = drive_model(
+        "fixture",
+        vec![
+            raw(
+                "c-1",
+                "write_file",
+                "{\"path\":\"a.txt\",\"content\":\"one\ntwo\n\",}",
+            ),
+            raw(
+                "c-2",
+                "apply_patch",
+                "*** Begin Patch\n*** Update File: a.txt\n one\n-two\n+zwei\n*** End Patch",
+            ),
+            answer("done"),
+        ],
+        vec![Message::text(Role::User, "写个文件")],
+        &[],
+    );
+    assert_eq!(result.unwrap(), "done");
+    for round in [1, 2] {
+        let shown = tool_results(&sent[round]).pop().unwrap();
+        assert!(!shown.contains("error"), "{shown}");
+    }
+    // Replayed as the JSON that ran, which servers that read past arguments accept.
+    let replayed: Vec<Value> = messages_of(&sent[2])
+        .iter()
+        .filter_map(|m| m["tool_calls"][0]["function"]["arguments"].as_str())
+        .map(|arguments| serde_json::from_str(arguments).unwrap())
+        .collect();
+    assert_eq!(replayed[0], json!({"path":"a.txt","content":"one\ntwo\n"}));
+    assert!(replayed[1]["patch"].as_str().unwrap().contains("+zwei"));
+}

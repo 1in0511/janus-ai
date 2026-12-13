@@ -498,6 +498,7 @@ async fn a_tool_name_is_taken_as_meant_only_where_one_offered_tool_fits_it() {
     let mut calls: Vec<crate::inference::ToolCall> = [
         "functions.read_file",
         "default_api:list_directory",
+        "functions.read_file:0",
         "read_file<|channel|>commentary json",
         "ReadFile",
         " `write-file` ",
@@ -519,6 +520,7 @@ async fn a_tool_name_is_taken_as_meant_only_where_one_offered_tool_fits_it() {
         [
             "read_file",
             "list_directory",
+            "read_file",
             "read_file",
             "read_file",
             "write_file",
@@ -677,30 +679,45 @@ async fn a_misused_tool_says_what_to_use_and_where_a_file_of_that_name_is() {
 }
 
 #[test]
-fn a_command_given_as_a_list_of_arguments_runs_as_one_line() {
-    let schema = catalog::get("run_command").unwrap().parameters.clone();
+fn a_command_given_as_a_list_of_arguments_is_one_posix_command_line() {
     for (list, line) in [
         (
             json!(["bash", "-lc", "ls -la | head"]),
-            Some("ls -la | head"),
+            Some("bash -lc 'ls -la | head'"),
         ),
-        (json!(["/bin/sh", "-c", "echo hi"]), Some("echo hi")),
         (
             json!(["git", "commit", "-m", "fix the bug"]),
             Some("git commit -m 'fix the bug'"),
         ),
-        (json!(["rg", "-n", "a;b", "src/"]), Some("rg -n 'a;b' src/")),
-        (json!(["echo", "it's"]), None),
+        (
+            json!(["python", "x.py", "--ids", "1,2,3", "a@b"]),
+            Some("python x.py --ids '1,2,3' 'a@b'"),
+        ),
+        (json!(["echo", "it's"]), Some(r"echo 'it'\''s'")),
+        (json!(["echo", ""]), Some("echo ''")),
         (json!(["echo", 1]), None),
         (json!([]), None),
     ] {
-        let mut args = json!({ "command": list });
-        catalog::fit(&schema, &mut args);
-        match line {
-            Some(line) => assert_eq!(args["command"], line, "{list}"),
-            None => assert_eq!(args["command"], list),
-        }
+        let line = line.map(str::to_owned);
+        assert_eq!(
+            catalog::command_line(list.as_array().unwrap()),
+            line,
+            "{list}"
+        );
     }
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn a_command_given_as_a_list_of_arguments_runs_as_given() {
+    let fixture = Fixture::new();
+    let out = fixture
+        .call(
+            "run_command",
+            json!({"command":["bash", "-lc", "printf '%s|' \"$0\" \"$1\"", "it's", "a b"]}),
+        )
+        .await;
+    assert!(out.to_string().contains("it's|a b|"), "{out}");
 }
 
 #[tokio::test]
@@ -752,4 +769,45 @@ async fn a_patch_given_as_text_is_applied_as_its_edits() {
     );
     assert_eq!(text("notes.md"), "# Notes\n\nnewer line\n");
     assert!(!root.join("b.txt").exists() && !root.join("new.txt").exists());
+}
+
+#[tokio::test]
+async fn a_patch_given_as_text_replaces_whole_lines_only() {
+    let fixture = Fixture::new();
+    let root = fixture.session.workspace().root.clone();
+    let text = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+    let patch = |patch: &str| fixture.call("apply_patch", json!({ "patch": patch }));
+    fs::write(root.join("c.txt"), "a\nb\nc\n").unwrap();
+    // A line deleted with no context around it goes whole, line break and all.
+    let out = patch("--- a/c.txt\n+++ b/c.txt\n@@ -2 +1,0 @@\n-b\n").await;
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(text("c.txt"), "a\nc\n");
+    // A stale hunk does not land inside a longer line.
+    fs::write(root.join("v.py"), "x = 10\n").unwrap();
+    let out = patch("--- a/v.py\n+++ b/v.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n").await;
+    assert!(out["error"].is_string(), "{out}");
+    assert_eq!(text("v.py"), "x = 10\n");
+    // The last line of a file with no line break at its end.
+    fs::write(root.join("e.txt"), "start\nend").unwrap();
+    let out = patch(
+        "--- a/e.txt\n+++ b/e.txt\n@@ -1,2 +1,2 @@\n start\n-end\n\\ No newline at end of file\n+fin\n\\ No newline at end of file\n",
+    )
+    .await;
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(text("e.txt"), "start\nfin");
+    // A plain diff's `b/` is a folder, not git's prefix.
+    fs::create_dir(root.join("b")).unwrap();
+    fs::write(root.join("b/x.txt"), "one\n").unwrap();
+    let out = patch("--- b/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-one\n+two\n").await;
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(text("b/x.txt"), "two\n");
+    // A rename is for move_path.
+    let out = patch(
+        "diff --git a/c.txt b/d.txt\nsimilarity index 100%\nrename from c.txt\nrename to d.txt\n",
+    )
+    .await;
+    assert!(
+        out["error"].as_str().unwrap().contains("move_path"),
+        "{out}"
+    );
 }

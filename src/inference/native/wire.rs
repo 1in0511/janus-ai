@@ -63,6 +63,16 @@ fn recorded_arguments(call: &Value) -> Value {
     }
 }
 
+/// Whether a call Gemini made and a recorded one name one tool, also where Janus took
+/// the call under the name of the tool it meant (`default_api.read_file`).
+fn same_tool(made: &Value, recorded: &Value) -> bool {
+    use crate::agent::tools::catalog::{bare, key};
+    match (made.as_str(), recorded.as_str()) {
+        (Some(made), Some(recorded)) => made == recorded || key(bare(made)) == key(bare(recorded)),
+        _ => made == recorded,
+    }
+}
+
 fn parts(content: &Value, role: &Value, api: Api) -> Result<Vec<Value>, String> {
     let mut parts = if let Some(text) = content.as_str() {
         vec![json!({"type":"text","text":text})]
@@ -312,7 +322,10 @@ pub(crate) fn request(
                             .or_else(|| {
                                 blocks.iter().enumerate().position(|(index, b)| {
                                     !used.contains(&index)
-                                        && b["functionCall"]["name"] == call["function"]["name"]
+                                        && same_tool(
+                                            &b["functionCall"]["name"],
+                                            &call["function"]["name"],
+                                        )
                                 })
                             });
                         used.extend(position);

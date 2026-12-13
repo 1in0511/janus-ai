@@ -106,7 +106,18 @@ pub(crate) fn bare(name: &str) -> &str {
             });
         match rest {
             Some(rest) => name = rest,
-            None => return name.trim_matches(['"', '\'', '`']),
+            None => {
+                let name = name.trim_matches(['"', '\'', '`']);
+                // Kimi numbers its calls after the name: `functions.read_file:0`.
+                return match name.rsplit_once(':') {
+                    Some((name, number))
+                        if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        name
+                    }
+                    _ => name,
+                };
+            }
         }
     }
 }
@@ -278,15 +289,6 @@ pub(crate) fn fit(parameters: &Value, args: &mut Value) {
             args.insert((*wanted).to_owned(), value);
         }
     }
-    // A command as a list of arguments, as Codex's shell tool takes it.
-    if properties
-        .get("command")
-        .is_some_and(|p| p["type"] == "string")
-        && let Some(Value::Array(parts)) = args.get("command")
-        && let Some(line) = command_line(parts)
-    {
-        args.insert("command".into(), line.into());
-    }
     for (key, value) in args.iter_mut() {
         let Some(property) = properties.get(key) else {
             continue;
@@ -322,33 +324,25 @@ pub(crate) fn fit(parameters: &Value, args: &mut Value) {
         }
     }
 }
-/// A command given as a list of arguments as one command line: the script itself where
-/// the list runs one in a shell (`["bash", "-lc", "ls"]`), else the arguments joined, each
-/// in single quotes where it needs them. A list with an argument that holds a single
-/// quote, or anything but text, is left for the schema to turn away.
-fn command_line(parts: &[Value]) -> Option<String> {
+/// A command given as a list of arguments, as Codex's shell tool takes it
+/// (`["bash", "-lc", "ls"]`), as one POSIX command line: each argument as it is where it
+/// holds nothing a shell reads, else in single quotes. Not for PowerShell, which quotes
+/// otherwise; a list with anything but text is left for the schema to turn away.
+pub(crate) fn command_line(parts: &[Value]) -> Option<String> {
     let parts: Vec<&str> = parts.iter().map(Value::as_str).collect::<Option<_>>()?;
-    if let [shell, "-c" | "-lc", script] = parts.as_slice()
-        && matches!(shell.rsplit('/').next(), Some("sh" | "bash" | "zsh"))
-    {
-        return Some((*script).to_owned());
-    }
     let plain = |part: &str| {
         !part.is_empty()
             && part
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_-./=:,+%@".contains(c))
+                .all(|c| c.is_ascii_alphanumeric() || "_-./=:+%".contains(c))
     };
-    let mut line = Vec::new();
-    for part in parts {
-        if plain(part) {
-            line.push(part.to_owned());
-        } else if part.contains('\'') {
-            return None;
-        } else {
-            line.push(format!("'{part}'"));
-        }
-    }
+    let line: Vec<String> = parts
+        .iter()
+        .map(|part| match plain(part) {
+            true => (*part).to_owned(),
+            false => format!("'{}'", part.replace('\'', r"'\''")),
+        })
+        .collect();
     (!line.is_empty()).then(|| line.join(" "))
 }
 /// The JSON Schema type of a value; a whole number is an `integer`.

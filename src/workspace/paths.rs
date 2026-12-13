@@ -205,7 +205,8 @@ impl Workspace {
             let Ok(entries) = std::fs::read_dir(self.root.join(&folder)) else {
                 continue;
             };
-            let mut entries: Vec<_> = entries.flatten().collect();
+            // No more of a huge folder than the entries left to look at are read.
+            let mut entries: Vec<_> = entries.flatten().take(20_001 - seen).collect();
             entries.sort_by_key(|entry| entry.file_name());
             for entry in entries {
                 seen += 1;
