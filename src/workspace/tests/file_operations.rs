@@ -1133,6 +1133,14 @@ fn numbers_and_yes_or_no_written_as_text_are_read_as_meant() {
         "{written}"
     );
 
+    // Arguments encoded twice, or none at all.
+    let twice =
+        serde_json::to_string(&json!({"path":"notes.txt","line_count":1}).to_string()).unwrap();
+    let read = workspace.execute("read_file", &twice);
+    assert!(read.output.contains("1: line 1"), "{}", read.output);
+    assert_eq!(crate::workspace::tools::arguments(" ").unwrap(), json!({}));
+    assert!(crate::workspace::tools::arguments("\"just text\"").is_err());
+
     use crate::workspace::tools::{boolean, whole_number};
     assert_eq!(whole_number(&json!(" 12 ")), Some(12));
     assert_eq!(whole_number(&json!(-1)), None);

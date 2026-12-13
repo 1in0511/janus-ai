@@ -55,12 +55,22 @@ pub(crate) fn arguments(source: &str) -> Result<Value, String> {
     if source.len() > MAX_FILE_BYTES + 65_536 {
         return Err(t!("工具参数过大", "The tool arguments are too large").into());
     }
-    let value: Value = serde_json::from_str(source).map_err(|_| {
+    // No arguments at all, as some models send for a tool that needs none.
+    if source.trim().is_empty() {
+        return Ok(Value::Object(Default::default()));
+    }
+    let mut value: Value = serde_json::from_str(source).map_err(|_| {
         t!(
             "工具参数不是有效 JSON",
             "The tool arguments are not valid JSON"
         )
     })?;
+    // The object encoded once more, as a string, as some servers pass it on.
+    if let Value::String(inner) = &value
+        && let Ok(object @ Value::Object(_)) = serde_json::from_str::<Value>(inner)
+    {
+        value = object;
+    }
     if !value.is_object() {
         return Err(t!(
             "工具参数必须是 JSON 对象",
