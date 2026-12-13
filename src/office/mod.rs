@@ -141,6 +141,35 @@ thread_local! {
     /// How many files the one being read is inside: archives and messages hold files
     /// that may hold others.
     static NESTING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Bytes taken out of archives for the file being read, the files inside it
+    /// included, each of which opens archives of its own.
+    static WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static WORK_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(MAX_WORK) };
+}
+
+/// Most bytes reading one file may take out of archives, however they nest or point
+/// at the same data: as much as one archive may give.
+const MAX_WORK: u64 = 256 << 20;
+
+/// A smaller `MAX_WORK` for the tests on this thread.
+#[cfg(test)]
+pub(crate) fn limit_work(bytes: u64) {
+    WORK_LIMIT.set(bytes);
+}
+
+/// Bytes the file being read may still take out of archives.
+pub(super) fn work_left() -> u64 {
+    if NESTING.get() == 0 {
+        return u64::MAX;
+    }
+    WORK_LIMIT.get().saturating_sub(WORK.get())
+}
+
+/// Counts bytes taken out of an archive against `work_left`.
+pub(super) fn spend(bytes: usize) {
+    if NESTING.get() > 0 {
+        WORK.set(WORK.get().saturating_add(bytes as u64));
+    }
 }
 
 /// The text of an Office file, at most `limit` bytes, with a note where it stops.
@@ -152,6 +181,9 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
         }
     }
     let depth = NESTING.get();
+    if depth == 0 {
+        WORK.set(0);
+    }
     if depth >= 3
         && matches!(
             kind,

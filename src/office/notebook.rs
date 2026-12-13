@@ -3,6 +3,30 @@
 
 /// Shortest base64 string left out: a small icon is not worth a note.
 const MIN_BASE64: usize = 512;
+/// How pictures and PDFs start in base64: PNG, JPEG, GIF, WebP, PDF and SVG.
+const MAGIC: [&str; 6] = ["iVBOR", "/9j/", "R0lGOD", "UklGR", "JVBER", "PHN2Zy"];
+
+/// The key a string at `start` is the value of, as `"image/png"` in `"image/png": "…"`.
+fn key_before(text: &str, start: usize) -> Option<&str> {
+    let before = text[..start.saturating_sub(1)].trim_end();
+    let before = before.strip_suffix(':')?.trim_end().strip_suffix('"')?;
+    let open = before.rfind('"')?;
+    Some(&before[open + 1..])
+}
+
+/// Whether a string is the base64 of a picture or other file a notebook keeps: the
+/// value of an `image/…` or `application/pdf` output, or one that starts as such a
+/// file does.
+fn base64(text: &str, start: usize, content: &str) -> bool {
+    content.len() >= MIN_BASE64
+        && (key_before(text, start)
+            .is_some_and(|key| key.starts_with("image/") || key == "application/pdf")
+            || MAGIC.iter().any(|magic| content.starts_with(magic)))
+        && content
+            .replace("\\n", "")
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+}
 /// Longest other string kept whole, such as the script of an interactive chart.
 const MAX_STRING: usize = 32 * 1024;
 /// How much of such a string is kept.
@@ -36,16 +60,15 @@ pub(crate) fn compact(text: &str) -> (String, usize) {
         // string that is not closed, as in a damaged file.
         let mut end = start;
         while end < bytes.len() && !matches!(bytes[end], b'"' | b'\n') {
-            end += if bytes[end] == b'\\' { 2 } else { 1 };
+            end += if bytes[end] == b'\\' && bytes.get(end + 1) != Some(&b'\n') {
+                2
+            } else {
+                1
+            };
         }
         let end = end.min(bytes.len());
         let content = &text[start..end];
-        let base64 = content.len() >= MIN_BASE64
-            && content
-                .replace("\\n", "")
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='));
-        if base64 {
+        if base64(text, start, content) {
             out.push_str(&text[copied..start]);
             out.push_str(&format!(
                 "[{} of base64 left out]",

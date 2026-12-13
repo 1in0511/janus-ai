@@ -47,6 +47,10 @@ impl<'a> Archive<'a> {
         let count = usize::from(u16_at(data, end + 10)?);
         let mut at = u32_at(data, end + 16)? as usize;
         let mut entries = Vec::with_capacity(count);
+        let mut index = HashMap::with_capacity(count);
+        // Entries that point at data another one has are left out: many names for one
+        // file would have it read again for each.
+        let mut offsets = std::collections::HashSet::with_capacity(count);
         for _ in 0..count {
             if u32_at(data, at)? != 0x0201_4b50 {
                 break;
@@ -65,19 +69,21 @@ impl<'a> Archive<'a> {
                     .unwrap_or_else(|| String::from_utf8_lossy(name).into_owned()),
                 Err(_) => String::from_utf8_lossy(name).into_owned(),
             };
-            entries.push(Entry {
+            let offset = u32_at(data, at + 42)? as usize;
+            let entry = Entry {
                 name,
                 method: u16_at(data, at + 10)?,
                 compressed: u32_at(data, at + 20)? as usize,
                 size: u64::from(u32_at(data, at + 24)?),
-                offset: u32_at(data, at + 42)? as usize,
+                offset,
                 encrypted: flags & 0x0001 != 0,
-            });
+            };
             at += 46 + name_length + extra + comment;
-        }
-        let mut index = HashMap::with_capacity(entries.len());
-        for (at, entry) in entries.iter().enumerate() {
-            index.entry(entry.name.clone()).or_insert(at);
+            if index.contains_key(&entry.name) || !offsets.insert(offset) {
+                continue;
+            }
+            index.insert(entry.name.clone(), entries.len());
+            entries.push(entry);
         }
         Some(Self {
             data,
@@ -122,7 +128,11 @@ impl<'a> Archive<'a> {
             + usize::from(u16_at(self.data, header + 26)?)
             + usize::from(u16_at(self.data, header + 28)?);
         let raw = self.data.get(start..start.checked_add(entry.compressed)?)?;
-        let budget = TOTAL_BYTES.saturating_sub(self.inflated.get()) as u64;
+        let budget =
+            (TOTAL_BYTES.saturating_sub(self.inflated.get()) as u64).min(super::work_left());
+        if budget == 0 && entry.size > 0 {
+            return None;
+        }
         let mut out = Vec::new();
         match entry.method {
             0 => out.extend_from_slice(&raw[..raw.len().min(budget.min(limit) as usize)]),
@@ -135,6 +145,7 @@ impl<'a> Archive<'a> {
             _ => return None,
         }
         self.inflated.set(self.inflated.get() + out.len());
+        super::spend(out.len());
         Some(out)
     }
 

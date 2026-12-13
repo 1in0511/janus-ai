@@ -326,7 +326,8 @@ fn text_too_long_for_the_window_goes_as_its_start_and_end() {
     };
     // It fits a large window whole.
     assert_eq!(send(1_000_000, &log).text().unwrap(), log);
-    // In a 32K window, a quarter of it each from the start and the end, at line ends.
+    // In a 32K window, a quarter of it each from the start and the end, at line ends: 8K
+    // tokens of about three bytes.
     let file = send(32_000, &log);
     let text = file.text().unwrap();
     assert!(text.starts_with("line 1 ok\n"), "{}", &text[..40]);
@@ -334,11 +335,11 @@ fn text_too_long_for_the_window_goes_as_its_start_and_end() {
     let (start, rest) = text.split_once("\n[… ").unwrap();
     let (note, end) = rest.split_once("]\n").unwrap();
     assert!(
-        start.len() <= 32_000 && start.len() > 30_000,
+        start.len() <= 24_000 && start.len() > 23_900,
         "{}",
         start.len()
     );
-    assert!(end.len() <= 32_000 && end.len() > 30_000, "{}", end.len());
+    assert!(end.len() <= 24_000 && end.len() > 23_900, "{}", end.len());
     assert!(
         start.ends_with(" ok") && end.starts_with("line "),
         "{start:?}"
@@ -353,11 +354,42 @@ fn text_too_long_for_the_window_goes_as_its_start_and_end() {
     let text = file.text().unwrap();
     let (start, rest) = text.split_once("\n[… ").unwrap();
     let end = rest.split_once("]\n").unwrap().1;
-    let count = |text: &str| text.len().div_ceil(4) + text.chars().count();
+    let count = |text: &str| text.len().div_ceil(3) + text.chars().count().div_ceil(2);
     assert!(
         count(start) <= 8_000 && count(start) > 7_900,
         "{}",
         count(start)
     );
     assert!(count(end) <= 8_000 && count(end) > 7_900, "{}", count(end));
+    // The files of one message share the window: two that each fit alone are both cut,
+    // and a small one next to a long one stays whole.
+    let half: String = (1..=4_000)
+        .map(|line| format!("line {line} ok\n"))
+        .collect();
+    let send_all = |files: &[(&str, &str)]| {
+        let mut messages = vec![Message {
+            replay: None,
+            role: Role::User,
+            content: "compare them".into(),
+            reasoning_content: None,
+            attachments: files
+                .iter()
+                .map(|(name, text)| attachment(name, "text/plain", text.as_bytes()))
+                .collect(),
+        }];
+        crate::inference::prepare_attachments(&settings(32_000), &mut messages).unwrap();
+        messages
+            .remove(0)
+            .attachments
+            .iter()
+            .map(|file| file.text().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(send_all(&[("a.log", &half)]), std::slice::from_ref(&half));
+    let both = send_all(&[("a.log", &half), ("b.log", &half)]);
+    assert!(both.iter().all(|text| text.contains("left out by Janus")));
+    assert!(both[0].len() + both[1].len() < 72_000, "{}", both[0].len());
+    let pair = send_all(&[("small.txt", "the config"), ("app.log", &log)]);
+    assert_eq!(pair[0], "the config");
+    assert!(pair[1].contains("left out by Janus"));
 }

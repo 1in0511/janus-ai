@@ -22,7 +22,60 @@ pub(super) fn read_text(dir: &Dir, path: &Path) -> Result<String, String> {
 /// A text file in the workspace, at most 50 MiB, in UTF-8 or another encoding read_file
 /// reads, such as GBK.
 pub(super) fn read_long_text(dir: &Dir, path: &Path) -> Result<String, String> {
-    decoded(read_document(dir, path)?)
+    decoded(read_long(dir, path)?)
+}
+
+/// How much of a file tells whether it is binary data.
+const HEAD_BYTES: u64 = 8 * 1024;
+
+/// Whether the start of a file is binary data: a NUL byte, where it is not UTF-16 text.
+fn binary(head: &[u8]) -> bool {
+    head.contains(&0) && !head.starts_with(&[0xFF, 0xFE]) && !head.starts_with(&[0xFE, 0xFF])
+}
+
+/// Whether a file starts as binary data, so a long one need not be read to be passed
+/// over.
+pub(super) fn starts_binary(dir: &Dir, path: &Path) -> bool {
+    let mut head = Vec::new();
+    dir.open(path)
+        .and_then(|file| file.take(HEAD_BYTES).read_to_end(&mut head))
+        .is_ok_and(|_| binary(&head))
+}
+
+/// A text file in the workspace, at most 50 MiB; one that starts as binary data is
+/// refused without being read whole.
+fn read_long(dir: &Dir, path: &Path) -> Result<Vec<u8>, String> {
+    let mut file = dir
+        .open(path)
+        .map_err(|error| denied(&error, t!("无法打开文件", "Cannot open the file")))?;
+    let too_long = || {
+        t!(
+            "文件超过 50 MiB，请使用命令工具处理",
+            "The file exceeds 50 MiB; use the command tool"
+        )
+        .to_owned()
+    };
+    if file
+        .metadata()
+        .is_ok_and(|metadata| metadata.len() > MAX_DOCUMENT_BYTES)
+    {
+        return Err(too_long());
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(HEAD_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|_| t!("无法读取文件", "Cannot read the file"))?;
+    if binary(&bytes) {
+        return Err(t!("文件包含二进制数据", "The file contains binary data").into());
+    }
+    file.take(MAX_DOCUMENT_BYTES + 1 - bytes.len() as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| t!("无法读取文件", "Cannot read the file"))?;
+    if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
+        return Err(too_long());
+    }
+    Ok(bytes)
 }
 
 fn decoded(bytes: Vec<u8>) -> Result<String, String> {
@@ -770,7 +823,7 @@ pub(super) fn execute(
             document_text(&dir, &workspace.root.join(&path), &path, office)?.to_string()
         } else {
             // Read in pages, a long log is read whole.
-            let bytes = read_document(&dir, &path)?;
+            let bytes = read_long(&dir, &path)?;
             let decoded = std::str::from_utf8(&bytes)
                 .is_err()
                 .then(|| crate::platform::encoding::decode(&bytes))
@@ -794,6 +847,7 @@ pub(super) fn execute(
             .unwrap_or(200)
             .clamp(1, 400);
         let mut left_out = 0;
+        let whole = text.len();
         let text = if crate::office::notebook::notebook(&path.to_string_lossy()) {
             let (compact, changed) = crate::office::notebook::compact(&text);
             left_out = changed;
@@ -802,12 +856,12 @@ pub(super) fn execute(
             text
         };
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        let lines: Vec<_> = text.lines().collect();
+        let total = text.lines().count();
         let mut clipped = false;
         // A page of long lines stops at 64 KiB; the next page goes on from there.
         let mut size = 0;
-        let content: Vec<_> = lines
-            .iter()
+        let content: Vec<_> = text
+            .lines()
             .enumerate()
             .skip((start - 1).min(usize::MAX as u64) as usize)
             .take(count as usize)
@@ -833,10 +887,8 @@ pub(super) fn execute(
                 size <= MAX_OUTPUT_BYTES || size == line.len() + 1
             })
             .collect();
-        let mut page =
-            json!({"content":content.join("\n"),"total_lines":lines.len(),"start_line":start});
-        if content.len() < count as usize && start - 1 + (content.len() as u64) < lines.len() as u64
-        {
+        let mut page = json!({"content":content.join("\n"),"total_lines":total,"start_line":start});
+        if content.len() < count as usize && start - 1 + (content.len() as u64) < total as u64 {
             page["page_cut"] = json!("This page stopped at 64 KiB; next_page_arguments goes on.");
         }
         if uses_crlf(text) {
@@ -848,9 +900,11 @@ pub(super) fn execute(
             ));
         }
         if left_out > 0 {
-            page["notebook"] = json!(
+            page["notebook"] = json!(if whole > MAX_FILE_BYTES {
+                "Pictures and other base64 outputs, and very long outputs, are left out of this view as [… left out] notes. The notebook is larger than edit_file and write_file take, so change it with a script through run_command, such as Python's json module, which keeps what is left out here."
+            } else {
                 "Pictures and other base64 outputs, and very long outputs, are left out of this view as [… left out] notes. Change the notebook with edit_file on the lines shown; write_file from this view would lose what is left out."
-            );
+            });
         }
         if clipped {
             page["long_lines"] = json!(
@@ -867,7 +921,7 @@ pub(super) fn execute(
             });
         }
         let next = start.saturating_add(content.len() as u64);
-        if next <= lines.len() as u64 {
+        if next <= total as u64 {
             page["next_page_arguments"] =
                 json!({"path":relative,"start_line":next,"line_count":count});
         }

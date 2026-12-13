@@ -142,20 +142,6 @@ fn pages_are_fetched_read_in_parts_and_refused_when_not_text() {
     }
 }
 
-/// A one-page PDF that says `content`.
-fn pdf_saying(content: &str) -> String {
-    let stream = format!("BT /F1 12 Tf 72 700 Td ({content}) Tj ET");
-    format!(
-        "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
-         3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R \
-         /Resources << /Font << /F1 << /Subtype /Type1 /BaseFont /Helvetica >> >> >> >> endobj\n\
-         4 0 obj << /Length {} >> stream\n{stream}\nendstream endobj\n\
-         trailer << /Root 1 0 R >>\n%%EOF",
-        stream.len()
-    )
-}
-
 #[test]
 fn pdfs_and_office_files_are_read_as_their_text_and_read_on_without_fetching_again() {
     let docx = crate::office::tests::zip(
@@ -167,17 +153,39 @@ fn pdfs_and_office_files_are_read_as_their_text_and_read_on_without_fetching_aga
     );
     let long = "Quarterly revenue rose. ".repeat(2_000);
     let address = serve_bytes(vec![
-        ("200 OK", "application/pdf", pdf_saying(&long).into_bytes()),
+        (
+            "200 OK",
+            "application/pdf",
+            crate::office::tests::pdf_saying(&long).into_bytes(),
+        ),
         ("200 OK", "application/octet-stream", docx),
         (
             "200 OK",
             "application/octet-stream",
-            pdf_saying("Served without a name").into_bytes(),
+            crate::office::tests::pdf_saying("Served without a name").into_bytes(),
         ),
         (
             "200 OK",
             "application/pdf",
             b"<html>not a PDF</html>".to_vec(),
+        ),
+        (
+            "200 OK",
+            "text/html",
+            format!(
+                "<html><body><p>{}</p></body></html>",
+                "page ".repeat(10_000)
+            )
+            .into_bytes(),
+        ),
+        (
+            "200 OK",
+            "text/html",
+            format!(
+                "<html><body><p>{}</p></body></html>",
+                "page ".repeat(10_000)
+            )
+            .into_bytes(),
         ),
     ]);
     let network = NetworkSettings::default();
@@ -211,6 +219,37 @@ fn pdfs_and_office_files_are_read_as_their_text_and_read_on_without_fetching_aga
     // A page that only claims to be a PDF is not taken apart as one.
     let page = run(json!({"url": format!("{address}/fake.pdf")})).unwrap_err();
     assert!(page.contains("application/pdf"), "{page}");
+    // The address now holds a page: reading on reads the page, not the PDF it held.
+    let now = run(json!({ "url": url })).unwrap();
+    assert!(now["text"].as_str().unwrap().starts_with("page page"));
+    let on = run(json!({ "url": url, "start": PAGE_CHARS })).unwrap();
+    assert!(
+        on["text"].as_str().unwrap().starts_with("page page"),
+        "{on}"
+    );
+}
+
+#[test]
+fn a_document_that_stops_arriving_is_not_read_in_part() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buffer = [0; 4096];
+        let _ = stream.read(&mut buffer);
+        let pdf = crate::office::tests::pdf_saying("Only the start arrives");
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: {}\r\n\r\n",
+            pdf.len() * 10
+        );
+        let _ = stream.write_all(pdf.as_bytes());
+    });
+    let network = NetworkSettings::default();
+    let args = json!({"url": format!("http://{address}/paper.pdf")});
+    let error = crate::agent::run_request(async move { fetch(&network, &args).await }).unwrap_err();
+    assert!(error.contains("中断"), "{error}");
 }
 
 const RESULTS: &str = r#"<div id="links" class="results">

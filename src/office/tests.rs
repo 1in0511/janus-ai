@@ -2008,10 +2008,128 @@ fn notebooks_leave_out_base64_and_cut_very_long_outputs_line_for_line() {
     for damaged in ["{\"a\": \"open", "{\"a\": \"\\", "\"\\中\"", "\""] {
         assert_eq!(compact(damaged).0, damaged);
     }
+    // Only pictures and files are base64: a long line of signs or letters stays.
+    let rule = format!(
+        r#"{{"source": ["{}", "{}"]}}"#,
+        "=".repeat(800),
+        "ACGT".repeat(200)
+    );
+    assert_eq!(compact(&rule), (rule.clone(), 0));
+    let old = format!(r#"{{"png": "{plot}", "jpeg": "/9j/{}"}}"#, "A".repeat(600));
+    assert_eq!(compact(&old).1, 2);
+    // A backslash at the end of a line does not join the next line to the string.
+    let stray = format!("{{\"a\": \"x\\\n\"image/png\": \"{}\"}}", "A".repeat(600));
+    assert!(
+        compact(&stray)
+            .0
+            .contains("\"image/png\": \"[1 KB of base64 left out]\"")
+    );
     let unclosed = format!("{{\"a\": \"{plot}\n\"b\": 1}}");
     assert!(
         compact(&unclosed)
             .0
             .contains("[5 KB of base64 left out]\n\"b\": 1")
+    );
+}
+
+#[test]
+fn archives_inside_archives_share_one_budget_and_shared_data_is_read_once() {
+    // Ten documents of 600 KB of paragraphs each, in a ZIP archive, against a budget of
+    // 2 MB: the first ones are read, and reading stops there.
+    let documents: Vec<Vec<u8>> = (0..10)
+        .map(|index| {
+            zip(
+                &[(
+                    "word/document.xml",
+                    &format!(
+                        "<w:document><w:body><w:p><w:r><w:t>document {index}</w:t></w:r></w:p>{}</w:body></w:document>",
+                        "<w:p/>".repeat(100_000)
+                    ),
+                )],
+                &[],
+            )
+        })
+        .collect();
+    let names: Vec<String> = (0..10).map(|index| format!("{index}.docx")).collect();
+    let entries: Vec<(&[u8], &[u8], u16)> = names
+        .iter()
+        .zip(&documents)
+        .map(|(name, document)| (name.as_bytes(), document.as_slice(), 0))
+        .collect();
+    let archive = zip_files(&entries);
+    super::limit_work(2 << 20);
+    let read = text(Kind::Zip, &archive, usize::MAX).unwrap();
+    super::limit_work(256 << 20);
+    assert!(read.contains("## 0.docx\ndocument 0"), "{read}");
+    assert!(!read.contains("document 9"), "{read}");
+    // A new file starts with the whole budget again.
+    let again = text(Kind::Zip, &archive, usize::MAX).unwrap();
+    assert!(again.contains("document 9"), "{again}");
+    // Many names for the same data are one file.
+    let one = zip_files(&[(b"report.txt", b"the report", 0)]);
+    let central = one.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    let end = one.windows(4).position(|w| w == b"PK\x05\x06").unwrap();
+    let record = one[central..end].to_vec();
+    let mut copies = one[..central].to_vec();
+    let start = copies.len() as u32;
+    for index in 0..3u8 {
+        let mut copy = record.clone();
+        let last = copy.len() - 1;
+        copy[last] = b'0' + index;
+        copies.extend(copy);
+    }
+    let size = copies.len() as u32 - start;
+    copies.extend(b"PK\x05\x06\0\0\0\0\x03\0\x03\0");
+    copies.extend(size.to_le_bytes());
+    copies.extend(start.to_le_bytes());
+    copies.extend([0, 0]);
+    let read = text(Kind::Zip, &copies, usize::MAX).unwrap();
+    assert_eq!(
+        read,
+        "# Files (1)\n- report.tx0 (10 B)\n\n## report.tx0\nthe report"
+    );
+}
+
+/// A one-page PDF that says `content`.
+pub(crate) fn pdf_saying(content: &str) -> String {
+    let stream = format!("BT /F1 12 Tf 72 700 Td ({content}) Tj ET");
+    format!(
+        "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R \
+         /Resources << /Font << /F1 << /Subtype /Type1 /BaseFont /Helvetica >> >> >> >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{stream}\nendstream endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        stream.len()
+    )
+}
+
+#[test]
+fn long_files_and_names_in_archives_are_given_in_part_and_pdfs_are_known_by_their_start() {
+    // A long log gives its start, not nothing.
+    let log: String = (0..200_000).map(|line| format!("line {line}\n")).collect();
+    let archive = zip_files(&[(b"server.log", log.as_bytes(), 0)]);
+    let read = text(Kind::Zip, &archive, 4000).unwrap();
+    assert!(read.contains("## server.log\nline 0\nline 1\n"), "{read}");
+    assert!(read.len() < 4200, "{}", read.len());
+    // Long names are cut, and the list leaves room for the text.
+    let long = "长".repeat(1000);
+    let names: Vec<String> = (0..400).map(|index| format!("{long}{index}.txt")).collect();
+    let entries: Vec<(&[u8], &[u8], u16)> = names
+        .iter()
+        .map(|name| (name.as_bytes(), b"words".as_slice(), 0))
+        .collect();
+    let archive = zip_files(&entries);
+    let read = text(Kind::Zip, &archive, 100_000).unwrap();
+    assert!(read.len() < 110_000, "{}", read.len());
+    assert!(read.contains(&format!("- {}… (5 B)\n", "长".repeat(300))));
+    assert!(read.contains("more\n"), "{}", &read[..200]);
+    assert!(!read.contains(&"长".repeat(301)));
+    // A gzip file with no name that holds a PDF.
+    let pdf = pdf_saying("Gzipped report");
+    let read = text(Kind::Gzip, &gzipped(pdf.as_bytes(), None), usize::MAX).unwrap();
+    assert!(
+        read.contains("Gzipped report") && !read.contains("endobj"),
+        "{read}"
     );
 }

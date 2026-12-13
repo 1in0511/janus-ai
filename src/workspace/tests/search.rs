@@ -422,3 +422,31 @@ fn a_folder_that_cannot_be_read_is_left_out_and_gbk_text_is_searched() {
         "{lines}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn large_binary_files_do_not_use_up_what_search_reads_of_long_files() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    // Files of 50 MiB of zeros, which take no room on disk, before a long log.
+    for index in 0..6 {
+        let file = fs::File::create(root.join(format!("a{index}.bin"))).unwrap();
+        file.set_len(50 << 20).unwrap();
+    }
+    let log: String = (1..=600_000)
+        .map(|line| match line {
+            500_000 => "ERROR disk full\n".to_owned(),
+            _ => format!("line {line} ok\n"),
+        })
+        .collect();
+    fs::write(root.join("z.log"), log).unwrap();
+    let found: serde_json::Value = serde_json::from_str(
+        &workspace
+            .execute("search_files", &json!({"pattern":"ERROR"}).to_string())
+            .output,
+    )
+    .unwrap();
+    assert_eq!(found["matches"][0]["line"], 500_000, "{found}");
+    assert_eq!(found["skipped_files"], 6);
+    fs::remove_dir_all(root).unwrap();
+}

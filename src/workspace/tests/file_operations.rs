@@ -1033,5 +1033,15 @@ fn notebooks_are_read_without_their_pictures_and_edited_whole() {
     );
     let edited = fs::read_to_string(root.join("analysis.ipynb")).unwrap();
     assert_eq!(edited, notebook.replace("[1, 2, 3]", "[3, 2, 1]"));
+    // A notebook larger than edit_file takes is changed some other way.
+    let large = crate::office::tests::notebook_with_plot(&"iVBORw0KGgo".repeat(200_000));
+    fs::write(root.join("large.ipynb"), &large).unwrap();
+    let read = ok(&workspace, "read_file", json!({"path":"large.ipynb"}));
+    let value: serde_json::Value = serde_json::from_str(&read.output).unwrap();
+    let note = value["notebook"].as_str().unwrap();
+    assert!(
+        note.contains("run_command") && !note.contains("Change the notebook with edit_file"),
+        "{note}"
+    );
     fs::remove_dir_all(root).unwrap();
 }

@@ -169,7 +169,9 @@ pub(super) fn gunzip(
         .and_then(|header| header.filename())
         .map(name_text)
         .filter(|name| !name.is_empty());
-    let limit = limit(&out, name.as_deref()).min(MAX_INFLATED);
+    let limit = limit(&out, name.as_deref())
+        .min(MAX_INFLATED)
+        .min(super::work_left());
     if start.is_ok() && out.len() == 512 {
         let _ = (&mut decoder)
             .take((limit + 1).saturating_sub(512))
@@ -177,5 +179,6 @@ pub(super) fn gunzip(
     }
     let cut = out.len() as u64 > limit;
     out.truncate(limit as usize);
+    super::spend(out.len());
     Some((out, name, cut))
 }

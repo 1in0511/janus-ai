@@ -56,20 +56,30 @@ impl Document {
 
 /// The documents read lately, by the address asked for, so reading one on from `start`
 /// does not fetch and take it apart again.
-fn remembered(url: &str, document: Option<&Document>) -> Option<Document> {
+fn read_documents() -> std::sync::MutexGuard<'static, Vec<(String, Document)>> {
     static READ: std::sync::Mutex<Vec<(String, Document)>> = std::sync::Mutex::new(Vec::new());
-    let mut read = READ.lock().ok()?;
+    READ.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn remembered(url: &str) -> Option<Document> {
+    read_documents()
+        .iter()
+        .find(|(address, _)| address == url)
+        .map(|(_, document)| document.clone())
+}
+
+/// Keeps `document` as what `url` holds, or, with none, forgets what it held, since it
+/// is being fetched again and may hold something else now.
+fn remember(url: &str, document: Option<Document>) {
+    let mut read = read_documents();
+    read.retain(|(address, _)| address != url);
     if let Some(document) = document {
-        read.retain(|(address, _)| address != url);
         if read.len() >= 4 {
             read.remove(0);
         }
-        read.push((url.to_owned(), document.clone()));
-        return None;
+        read.push((url.to_owned(), document));
     }
-    read.iter()
-        .find(|(address, _)| address == url)
-        .map(|(_, document)| document.clone())
 }
 
 /// What `pdf::text` found wrong, said for the model.
@@ -114,10 +124,11 @@ async fn fetch_from(
         ))?;
     let start = args.get("start").and_then(Value::as_u64).unwrap_or(0) as usize;
     if start > 0
-        && let Some(document) = remembered(url.as_str(), None)
+        && let Some(document) = remembered(url.as_str())
     {
         return Ok(document.page(start));
     }
+    remember(url.as_str(), None);
     // A page on the internet may not send the request on to this computer or the local
     // network; one there already, such as a development server, may.
     let client = if public_only || public(&url) {
@@ -206,17 +217,33 @@ async fn fetch_from(
                 DOCUMENT_BYTES >> 20
             ));
         }
-        let text = match office {
-            Some(office) if !pdf => crate::office::text(office, &body, DOCUMENT_TEXT)?,
-            _ => crate::pdf::text(&body, DOCUMENT_TEXT).map_err(pdf_problem)?,
-        };
+        // Part of a document cannot be taken apart as the whole of it.
+        if let Some(timed_out) = cut_short {
+            return Err(tf!(
+                "文件只下载了 {} KiB 就中断了（{}），无法读取，请稍后再试",
+                "The file stopped arriving after {} KiB ({}), so it cannot be read; try again later",
+                body.len().div_ceil(1024),
+                if timed_out {
+                    t!("请求超时", "the request timed out")
+                } else {
+                    t!("连接已关闭", "the connection closed")
+                }
+            ));
+        }
+        // Taken apart off the async thread, so a wait on it can give up.
+        let text = tokio::task::spawn_blocking(move || match office {
+            Some(office) if !pdf => crate::office::text(office, &body, DOCUMENT_TEXT),
+            _ => crate::pdf::text(&body, DOCUMENT_TEXT).map_err(pdf_problem),
+        })
+        .await
+        .map_err(|_| t!("无法读取这个文件", "This file could not be read").to_owned())??;
         let document = Document {
             url: final_url.to_string(),
             kind,
             name,
             text: text.into(),
         };
-        remembered(url.as_str(), Some(&document));
+        remember(url.as_str(), Some(document.clone()));
         return Ok(document.page(start));
     }
     let text = body_text(&body, &kind);
@@ -256,7 +283,7 @@ async fn fetch_from(
         output["next_start"] = json!(end);
     }
     if truncated_body {
-        output["note"] = json!("The page was cut off after 5 MiB.");
+        output["note"] = json!(format!("The page was cut off after {} MiB.", most >> 20));
     }
     if let Some(timed_out) = cut_short {
         output["note"] = json!(format!(

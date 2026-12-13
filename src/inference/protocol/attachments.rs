@@ -71,10 +71,17 @@ fn prepare_groups<'a>(
                 }
             }
             has_pdf |= file.is_pdf();
-            // Text that would take most of the window, such as a long log, goes as its
-            // start and end.
+        }
+        // Text that would take most of the window, such as a long log, goes as its start
+        // and end. The files of a message share three quarters of the window.
+        let sizes: Vec<Option<usize>> = files
+            .iter()
+            .map(|file| file.text().map(|text| tokens(text.len(), wide(text))))
+            .collect();
+        let shares = shares(&sizes, settings.context_window() as usize * 3 / 4);
+        for (file, share) in files.iter_mut().zip(shares) {
             if let Some(text) = file.text()
-                && let Some(shorter) = shortened(text, settings.context_window() as usize)
+                && let Some(shorter) = shortened(text, share)
             {
                 *file = text_attachment(file, shorter.into_bytes());
             }
@@ -83,21 +90,40 @@ fn prepare_groups<'a>(
     codec.validate_attachments(has_pdf)
 }
 
-/// About the tokens text takes: a quarter of a token a byte, and one more for each
-/// character outside ASCII, as Chinese takes.
+/// About the most tokens text takes: a third of a token a byte, as code and logs take,
+/// and half a token more for each character outside ASCII, as Chinese takes.
 fn tokens(bytes: usize, wide: usize) -> usize {
-    bytes.div_ceil(4) + wide
+    bytes.div_ceil(3) + wide.div_ceil(2)
 }
 
-/// The start and end of a text that would take over three quarters of a `window`-token
-/// window, a quarter of the window each, cut at line ends where one is near, with a note
-/// between them; `None` if it fits.
-fn shortened(text: &str, window: usize) -> Option<String> {
-    let wide = text.chars().filter(|c| !c.is_ascii()).count();
-    if tokens(text.len(), wide) <= window * 3 / 4 {
+/// How many characters of a text are outside ASCII.
+fn wide(text: &str) -> usize {
+    text.chars().filter(|c| !c.is_ascii()).count()
+}
+
+/// The share of `total` tokens each text of about those `sizes` in tokens has: all of
+/// them fit where they can, and otherwise the smaller ones keep what they take and the
+/// larger ones share what is left evenly.
+fn shares(sizes: &[Option<usize>], total: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..sizes.len()).filter(|&at| sizes[at].is_some()).collect();
+    order.sort_by_key(|&at| sizes[at]);
+    let mut out = vec![total; sizes.len()];
+    let mut left = total;
+    for (done, &at) in order.iter().enumerate() {
+        let share = left / (order.len() - done);
+        out[at] = share;
+        left -= sizes[at].unwrap_or(0).min(share);
+    }
+    out
+}
+
+/// The start and end of a text that would take over `share` tokens, a third of the share
+/// each, cut at line ends where one is near, with a note between them; `None` if it fits.
+fn shortened(text: &str, share: usize) -> Option<String> {
+    if tokens(text.len(), wide(text)) <= share {
         return None;
     }
-    let quota = window / 4;
+    let quota = share / 3;
     // The longest start, and end, within the quota.
     let mut head = 0;
     let mut wide = 0;

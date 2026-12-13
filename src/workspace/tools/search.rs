@@ -313,6 +313,7 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
             let long = metadata.len() > MAX_FILE_BYTES as u64;
             if metadata.len() > super::files::MAX_DOCUMENT_BYTES
                 || long && long_read + metadata.len() > MAX_LONG_TOTAL
+                || long && super::files::starts_binary(&dir, &path)
             {
                 skipped += 1;
                 continue;
@@ -329,8 +330,10 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                 }
             };
             let lines: Vec<&str> = text.lines().collect();
+            // One past the matches still wanted, which ends the context of the last.
             let hits: Vec<usize> = (0..lines.len())
                 .filter(|&index| matcher.is_match(lines[index]))
+                .take(limit.saturating_sub(matches.len()) + 1)
                 .collect();
             // Lines before this one were already shown with an earlier match.
             let mut shown_until = 0;
