@@ -1049,17 +1049,27 @@ fn a_servers_own_proxy_settings_and_the_login_shells_path_are_kept() {
         ("HTTPS_PROXY".into(), "http://tools-proxy:1".into()),
         ("NO_PROXY".into(), "*".into()),
     ];
+    fn named(key: &str) -> String {
+        match cfg!(windows) {
+            true => key.to_ascii_uppercase(),
+            false => key.to_owned(),
+        }
+    }
     let envs = |config: &McpServer| -> HashMap<String, Option<String>> {
         command(config, Path::new(""), &proxy)
             .as_std()
             .get_envs()
             .map(|(key, value)| {
                 (
-                    key.to_string_lossy().into_owned(),
+                    named(&key.to_string_lossy()),
                     value.map(|value| value.to_string_lossy().into_owned()),
                 )
             })
             .collect()
+    };
+    // Windows takes variable names in any case as one; there both cases are one entry.
+    let at = |given: &HashMap<String, Option<String>>, key: &str| {
+        given.get(&named(key)).cloned().flatten()
     };
     let mut config = McpServer {
         name: "files".into(),
@@ -1069,14 +1079,14 @@ fn a_servers_own_proxy_settings_and_the_login_shells_path_are_kept() {
     // Without settings of its own, a server goes through the proxy for tools.
     let given = envs(&config);
     assert_eq!(
-        given["HTTPS_PROXY"].as_deref(),
+        at(&given, "HTTPS_PROXY").as_deref(),
         Some("http://tools-proxy:1")
     );
-    assert_eq!(given["NO_PROXY"].as_deref(), Some("*"));
+    assert_eq!(at(&given, "NO_PROXY").as_deref(), Some("*"));
     // A variable that only ends like one is not a proxy of its own.
     config.env.insert("ENABLE_PROXY".into(), "1".into());
     assert_eq!(
-        envs(&config)["HTTPS_PROXY"].as_deref(),
+        at(&envs(&config), "HTTPS_PROXY").as_deref(),
         Some("http://tools-proxy:1")
     );
     // A list of its own of what to reach directly keeps the proxy for tools, in both
@@ -1084,11 +1094,11 @@ fn a_servers_own_proxy_settings_and_the_login_shells_path_are_kept() {
     config.env.insert("NO_PROXY".into(), "internal.corp".into());
     let given = envs(&config);
     assert_eq!(
-        given["HTTPS_PROXY"].as_deref(),
+        at(&given, "HTTPS_PROXY").as_deref(),
         Some("http://tools-proxy:1")
     );
-    assert_eq!(given["NO_PROXY"].as_deref(), Some("internal.corp"));
-    assert_eq!(given["no_proxy"].as_deref(), Some("internal.corp"));
+    assert_eq!(at(&given, "NO_PROXY").as_deref(), Some("internal.corp"));
+    assert_eq!(at(&given, "no_proxy").as_deref(), Some("internal.corp"));
     // With a proxy of its own, it keeps that one, in both cases, and none of the proxy
     // for tools, whose NO_PROXY would turn it off.
     config.env.remove("NO_PROXY");
@@ -1096,12 +1106,15 @@ fn a_servers_own_proxy_settings_and_the_login_shells_path_are_kept() {
         .env
         .insert("https_proxy".into(), "http://corp:8080".into());
     let given = envs(&config);
-    assert_eq!(given["https_proxy"].as_deref(), Some("http://corp:8080"));
-    assert_eq!(given["HTTPS_PROXY"].as_deref(), Some("http://corp:8080"));
-    assert_ne!(
-        given.get("NO_PROXY").cloned().flatten().as_deref(),
-        Some("*")
+    assert_eq!(
+        at(&given, "https_proxy").as_deref(),
+        Some("http://corp:8080")
     );
+    assert_eq!(
+        at(&given, "HTTPS_PROXY").as_deref(),
+        Some("http://corp:8080")
+    );
+    assert_ne!(at(&given, "NO_PROXY").as_deref(), Some("*"));
     // `${PATH}` is the PATH the server is started with, the login shell's.
     let path = crate::platform::login::search_path();
     assert_eq!(
