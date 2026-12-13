@@ -202,6 +202,18 @@ def windows_signing():
         yield sign
 
 
+def check_installer_licenses(project, licenses):
+    """Ends packaging when the installer leaves out a license file the other packages
+    carry: WiX installs only the files windows.wxs names one by one."""
+    listed = set(re.findall(r"\\licenses\\([^\"\\]+)\"", project.read_text(encoding="utf-8")))
+    present = {path.name for path in licenses.iterdir() if path.is_file()}
+    if listed != present:
+        sys.exit(
+            f"{project.name} must install every file in licenses/: "
+            f"missing {sorted(present - listed)}, not there {sorted(listed - present)}"
+        )
+
+
 def package_windows(stage, binary_dir, version, output):
     payload = stage / "payload"
     copy_licenses(payload)
@@ -210,6 +222,7 @@ def package_windows(stage, binary_dir, version, output):
 
     wix_bin = Path(os.environ["WIX"]) / "bin" if "WIX" in os.environ else Path()
     project = ROOT / "script/packaging/windows.wxs"
+    check_installer_licenses(project, payload / "licenses")
     obj = stage / "Janus.wixobj"
     with windows_signing() as sign:
         # The program is signed before it goes into the installer and the portable zip.

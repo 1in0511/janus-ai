@@ -17,6 +17,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|COPYRIGHT)", re.IGNORECASE)
+# Licenses kept below a crate's top folder for what it builds into the binary: egui's
+# fonts, the Unicode tables of regex, and code crates copied from elsewhere. A file a
+# later version no longer has is passed over.
+NESTED_LICENSE_FILES = {
+    "epaint_default_fonts": [
+        "fonts/UFL.txt", "fonts/OFL.txt", "fonts/Hack-Regular.txt",
+        "fonts/emoji-icon-font-mit-license.txt",
+    ],
+    "regex-syntax": ["src/unicode_tables/LICENSE-UNICODE"],
+    "ring": ["third_party/fiat/LICENSE", "src/polyfill/once_cell/LICENSE-MIT"],
+    "tracing-core": ["src/spin/LICENSE"],
+    "ureq": ["src/chunked/LICENSE-MIT"],
+    "wayland-protocols": ["protocols/COPYING"],
+}
 
 
 def host_target():
@@ -67,6 +81,20 @@ def license_texts(package):
             if text not in texts:
                 texts.append(text)
     return texts
+
+
+def nested_license_texts(package):
+    directory = Path(package["manifest_path"]).parent
+    texts = []
+    for relative in NESTED_LICENSE_FILES.get(package["name"], []):
+        path = directory / relative
+        if path.is_file():
+            texts.append(path.read_text(encoding="utf-8", errors="replace").strip())
+    return texts
+
+
+def digest(text):
+    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
 
 
 MIT_TEMPLATE = """MIT License
@@ -134,13 +162,15 @@ def main():
         summary.append(f"{name} ({expression}){source}")
         texts = license_texts(package)
         for text in texts:
-            add(hashlib.sha256(" ".join(text.split()).encode()).hexdigest(), text, name)
+            add(digest(text), text, name)
         if not texts:
             standard = standard_text(package)
             if standard:
                 add(*standard, name)
             else:
                 pointers.append(f"{name}: {expression}; source and license at{source or ' crates.io'}")
+        for text in nested_license_texts(package):
+            add(digest(text), text, name)
 
     lines = [
         "Third-party software in Janus",
