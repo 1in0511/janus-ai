@@ -155,6 +155,16 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Workspace tools, from a review of them:
+  - Text appended to a file whose last line had no line break was glued onto that line, `return 1def b():`; it now starts a line of its own, in the file's line endings.
+  - An `AGENTS.md` that could not be read stopped every request without saying which file it was; the message now names it. The user's own `~/.janus/AGENTS.md` may be a link to anywhere, as to the rules another agent reads, and one saved as UTF-16 or GBK by Windows tools is read.
+  - `edit_file` replaced the first of two overlapping places that `old_text` matches, such as `}\n}\n` in `}\n}\n}\n`, without saying there were two; it now asks for context, as for any other text found twice.
+  - When `old_text` differs from the file only by characters that look alike, such as a no-break space, curly quotes or full-width punctuation, the error says where it is and which characters differ, instead of only "read the file again", which showed nothing different.
+  - A GBK, Big5, Shift-JIS or Korean file whose last character is cut off, as a log still being written is, can be read, the cut character shown as �.
+  - A glob with many brace groups, such as `{a,b}` thirty times over, no longer hangs the request.
+  - Git settings and hooks that run programs, in a repository laid out file by file with the file tools rather than by a command, are disabled after them as after a command.
+  - Undo says that a command's changes to files Git ignores, such as `.env`, and inside nested repositories are not put back.
+
 - Model requests, from a review of how they are made:
   - Google's OpenAI-compatible address for Gemini, `https://generativelanguage.googleapis.com/v1beta/openai`, which most tools give, was sent Gemini's own requests, so listing models failed and every chat answered 404 unless Chat Completions was set by hand; it now speaks Chat Completions.
   - Gemini 3 over that protocol gets its calls' signatures back on the next request, which it otherwise refuses with "Function call is missing a thought_signature"; calls it did not make there get Google's stand-in.

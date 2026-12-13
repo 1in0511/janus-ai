@@ -26,6 +26,17 @@ fn create_edit_patch_move_copy_and_delete_report_real_changes() {
         fs::read_to_string(root.join("src/a.cpp")).unwrap(),
         "int value = 1;\nint other = 1;\n"
     );
+    // Places that overlap count too: the edit would otherwise land on the first.
+    fs::write(root.join("src/braces.rs"), "}\n}\n}\n").unwrap();
+    let overlapping = workspace.execute(
+        "edit_file",
+        &json!({"path":"src/braces.rs","old_text":"}\n}\n","new_text":"x\n"}).to_string(),
+    );
+    assert!(
+        overlapping.output.contains("匹配 2 处"),
+        "{}",
+        overlapping.output
+    );
     let edit = ok(
         &workspace,
         "edit_file",
@@ -478,6 +489,31 @@ fn a_long_file_is_written_in_parts_by_appending() {
         fs::read_to_string(root.join("win.txt")).unwrap(),
         "\u{feff}a\r\nb\r\nc\r\n"
     );
+    // Text added to a last line with no line break starts a line of its own, in the
+    // file's line endings; added to a file with nothing in it yet, it does not.
+    for (before, content, whole) in [
+        (
+            "def a():\n    return 1",
+            "def b():\n",
+            "def a():\n    return 1\ndef b():\n",
+        ),
+        ("node_modules", "\ndist/", "node_modules\ndist/"),
+        ("a\r\nb", "c", "a\r\nb\r\nc"),
+        ("\u{feff}", "x", "\u{feff}x"),
+        ("", "x", "x"),
+    ] {
+        fs::write(root.join("parts.txt"), before).unwrap();
+        ok(
+            &workspace,
+            "write_file",
+            json!({"path":"parts.txt","content":content,"append":true}),
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("parts.txt")).unwrap(),
+            whole,
+            "{before:?}"
+        );
+    }
     // A file in another encoding is not appended to, nor one past 1 MiB.
     fs::write(root.join("gbk.txt"), [0xC4, 0xE3, 0xBA, 0xC3]).unwrap();
     let refused = workspace.execute(
@@ -672,6 +708,34 @@ fn writing_a_file_makes_the_folders_on_the_way() {
         assert!(result.output.contains("error"), "{}", result.output);
     }
     assert!(!root.join("left").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn characters_that_look_alike_but_differ_are_named_when_old_text_is_not_found() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let before = "intro\nlet a\u{a0}= 1;\nprint(“hi”)\n";
+    fs::write(root.join("look.txt"), before).unwrap();
+    let result = workspace.execute(
+        "edit_file",
+        &json!({"path":"look.txt","old_text":"let a = 1;\nprint(\"hi\")","new_text":"x"})
+            .to_string(),
+    );
+    let error = serde_json::from_str::<serde_json::Value>(&result.output).unwrap()["error"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(error.contains("第 2–3 行"), "{error}");
+    assert!(error.contains("U+00A0, U+201C, U+201D"), "{error}");
+    assert_eq!(fs::read_to_string(root.join("look.txt")).unwrap(), before);
+    // And the other way round: full-width punctuation written where the file has none.
+    fs::write(root.join("look.txt"), "a, b\n").unwrap();
+    let result = workspace.execute(
+        "edit_file",
+        &json!({"path":"look.txt","old_text":"a， b","new_text":"x"}).to_string(),
+    );
+    assert!(result.output.contains("U+FF0C"), "{}", result.output);
     fs::remove_dir_all(root).unwrap();
 }
 

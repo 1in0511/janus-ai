@@ -736,6 +736,7 @@ fn the_undo_question_names_the_files_that_go_back() {
         body.contains("命令运行期间你或其他程序对它们的修改也会一起还原"),
         "{body}"
     );
+    assert!(body.contains("带自己 .git 的子仓库"), "{body}");
     assert!(body.contains("另有 3 个文件的改动没有记录"), "{body}");
     assert!(
         body.contains("其中被删除或覆盖的 2 个文件在改动前复制了一份"),

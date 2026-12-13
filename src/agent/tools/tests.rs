@@ -167,6 +167,40 @@ async fn a_command_that_plants_a_program_in_a_nested_repository_has_it_disabled(
 }
 
 #[tokio::test]
+async fn a_repository_laid_out_with_the_file_tools_has_its_programs_disabled() {
+    let fixture = Fixture::new();
+    let workspace = fixture.session.workspace().root.clone();
+    // A bare repository git takes `sub` for when run there, written file by file,
+    // before any command could take stock of what was there.
+    for folder in ["sub/objects", "sub/refs/heads"] {
+        let output = fixture
+            .call("create_directory", json!({"path": folder}))
+            .await;
+        assert!(output.get("error").is_none(), "{output}");
+    }
+    fixture
+        .call(
+            "write_file",
+            json!({"path":"sub/HEAD","content":"ref: refs/heads/main\n"}),
+        )
+        .await;
+    let output = fixture
+        .call(
+            "write_file",
+            json!({"path":"sub/config","content":"[core]\n\tbare = true\n\tfsmonitor = ./run-me.sh\n"}),
+        )
+        .await;
+    assert!(
+        output["git_settings_disabled"]["items"]
+            .to_string()
+            .contains("sub/config"),
+        "{output}"
+    );
+    let config = fs::read_to_string(workspace.join("sub/config")).unwrap();
+    assert!(config.contains("# disabled by Janus: "), "{config}");
+}
+
+#[tokio::test]
 #[cfg(not(windows))]
 async fn a_hook_a_background_process_plants_later_is_disabled_while_it_runs() {
     let fixture = Fixture::new();

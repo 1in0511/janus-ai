@@ -50,7 +50,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(String, &'static str)> {
     let mut scored: Vec<_> = LEGACY
         .iter()
         .filter_map(|&(label, name)| {
-            let text = strict(sample, label).filter(readable)?;
+            let text = strict_cut(sample, label).filter(readable)?;
             let score = likeness(&text, label);
             // GBK is what most such files are in, and a list of rare characters in it
             // can read about as well in another encoding; that one has to read better.
@@ -62,9 +62,9 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(String, &'static str)> {
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     scored.into_iter().find_map(|(_, label, name)| {
         let text = if sample.len() == bytes.len() {
-            strict(sample, label)
+            strict_cut(sample, label)
         } else {
-            strict(bytes, label).filter(readable)
+            strict_cut(bytes, label).filter(readable)
         }?;
         Some((text, name))
     })
@@ -87,6 +87,25 @@ fn nearly_utf8(bytes: &[u8]) -> Option<String> {
         }
     }
     (wide > 0 && wide >= 8 * bad).then(|| String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// `bytes` in the charset `label`, as [`strict`] reads them, but with a character cut
+/// off at the end, as a log still being written leaves it, read as U+FFFD: one byte to
+/// three of the four a GB18030 character takes, the first of them not ASCII. Windows-1252
+/// has no characters of more than one byte to cut.
+fn strict_cut(bytes: &[u8], label: &str) -> Option<String> {
+    strict(bytes, label).or_else(|| {
+        if label == "windows-1252" {
+            return None;
+        }
+        (1..=3.min(bytes.len().saturating_sub(1))).find_map(|cut| {
+            let (kept, tail) = bytes.split_at(bytes.len() - cut);
+            if tail[0].is_ascii() {
+                return None;
+            }
+            strict(kept, label).map(|text| text + "\u{fffd}")
+        })
+    })
 }
 
 /// `bytes` in the charset a document names, such as `cp936`, or `None` if any byte is
@@ -447,6 +466,12 @@ mod tests {
             Some(("Müller, Résumés “quoted”".into(), "Windows-1252"))
         );
         assert_eq!(decode(b"\xd6\xd0\x00"), None);
+        // A character cut off at the end, as in a log still being written, does not
+        // make the rest unreadable.
+        assert_eq!(
+            decode(b"\xd6\xd0\xce\xc4,123\r\n\xd6\xd0\xce\xc4\xd6"),
+            Some(("中文,123\r\n中文\u{fffd}".into(), "GB18030"))
+        );
         // Control characters and bytes Windows-1252 leaves out are no text.
         assert_eq!(decode(b"\xe9\x01\x02"), None);
         assert_eq!(decode(b"caf\xe9 \x81"), None);

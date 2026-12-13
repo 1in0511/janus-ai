@@ -556,8 +556,8 @@ pub(super) fn undo_body(files: &[String], reach: &crate::domain::UndoReach) -> S
     let mut notes = Vec::new();
     if reach.from_command {
         notes.push(t!(
-            "其中命令改动的文件按命令前后的差别记录，命令运行期间你或其他程序对它们的修改也会一起还原。",
-            "Files a command changed were found by comparing before and after it ran, so edits you or other programs made to them meanwhile go back too."
+            "其中命令改动的文件按命令前后的差别记录，命令运行期间你或其他程序对它们的修改也会一起还原。Git 忽略的文件（如 .env）和带自己 .git 的子仓库里的文件不做比较，命令对它们的改动不会还原。",
+            "Files a command changed were found by comparing before and after it ran, so edits you or other programs made to them meanwhile go back too. Files Git ignores, such as .env, and files in nested repositories with a .git of their own are not compared, so a command's changes to them stay."
         )
         .to_owned());
     }

@@ -106,6 +106,11 @@ fn alternatives(source: &str) -> Vec<String> {
     bounds.push(close);
     let mut out = Vec::new();
     for pair in bounds.windows(2) {
+        // Spelling out more than the 64 kept would take as long as there are ways to
+        // choose: a billion for `{a,b}` thirty times over.
+        if out.len() >= 64 {
+            break;
+        }
         let choice = &source[pair[0] + 1..pair[1]];
         let spelled = format!("{}{choice}{}", &source[..open], &source[close + 1..]);
         for expanded in alternatives(&spelled) {
@@ -551,5 +556,18 @@ impl Workspace {
             }
         }
         files
+    }
+}
+
+#[cfg(test)]
+mod brace_tests {
+    #[test]
+    fn many_brace_groups_are_spelled_out_no_further_than_kept() {
+        let started = std::time::Instant::now();
+        let pattern = "{a,b}".repeat(30);
+        let spelled = super::alternatives(&pattern);
+        assert_eq!(spelled.len(), 64);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(super::alternatives("x.{ts,tsx}"), ["x.ts", "x.tsx"]);
     }
 }

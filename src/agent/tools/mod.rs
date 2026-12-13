@@ -100,6 +100,18 @@ const COMMAND_TOOLS: [&str; 6] = [
     "list_processes",
 ];
 
+/// File tools that can lay out a repository by hand, its `HEAD`, folders, `config` and
+/// hooks included, outside `.git`, where they may not write: what such a repository
+/// adds that runs programs is disabled after them too, as after a command.
+const FILE_WRITES: [&str; 6] = [
+    "write_file",
+    "edit_file",
+    "apply_patch",
+    "move_path",
+    "copy_file",
+    "create_directory",
+];
+
 #[derive(Clone)]
 pub(crate) struct SessionTools(Arc<Inner>);
 
@@ -530,7 +542,10 @@ impl SessionTools {
         if !self.offered(name) {
             return ToolResult::new(Err(self.not_offered(name)), Vec::new());
         }
-        if COMMAND_TOOLS.contains(&name) {
+        // Taken before the session's first tool of any kind, so a repository the file
+        // tools lay out is not taken for one that was there before. A chat without a
+        // workspace has neither files nor commands.
+        if !self.0.connectors_only {
             self.0
                 .git_baseline
                 .get_or_init(|| git_guard::baseline(&self.0.workspace.root));
@@ -630,7 +645,7 @@ impl SessionTools {
             Ok(None) => {}
         }
         let mut result = tokio::select! {biased; _=closed.changed()=>ToolResult::new(Err(t!("工具会话已关闭", "The tool session is closed").into()),Vec::new()), result=self.execute_host(name,&args,interaction,progress)=>result};
-        if COMMAND_TOOLS.contains(&name) {
+        if COMMAND_TOOLS.contains(&name) || FILE_WRITES.contains(&name) {
             if name == "start_process" {
                 self.watch_processes();
             }

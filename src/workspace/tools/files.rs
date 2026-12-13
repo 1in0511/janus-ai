@@ -481,7 +481,7 @@ fn edit_text(
 
 /// `old` replaced where it is in `before` exactly; `None` when it is not there.
 fn exact_edit(before: &str, old: &str, new: &str, all: bool) -> Result<Option<String>, String> {
-    match before.matches(old).count() {
+    match occurrences(before, old) {
         0 => Ok(None),
         count if count > 1 && !all => Err(tf!(
             "old_text 匹配 {count} 处，请补充唯一上下文或设置 replace_all",
@@ -490,6 +490,22 @@ fn exact_edit(before: &str, old: &str, new: &str, all: bool) -> Result<Option<St
         _ if all => Ok(Some(before.replace(old, new))),
         _ => Ok(Some(before.replacen(old, new, 1))),
     }
+}
+
+/// How many places `pattern` is found in `text`, overlapping ones too: `}\n}\n` is in
+/// `}\n}\n}\n` twice, which counting only whole matches takes for once, so the edit
+/// would land on the first without a word.
+fn occurrences(text: &str, pattern: &str) -> usize {
+    let Some(step) = pattern.chars().next().map(char::len_utf8) else {
+        return 0;
+    };
+    let mut count = 0;
+    let mut start = 0;
+    while let Some(found) = text[start..].find(pattern) {
+        count += 1;
+        start += found + step;
+    }
+    count
 }
 
 /// `text` without the `N: ` that `read_file` puts before each line, when every line
@@ -634,6 +650,45 @@ fn matching_lines(
         .collect()
 }
 
+/// Characters that read like a plain space, quote or ASCII sign without being one.
+fn look_alike(c: char) -> bool {
+    matches!(
+        c,
+        '\u{a0}'
+            | '\u{2007}'
+            | '\u{202f}'
+            | '\u{3000}'
+            | '\u{200b}'
+            | '\u{feff}'
+            | '\u{2018}'
+            | '\u{2019}'
+            | '\u{201c}'
+            | '\u{201d}'
+            | '\t'
+            | '\u{ff01}'..='\u{ff5e}'
+    )
+}
+
+/// `line` with look-alike characters as the plain ones they look like, and runs of
+/// spaces as one.
+fn fold(line: &str) -> String {
+    let plain = line.chars().filter_map(|c| match c {
+        '\u{200b}' | '\u{feff}' => None,
+        '\u{a0}' | '\u{2007}' | '\u{202f}' | '\u{3000}' | '\t' => Some(' '),
+        '\u{2018}' | '\u{2019}' => Some('\''),
+        '\u{201c}' | '\u{201d}' => Some('"'),
+        '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0),
+        c => Some(c),
+    });
+    let mut folded = String::new();
+    for c in plain {
+        if !(c == ' ' && (folded.is_empty() || folded.ends_with(' '))) {
+            folded.push(c);
+        }
+    }
+    folded.trim_end().to_owned()
+}
+
 /// Why `old` is not in `before`. Lines that match only with their indentation left out
 /// are not guessed at: the error shows how they read in the file, so the next try can
 /// copy them, and so does a first line found on its own.
@@ -675,6 +730,51 @@ fn missing(before: &str, old: &str) -> String {
             start + wanted.len(),
             shown(start, wanted.len())
         );
+    }
+    // Characters that look alike but differ, which reading the file again does not
+    // show: a no-break or full-width space, curly quotes, full-width punctuation.
+    let folded = matching_lines(before, &lines, &wanted, |line, want| {
+        fold(line) == fold(want)
+    });
+    if let [start] = folded[..] {
+        let file: std::collections::BTreeSet<char> = (start..start + wanted.len())
+            .flat_map(|index| line(index).chars())
+            .filter(|c| look_alike(*c))
+            .collect();
+        let given: std::collections::BTreeSet<char> = wanted
+            .iter()
+            .flat_map(|line| line.chars())
+            .filter(|c| look_alike(*c))
+            .collect();
+        let named = |chars: std::collections::BTreeSet<&char>| {
+            chars
+                .into_iter()
+                .map(|c| format!("U+{:04X}", *c as u32))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let (only_file, only_given) = (
+            named(file.difference(&given).collect()),
+            named(given.difference(&file).collect()),
+        );
+        if !only_file.is_empty() || !only_given.is_empty() {
+            return tf!(
+                "未找到 old_text 原文；它在第 {}–{} 行，但有看起来一样、编码不同的字符。文件里有：{}；old_text 里有：{}。请按文件里的字符重写 old_text（在 JSON 里写成 \\u00a0 这样的转义）。",
+                "old_text was not found as written; it is at lines {}–{}, but with characters that look alike and differ. The file has: {}; old_text has: {}. Write old_text again with the file's characters (escaped in the JSON, as \\u00a0).",
+                start + 1,
+                start + wanted.len(),
+                if only_file.is_empty() {
+                    "-"
+                } else {
+                    &only_file
+                },
+                if only_given.is_empty() {
+                    "-"
+                } else {
+                    &only_given
+                }
+            );
+        }
     }
     // The first line that says something, found once on its own: show what follows it.
     if let Some((offset, first)) = wanted
@@ -1029,6 +1129,17 @@ pub(super) fn execute(
             _ => content.to_owned(),
         };
         if append && let Some(text) = known {
+            // Text added to a file whose last line has no line break starts a line of
+            // its own: glued on, `return 1` and `def b():` became one line, and
+            // read_file, which shows lines without their breaks, never said so.
+            if !text.trim_start_matches('\u{feff}').is_empty()
+                && !text.ends_with('\n')
+                && !after.is_empty()
+                && !after.starts_with('\n')
+                && !after.starts_with("\r\n")
+            {
+                after.insert_str(0, if crlf { "\r\n" } else { "\n" });
+            }
             after.insert_str(0, text);
             if after.len() > MAX_FILE_BYTES {
                 return Err(t!(
