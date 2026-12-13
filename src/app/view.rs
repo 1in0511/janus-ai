@@ -713,21 +713,27 @@ impl JanusApp {
     }
 
     pub(super) fn toast(&mut self, context: &egui::Context, openness: f32) {
-        match self
-            .toast
-            .as_ref()
-            .map(|toast| toast::show(context, openness, toast))
-        {
-            Some(toast::Shown::Gone) => self.toast = None,
-            Some(toast::Shown::Undo) => {
-                self.toast = None;
-                self.undo_delete();
+        let mut lift = 0.;
+        if let Some(toast) = &self.toast {
+            match toast::show(context, openness, toast) {
+                Some(shown) => lift = shown.height() + 8.,
+                None => self.toast = None,
             }
-            _ => {}
         }
-        // A deleted chat can be brought back only while its notice is up.
-        if !self.toast.as_ref().is_some_and(|toast| toast.undo) {
+        // The notice for a deleted chat has a place of its own, so another toast never
+        // takes the chance to undo away; behind a dialog it waits, as the sidebar does.
+        let Some(deleted) = &self.deleted else {
+            return;
+        };
+        let remaining = deleted.until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             self.deleted = None;
+            return;
+        }
+        let message = tf!("已删除“{}”", "Deleted “{}”", deleted.chat.title);
+        let enabled = !self.dialog_open() && !self.question_open();
+        if toast::undo(context, openness, &message, remaining, lift, enabled) {
+            self.undo_delete();
         }
     }
 }

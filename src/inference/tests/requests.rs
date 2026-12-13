@@ -197,7 +197,11 @@ fn a_service_that_refuses_one_thing_after_another_is_asked_without_each() {
     ))
     .unwrap();
     assert_eq!(answer, "answered");
-    assert_eq!(server.join().unwrap().len(), 3);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 3);
+    // Leaving out the summary adds no empty field to a body that has none.
+    let last: Value = serde_json::from_str(requests[2].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert!(last.get("reasoning").is_none(), "{last}");
 }
 
 #[test]
@@ -219,18 +223,7 @@ fn a_strict_gateway_is_asked_again_without_the_fields_it_does_not_know() {
     ]);
     settings.provider = crate::domain::settings::Provider::Nvidia;
     settings.model = "strict-gateway-fixture".into();
-    let message = |role, content: &str, thinking: Option<&str>| Message {
-        replay: None,
-        attachments: Vec::new(),
-        reasoning_content: thinking.map(Into::into),
-        role,
-        content: content.into(),
-    };
-    let history = [
-        message(Role::User, "first question", None),
-        message(Role::Assistant, "first answer", Some("thought it over")),
-        message(Role::User, "second question", None),
-    ];
+    let history = thinking_history();
     for _ in 0..2 {
         let mut answer = String::new();
         run_request(stream_chat(
@@ -265,29 +258,85 @@ fn a_strict_gateway_is_asked_again_without_the_fields_it_does_not_know() {
     }
 }
 
+/// A question after an answer whose thinking is handed back, to a service that keeps
+/// thinking in its messages.
+fn thinking_history() -> [Message; 3] {
+    let message = |role, content: &str, thinking: Option<&str>| Message {
+        replay: None,
+        attachments: Vec::new(),
+        reasoning_content: thinking.map(Into::into),
+        role,
+        content: content.into(),
+    };
+    [
+        message(Role::User, "first question", None),
+        message(Role::Assistant, "first answer", Some("thought it over")),
+        message(Role::User, "second question", None),
+    ]
+}
+
 #[test]
-fn a_service_that_asks_for_the_thinking_it_is_missing_is_not_asked_without_it() {
-    let (mut settings, server) = scripted_service(vec![(
-        "400 Bad Request",
-        "application/json",
+fn only_a_complaint_about_the_thinking_itself_takes_it_out() {
+    let complaints = [
+        // DeepSeek asks for thinking it was not handed back.
         r#"{"error":{"message":"Missing `reasoning_content` field in the assistant message at message index 1.","type":"invalid_request_error"}}"#,
-    )]);
-    settings.model = "missing-thinking-fixture".into();
-    let error = run_request(stream_chat(
+        // An unrelated complaint that echoes the message, thinking and all.
+        r#"{"object":"error","message":"[{'type': 'string_type', 'loc': ('body', 'messages', 1, 'content'), 'msg': 'Input should be a valid string', 'input': {'role': 'assistant', 'content': 1, 'reasoning_content': 'thought it over'}}]","code":400}"#,
+    ];
+    for (index, complaint) in complaints.into_iter().enumerate() {
+        let (mut settings, server) =
+            scripted_service(vec![("400 Bad Request", "application/json", complaint)]);
+        settings.provider = crate::domain::settings::Provider::Nvidia;
+        settings.model = format!("complaint-fixture-{index}");
+        let error =
+            run_request(stream_chat(&settings, &thinking_history(), |_| {}, |_| {})).unwrap_err();
+        assert!(error.contains("HTTP 400"), "{error}");
+        assert_eq!(server.join().unwrap().len(), 1, "{complaint}");
+    }
+}
+
+#[test]
+fn a_refusal_is_kept_only_once_going_without_it_worked() {
+    let reply = "data: {\"choices\":[{\"delta\":{\"content\":\"answered\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    let refusal = r#"{"error":{"message":"property 'stream_options' is unsupported","type":"invalid_request_error"}}"#;
+    let (mut settings, server) = scripted_service(vec![
+        ("400 Bad Request", "application/json", refusal),
+        (
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"The model is not available on this account.","type":"invalid_request_error"}}"#,
+        ),
+        ("200 OK", "text/event-stream", reply),
+    ]);
+    settings.provider = crate::domain::settings::Provider::Nvidia;
+    settings.model = "unproven-refusal-fixture".into();
+    let question = [Message {
+        replay: None,
+        attachments: Vec::new(),
+        reasoning_content: None,
+        role: Role::User,
+        content: "question".into(),
+    }];
+    assert!(run_request(stream_chat(&settings, &question, |_| {}, |_| {})).is_err());
+    let mut answer = String::new();
+    run_request(stream_chat(
         &settings,
-        &[Message {
-            replay: None,
-            attachments: Vec::new(),
-            reasoning_content: None,
-            role: Role::User,
-            content: "question".into(),
-        }],
-        |_| {},
+        &question,
+        |text| answer.push_str(&text),
         |_| {},
     ))
-    .unwrap_err();
-    assert!(error.contains("reasoning_content"), "{error}");
-    assert_eq!(server.join().unwrap().len(), 1);
+    .unwrap();
+    assert_eq!(answer, "answered");
+    let requests = server.join().unwrap();
+    let options = |request: &String| {
+        let payload: Value =
+            serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        payload.get("stream_options").is_some()
+    };
+    assert_eq!(
+        requests.iter().map(options).collect::<Vec<_>>(),
+        [true, false, true]
+    );
 }
 
 #[test]

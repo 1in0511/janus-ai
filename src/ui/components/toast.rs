@@ -6,8 +6,6 @@ pub(crate) struct Toast {
     pub message: String,
     pub error: bool,
     pub expires_at: Instant,
-    /// It reports something that can be taken back, with an Undo button.
-    pub undo: bool,
 }
 
 impl Toast {
@@ -16,63 +14,104 @@ impl Toast {
             message: message.into(),
             error,
             expires_at: Instant::now() + Duration::from_millis(2200),
-            undo: false,
-        }
-    }
-
-    /// Reports what can be taken back for a few seconds.
-    pub(crate) fn undoable(message: impl Into<String>) -> Self {
-        Self {
-            expires_at: Instant::now() + Duration::from_secs(8),
-            undo: true,
-            ..Self::new(message, false)
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Shown {
-    Open,
-    Gone,
-    Undo,
-}
-
-pub(crate) fn show(context: &egui::Context, sidebar_openness: f32, toast: &Toast) -> Shown {
+/// Shows the toast until it expires, and where it is; none once it has.
+pub(crate) fn show(
+    context: &egui::Context,
+    sidebar_openness: f32,
+    toast: &Toast,
+) -> Option<egui::Rect> {
     let remaining = toast.expires_at.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return Shown::Gone;
+        return None;
     }
-    let mut shown = Shown::Open;
-    egui::Area::new(egui::Id::new("settings-toast"))
-        .order(egui::Order::Tooltip)
-        .anchor(
-            egui::Align2::CENTER_BOTTOM,
-            egui::vec2(96. * sidebar_openness, -24.),
-        )
-        .interactable(toast.undo)
-        .show(context, |ui| {
-            ui.set_max_width(360.);
-            ui.multiply_opacity((remaining.as_secs_f32() / 0.18).min(1.));
-            theme::floating_frame(context)
-                .inner_margin(Margin::symmetric(14, 10))
-                .show(ui, |ui| {
-                    let color = if toast.error {
-                        theme::palette(ui.ctx()).error_text()
-                    } else {
-                        ui.visuals().text_color()
-                    };
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(&toast.message).color(color)).wrap());
-                        if toast.undo && ui.button(t!("撤销", "Undo")).clicked() {
-                            shown = Shown::Undo;
-                        }
-                    });
+    let color = if toast.error {
+        theme::palette(context).error_text()
+    } else {
+        context.style().visuals.text_color()
+    };
+    let area = notice(
+        context,
+        "settings-toast",
+        sidebar_openness,
+        0.,
+        remaining,
+        false,
+    )
+    .show(context, |ui| {
+        ui.set_max_width(360.);
+        ui.multiply_opacity((remaining.as_secs_f32() / 0.18).min(1.));
+        theme::floating_frame(context)
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(&toast.message).color(color)).wrap());
+            });
+    });
+    Some(area.response.rect)
+}
+
+/// Reports what can be taken back, with an Undo button, `lift` points above where a
+/// toast shows so both can be read. The button is off while `enabled` is false, as
+/// with a dialog open. Whether it was clicked.
+pub(crate) fn undo(
+    context: &egui::Context,
+    sidebar_openness: f32,
+    message: &str,
+    remaining: Duration,
+    lift: f32,
+    enabled: bool,
+) -> bool {
+    if remaining.is_zero() {
+        return false;
+    }
+    let mut clicked = false;
+    notice(
+        context,
+        "undo-notice",
+        sidebar_openness,
+        lift,
+        remaining,
+        enabled,
+    )
+    .show(context, |ui| {
+        ui.set_max_width(420.);
+        ui.multiply_opacity((remaining.as_secs_f32() / 0.18).min(1.));
+        theme::floating_frame(context)
+            .inner_margin(Margin::symmetric(14, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(message).truncate());
+                    clicked = ui
+                        .add_enabled(enabled, egui::Button::new(t!("撤销", "Undo")))
+                        .clicked();
                 });
-        });
+            });
+    });
+    clicked
+}
+
+/// A floating area above the bottom of the conversation, gone after `remaining`.
+fn notice(
+    context: &egui::Context,
+    id: &str,
+    sidebar_openness: f32,
+    lift: f32,
+    remaining: Duration,
+    interactable: bool,
+) -> egui::Area {
     context.request_repaint_after(if remaining < Duration::from_millis(180) {
         Duration::from_millis(16)
     } else {
         remaining - Duration::from_millis(180)
     });
-    shown
+    egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Tooltip)
+        .anchor(
+            egui::Align2::CENTER_BOTTOM,
+            egui::vec2(96. * sidebar_openness, -24. - lift),
+        )
+        .interactable(interactable)
 }

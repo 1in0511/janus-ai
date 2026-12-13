@@ -19,6 +19,9 @@ pub(super) struct Codec {
     /// What the service refused to do for this model and account, and is no longer
     /// asked for.
     refused: Refused,
+    /// The optional fields the last request carried, which only a refusal naming one
+    /// of them takes out.
+    sent: Sent,
     pub complete_done: Option<bool>,
     opaque_bytes: usize,
     session_key: String,
@@ -51,6 +54,7 @@ impl Codec {
             api,
             retried: false,
             refused,
+            sent: Sent::default(),
             state: Value::Null,
             framing: Framing::Sse,
             opaque: None,
@@ -96,8 +100,12 @@ impl Codec {
             history,
             settings.context_window(),
         )?;
+        // Looked up without indexing, which would add the field as null where it is not.
         if self.refused.summary
-            && let Some(reasoning) = request.body["reasoning"].as_object_mut()
+            && let Some(reasoning) = request
+                .body
+                .get_mut("reasoning")
+                .and_then(Value::as_object_mut)
         {
             reasoning.remove("summary");
         }
@@ -106,13 +114,25 @@ impl Codec {
         {
             body.remove("stream_options");
         }
-        if self.refused.thinking
-            && let Some(messages) = request.body["messages"].as_array_mut()
+        let messages = request
+            .body
+            .get_mut("messages")
+            .and_then(Value::as_array_mut);
+        let mut thinking = false;
+        for message in messages
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object_mut)
         {
-            for message in messages.iter_mut().filter_map(Value::as_object_mut) {
+            if self.refused.thinking {
                 message.remove("reasoning_content");
             }
+            thinking |= message.contains_key("reasoning_content");
         }
+        self.sent = Sent {
+            usage: request.body.get("stream_options").is_some(),
+            thinking,
+        };
         self.state = json!({"api":self.api,"retried":self.retried});
         self.framing = request.framing;
         Ok(request)
@@ -168,14 +188,11 @@ impl Codec {
                 || detail.contains("reasoning summar")
                 || detail.contains("reasoning.summary"),
             // Strict gateways refuse fields they do not know: the usage report asked of
-            // a stream, and the thinking a model wrote, handed back with its reply. A
-            // service that asks for the thinking it is missing is not one of them.
-            usage: self.refused.usage || detail.contains("stream_options"),
+            // a stream, and the thinking a model wrote, handed back with its reply.
+            usage: self.refused.usage
+                || self.sent.usage && refuses_field(&detail, "stream_options"),
             thinking: self.refused.thinking
-                || detail.contains("reasoning_content")
-                    && !["missing", "required", "must be passed"]
-                        .iter()
-                        .any(|word| detail.contains(word)),
+                || self.sent.thinking && refuses_field(&detail, "reasoning_content"),
             // A limit the service will not take, one that with the request exceeds the
             // model's window, a rate limit counting it or a balance that cannot cover
             // it, is left to the service's own default.
@@ -196,12 +213,6 @@ impl Codec {
             self.refused = refused;
             if refused.output {
                 self.connection.default_output = None;
-            }
-            if let Ok(mut refusals) = refusals().lock() {
-                if refusals.len() >= 256 {
-                    refusals.clear();
-                }
-                refusals.insert(self.session_key.clone(), refused);
             }
             return self.request(settings, body).map(Some);
         }
@@ -230,12 +241,22 @@ impl Codec {
     pub(super) fn thinks_quietly(&self) -> bool {
         native::reasoning::apply::thinks_quietly(&self.connection.policy(), self.api)
     }
+    /// Keeps, for the next requests, the protocol and what was left out of a request
+    /// the service answered: a refusal is kept only once going without it worked.
     pub(super) fn remember(&self) {
         if let Ok(mut cache) = sessions().lock() {
             if cache.len() >= 256 {
                 cache.clear();
             }
             cache.insert(self.session_key.clone(), self.api);
+        }
+        if self.refused != Refused::default()
+            && let Ok(mut refusals) = refusals().lock()
+        {
+            if refusals.len() >= 256 {
+                refusals.clear();
+            }
+            refusals.insert(self.session_key.clone(), self.refused);
         }
     }
     pub(super) fn auth(&self) -> super::wire_types::Auth {
@@ -356,6 +377,44 @@ struct Refused {
     usage: bool,
     /// The thinking handed back with earlier replies.
     thinking: bool,
+}
+
+/// The optional fields a request carried.
+#[derive(Clone, Copy, Default)]
+struct Sent {
+    usage: bool,
+    thinking: bool,
+}
+
+/// Whether an error refuses `field` as one the service does not know, in the part of
+/// it that names the field: "extra inputs are not permitted", "unrecognized request
+/// argument", "property ... is unsupported". A part that asks for the field, as
+/// DeepSeek does for thinking it was not handed back, is not a refusal, nor is a
+/// mention elsewhere, such as in the echoed request of an unrelated complaint.
+fn refuses_field(detail: &str, field: &str) -> bool {
+    const REFUSING: [&str; 12] = [
+        "extra",
+        "not permitted",
+        "unknown",
+        "unrecognized",
+        "unsupported",
+        "not supported",
+        "not allowed",
+        "unexpected",
+        "不支持",
+        "未知",
+        "不允许",
+        "多余",
+    ];
+    const ASKING: [&str; 6] = ["missing", "required", "must be", "缺少", "必须", "必填"];
+    detail
+        .split([';', '\n'])
+        .flat_map(|part| part.split("},"))
+        .filter(|part| part.contains(field))
+        .any(|part| {
+            REFUSING.iter().any(|word| part.contains(word))
+                && !ASKING.iter().any(|word| part.contains(word))
+        })
 }
 
 /// What services refused, by session key: a service, model and account.

@@ -190,6 +190,8 @@ fn openai_is_asked_for_a_summary_of_the_thinking_until_it_refuses_one() {
         resent.body
     );
     assert_eq!(resent.body["reasoning"]["effort"], "high");
+    // Kept once the request without it is answered.
+    codec.remember();
     let later = wire(&settings).request(&settings, &body).unwrap().body;
     assert!(later["reasoning"].get("summary").is_none(), "{later}");
     assert_eq!(later["stream"], true);

@@ -92,15 +92,53 @@ fn a_deleted_chat_comes_back_from_the_notice_while_it_is_up() {
     let chat = app.state.chats.iter().find(|chat| chat.id == 1).unwrap();
     assert_eq!(chat.messages.len(), 2);
     assert_eq!(app.state.selected, Some(1));
-    assert!(app.toast.is_none() && app.deleted.is_none());
+    assert!(app.deleted.is_none());
+
+    // Another toast shows beside it rather than taking the chance away.
+    app.request_delete(1);
+    app.confirm_pending();
+    app.show_toast("已复制为 Markdown", false);
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    assert!(text(&output, "已复制为 Markdown").is_some());
+    let pos = text(&output, "撤销").expect("undo beside another toast");
+    let click_at = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    // With a dialog open over the window, the button waits.
+    app.request_delete(2);
+    assert!(app.dialog_open());
+    frame(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(pos),
+            click_at(true),
+            click_at(false),
+        ],
+    );
+    assert!(app.state.chats.iter().all(|chat| chat.id != 1));
+    app.confirm = None;
+    frame(&mut app, vec![]);
+    frame(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(pos),
+            click_at(true),
+            click_at(false),
+        ],
+    );
+    assert!(app.state.chats.iter().any(|chat| chat.id == 1));
 
     // Once the notice has gone, so has the chance to undo.
     app.request_delete(1);
     app.confirm_pending();
     assert!(app.deleted.is_some());
-    app.toast.as_mut().unwrap().expires_at = std::time::Instant::now();
+    app.deleted.as_mut().unwrap().until = std::time::Instant::now();
     frame(&mut app, vec![]);
-    assert!(app.toast.is_none() && app.deleted.is_none());
+    assert!(app.deleted.is_none());
     assert!(app.state.chats.iter().all(|chat| chat.id != 1));
 }
 
