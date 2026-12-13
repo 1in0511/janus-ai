@@ -356,13 +356,14 @@ impl JanusApp {
                     None => t!("退出", "Quit"),
                 },
             ),
-            Pending::ImportSettings(_) => (
+            Pending::ImportSettings(settings) => (
                 t!("导入设置？", "Import settings?").to_owned(),
                 t!(
                     "当前的模型服务、MCP 服务器、常用提示词和其他设置都会换成文件里的设置。对话不受影响。",
                     "The current model services, MCP servers, saved prompts and other settings are all replaced by those in the file. Chats are left alone."
                 )
-                .to_owned(),
+                .to_owned()
+                    + &new_commands(&self.state.settings.mcp_servers, &settings.mcp_servers),
                 t!("导入并替换", "Import and replace"),
             ),
         };
@@ -562,4 +563,48 @@ pub(super) fn undo_body(files: &[String], reach: &crate::domain::UndoReach) -> S
         body.push_str(&note);
     }
     body
+}
+
+/// The programs MCP servers in an imported file would run on this computer that the
+/// current settings do not, to be read before a file from someone else is let in.
+pub(super) fn new_commands(
+    current: &[crate::domain::settings::mcp::McpServer],
+    imported: &[crate::domain::settings::mcp::McpServer],
+) -> String {
+    const SHOWN: usize = 6;
+    let lines: Vec<String> = imported
+        .iter()
+        .filter(|server| !server.disabled && !server.command.trim().is_empty())
+        .filter(|server| {
+            !current
+                .iter()
+                .any(|known| known.command == server.command && known.args == server.args)
+        })
+        .map(|server| {
+            let line = std::iter::once(server.command.as_str())
+                .chain(server.args.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let line: String = match line.chars().count() > 160 {
+                true => line.chars().take(160).chain(['…']).collect(),
+                false => line,
+            };
+            format!("\n• {}: {line}", server.name)
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut text = t!(
+        "\n\n文件里的这些 MCP 服务器会在本机运行程序，只在你信任文件来源时导入：",
+        "\n\nThese MCP servers in the file run programs on this computer; import it only if you trust where it came from:"
+    )
+    .to_owned();
+    for line in lines.iter().take(SHOWN) {
+        text.push_str(line);
+    }
+    if lines.len() > SHOWN {
+        text.push_str(&tf!("\n…还有 {} 个", "\n…and {} more", lines.len() - SHOWN));
+    }
+    text
 }
