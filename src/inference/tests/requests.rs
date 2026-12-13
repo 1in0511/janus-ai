@@ -210,6 +210,10 @@ fn an_output_limit_the_service_refuses_is_left_to_its_own_default() {
             r#"{"error":{"message":"Invalid max_tokens value, the valid range of max_tokens is [1, 8192]","type":"invalid_request_error"}}"#,
         ),
         (
+            "400 Bad Request",
+            r#"{"object":"error","message":"Requested token count exceeds the model's maximum context length of 32768 tokens. You requested a total of 35000 tokens: 3000 tokens from the input messages and 32000 tokens for the completion.","code":400}"#,
+        ),
+        (
             "413 Payload Too Large",
             r#"{"error":{"message":"Request too large for model on tokens per minute (TPM): Limit 12000, Requested 32150, please reduce your message size and try again.","type":"tokens"}}"#,
         ),

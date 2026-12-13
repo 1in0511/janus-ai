@@ -165,6 +165,7 @@ impl Codec {
                         "max_completion_tokens",
                         "max_output_tokens",
                         "in the completion",
+                        "for the completion",
                         "tokens per minute",
                     ]
                     .iter()
