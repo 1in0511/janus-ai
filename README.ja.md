@@ -147,6 +147,16 @@ Janus は、メッセージと添付ファイル、ワークスペースのチ�
 
 モデルが実行するコマンドもネットワークに接続できます。「Settings → Workspace and tools → Commands can use the network」をオフにすると接続しません。返信の HTML プレビューはネットワークから何も読み込みません。
 
+## トラブルシューティング
+
+- **「Test connection」が HTTP 401 または 403 を返す**：キーが間違っているか期限切れ、または別のアカウントや地域のものです。Kimi、Qwen、MiniMax、SiliconFlow、Zhipu と Z.ai、Doubao は中国本土とそれ以外でキーが別です。エラーにはもう一方のアドレスが示され、「Test connection」もそちらを試します。`Bearer ` や引用符付きで貼り付けたキーは、保存時に取り除かれます。
+- **モデルが一覧にない**：そのサービスの「Advanced connection → Custom models」に名前を入れます。Azure OpenAI のデプロイ名やゲートウェイの別名も同じです。
+- **返信が途中で止まり `finish_reason=length` と出る**：モデルの出力上限に達しました。「Continue」で続きを書きます。「Advanced connection」の「Output token limit」で上限を上げられ、0 のときはサービスか Models.dev が知っているモデル自身の上限を使います。
+- **コンテキストウィンドウを超える**：Janus は各モデルのウィンドウをサービスか Models.dev から読み取ります。プロキシやゲートウェイの上限がそれより小さいときは、「Advanced connection → Context window → Set manually」で設定します。
+- **プロキシ環境で接続できない**：Janus は `HTTPS_PROXY` などの一般的なプロキシ環境変数を読み取ります。ない場合は「Settings → Model services → Network proxy」で設定します。
+- **Windows や Linux でコマンドが失敗する**：Bubblewrap が必要で、Windows では WSL2 の中に入れます（[ワークスペースのコマンド](#ワークスペースのコマンド)を参照）。Windows では「Settings → Workspace and tools」で、サンドボックスなしの PowerShell 実行に切り替えることもできます。
+- **Janus が突然終了した**：[データの保存場所](#データの保存場所)の `crash-reports/` にレポートがあります。個人的な内容がないか確認してから issue に添付してください。
+
 ## コントリビュート
 
 ビルドやテストの方法、コードの構成は [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。セキュリティ上の問題は [SECURITY.md](SECURITY.md) の手順で非公開で報告してください。

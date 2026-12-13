@@ -147,6 +147,16 @@ Janus sends your messages, their attachments and, in workspace chats, the tool r
 
 Commands the model runs reach the network too, unless Commands can use the network is off under Settings → Workspace and tools. HTML previews of a reply load nothing from the network.
 
+## Troubleshooting
+
+- **Test connection says HTTP 401 or 403**: the key is wrong, expired, or from another account or region. Kimi, Qwen, MiniMax, SiliconFlow, Zhipu and Z.ai, and Doubao keep separate keys for mainland China and elsewhere; the error names the other address, and Test connection tries it. A key pasted with `Bearer ` or quotes around it is cleaned when saved.
+- **A model is not in the list**: name it under the service's Advanced connection → Custom models, as for Azure OpenAI deployments or a gateway's aliases.
+- **A reply stops partway with `finish_reason=length`**: it reached the model's output limit. Continue picks it up; Output token limit under Advanced connection raises the limit, and 0 asks for the model's own where the service or models.dev knows it.
+- **The context window is exceeded**: Janus takes each model's window from the service or models.dev. Where a proxy or gateway allows less, set it under Advanced connection → Context window → Set manually.
+- **No connection behind a proxy**: Janus reads the usual proxy environment variables, such as `HTTPS_PROXY`; otherwise set one under Settings → Model services → Network proxy.
+- **Commands fail on Windows or Linux**: they need Bubblewrap, in WSL2 on Windows, as [Workspace commands](#workspace-commands) describes; on Windows, Settings → Workspace and tools can run them in PowerShell instead, without a sandbox.
+- **Janus closed unexpectedly**: a report is in `crash-reports/` in the [data folder](#data-location); attach it to an issue after checking it for anything private.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for building, testing and where things are. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
