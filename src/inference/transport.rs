@@ -4,6 +4,19 @@ use reqwest::{Client, Url};
 use serde_json::Value;
 use std::time::Duration;
 
+/// Endpoints people paste as the base address, copied from a provider's example request:
+/// requests go to the address before them.
+const PASTED_ENDPOINTS: [&str; 4] = ["/chat/completions", "/responses", "/messages", "/models"];
+
+/// `base` without a pasted endpoint at its end, or a trailing `/`.
+pub(crate) fn base_address(base: &str) -> &str {
+    let base = base.trim().trim_end_matches('/');
+    PASTED_ENDPOINTS
+        .iter()
+        .find_map(|end| base.strip_suffix(end))
+        .map_or(base, |base| base.trim_end_matches('/'))
+}
+
 pub(crate) fn endpoint(base: &str, path: &str) -> Result<Url> {
     let url = Url::parse(base.trim())
         .map_err(|_| t!("请输入完整的 API 根地址", "Enter the full API base URL").to_string())?;
@@ -20,7 +33,7 @@ pub(crate) fn endpoint(base: &str, path: &str) -> Result<Url> {
         )
         .into());
     }
-    Url::parse(&format!("{}/{}", base.trim().trim_end_matches('/'), path))
+    Url::parse(&format!("{}/{}", base_address(base), path))
         .map_err(|_| t!("API 地址不正确", "The API URL is not valid").into())
 }
 

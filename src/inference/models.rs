@@ -39,45 +39,72 @@ fn regions(provider: crate::domain::settings::Provider) -> Option<(String, Strin
     Some((provider.base_url().to_owned(), other.to_owned()))
 }
 
-/// `settings` at its provider's address in the other region, when it uses the preset's
-/// usual address and the provider keeps accounts apart by region.
-fn other_region(settings: &Settings) -> Option<Settings> {
-    let (usual, other) = regions(settings.provider)?;
-    if settings.base_url.trim().trim_end_matches('/') != usual {
-        return None;
+/// Where else to look for the service when its address refuses the key or cannot be
+/// reached: its provider's address in the other region, when it uses the preset's and
+/// the provider keeps accounts apart by region; and, with `typed`, `/v1` on the same
+/// server, when the address names a server alone, as people often give an OpenAI-style
+/// service. That is only for a test the user asked for: models are loaded while the
+/// address is being typed, and `/v1` added then would be typed a second time.
+fn other_addresses(settings: &Settings, typed: bool) -> Vec<Settings> {
+    let base = super::transport::base_address(&settings.base_url);
+    let mut addresses = Vec::new();
+    if let Some((usual, other)) = regions(settings.provider)
+        && base == usual
+    {
+        addresses.push(other);
     }
-    let mut moved = settings.clone();
-    moved.connection.base_url = other;
-    Some(moved)
+    use crate::domain::settings::ApiProtocol;
+    let protocol = match settings.connection.protocol {
+        ApiProtocol::Auto => settings.provider.protocol(),
+        pinned => pinned,
+    };
+    // Gemini's and Ollama's addresses end in their own paths, not `/v1`.
+    let versioned = !matches!(protocol, ApiProtocol::Gemini | ApiProtocol::Ollama);
+    if typed
+        && versioned
+        && reqwest::Url::parse(base).is_ok_and(|url| url.path() == "/" && url.host().is_some())
+    {
+        addresses.push(format!("{base}/v1"));
+    }
+    addresses
+        .into_iter()
+        .map(|address| {
+            let mut moved = settings.clone();
+            moved.connection.base_url = address;
+            moved
+        })
+        .collect()
 }
 
-/// The models the service lists. One whose usual address refuses the key, or cannot be
-/// reached, is tried in its other region: the address that worked comes back with them.
+/// The models the service lists. One whose address refuses the key, or cannot be
+/// reached, is looked for where `other_addresses` says: the address that worked comes
+/// back with them.
 pub(crate) async fn fetch_models(settings: &Settings) -> Result<(Discovery, Option<String>)> {
     let error = match discover(settings).await {
         Ok(discovery) => return Ok((discovery, None)),
         Err(error) => error,
     };
-    if let Some(moved) = other_region(settings)
-        && let Ok(discovery) = discover(&moved).await
-        && discovery.verified
-    {
-        return Ok((discovery, Some(moved.connection.base_url)));
+    for moved in other_addresses(settings, false) {
+        if let Ok(discovery) = discover(&moved).await
+            && discovery.verified
+        {
+            return Ok((discovery, Some(moved.connection.base_url)));
+        }
     }
     Err(error)
 }
 
-/// Checks that the service answers with this key, in the other region too, as
+/// Checks that the service answers with this key, at its other addresses too, as
 /// `fetch_models` does: the address that worked there comes back.
 pub(crate) async fn test_connection(settings: &Settings) -> Result<Option<String>> {
     let error = match probe(settings).await {
         Ok(()) => return Ok(None),
         Err(error) => error,
     };
-    if let Some(moved) = other_region(settings)
-        && probe(&moved).await.is_ok()
-    {
-        return Ok(Some(moved.connection.base_url));
+    for moved in other_addresses(settings, true) {
+        if probe(&moved).await.is_ok() {
+            return Ok(Some(moved.connection.base_url));
+        }
     }
     Err(error)
 }

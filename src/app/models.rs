@@ -41,11 +41,23 @@ impl JanusApp {
         }
         if moved {
             self.dirty = true;
+            let region = std::iter::once(&self.state.settings.connection)
+                .chain(&self.state.settings.other_services)
+                .any(|target| {
+                    target.id == service && target.provider.other_region() == Some(to.as_str())
+                });
             self.show_toast(
-                tf!(
-                    "这个 API key 属于服务商的另一个区域（国内站与国际站账号不通），地址已改为 {to}",
-                    "This API key belongs to the provider's other region (accounts in mainland China and elsewhere are separate), so the address is now {to}"
-                ),
+                if region {
+                    tf!(
+                        "这个 API key 属于服务商的另一个区域（国内站与国际站账号不通），地址已改为 {to}",
+                        "This API key belongs to the provider's other region (accounts in mainland China and elsewhere are separate), so the address is now {to}"
+                    )
+                } else {
+                    tf!(
+                        "服务在 {to} 应答，原来的地址不行，已改用它",
+                        "The service answered at {to}, not at the address given, so it now uses that"
+                    )
+                },
                 false,
             );
         }

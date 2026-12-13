@@ -312,4 +312,18 @@ fn a_service_whose_key_worked_in_the_providers_other_region_moves_there_and_says
     assert_eq!(app.settings_draft.base_url, gateway);
     assert_eq!(app.state.settings.base_url, gateway);
     assert!(app.toast.is_none());
+    // A server that answered at /v1 says so, not that the key is another region's.
+    (app.emit)(Event::ServiceMoved {
+        service,
+        from: gateway.into(),
+        to: format!("{gateway}/v1"),
+    });
+    app.events();
+    assert_eq!(app.state.settings.base_url, format!("{gateway}/v1"));
+    let toast = app.toast.take().unwrap();
+    assert!(
+        toast.message.contains("/v1/v1") && !toast.message.contains("区域"),
+        "{}",
+        toast.message
+    );
 }

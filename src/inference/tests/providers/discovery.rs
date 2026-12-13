@@ -206,3 +206,85 @@ fn a_key_from_the_providers_other_region_is_tried_there_from_the_usual_address_o
     );
     assert_eq!(Provider::DeepSeek.other_region(), None);
 }
+
+#[test]
+fn a_pasted_endpoint_is_read_as_its_base_and_a_bare_server_is_tried_with_v1() {
+    use crate::inference::transport::base_address;
+    for (pasted, base) in [
+        (
+            "https://api.deepseek.com/v1/chat/completions",
+            "https://api.deepseek.com/v1",
+        ),
+        (
+            "https://api.example.com/v1/messages/",
+            "https://api.example.com/v1",
+        ),
+        (
+            "https://api.example.com/v1/responses",
+            "https://api.example.com/v1",
+        ),
+        (
+            " https://api.example.com/v1/models ",
+            "https://api.example.com/v1",
+        ),
+        ("https://api.example.com/v1/", "https://api.example.com/v1"),
+        (
+            "https://api.example.com/openai/v1",
+            "https://api.example.com/openai/v1",
+        ),
+    ] {
+        assert_eq!(base_address(pasted), base, "{pasted}");
+    }
+    // A full endpoint pasted as the address still reaches the list of models.
+    let (mut settings, server) = service("200 OK", r#"{"data":[{"id":"pasted"}]}"#, 1);
+    settings.connection.protocol = crate::domain::settings::ApiProtocol::ChatCompletions;
+    settings.base_url = format!("{}/chat/completions", settings.base_url);
+    let (discovery, moved) = run_request(crate::inference::fetch_models(&settings)).unwrap();
+    assert_eq!(
+        (discovery.models.as_slice(), moved),
+        (["pasted".to_owned()].as_slice(), None)
+    );
+    assert!(server.join().unwrap()[0].starts_with("GET /v1/models "));
+    // A server named alone is tried at /v1 when a connection test finds no models at its
+    // own address; loading the models, which runs while the address is typed, is not.
+    let not_found = r#"{"error":{"message":"Not Found"}}"#;
+    let (mut settings, server) = scripted_service(vec![
+        ("404 Not Found", "application/json", not_found),
+        ("404 Not Found", "application/json", not_found),
+        (
+            "200 OK",
+            "application/json",
+            r#"{"data":[{"id":"versioned"}]}"#,
+        ),
+    ]);
+    settings.connection.protocol = crate::domain::settings::ApiProtocol::ChatCompletions;
+    let server_address = settings.base_url.trim_end_matches("/v1").to_owned();
+    settings.base_url = format!("{server_address}/");
+    assert!(run_request(crate::inference::fetch_models(&settings)).is_err());
+    let moved = run_request(crate::inference::test_connection(&settings)).unwrap();
+    assert_eq!(moved, Some(format!("{server_address}/v1")));
+    let requests = server.join().unwrap();
+    let lines: Vec<&str> = requests
+        .iter()
+        .map(|request| request.lines().next().unwrap())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "GET /models HTTP/1.1",
+            "GET /models HTTP/1.1",
+            "GET /v1/models HTTP/1.1"
+        ]
+    );
+    // An address with a path of its own, or a Gemini or Ollama one, is not changed.
+    let (mut settings, server) = service("404 Not Found", "{}", 1);
+    settings.connection.protocol = crate::domain::settings::ApiProtocol::ChatCompletions;
+    settings.base_url = format!("{}/openai", settings.base_url.trim_end_matches("/v1"));
+    assert!(run_request(crate::inference::fetch_models(&settings)).is_err());
+    server.join().unwrap();
+    let (mut settings, server) = service("404 Not Found", "{}", 1);
+    settings.connection.protocol = crate::domain::settings::ApiProtocol::Ollama;
+    settings.base_url = settings.base_url.trim_end_matches("/v1").to_owned();
+    assert!(run_request(crate::inference::fetch_models(&settings)).is_err());
+    server.join().unwrap();
+}
