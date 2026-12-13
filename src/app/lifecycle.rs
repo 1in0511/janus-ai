@@ -79,6 +79,10 @@ impl eframe::App for JanusApp {
         self.draw(context);
     }
 
+    fn raw_input_hook(&mut self, context: &egui::Context, input: &mut egui::RawInput) {
+        crate::ui::input_method::hold_window_composing_enter(context, input);
+    }
+
     fn on_exit(&mut self, #[cfg(not(target_os = "windows"))] _gl: Option<&eframe::glow::Context>) {
         self.questions.clear();
         for tools in self.tool_sessions.values() {

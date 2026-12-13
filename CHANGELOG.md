@@ -132,6 +132,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- On Windows, pressing Enter to confirm what a Chinese, Japanese or Korean input method is composing no longer also sends the message, starts a new line, or saves a rename with half-typed text: the key is left to the input method, and the next Enter sends as usual.
 - A proxy exported in a shell profile, as `export https_proxy=127.0.0.1:7890`, now reaches model requests, remote MCP servers and the update check when Janus is opened from the Finder or a launcher, as it already reached commands and web tools; before, those went without it unless the system's proxy settings named one too. An address written without `http://` is taken as an HTTP proxy, as curl takes it.
 - When a model service cannot be reached and the only proxy found is a SOCKS one, such as `all_proxy=socks5://127.0.0.1:7890`, which Janus cannot use, the error says so and how to give it an HTTP proxy instead; the network settings say that only HTTP proxies can be used.
 - A request that runs into an internal error while it holds something shared, such as the list of running MCP servers, no longer leaves it unusable: Janus already stopped that request alone, but the settings page, later requests and quitting then stopped too.
