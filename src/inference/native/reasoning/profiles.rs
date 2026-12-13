@@ -1,5 +1,5 @@
 use super::{ReasoningEffort, ReasoningKind, ReasoningProfile};
-use crate::inference::native::model::{ApiProtocol, ModelService, Provider};
+use crate::inference::native::model::{Api, ApiProtocol, ModelService, Provider};
 
 pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningProfile> {
     use ReasoningEffort::*;
@@ -69,8 +69,12 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
     // A server of one's own, such as vLLM, SGLang or llama.cpp, turns the thinking of
     // Qwen3 and GLM 4.5 to 4.7 on or off through their chat templates' `enable_thinking`,
     // and takes no budget or level. Qwen3's 2507 Instruct models never think and its
-    // Thinking models always do.
-    if !dashscope && crate::inference::transport::self_hosted(&service.base_url) {
+    // Thinking models always do. GLM keeps Zhipu's `thinking` beside it, for a gateway
+    // on this computer or network that passes requests on to Zhipu.
+    if !dashscope
+        && matches!(service.api(), Api::Chat | Api::Responses)
+        && crate::inference::transport::self_hosted(&service.base_url)
+    {
         if model.contains("qwen3") || model.contains("qwen4") {
             let fixed = [
                 "instruct",
@@ -92,7 +96,7 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
             .iter()
             .any(|name| model.contains(name))
         {
-            return profile(QwenToggle, &[Off, On]);
+            return profile(ThinkingToggle, &[Off, On]);
         }
     }
     if dashscope {

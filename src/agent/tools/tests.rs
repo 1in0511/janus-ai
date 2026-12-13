@@ -690,20 +690,27 @@ async fn a_full_path_inside_the_workspace_is_taken_as_the_path_within_it() {
         let read = fixture.call("read_file", json!({"path":path})).await;
         assert!(read.to_string().contains("print(1)"), "{path}: {read}");
     }
-    let edited = fixture
-        .call(
+    // Changes are recorded as the path within the workspace, as the changes list and
+    // undo show them.
+    for (name, args, recorded) in [
+        (
             "edit_file",
             json!({"path":full("app/main.py"),"old_text":"print(1)","new_text":"print(2)"}),
-        )
-        .await;
-    assert!(edited.get("error").is_none(), "{edited}");
-    let written = fixture
-        .call(
+            "app/main.py",
+        ),
+        (
             "write_file",
             json!({"path":"/workspace/app/new.py","content":"x = 1\n"}),
-        )
-        .await;
-    assert!(written.get("error").is_none(), "{written}");
+            "app/new.py",
+        ),
+    ] {
+        let result = fixture
+            .session
+            .execute(name, &args.to_string(), None, |_| {})
+            .await;
+        let change = result.change.expect(&result.output);
+        assert_eq!(change.path, recorded, "{}", result.output);
+    }
     let moved = fixture
         .call(
             "move_path",

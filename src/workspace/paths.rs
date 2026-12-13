@@ -112,28 +112,42 @@ impl Workspace {
         }
     }
 
-    /// A tool path as the workspace takes it. Models often copy a path in full, from the
-    /// workspace's location they are told or from a command's output, so a full path
-    /// inside the workspace, or under /workspace where the shell sees it, is taken
-    /// relative to it; a full path elsewhere is refused, naming the workspace.
-    fn within<'a>(&self, raw: &'a str) -> Result<std::borrow::Cow<'a, str>, String> {
+    /// Where a full path lies within the workspace, relative to it (`.` for the root).
+    /// Models often copy a path in full, from the workspace's location they are told or
+    /// from a command's output, so a path under that location, under the location on
+    /// disk, or under /workspace, where the shell sees it, is taken as meant; `None` for
+    /// a relative path or one elsewhere.
+    pub(crate) fn inside(&self, raw: &str) -> Option<String> {
         let path = Path::new(raw);
         if !path.has_root() {
+            return None;
+        }
+        let rest = path
+            .strip_prefix(self.shown_root())
+            .or_else(|_| path.strip_prefix(&self.root))
+            .or_else(|_| path.strip_prefix("/workspace"))
+            .ok()?
+            .to_string_lossy();
+        Some(if rest.is_empty() {
+            ".".into()
+        } else {
+            rest.into_owned()
+        })
+    }
+
+    /// A tool path as the workspace takes it: relative, or a full path inside it taken
+    /// as the path within it; a full path elsewhere is refused, naming the workspace.
+    fn within<'a>(&self, raw: &'a str) -> Result<std::borrow::Cow<'a, str>, String> {
+        if !Path::new(raw).has_root() {
             return Ok(raw.into());
         }
-        let shown = self.shown_root();
-        let inside = path
-            .strip_prefix(&shown)
-            .or_else(|_| path.strip_prefix(&self.root))
-            .or_else(|_| path.strip_prefix("/workspace"));
-        match inside {
-            Ok(rest) if rest.as_os_str().is_empty() => Ok(".".into()),
-            Ok(rest) => Ok(rest.to_string_lossy().into_owned().into()),
-            Err(_) => Err(tf!(
+        self.inside(raw).map(Into::into).ok_or_else(|| {
+            let shown = self.shown_root();
+            tf!(
                 "工具路径相对于工作区（{shown}），例如 src/main.rs；{raw} 不在工作区里",
                 "Tool paths are relative to the workspace ({shown}), such as src/main.rs; {raw} is outside it"
-            )),
-        }
+            )
+        })
     }
 
     /// The workspace as an open directory. File tools resolve and use every path through

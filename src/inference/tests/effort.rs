@@ -303,6 +303,7 @@ fn a_server_of_ones_own_turns_thinking_on_or_off_through_the_chat_template() {
             Effort::Off,
             false,
         ),
+        ("http://192.168.1.5:3000/v1", "glm-4.6", Effort::On, true),
     ] {
         let mut settings = configured(Provider::OpenAi, model, effort);
         settings.base_url = address.into();
@@ -313,9 +314,23 @@ fn a_server_of_ones_own_turns_thinking_on_or_off_through_the_chat_template() {
             body["chat_template_kwargs"]["enable_thinking"], on,
             "{model}: {body}"
         );
-        // A gateway run on this computer may pass the field on to DashScope.
-        assert_eq!(body["enable_thinking"], on, "{body}");
+        if model.to_ascii_lowercase().contains("glm") {
+            // A gateway on this network may pass the request on to Zhipu.
+            assert_eq!(
+                body["thinking"]["type"],
+                if on { "enabled" } else { "disabled" },
+                "{body}"
+            );
+        } else {
+            // And one on this computer on to DashScope.
+            assert_eq!(body["enable_thinking"], on, "{body}");
+        }
     }
+    // A server of one's own in Anthropic's format reads no chat template switch.
+    let mut settings = configured(Provider::Anthropic, "glm-4.6", Effort::Off);
+    settings.base_url = "http://localhost:4000/v1".into();
+    let body = request_body(&settings, &[], Api::Anthropic);
+    assert!(body.get("chat_template_kwargs").is_none(), "{body}");
     // Models that cannot be switched get no setting.
     for model in [
         "Qwen/Qwen3-30B-A3B-Instruct-2507",

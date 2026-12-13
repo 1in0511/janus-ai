@@ -204,17 +204,13 @@ pub(crate) fn boolean(value: &Value) -> Option<bool> {
 }
 
 impl Workspace {
-    /// Tool arguments with their paths made relative where a model wrote the workspace's
-    /// own absolute path, and, outside Windows, with `\\` separators as `/`.
+    /// Tool arguments with their paths made relative where a model wrote one in full
+    /// inside the workspace, so changes are recorded as the path within it, and, outside
+    /// Windows, with `\\` separators as `/`.
     fn local_paths(&self, mut args: Value) -> Value {
         let local = |path: &mut String| {
-            if let Ok(inside) = Path::new(path.as_str()).strip_prefix(&self.root) {
-                let inside = inside.to_string_lossy();
-                *path = if inside.is_empty() {
-                    ".".into()
-                } else {
-                    inside.into_owned()
-                };
+            if let Some(inside) = self.inside(path) {
+                *path = inside;
             }
             if cfg!(not(windows)) && path.contains('\\') {
                 *path = path.replace('\\', "/");

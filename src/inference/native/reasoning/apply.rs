@@ -171,6 +171,10 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
             if profile.kind == ThinkingEffort && !off {
                 body["reasoning_effort"] = json!(effort.value());
             }
+            // GLM on a server of one's own reads the switch in its chat template.
+            if profile.kind == ThinkingToggle && template_kwargs(settings, api) {
+                body["chat_template_kwargs"] = json!({"enable_thinking": !off});
+            }
         }
         QwenEffort => {
             body["enable_thinking"] = json!(!off);
@@ -183,7 +187,7 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
             // A server of one's own takes it for the chat template, as vLLM, SGLang and
             // llama.cpp do; the field beside the messages is DashScope's, which a gateway
             // run on this computer may pass on to it.
-            if crate::inference::transport::self_hosted(&settings.base_url) {
+            if template_kwargs(settings, api) {
                 body["chat_template_kwargs"] = json!({"enable_thinking": !off});
             }
         }
@@ -209,6 +213,13 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
         // Do not send a native-only control through an unrelated protocol.
         _ => {}
     }
+}
+
+/// Whether the request goes to a server of one's own in OpenAI's format, as vLLM, SGLang
+/// and llama.cpp take it, whose chat templates read `chat_template_kwargs`.
+fn template_kwargs(settings: &Settings, api: Api) -> bool {
+    matches!(api, Api::Chat | Api::Responses)
+        && crate::inference::transport::self_hosted(&settings.base_url)
 }
 
 pub(crate) fn validate(settings: &Settings) -> Result<(), String> {

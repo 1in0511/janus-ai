@@ -190,3 +190,56 @@ fn dated_aliases_fill_recent_cache_misses_while_native_limits_and_model_ids_stay
     server.join().unwrap();
     catalog_server.join().unwrap();
 }
+
+#[test]
+fn a_model_on_a_server_of_ones_own_gets_the_thinking_setting_its_name_calls_for_now() {
+    use crate::domain::settings::{
+        ReasoningEffort::{High, Low, Medium, Off, On},
+        ReasoningKind, ReasoningProfile,
+    };
+    // vLLM on this computer, which tells nothing of how its models think.
+    let (mut settings, server) = scripted_service(vec![
+        (
+            "200 OK",
+            "application/json",
+            r#"{"data":[{"id":"Qwen/Qwen3-8B"}]}"#,
+        ),
+        ("404 Not Found", "application/json", "{}"),
+        ("404 Not Found", "application/json", "{}"),
+    ]);
+    settings.model = "Qwen/Qwen3-8B".into();
+    // Saved from a listing before Janus knew how such a server takes the switch.
+    settings.reasoning_profiles.insert(
+        "Qwen/Qwen3-8B".into(),
+        ReasoningProfile {
+            kind: ReasoningKind::QwenBudget,
+            levels: vec![Off, Low, Medium, High],
+            budget: None,
+            controls: Default::default(),
+        },
+    );
+    let (catalog, catalog_server) = service("503 Service Unavailable", "{}", 1);
+    let (sender, receiver) = mpsc::channel();
+    crate::agent::spawn_models_from(
+        settings,
+        3,
+        Arc::new(move |event| {
+            sender.send(event).unwrap();
+        }),
+        &catalog.base_url,
+    );
+    let mut last = None;
+    loop {
+        match receiver.recv_timeout(Duration::from_secs(10)) {
+            Ok(Event::ModelReasoning { profiles, .. }) => last = Some(profiles),
+            Ok(_) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(error) => panic!("model discovery did not finish: {error}"),
+        }
+    }
+    let profile = &last.unwrap()["Qwen/Qwen3-8B"];
+    assert_eq!(profile.kind, ReasoningKind::QwenToggle);
+    assert_eq!(profile.levels, [Off, On]);
+    server.join().unwrap();
+    catalog_server.join().unwrap();
+}

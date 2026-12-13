@@ -2,11 +2,16 @@ use super::*;
 
 #[test]
 fn discovery_and_connectivity_test_use_authenticated_read_only_requests() {
-    let (settings, server) = service(
-        "200 OK",
-        r#"{"data":[{"id":"b"},{"id":"a"},{"id":"b"},{"id":" "}]}"#,
-        2,
-    );
+    let list = r#"{"data":[{"id":"b"},{"id":"a"},{"id":"b"},{"id":" "}]}"#;
+    // A service on this computer is asked what LM Studio tells of its models, which this
+    // one does not; the test of the connection gets a server of its own, so the order in
+    // which the two arrive does not matter.
+    let (settings, server) = scripted_service(vec![
+        ("200 OK", "application/json", list),
+        ("404 Not Found", "application/json", "{}"),
+        ("404 Not Found", "application/json", "{}"),
+    ]);
+    let (tested, tested_server) = service("200 OK", list, 1);
     let (sender, receiver) = mpsc::channel();
     let emit: Emit = Arc::new(move |event| {
         sender.send(event).unwrap();
@@ -14,13 +19,8 @@ fn discovery_and_connectivity_test_use_authenticated_read_only_requests() {
     // The public catalog is over 1 MiB.
     let catalog_body = json!({"openai":{"models":{"a":{"limit":{"context":128000}},"b":{"limit":{"context":200000}}}},"ignored":{"padding":" ".repeat(1_100_000)}}).to_string();
     let (catalog_settings, catalog_server) = service("200 OK", &catalog_body, 1);
-    crate::agent::spawn_models_from(
-        settings.clone(),
-        7,
-        emit.clone(),
-        &catalog_settings.base_url,
-    );
-    spawn_connection_test(settings, 8, emit);
+    crate::agent::spawn_models_from(settings, 7, emit.clone(), &catalog_settings.base_url);
+    spawn_connection_test(tested, 8, emit);
     let mut seen = 0;
     while seen != 7 {
         match receiver.recv_timeout(Duration::from_secs(5)).unwrap() {
@@ -61,12 +61,18 @@ fn discovery_and_connectivity_test_use_authenticated_read_only_requests() {
     let catalog_request = &catalog_server.join().unwrap()[0];
     assert!(!catalog_request.to_lowercase().contains("authorization:"));
     assert!(!catalog_request.contains("test-credential"));
-    for request in server.join().unwrap() {
-        assert!(request.starts_with("GET /v1/models HTTP/1.1\r\n"));
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("GET /v1/models HTTP/1.1\r\n"));
+    assert!(requests[1].starts_with("GET /api/v1/models HTTP/1.1\r\n"));
+    assert!(requests[2].starts_with("GET /api/v0/models HTTP/1.1\r\n"));
+    let tested = tested_server.join().unwrap();
+    assert!(tested[0].starts_with("GET /v1/models HTTP/1.1\r\n"));
+    for request in requests.iter().chain(&tested) {
         assert!(
             request
                 .to_lowercase()
-                .contains("authorization: bearer test-credential\r\n")
+                .contains("authorization: bearer test-credential\r\n"),
+            "{request}"
         );
     }
 }

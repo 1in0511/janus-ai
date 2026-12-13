@@ -88,6 +88,17 @@ fn nested_instructions_pause_an_action_and_invalid_rules_do_not_get_ignored() {
             .contains("NESTED RULE")
     );
     assert!(knowledge.scope(&workspace, &args).unwrap().is_none());
+    // A path given in full, as the workspace's location is told or as the shell sees
+    // it, is in the same scope.
+    let shown = root.join("src/new.rs").display().to_string();
+    for path in [shown.as_str(), "/workspace/src/new.rs"] {
+        let mut knowledge = Knowledge::discover(&workspace);
+        let loaded = knowledge
+            .scope(&workspace, &json!({"path":path}))
+            .unwrap()
+            .expect(path);
+        assert!(loaded["instructions"].to_string().contains("NESTED RULE"));
+    }
     fs::write(root.join("src/AGENTS.md"), "x".repeat(65_537)).unwrap();
     assert!(knowledge.scope(&workspace, &args).is_err());
     fs::remove_dir_all(root).unwrap();

@@ -211,14 +211,14 @@ impl Knowledge {
             if path.contains(['*', '?', '[', '{']) {
                 continue;
             }
-            let path = std::path::Path::new(path);
-            let relative = if path.is_absolute() {
-                let Ok(relative) = path.strip_prefix(&workspace.root) else {
+            let relative = if std::path::Path::new(path).has_root() {
+                // As the tools take it: inside the workspace, or not at all.
+                let Some(relative) = workspace.inside(path) else {
                     continue;
                 };
-                relative.to_string_lossy().into_owned()
+                relative
             } else {
-                path.to_string_lossy().into_owned()
+                path.to_owned()
             };
             let text = workspace.project_instructions(&relative)?;
             if !text.is_empty() && self.scopes.insert(scope_key(&text)) {

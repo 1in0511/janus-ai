@@ -81,6 +81,9 @@ pub(crate) fn response(service: &ModelService, api: Api, value: Value) -> Result
         .or(input);
         let mut connection = service.policy();
         connection.model = name.into();
+        // What the names say now, not a profile saved from an earlier listing, which
+        // would keep the selected model's from ever changing.
+        connection.reasoning_profiles.clear();
         let profile =
             reasoning::discovery::profile(item, api).or_else(|| reasoning::profile(&connection));
         // OpenRouter and gateways like it list prices in dollars per token, as text.
