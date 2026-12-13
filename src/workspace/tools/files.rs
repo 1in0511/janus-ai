@@ -282,7 +282,7 @@ fn document(path: &Path) -> Option<&'static str> {
         Some(crate::office::Kind::Excel | crate::office::Kind::Xls) => {
             Some(t!("Excel 工作簿", "Excel workbook"))
         }
-        Some(crate::office::Kind::PowerPoint) => {
+        Some(crate::office::Kind::PowerPoint | crate::office::Kind::Ppt) => {
             Some(t!("PowerPoint 演示文稿", "PowerPoint presentation"))
         }
         Some(crate::office::Kind::OpenText) => Some(t!("OpenDocument 文本", "OpenDocument text")),
@@ -294,7 +294,6 @@ fn document(path: &Path) -> Option<&'static str> {
         }
         Some(crate::office::Kind::Epub) => Some(t!("EPUB 电子书", "EPUB book")),
         Some(crate::office::Kind::Rtf) => Some(t!("RTF 文档", "RTF document")),
-        None if crate::office::legacy(&name) => Some(t!("Office 文档", "Office document")),
         None => None,
     }
 }

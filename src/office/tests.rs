@@ -1,4 +1,4 @@
-use super::{Kind, column, column_name, kind, legacy, text};
+use super::{Kind, column, column_name, kind, text};
 use flate2::{Compression, write::DeflateEncoder};
 use std::io::Write;
 
@@ -300,7 +300,7 @@ fn files_are_told_apart_and_damaged_ones_refused() {
     assert_eq!(kind("budget.xlsm"), Some(Kind::Excel));
     assert_eq!(kind("deck.pptx"), Some(Kind::PowerPoint));
     assert_eq!(kind("notes.txt"), None);
-    assert!(legacy("old.PPT") && !legacy("old.xls") && !legacy("old.doc") && !legacy("new.pptx"));
+    assert_eq!(kind("old.PPT"), Some(Kind::Ppt));
     assert!(text(Kind::Word, b"\xd0\xcf\x11\xe0 not a zip", usize::MAX).is_err());
     let file = zip(&[("word/document.xml", "<w:document/>")], &[]);
     assert!(text(Kind::Word, &file, usize::MAX).is_err(), "no text");
@@ -1155,4 +1155,212 @@ fn xls_files_that_are_web_pages_or_xml_are_read_as_such() {
         &[],
     );
     assert!(read(&renamed).unwrap().contains("1,x"));
+}
+
+/// A PowerPoint record holding `data`, or other records when `container`.
+fn ppt_record(kind: u16, instance: u16, container: bool, data: &[u8]) -> Vec<u8> {
+    let options = instance << 4 | if container { 0x0f } else { 0 };
+    let mut out = options.to_le_bytes().to_vec();
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
+fn ppt_container(kind: u16, instance: u16, children: &[Vec<u8>]) -> Vec<u8> {
+    ppt_record(kind, instance, true, &children.concat())
+}
+
+fn ppt_chars(text: &str) -> Vec<u8> {
+    let data: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    ppt_record(0x0fa0, 0, false, &data)
+}
+
+fn ppt_text_header(kind: u32) -> Vec<u8> {
+    ppt_record(0x0f9f, 0, false, &kind.to_le_bytes())
+}
+
+fn ppt_persist(persist: u32, id: u32) -> Vec<u8> {
+    let data = [persist, 0, 0, id, 0].map(u32::to_le_bytes).concat();
+    ppt_record(0x03f3, 0, false, &data)
+}
+
+/// A slide's drawing: a shape for each text box, each holding `boxes`' records.
+fn ppt_drawing(boxes: &[Vec<u8>]) -> Vec<u8> {
+    let shapes: Vec<Vec<u8>> = boxes
+        .iter()
+        .map(|records| ppt_container(0xf004, 0, &[ppt_record(0xf00d, 0, true, records)]))
+        .collect();
+    ppt_container(
+        0x040c,
+        0,
+        &[ppt_container(
+            0xf002,
+            0,
+            &[ppt_container(0xf003, 0, &shapes)],
+        )],
+    )
+}
+
+fn ppt_slide(notes: u32, hidden: bool, boxes: &[Vec<u8>]) -> Vec<u8> {
+    let mut atom = vec![0u8; 24];
+    atom[16..20].copy_from_slice(&notes.to_le_bytes());
+    let mut show = vec![0u8; 16];
+    show[10] = if hidden { 4 } else { 0 };
+    ppt_container(
+        0x03ee,
+        0,
+        &[
+            ppt_record(0x03ef, 2, false, &atom),
+            ppt_record(0x03f9, 0, false, &show),
+            ppt_drawing(boxes),
+        ],
+    )
+}
+
+fn ppt_user_edit(last: u32, directory: u32, encrypted: bool) -> Vec<u8> {
+    let mut data = [0, 0, last, directory, 1, 5, 0]
+        .map(u32::to_le_bytes)
+        .concat();
+    if encrypted {
+        data.extend_from_slice(&5u32.to_le_bytes());
+    }
+    ppt_record(0x0ff5, 0, false, &data)
+}
+
+fn ppt_directory(first: u32, places: &[u32]) -> Vec<u8> {
+    let mut data = (first | (places.len() as u32) << 20).to_le_bytes().to_vec();
+    for place in places {
+        data.extend_from_slice(&place.to_le_bytes());
+    }
+    ppt_record(0x1772, 0, false, &data)
+}
+
+/// A presentation saved twice: the first save wrote every slide, the second a new
+/// version of the first slide. Its slide list keeps the first slide's title and body,
+/// to which its drawing refers, and a text it does not; the second slide is hidden and
+/// keeps its text in its drawing, and the first has speaker notes.
+fn powerpoint_97(token: u32, encrypted_edit: bool) -> Vec<u8> {
+    let slide_bytes = |text: &[u8]| ppt_record(0x0fa8, 0, false, text);
+    let document = ppt_container(
+        0x03e8,
+        0,
+        &[
+            ppt_container(
+                0x0ff0,
+                0,
+                &[
+                    ppt_persist(2, 256),
+                    ppt_text_header(0),
+                    ppt_chars("季度回顾"),
+                    ppt_text_header(1),
+                    slide_bytes(b"Revenue up\rCosts down"),
+                    ppt_text_header(4),
+                    ppt_chars("Unplaced"),
+                    ppt_persist(3, 257),
+                ],
+            ),
+            ppt_container(0x0ff0, 2, &[ppt_persist(4, 258)]),
+        ],
+    );
+    let reference = |index: u32| ppt_record(0x0f9e, 0, false, &index.to_le_bytes());
+    let old_slide = ppt_slide(
+        258,
+        false,
+        &[[ppt_text_header(0), ppt_chars("Old title")].concat()],
+    );
+    let backup = ppt_slide(
+        0,
+        true,
+        &[[ppt_text_header(4), ppt_chars("Backup slide")].concat()],
+    );
+    let notes = ppt_container(
+        0x03f0,
+        0,
+        &[ppt_drawing(&[[
+            ppt_text_header(2),
+            ppt_chars("讲稿第一行\r第二行"),
+        ]
+        .concat()])],
+    );
+    let new_slide = ppt_slide(
+        258,
+        false,
+        &[
+            [ppt_text_header(0), reference(0)].concat(),
+            [ppt_text_header(4), ppt_chars("备注：见附件")].concat(),
+            [ppt_text_header(1), reference(1)].concat(),
+            [ppt_text_header(4), ppt_chars("*")].concat(),
+        ],
+    );
+    let mut stream = Vec::new();
+    let mut place = |bytes: Vec<u8>| {
+        let at = stream.len() as u32;
+        stream.extend_from_slice(&bytes);
+        at
+    };
+    let document = place(document);
+    let old_slide = place(old_slide);
+    let backup = place(backup);
+    let notes = place(notes);
+    let old_directory = place(ppt_directory(1, &[document, old_slide, backup, notes]));
+    let old_edit = place(ppt_user_edit(0, old_directory, false));
+    let new_slide = place(new_slide);
+    let new_directory = place(ppt_directory(2, &[new_slide]));
+    let new_edit = place(ppt_user_edit(old_edit, new_directory, encrypted_edit));
+    let user = [0x14, token, new_edit, 0x03f4_0000, 3]
+        .map(u32::to_le_bytes)
+        .concat();
+    compound_file(&[
+        ("Current User", ppt_record(0x0ff6, 0, false, &user)),
+        ("PowerPoint Document", stream),
+    ])
+}
+
+#[test]
+fn powerpoint_97_presentations_give_their_slides_in_order_with_notes() {
+    let read = |bytes: &[u8]| text(kind("汇报.ppt").unwrap(), bytes, usize::MAX);
+    let presentation = powerpoint_97(0xe391_c05f, false);
+    assert_eq!(
+        read(&presentation).unwrap(),
+        "## Slide 1\n季度回顾\n备注：见附件\nRevenue up\nCosts down\nUnplaced\nNotes:\n讲稿第一行\n第二行\n\n\
+         ## Slide 2 (hidden)\nBackup slide"
+    );
+    // Presentations saved with a password say so, by either sign.
+    for locked in [
+        powerpoint_97(0xf3d1_c4df, false),
+        powerpoint_97(0xe391_c05f, true),
+    ] {
+        assert!(read(&locked).unwrap_err().contains("密码"));
+    }
+    // A newer presentation under the old name.
+    let renamed = zip(
+        &[
+            (
+                "ppt/presentation.xml",
+                r#"<p:presentation><p:sldIdLst><p:sldId r:id="rId1"/></p:sldIdLst></p:presentation>"#,
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                r#"<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>"#,
+            ),
+            ("ppt/slides/slide1.xml", "<p:sld><a:t>New</a:t></p:sld>"),
+        ],
+        &[],
+    );
+    assert!(read(&renamed).unwrap().contains("New"));
+    // Damaged ones never panic.
+    for cut in (0..presentation.len()).step_by(53) {
+        let _ = read(&presentation[..cut]);
+    }
+    let mut seed = 3u32;
+    for _ in 0..400 {
+        let mut damaged = presentation.clone();
+        for _ in 0..6 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let at = 512 + (seed >> 8) as usize % (damaged.len() - 512);
+            damaged[at] = (seed >> 3) as u8;
+        }
+        let _ = read(&damaged);
+    }
 }

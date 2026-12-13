@@ -135,9 +135,9 @@ fn office_files_are_kept_as_their_text() {
     assert_eq!(file.text(), Some("会议纪要\nPagetwo"));
     let damaged = repository.add_bytes("broken.xlsx", b"PK\x03\x04 cut short");
     assert!(damaged.unwrap_err().starts_with("broken.xlsx："));
-    let legacy = repository.add_bytes("old.ppt", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1");
-    assert!(legacy.unwrap_err().contains("旧版 PowerPoint"));
-    // Word and Excel 97–2003 files are read; a damaged one says so.
+    // Word, Excel and PowerPoint 97–2003 files are read; a damaged one says so.
+    let damaged = repository.add_bytes("old.ppt", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1");
+    assert!(damaged.unwrap_err().starts_with("old.ppt："));
     let damaged = repository.add_bytes("old.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1");
     assert!(damaged.unwrap_err().contains("损坏"));
     let mut old = repository

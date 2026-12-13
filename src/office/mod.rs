@@ -6,12 +6,14 @@
 //! speaker notes in the order they are shown; Word footnotes, endnotes and comments
 //! follow the document, numbered where they are referred to. OpenDocument files, as
 //! LibreOffice saves them, are read the same way, EPUB books chapter by chapter, RTF
-//! files as TextEdit and WordPad save them, and Word and Excel files from before 2007.
+//! files as TextEdit and WordPad save them, and Word, Excel and PowerPoint files from
+//! before 2007.
 
 mod compound;
 mod dates;
 mod doc;
 mod open;
+mod ppt;
 mod rtf;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -38,6 +40,8 @@ pub(crate) enum Kind {
     Doc,
     /// Excel 97–2003.
     Xls,
+    /// PowerPoint 97–2003.
+    Ppt,
 }
 
 impl Kind {
@@ -53,6 +57,7 @@ impl Kind {
                     || bytes.starts_with(b"PK\x03\x04")
                     || markup(bytes)
             }
+            Kind::Ppt => compound::compound(bytes) || bytes.starts_with(b"PK\x03\x04"),
             _ => bytes.starts_with(b"PK\x03\x04"),
         }
     }
@@ -72,15 +77,9 @@ pub(crate) fn kind(name: &str) -> Option<Kind> {
         "rtf" => Some(Kind::Rtf),
         "doc" | "dot" => Some(Kind::Doc),
         "xls" | "xlt" => Some(Kind::Xls),
+        "ppt" | "pps" | "pot" => Some(Kind::Ppt),
         _ => None,
     }
-}
-
-/// Whether `name` is a PowerPoint file from before 2007, which only Office itself
-/// reads.
-pub(crate) fn legacy(name: &str) -> bool {
-    name.rsplit_once('.')
-        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("ppt"))
 }
 
 /// Whether `bytes` start as a web page or XML file does, after any byte order mark and
@@ -148,6 +147,20 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
             }
             Err(xls::Problem::Unreadable) => None,
         },
+        Kind::Ppt if bytes.starts_with(b"PK\x03\x04") => {
+            return text(Kind::PowerPoint, bytes, limit);
+        }
+        Kind::Ppt => match ppt::slides(bytes, budget) {
+            Ok(slides) => Some(old_slides(&slides, budget)),
+            Err(ppt::Problem::Encrypted) => {
+                return Err(t!(
+                    "这个 PowerPoint 演示文稿有密码保护，无法读取",
+                    "This PowerPoint presentation is protected with a password and cannot be read"
+                )
+                .into());
+            }
+            Err(ppt::Problem::Unreadable) => None,
+        },
         Kind::Doc => Some(doc::text(bytes, budget).map_err(|problem| {
             match problem {
                 doc::Problem::Encrypted => t!(
@@ -168,7 +181,7 @@ pub(crate) fn text(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, Str
                 Kind::OpenSheet => open::spreadsheet(&archive, budget),
                 Kind::OpenSlides => open::document(&archive, budget, true),
                 Kind::Epub => open::book(&archive, budget),
-                Kind::Rtf | Kind::Doc | Kind::Xls => None,
+                Kind::Rtf | Kind::Doc | Kind::Xls | Kind::Ppt => None,
             }
         }
     }
@@ -749,6 +762,31 @@ fn write_sheet(out: &mut String, name: &str, rows: &Rows, budget: usize) {
         }
     }
     out.push('\n');
+}
+
+/// Slides of a PowerPoint 97–2003 presentation, written as those of newer ones are.
+fn old_slides(slides: &[(bool, String, String)], budget: usize) -> String {
+    let mut out = String::new();
+    for (index, (hidden, text, notes)) in slides.iter().enumerate() {
+        if out.len() > budget {
+            break;
+        }
+        out.push_str(&format!("## Slide {}", index + 1));
+        out.push_str(if *hidden { " (hidden)\n" } else { "\n" });
+        let text = tidy(text);
+        if !text.trim().is_empty() {
+            out.push_str(text.trim_end());
+            out.push('\n');
+        }
+        let notes = tidy(notes);
+        if !notes.trim().is_empty() {
+            out.push_str("Notes:\n");
+            out.push_str(notes.trim_end());
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// Sheets, one after another.

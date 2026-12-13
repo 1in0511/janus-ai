@@ -70,7 +70,7 @@ impl Repository {
                 Ok(media_type) => (bytes, media_type),
                 // Text in GBK, Big5, Shift-JIS, EUC-KR, UTF-16 or Windows-1252, as Excel and Notepad on Windows
                 // often save it, is kept as UTF-8.
-                Err(error) if std::str::from_utf8(bytes).is_err() && !not_text(name, bytes) => {
+                Err(error) if std::str::from_utf8(bytes).is_err() && !not_text(bytes) => {
                     match crate::platform::encoding::decode(bytes) {
                         Some((decoded, _)) => {
                             text = decoded;
@@ -265,23 +265,16 @@ pub(crate) fn validate(name: &str, bytes: &[u8]) -> Result<&'static str, String>
     if named_pdf {
         return Err(t!("PDF 文件无效", "The PDF file is invalid").into());
     }
-    if crate::office::legacy(name) {
-        return Err(tf!(
-            "{name} 是旧版 PowerPoint 格式，无法读取；请在 PowerPoint 中另存为 .pptx 或 PDF 后再添加",
-            "{name} is in an old PowerPoint format that cannot be read; save it as .pptx or PDF in PowerPoint and add that"
-        ));
-    }
     text_type(name, bytes)
 }
 
-/// Whether `bytes` are a picture, a PDF, an old Office file or too long, rather than
-/// text in an encoding other than UTF-8.
-fn not_text(name: &str, bytes: &[u8]) -> bool {
+/// Whether `bytes` are a picture, a PDF or too long, rather than text in an encoding
+/// other than UTF-8.
+fn not_text(bytes: &[u8]) -> bool {
     bytes.is_empty()
         || bytes.len() > 2 * MAX_TEXT_BYTES
         || image::guess_format(bytes).is_ok()
         || bytes.starts_with(b"%PDF-")
-        || crate::office::legacy(name)
 }
 
 /// The type of `bytes` as text: UTF-8 within the size limit, with no control

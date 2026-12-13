@@ -440,7 +440,7 @@ mod tests {
                 "report.pdf.txt",
                 "plan.docx",
                 "old.doc",
-                "old.ppt.txt"
+                "old.ppt"
             ]
         );
         assert_eq!(
