@@ -58,6 +58,15 @@ fn links_and_entities_that_cannot_be_used_stay_as_text() {
 
 /// Serves one response to each request, from a list in order.
 fn serve(responses: Vec<(&'static str, &'static str, String)>) -> String {
+    serve_bytes(
+        responses
+            .into_iter()
+            .map(|(status, kind, body)| (status, kind, body.into_bytes()))
+            .collect(),
+    )
+}
+
+fn serve_bytes(responses: Vec<(&'static str, &'static str, Vec<u8>)>) -> String {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -78,9 +87,10 @@ fn serve(responses: Vec<(&'static str, &'static str, String)>) -> String {
             }
             let _ = write!(
                 stream,
-                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
+            let _ = stream.write_all(&body);
         }
     });
     format!("http://{address}")
@@ -130,6 +140,77 @@ fn pages_are_fetched_read_in_parts_and_refused_when_not_text() {
     for url in ["file:///etc/passwd", "example.com", "ftp://example.com"] {
         assert!(run(json!({"url": url})).is_err(), "{url}");
     }
+}
+
+/// A one-page PDF that says `content`.
+fn pdf_saying(content: &str) -> String {
+    let stream = format!("BT /F1 12 Tf 72 700 Td ({content}) Tj ET");
+    format!(
+        "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R \
+         /Resources << /Font << /F1 << /Subtype /Type1 /BaseFont /Helvetica >> >> >> >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{stream}\nendstream endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        stream.len()
+    )
+}
+
+#[test]
+fn pdfs_and_office_files_are_read_as_their_text_and_read_on_without_fetching_again() {
+    let docx = crate::office::tests::zip(
+        &[(
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:r><w:t>报告正文</w:t></w:r></w:p></w:body></w:document>",
+        )],
+        &[],
+    );
+    let long = "Quarterly revenue rose. ".repeat(2_000);
+    let address = serve_bytes(vec![
+        ("200 OK", "application/pdf", pdf_saying(&long).into_bytes()),
+        ("200 OK", "application/octet-stream", docx),
+        (
+            "200 OK",
+            "application/octet-stream",
+            pdf_saying("Served without a name").into_bytes(),
+        ),
+        (
+            "200 OK",
+            "application/pdf",
+            b"<html>not a PDF</html>".to_vec(),
+        ),
+    ]);
+    let network = NetworkSettings::default();
+    let run = |args: Value| {
+        let network = network.clone();
+        crate::agent::run_request(async move { fetch(&network, &args).await })
+    };
+    let url = format!("{address}/reports/annual%20report.pdf");
+    let first = run(json!({ "url": url })).unwrap();
+    assert_eq!(first["title"], "annual report.pdf");
+    assert_eq!(first["content_type"], "application/pdf");
+    assert!(
+        first["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Quarterly revenue rose.")
+    );
+    assert_eq!(first["next_start"], PAGE_CHARS);
+    // Read on from where the page stopped, without asking the server again.
+    let rest = run(json!({ "url": url, "start": PAGE_CHARS })).unwrap();
+    assert_eq!(rest["title"], "annual report.pdf");
+    assert!(rest.get("next_start").is_none());
+    assert_eq!(
+        first["total_chars"].as_u64().unwrap() as usize,
+        PAGE_CHARS + rest["text"].as_str().unwrap().chars().count()
+    );
+    let word = run(json!({"url": format!("{address}/files/report.docx")})).unwrap();
+    assert_eq!(word["text"], "报告正文");
+    let unnamed = run(json!({"url": format!("{address}/download?id=7")})).unwrap();
+    assert_eq!(unnamed["text"], "Served without a name");
+    // A page that only claims to be a PDF is not taken apart as one.
+    let page = run(json!({"url": format!("{address}/fake.pdf")})).unwrap_err();
+    assert!(page.contains("application/pdf"), "{page}");
 }
 
 const RESULTS: &str = r#"<div id="links" class="results">
@@ -407,6 +488,11 @@ fn text_sent_as_bytes_of_no_type_is_read_and_binary_files_are_not() {
             "application/octet-stream",
             "PK\u{3}\u{4}\0\0data".into(),
         ),
+        (
+            "200 OK",
+            "application/octet-stream",
+            "\0\u{1}\u{2}binary".into(),
+        ),
     ]);
     let network = NetworkSettings::default();
     let run = |path: &str| {
@@ -416,6 +502,9 @@ fn text_sent_as_bytes_of_no_type_is_read_and_binary_files_are_not() {
     };
     let source = run("main.rs").unwrap();
     assert_eq!(source["text"], "fn main() {\n    println!(\"héllo\");\n}\n");
+    // A damaged archive says so; other binary files are not read.
     let archive = run("files.zip").unwrap_err();
-    assert!(archive.contains("application/octet-stream"), "{archive}");
+    assert!(archive.contains("损坏"), "{archive}");
+    let binary = run("blob.bin").unwrap_err();
+    assert!(binary.contains("application/octet-stream"), "{binary}");
 }

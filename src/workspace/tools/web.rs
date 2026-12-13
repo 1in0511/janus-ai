@@ -10,8 +10,88 @@ pub(super) mod search;
 
 /// What one call returns; `start` reads further.
 const PAGE_CHARS: usize = 40_000;
-/// What a response may carry before reading stops.
+/// What a response may carry before reading stops; a PDF or Office file may carry more.
 const BODY_BYTES: usize = 5 << 20;
+const DOCUMENT_BYTES: usize = 32 << 20;
+/// Most text kept from a document.
+const DOCUMENT_TEXT: usize = 8 << 20;
+
+/// The Office file a media type names.
+fn office_type(kind: &str) -> Option<crate::office::Kind> {
+    use crate::office::Kind;
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+    Some(match kind {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Kind::Word,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Kind::Excel,
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => {
+            Kind::PowerPoint
+        }
+        "application/msword" => Kind::Doc,
+        "application/vnd.ms-excel" => Kind::Xls,
+        "application/vnd.ms-powerpoint" => Kind::Ppt,
+        "application/vnd.oasis.opendocument.text" => Kind::OpenText,
+        "application/vnd.oasis.opendocument.spreadsheet" => Kind::OpenSheet,
+        "application/vnd.oasis.opendocument.presentation" => Kind::OpenSlides,
+        "application/epub+zip" => Kind::Epub,
+        "application/rtf" | "text/rtf" => Kind::Rtf,
+        _ => return None,
+    })
+}
+
+/// A document read from the web: where it ended up, its type, its file name and its
+/// text.
+#[derive(Clone)]
+struct Document {
+    url: String,
+    kind: String,
+    name: String,
+    text: std::sync::Arc<str>,
+}
+
+impl Document {
+    fn page(&self, start: usize) -> Value {
+        page_of(&self.url, &self.kind, &self.name, &self.text, start)
+    }
+}
+
+/// The documents read lately, by the address asked for, so reading one on from `start`
+/// does not fetch and take it apart again.
+fn remembered(url: &str, document: Option<&Document>) -> Option<Document> {
+    static READ: std::sync::Mutex<Vec<(String, Document)>> = std::sync::Mutex::new(Vec::new());
+    let mut read = READ.lock().ok()?;
+    if let Some(document) = document {
+        read.retain(|(address, _)| address != url);
+        if read.len() >= 4 {
+            read.remove(0);
+        }
+        read.push((url.to_owned(), document.clone()));
+        return None;
+    }
+    read.iter()
+        .find(|(address, _)| address == url)
+        .map(|(_, document)| document.clone())
+}
+
+/// What `pdf::text` found wrong, said for the model.
+fn pdf_problem(problem: crate::pdf::Problem) -> String {
+    use crate::pdf::Problem;
+    match problem {
+        Problem::NotPdf => t!("这个 PDF 已损坏", "The PDF is damaged"),
+        Problem::Encrypted => t!(
+            "这个 PDF 需要密码才能打开",
+            "The PDF needs a password to open"
+        ),
+        Problem::NoText => t!(
+            "这个 PDF 没有可提取的文字（可能是扫描件）",
+            "The PDF has no text to take out (it may be a scan)"
+        ),
+        Problem::Unmapped => t!(
+            "这个 PDF 的字体没有说明每个字是什么，无法取出文字",
+            "The PDF draws its text with fonts that do not say which characters they are, so its text cannot be taken out"
+        ),
+    }
+    .to_owned()
+}
 
 pub(super) async fn fetch(network: &NetworkSettings, args: &Value) -> Result<Value, String> {
     fetch_from(network, args, false).await
@@ -33,6 +113,11 @@ async fn fetch_from(
             "url should be a full http:// or https:// address"
         ))?;
     let start = args.get("start").and_then(Value::as_u64).unwrap_or(0) as usize;
+    if start > 0
+        && let Some(document) = remembered(url.as_str(), None)
+    {
+        return Ok(document.page(start));
+    }
     // A page on the internet may not send the request on to this computer or the local
     // network; one there already, such as a development server, may.
     let client = if public_only || public(&url) {
@@ -57,6 +142,23 @@ async fn fetch_from(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_ascii_lowercase();
+    // A PDF or Office file, by its type or the end of its address.
+    let name = final_url
+        .path_segments()
+        .and_then(|mut segments| segments.next_back())
+        .map(|name| {
+            percent_encoding::percent_decode_str(name)
+                .decode_utf8_lossy()
+                .into_owned()
+        })
+        .unwrap_or_default();
+    let office = crate::office::kind(&name).or_else(|| office_type(&kind));
+    let named_pdf = kind.contains("application/pdf") || name.to_ascii_lowercase().ends_with(".pdf");
+    let most = if named_pdf || office.is_some() {
+        DOCUMENT_BYTES
+    } else {
+        BODY_BYTES
+    };
     let mut body = Vec::new();
     let mut truncated_body = false;
     // A page that stops arriving part way, by timing out or a closed connection, is
@@ -72,8 +174,8 @@ async fn fetch_from(
             }
             Err(error) => return Err(describe(&error)),
         }
-        if body.len() > BODY_BYTES {
-            body.truncate(BODY_BYTES);
+        if body.len() > most {
+            body.truncate(most);
             truncated_body = true;
             break;
         }
@@ -90,6 +192,32 @@ async fn fetch_from(
             status.as_u16(),
             detail.trim()
         ));
+    }
+    let pdf = body[..body.len().min(1024)]
+        .windows(5)
+        .any(|window| window == b"%PDF-")
+        && (named_pdf || body.starts_with(b"%PDF-"));
+    let office = office.filter(|kind| kind.holds(&body));
+    if pdf || office.is_some() {
+        if truncated_body {
+            return Err(tf!(
+                "文件超过 {} MiB，fetch_url 无法读取",
+                "The file is larger than {} MiB, more than fetch_url reads",
+                DOCUMENT_BYTES >> 20
+            ));
+        }
+        let text = match office {
+            Some(office) if !pdf => crate::office::text(office, &body, DOCUMENT_TEXT)?,
+            _ => crate::pdf::text(&body, DOCUMENT_TEXT).map_err(pdf_problem)?,
+        };
+        let document = Document {
+            url: final_url.to_string(),
+            kind,
+            name,
+            text: text.into(),
+        };
+        remembered(url.as_str(), Some(&document));
+        return Ok(document.page(start));
     }
     let text = body_text(&body, &kind);
     let html = kind.contains("html") || (kind.is_empty() && looks_like_html(&text));
@@ -142,6 +270,26 @@ async fn fetch_from(
         ));
     }
     Ok(output)
+}
+
+/// One page of a document's text, from `start`, named by its file name.
+fn page_of(url: &str, kind: &str, name: &str, text: &str, start: usize) -> Value {
+    let total = text.chars().count();
+    let page: String = text.chars().skip(start).take(PAGE_CHARS).collect();
+    let end = start + page.chars().count();
+    let mut output = json!({
+        "url": url,
+        "content_type": kind,
+        "total_chars": total,
+        "text": page,
+    });
+    if !name.is_empty() {
+        output["title"] = json!(name);
+    }
+    if end < total {
+        output["next_start"] = json!(end);
+    }
+    output
 }
 
 /// Whether bytes of no named type read as UTF-8 text: no NUL byte and valid UTF-8 near
