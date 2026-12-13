@@ -2,7 +2,7 @@
 
 Thanks for helping. Bug reports, fixes and focused features are all welcome; for anything large, open an issue first so the approach can be agreed before you spend time on it.
 
-Issues and pull requests may be written in English or Chinese.
+Issues and pull requests may be written in English or Chinese. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Build and run
 
