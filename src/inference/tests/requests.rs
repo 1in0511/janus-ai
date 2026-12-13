@@ -166,6 +166,41 @@ fn a_service_that_streams_the_model_only_to_verified_accounts_is_asked_for_whole
 }
 
 #[test]
+fn a_service_that_refuses_one_thing_after_another_is_asked_without_each() {
+    let reply = r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"answered"},"finish_reason":"stop"}]}"#;
+    let (mut settings, server) = scripted_service(vec![
+        (
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"Your organization must be verified to stream this model.","param":"stream"}}"#,
+        ),
+        (
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"Your organization must be verified to generate reasoning summaries.","param":"reasoning.summary"}}"#,
+        ),
+        ("200 OK", "application/json", reply),
+    ]);
+    settings.model = "refuses-twice-fixture".into();
+    let mut answer = String::new();
+    run_request(stream_chat(
+        &settings,
+        &[Message {
+            replay: None,
+            attachments: Vec::new(),
+            reasoning_content: None,
+            role: Role::User,
+            content: "question".into(),
+        }],
+        |text| answer.push_str(&text),
+        |_| {},
+    ))
+    .unwrap();
+    assert_eq!(answer, "answered");
+    assert_eq!(server.join().unwrap().len(), 3);
+}
+
+#[test]
 fn unsupported_chat_endpoint_falls_back_once_and_remembers_responses_for_followups() {
     let stream = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\",\"output_index\":0}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
     let (mut settings, server) = scripted_service(vec![

@@ -16,9 +16,9 @@ pub(super) struct Codec {
     connection: ModelService,
     api: Api,
     retried: bool,
-    /// Whether replies are asked for whole rather than streamed, after the service
-    /// refused to stream this model to this account.
-    unstreamed: bool,
+    /// What the service refused to do for this model and account, and is no longer
+    /// asked for.
+    refused: Refused,
     pub complete_done: Option<bool>,
     opaque_bytes: usize,
     session_key: String,
@@ -39,13 +39,15 @@ impl Codec {
             .ok()
             .and_then(|cache| cache.get(&session_key).copied())
             .unwrap_or_else(|| connection.api());
-        let unstreamed = unstreamed()
+        let refused = refusals()
             .lock()
-            .is_ok_and(|keys| keys.contains(&session_key));
+            .ok()
+            .and_then(|refusals| refusals.get(&session_key).copied())
+            .unwrap_or_default();
         Ok(Self {
             api,
             retried: false,
-            unstreamed,
+            refused,
             state: Value::Null,
             framing: Framing::Sse,
             opaque: None,
@@ -74,7 +76,7 @@ impl Codec {
     }
     pub(super) fn request(&mut self, settings: &Settings, body: &Value) -> Result<WireRequest> {
         let mut body = body.clone();
-        if self.unstreamed && body.is_object() {
+        if self.refused.stream && body.is_object() {
             body["stream"] = json!(false);
             if let Some(body) = body.as_object_mut() {
                 body.remove("stream_options");
@@ -84,13 +86,18 @@ impl Codec {
             .as_object_mut()
             .and_then(|m| m.remove("_janus_history"))
             .unwrap_or_else(|| json!([]));
-        let request = native::wire::request(
+        let mut request = native::wire::request(
             &self.connection,
             self.api,
             body,
             history,
             settings.context_window(),
         )?;
+        if self.refused.summary
+            && let Some(reasoning) = request.body["reasoning"].as_object_mut()
+        {
+            reasoning.remove("summary");
+        }
         self.state = json!({"api":self.api,"retried":self.retried});
         self.framing = request.framing;
         Ok(request)
@@ -136,19 +143,23 @@ impl Codec {
         error: &str,
     ) -> Result<Option<WireRequest>> {
         let detail = error.to_ascii_lowercase();
-        // OpenAI streams o3 and the GPT-5 models only to verified organizations, and
-        // refuses the request otherwise; the same request unstreamed is answered.
-        if status == 400
-            && !self.unstreamed
-            && body["stream"] != false
-            && detail.contains("verified to stream")
-        {
-            self.unstreamed = true;
-            if let Ok(mut keys) = unstreamed().lock() {
-                if keys.len() >= 256 {
-                    keys.clear();
+        // OpenAI streams o3 and the GPT-5 models, and summarizes their thinking, only for
+        // verified organizations, and refuses the request otherwise; the same request
+        // without what was refused is answered.
+        let refused = Refused {
+            stream: self.refused.stream
+                || body["stream"] != false && detail.contains("verified to stream"),
+            summary: self.refused.summary
+                || detail.contains("reasoning summar")
+                || detail.contains("reasoning.summary"),
+        };
+        if status == 400 && refused != self.refused {
+            self.refused = refused;
+            if let Ok(mut refusals) = refusals().lock() {
+                if refusals.len() >= 256 {
+                    refusals.clear();
                 }
-                keys.insert(self.session_key.clone());
+                refusals.insert(self.session_key.clone(), refused);
             }
             return self.request(settings, body).map(Some);
         }
@@ -292,11 +303,19 @@ pub(crate) fn provider_profile(
     Some(native::reasoning::present(profile, &service))
 }
 
-/// The services and models, by session key, that refused to stream to their account.
-fn unstreamed() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-    static KEYS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    KEYS.get_or_init(Default::default)
+/// What a service refused for a model and account.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Refused {
+    stream: bool,
+    summary: bool,
+}
+
+/// What services refused, by session key: a service, model and account.
+fn refusals() -> &'static std::sync::Mutex<std::collections::HashMap<String, Refused>> {
+    static REFUSALS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Refused>>,
+    > = std::sync::OnceLock::new();
+    REFUSALS.get_or_init(Default::default)
 }
 
 fn sessions() -> &'static std::sync::Mutex<std::collections::HashMap<String, Api>> {

@@ -93,6 +93,17 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
                 body["reasoning_effort"] = json!(effort.value());
             } else {
                 body["reasoning"] = json!({"effort":effort.value()});
+                // OpenAI's reasoning models stream nothing while they think unless asked
+                // for a summary of it. Only OpenAI's own address is asked, whose refusal
+                // for an unverified organization Janus knows and resends without it; a
+                // gateway may refuse the field in words of its own.
+                if api == Api::Responses
+                    && profile.kind == OpenAi
+                    && settings.official_openai()
+                    && effort != ReasoningEffort::Off
+                {
+                    body["reasoning"]["summary"] = json!("auto");
+                }
             }
         }
         AnthropicAdaptive | AnthropicBudget if api == Api::Anthropic => {

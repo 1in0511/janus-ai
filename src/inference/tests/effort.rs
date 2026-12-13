@@ -144,6 +144,58 @@ fn reasoning_parameters_follow_the_provider_and_model_not_a_universal_field() {
 }
 
 #[test]
+fn openai_is_asked_for_a_summary_of_the_thinking_until_it_refuses_one() {
+    let mut settings = configured(Provider::OpenAi, "gpt-5.4", Effort::High);
+    settings.connection.base_url = Provider::OpenAi.base_url().into();
+    // A key of its own: what a service refused is remembered by service, model and key.
+    settings.connection.api_key = "summary-fixture-key".into();
+    let body = crate::inference::protocol::request_body(&settings, &[]);
+    let wire = |settings: &Settings| {
+        let mut codec = crate::inference::codec::Codec::new(settings).unwrap();
+        codec.use_test_api(Api::Responses);
+        codec
+    };
+    let mut codec = wire(&settings);
+    let asked = codec.request(&settings, &body).unwrap().body;
+    assert_eq!(asked["reasoning"]["summary"], "auto", "{asked}");
+    // Not on Chat Completions, which has no summaries, and not at another address,
+    // which may refuse the field.
+    assert!(
+        request_body(&settings, &[], Api::Chat)["reasoning"]
+            .get("summary")
+            .is_none()
+    );
+    let mut gateway = settings.clone();
+    gateway.connection.base_url = "https://gateway.example/v1".into();
+    let elsewhere = request_body(&gateway, &[], Api::Responses);
+    assert_eq!(elsewhere["reasoning"]["effort"], "high");
+    assert!(
+        elsewhere["reasoning"].get("summary").is_none(),
+        "{elsewhere}"
+    );
+    // Refused for an organization that is not verified: resent without it, and not
+    // asked for again with this model and key.
+    let resent = codec
+        .retry(
+            &settings,
+            &body,
+            400,
+            "Your organization must be verified to generate reasoning summaries. Please go to: https://platform.openai.com/settings/organization/general and click on Verify Organization.",
+        )
+        .unwrap()
+        .expect("resent");
+    assert!(
+        resent.body["reasoning"].get("summary").is_none(),
+        "{}",
+        resent.body
+    );
+    assert_eq!(resent.body["reasoning"]["effort"], "high");
+    let later = wire(&settings).request(&settings, &body).unwrap().body;
+    assert!(later["reasoning"].get("summary").is_none(), "{later}");
+    assert_eq!(later["stream"], true);
+}
+
+#[test]
 fn unsupported_levels_and_custom_wire_formats_do_not_emit_invalid_controls() {
     let settings = configured(Provider::Gemini, "gemini-3-pro-preview", Effort::Medium);
     assert_eq!(

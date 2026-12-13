@@ -270,7 +270,10 @@ async fn attempt_turn(
         };
         progress(TurnProgress::Requesting);
         response = super::transport::send_wire(&http, settings, &codec, wire).await?;
-        if !response.status().is_success() {
+        // A service may refuse one thing after another, such as streaming a model and
+        // then summarizing its thinking; each is left out once.
+        let mut resent = 1;
+        while !response.status().is_success() {
             let second = response.status().as_u16();
             // The other protocol not being there either says nothing new: the first
             // refusal, such as a model that does not exist, is the one to read.
@@ -285,6 +288,14 @@ async fn attempt_turn(
             }
             let retry_after = super::recovery::retry_after(response.headers());
             let refusal = super::errors::refusal(response, &Secrets::of(settings)).await;
+            if resent < 3
+                && let Some(wire) = codec.retry(settings, &body, second, &refusal.message)?
+            {
+                resent += 1;
+                progress(TurnProgress::Requesting);
+                response = super::transport::send_wire(&http, settings, &codec, wire).await?;
+                continue;
+            }
             let mut failure = super::recovery::Failure::http(
                 second,
                 explained(second, refusal.message),
