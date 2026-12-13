@@ -113,7 +113,7 @@ impl Decoder {
             .tool_calls
             .keys()
             .next_back()
-            .map_or(0, |last| last + 1);
+            .map_or(0, |last| last.saturating_add(1));
         let Some(wire) = call["index"].as_u64() else {
             let known = id.and_then(|id| {
                 self.tool_calls

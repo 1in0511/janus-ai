@@ -11,6 +11,7 @@ mod model_contexts;
 mod providers;
 mod reasoning;
 mod requests;
+mod robustness;
 mod settings;
 mod streaming;
 pub(crate) mod support;

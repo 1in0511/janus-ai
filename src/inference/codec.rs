@@ -146,6 +146,14 @@ impl Codec {
     }
 
     pub(super) fn event(&mut self, value: Value) -> Result<Event> {
+        // Every protocol's events are objects: anything else, as `data: 0`, is damaged.
+        if !value.is_object() {
+            return Err(t!(
+                "无法解析模型流事件",
+                "Could not parse the model stream event"
+            )
+            .into());
+        }
         let result: Event = decode(native::decode::event(self.api, value, &mut self.state)?)?;
         if result.events.len() > 64 || result.opaque_patches.len() > 256 {
             return Err(t!(
