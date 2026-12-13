@@ -132,6 +132,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- On macOS, the system's own parts of Janus's panels, such as Cancel, New Folder and the sidebar of the folder picker and the save dialog, are in Chinese on a Chinese system (Simplified or Traditional) rather than in English; and on a Mac with two graphics chips, Janus no longer keeps the more powerful, battery-hungry one on while it is open.
 - On Windows, the keys a Chinese, Japanese or Korean input method uses for what it is composing are left to it: Enter confirming the text no longer also sends the message, starts a new line or saves a rename half-typed, Esc cancelling it no longer stops the reply or closes the dialog, and Backspace no longer takes a character out of the field too. The next Enter sends as usual.
 - A proxy exported in a shell profile, as `export https_proxy=127.0.0.1:7890`, now reaches model requests, remote MCP servers and the update check when Janus is opened from the Finder or a launcher, as it already reached commands and web tools; before, those went without it unless the system's proxy settings named one too. An address written without `http://` is taken as an HTTP proxy, as curl takes it.
 - When a model service cannot be reached and the only proxy found is a SOCKS one, such as `all_proxy=socks5://127.0.0.1:7890`, which Janus cannot use, the error says so and how to give it an HTTP proxy instead; the network settings say that only HTTP proxies can be used.

@@ -135,6 +135,13 @@ def package_macos(stage, binary_dir, version, output):
             "CFBundleShortVersionString": version,
             "LSMinimumSystemVersion": "12.0",
             "NSHighResolutionCapable": True,
+            # The languages Janus speaks, so the system's own panels, such as the
+            # folder picker's buttons and sidebar, follow a Chinese system too.
+            "CFBundleDevelopmentRegion": "en",
+            "CFBundleLocalizations": ["en", "zh-Hans", "zh-Hant"],
+            # Drawing with OpenGL turns on the discrete graphics chip of a Mac that
+            # has two, draining its battery, unless the bundle says it can use either.
+            "NSSupportsAutomaticGraphicsSwitching": True,
         }, plist)
     if identity:
         # The hardened runtime and a secure timestamp are what notarization requires.
