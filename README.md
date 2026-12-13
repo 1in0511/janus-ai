@@ -78,6 +78,8 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 2. Pick a model in the message field and send a message: that is a plain chat.
 3. To work on a project, click the workspace button beside the message field (Select workspace) and choose its folder. The model then reads, searches and edits its files and runs commands, as [Workspace commands](#workspace-commands) describes.
 
+**No API key yet?** Several services let you start free, within rate limits that change from time to time: Gemini through Google AI Studio, Groq, Mistral's Experiment plan, the `:free` models on OpenRouter, NVIDIA NIM, ModelScope's daily free calls and SiliconFlow's free models. Models can also run on the computer itself with Ollama or LM Studio. Working on files in a workspace takes a model that can call tools; one that cannot answers as in a plain chat.
+
 ### Everyday use
 
 - **Language and look**: The interface is in English or Simplified Chinese, following the system language; change it under Settings → General. Light and dark colors follow the system too, or can be fixed there.
