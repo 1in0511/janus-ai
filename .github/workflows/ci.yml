@@ -36,7 +36,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux build dependencies
         run: |
-          sudo apt-get update
+          # Only Ubuntu's own packages are needed: a third-party list the runner
+          # image carries, as packages.microsoft.com answering 403 once did, must
+          # not stop the build. Missing packages still fail the install below.
+          sudo apt-get update || true
           sudo apt-get install -y --no-install-recommends \
             libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev libxkbcommon-dev libxkbcommon-x11-dev
@@ -78,7 +81,10 @@ jobs:
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
+          # Only Ubuntu's own packages are needed: a third-party list the runner
+          # image carries, as packages.microsoft.com answering 403 once did, must
+          # not stop the build. Missing packages still fail the install below.
+          sudo apt-get update || true
           sudo apt-get install -y --no-install-recommends \
             libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev libxkbcommon-dev libxkbcommon-x11-dev \
