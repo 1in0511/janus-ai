@@ -78,8 +78,10 @@ impl<'a> Compound<'a> {
             let bytes = data.get(at..at + size)?;
             fat.extend(
                 bytes
-                    .chunks_exact(4)
-                    .map(|entry| u32::from_le_bytes(entry.try_into().unwrap_or_default())),
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|entry| u32::from_le_bytes(*entry)),
             );
         }
         let mut file = Self {
@@ -93,7 +95,12 @@ impl<'a> Compound<'a> {
             storages: Vec::new(),
         };
         let directory = file.chain(u32_at(data, 0x30)?, u64::MAX);
-        let entries: Vec<&[u8]> = directory.chunks_exact(128).collect();
+        let entries: Vec<&[u8]> = directory
+            .as_chunks::<128>()
+            .0
+            .iter()
+            .map(|entry| &entry[..])
+            .collect();
         let root = entries.first()?;
         if root[0x42] == 5 {
             file.mini_stream = file.chain(u32_at(root, 0x74)?, u64::from(u32_at(root, 0x78)?));
@@ -114,8 +121,10 @@ impl<'a> Compound<'a> {
             waiting.push((u32_at(entry, 0x48)?, prefix.clone(), depth));
             let length = usize::from(u16_at(entry, 0x40)?).min(64);
             let units: Vec<u16> = entry[..length]
-                .chunks_exact(2)
-                .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|unit| u16::from_le_bytes(*unit))
                 .take_while(|&unit| unit != 0)
                 .collect();
             let name = format!("{prefix}{}", String::from_utf16_lossy(&units));
@@ -135,8 +144,10 @@ impl<'a> Compound<'a> {
         file.storages.sort_unstable();
         let mini_fat = file.chain(u32_at(data, 0x3c)?, u64::MAX);
         file.mini_fat = mini_fat
-            .chunks_exact(4)
-            .map(|entry| u32::from_le_bytes(entry.try_into().unwrap_or_default()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|entry| u32::from_le_bytes(*entry))
             .collect();
         Some(file)
     }

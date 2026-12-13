@@ -111,10 +111,10 @@ pub(super) fn show(
                 Stroke::new(1.0_f32, theme::palette(ui.ctx()).border),
             );
         });
-        if openness >= 1. {
-            if let Some(thinking_preview) = thinking_preview {
-                *preview = Some(thinking_preview);
-            }
+        if openness >= 1.
+            && let Some(thinking_preview) = thinking_preview
+        {
+            *preview = Some(thinking_preview);
         }
     });
     ui.data_mut(|data| data.insert_temp(id, state));

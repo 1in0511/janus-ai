@@ -24,6 +24,24 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all -- --check
 
+  # The oldest Rust that Cargo.toml's rust-version and the README promise. Stable alone
+  # would not notice code or a dependency update that needs a newer one, as the let
+  # chains did while 1.85 was still stated.
+  msrv:
+    name: Minimum Rust (1.88)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - run: cargo check --locked --all-targets
+
   check:
     # All three platforms: the tree has 55 cfg(target_os = "macos") sites and 7
     # cfg(windows) blocks, and the broken test in 1.0.2 was Windows-only, so a

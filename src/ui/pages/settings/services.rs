@@ -157,10 +157,10 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
             }
         }
     });
-    if !action.edited {
-        if let ConnectionStatus::Failed(error) = status {
-            ui.colored_label(theme::palette(ui.ctx()).error_text(), error);
-        }
+    if !action.edited
+        && let ConnectionStatus::Failed(error) = status
+    {
+        ui.colored_label(theme::palette(ui.ctx()).error_text(), error);
     }
     ui.add_space(16.);
     egui::CollapsingHeader::new(t!("网络代理", "Network proxy")).show(ui, |ui| {

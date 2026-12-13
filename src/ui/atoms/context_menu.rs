@@ -47,14 +47,14 @@ pub(crate) fn context_menu(ui: &Ui, response: &Response, items: &[MenuItem<'_>])
         return None;
     }
     let position_id = id.with("position");
-    if response.secondary_clicked() {
-        if let Some(mut position) = ui.input(|input| input.pointer.interact_pos()) {
-            if let Some(from_global) = ui.ctx().layer_transform_from_global(response.layer_id) {
-                position = from_global * position;
-            }
-            ui.data_mut(|data| data.insert_temp(position_id, position));
-            ui.memory_mut(|memory| memory.open_popup(id));
+    if response.secondary_clicked()
+        && let Some(mut position) = ui.input(|input| input.pointer.interact_pos())
+    {
+        if let Some(from_global) = ui.ctx().layer_transform_from_global(response.layer_id) {
+            position = from_global * position;
         }
+        ui.data_mut(|data| data.insert_temp(position_id, position));
+        ui.memory_mut(|memory| memory.open_popup(id));
     }
     if !ui.memory(|memory| memory.is_popup_open(id)) {
         return None;

@@ -307,10 +307,10 @@ fn charset(label: &str) -> Option<(&'static std::ffi::CStr, u32)> {
 }
 
 fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return None;
     }
-    char::decode_utf16(bytes.chunks_exact(2).map(|pair| unit([pair[0], pair[1]])))
+    char::decode_utf16(bytes.as_chunks::<2>().0.iter().map(|pair| unit(*pair)))
         .collect::<Result<String, _>>()
         .ok()
 }

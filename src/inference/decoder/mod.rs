@@ -93,12 +93,13 @@ impl Decoder {
         let mut thinking = self.thinking();
         // Only for a reply that did not open the tag itself, from a service that sent
         // no thinking of its own.
-        if !self.inline.opened() && thinking.trim().is_empty() {
-            if let Some((before, after)) = inline::closed_only(&text) {
-                thinking = before.to_owned();
-                self.inline_thinking = before.to_owned();
-                text = after.to_owned();
-            }
+        if !self.inline.opened()
+            && thinking.trim().is_empty()
+            && let Some((before, after)) = inline::closed_only(&text)
+        {
+            thinking = before.to_owned();
+            self.inline_thinking = before.to_owned();
+            text = after.to_owned();
         }
         let mut output = Vec::new();
         if let Some(opaque) = self.codec.opaque {

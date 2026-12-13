@@ -49,15 +49,15 @@ pub(super) fn paint(
     };
     crate::ui::content::find::mark(ui, marks, &galley, origin);
     super::super::math::paint(ui, &formulas, &galley, origin, response.id);
-    if let Some(stream) = style.stream {
-        if let Some(row) = galley.rows.last() {
-            let tail = row
-                .glyphs
-                .last()
-                .map(|glyph| glyph.logical_rect())
-                .unwrap_or(row.rect);
-            stream.tail(tail.translate(origin.to_vec2()));
-        }
+    if let Some(stream) = style.stream
+        && let Some(row) = galley.rows.last()
+    {
+        let tail = row
+            .glyphs
+            .last()
+            .map(|glyph| glyph.logical_rect())
+            .unwrap_or(row.rect);
+        stream.tail(tail.translate(origin.to_vec2()));
     }
     for (section, url) in links {
         for (index, row) in galley.rows.iter().enumerate() {

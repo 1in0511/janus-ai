@@ -107,10 +107,10 @@ fn panels(source: &str) -> Vec<Panel> {
             } else if depth == 1 {
                 if !tag.closing && summary_start.is_none() && summary.is_none() {
                     summary_start = Some(tag.range.end);
-                } else if tag.closing {
-                    if let Some(from) = summary_start.take() {
-                        summary = Some((from..tag.range.start, tag.range.end));
-                    }
+                } else if tag.closing
+                    && let Some(from) = summary_start.take()
+                {
+                    summary = Some((from..tag.range.start, tag.range.end));
                 }
             }
         }

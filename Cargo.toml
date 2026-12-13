@@ -2,7 +2,7 @@
 name = "janus"
 version = "1.0.2"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Desktop agent that rebuilds a bounded context for every model call instead of compacting its history"
 license = "Apache-2.0"
 repository = "https://github.com/1in0511/janus-ai"

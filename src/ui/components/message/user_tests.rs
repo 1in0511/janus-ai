@@ -103,15 +103,16 @@ fn attachments_set_only_the_width_they_need_and_keep_overflow_inside_the_bubble(
             assert!((rect.right() - bounds.right()).abs() < 1.);
             assert!(rect.left() >= bounds.left() - 1.);
             for shape in &output.shapes {
-                if let egui::Shape::Rect(card) = &shape.shape {
-                    if card.fill == theme::palette(&context).main && card.corner_radius.nw == 8 {
-                        let visible = card.rect.intersect(shape.clip_rect);
-                        if visible.is_positive() {
-                            assert!(
-                                rect.contains_rect(visible),
-                                "width {width}, attachments {count}: bubble {rect:?}, visible card {visible:?}"
-                            );
-                        }
+                if let egui::Shape::Rect(card) = &shape.shape
+                    && card.fill == theme::palette(&context).main
+                    && card.corner_radius.nw == 8
+                {
+                    let visible = card.rect.intersect(shape.clip_rect);
+                    if visible.is_positive() {
+                        assert!(
+                            rect.contains_rect(visible),
+                            "width {width}, attachments {count}: bubble {rect:?}, visible card {visible:?}"
+                        );
                     }
                 }
             }

@@ -130,10 +130,10 @@ impl JanusApp {
         if context.input(|input| input.viewport().close_requested()) {
             self.close_requested(context);
         }
-        if self.page == Page::Chat {
-            if let Some(id) = self.state.selected {
-                self.unseen.remove(&id);
-            }
+        if self.page == Page::Chat
+            && let Some(id) = self.state.selected
+        {
+            self.unseen.remove(&id);
         }
         if let Some(kind) = self.attention.take() {
             // The system stops asking once the window comes to the front.
@@ -352,10 +352,8 @@ impl JanusApp {
                 dismiss = ui.button(t!("关闭", "Dismiss")).clicked();
             });
         });
-        if open {
-            if let Err(error) = super::settings_data::open_folder(&crate::crash::directory()) {
-                self.show_toast(error, true);
-            }
+        if open && let Err(error) = super::settings_data::open_folder(&crate::crash::directory()) {
+            self.show_toast(error, true);
         }
         if report {
             context.open_url(egui::OpenUrl::new_tab(concat!(

@@ -79,10 +79,10 @@ fn terminating_or_killing_the_app_owner_stops_servers_and_cleans_private_directo
             // A sandboxed server in a debug build can take a while on a busy runner.
             let deadline = Instant::now() + Duration::from_secs(20);
             let state: Value = loop {
-                if let Ok(text) = fs::read_to_string(root.join("server-state")) {
-                    if let Ok(state) = serde_json::from_str(&text) {
-                        break state;
-                    }
+                if let Ok(text) = fs::read_to_string(root.join("server-state"))
+                    && let Ok(state) = serde_json::from_str(&text)
+                {
+                    break state;
                 }
                 assert!(
                     owner.0.try_wait().unwrap().is_none(),

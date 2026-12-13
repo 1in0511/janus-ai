@@ -83,14 +83,13 @@ pub(super) fn image(ui: &mut egui::Ui, node: &Node<'_>, style: InlineStyle<'_>) 
                 save_copy(&path);
             }
         }
-        if let Some(url) = style.link {
-            if response
+        if let Some(url) = style.link
+            && response
                 .interact(egui::Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
-            {
-                super::inline::follow(ui, url, style);
-            }
+        {
+            super::inline::follow(ui, url, style);
         }
         if let Some(stream) = style.stream {
             stream.block_tail(response.rect);

@@ -553,10 +553,11 @@ fn sign_in(
             } else if signed_in {
                 ui.weak(t!("已登录", "Signed in"));
             }
-            if signed_in && ui.small_button(t!("退出登录", "Sign out")).clicked() {
-                if let Err(error) = oauth::sign_out(url) {
-                    ui.colored_label(theme::palette(ui.ctx()).error_text(), error);
-                }
+            if signed_in
+                && ui.small_button(t!("退出登录", "Sign out")).clicked()
+                && let Err(error) = oauth::sign_out(url)
+            {
+                ui.colored_label(theme::palette(ui.ctx()).error_text(), error);
             }
         }
     });

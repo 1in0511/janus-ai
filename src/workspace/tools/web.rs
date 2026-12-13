@@ -365,7 +365,7 @@ fn body_text(body: &[u8], kind: &str) -> String {
         (b"\xfe\xff", u16::from_be_bytes),
     ] {
         if let Some(rest) = body.strip_prefix(mark) {
-            let units = rest.chunks_exact(2).map(|pair| unit([pair[0], pair[1]]));
+            let units = rest.as_chunks::<2>().0.iter().map(|&pair| unit(pair));
             return char::decode_utf16(units)
                 .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
                 .collect();

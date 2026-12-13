@@ -138,11 +138,11 @@ impl JanusApp {
     /// Whether a request can start in the chat at `index`: its workspace is there, and a
     /// service and model are set up.
     fn ready_for(&mut self, index: Option<usize>) -> bool {
-        if let Some(index) = index {
-            if let Err(error) = Workspace::restore(self.state.chats[index].workspace.as_deref()) {
-                self.show_toast(error, true);
-                return false;
-            }
+        if let Some(index) = index
+            && let Err(error) = Workspace::restore(self.state.chats[index].workspace.as_deref())
+        {
+            self.show_toast(error, true);
+            return false;
         }
         let settings = &self.state.settings;
         if !settings
@@ -216,10 +216,9 @@ impl JanusApp {
             .tool_sessions
             .get(&id)
             .is_some_and(|tools| tools.connectors_only() != workspace.is_none())
+            && let Some(tools) = self.tool_sessions.remove(&id)
         {
-            if let Some(tools) = self.tool_sessions.remove(&id) {
-                tools.shutdown();
-            }
+            tools.shutdown();
         }
         let tools = match &workspace {
             Some(workspace) => Some(

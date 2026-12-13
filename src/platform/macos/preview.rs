@@ -140,14 +140,14 @@ impl InlinePreview {
     }
 
     fn hide(&mut self) {
-        if let Some(content) = &mut self.content {
-            if content.visible {
-                content.host.setHidden(true);
-                if let Some(window) = self.parent.window() {
-                    let _ = window.makeFirstResponder(Some(&self.parent));
-                }
-                content.visible = false;
+        if let Some(content) = &mut self.content
+            && content.visible
+        {
+            content.host.setHidden(true);
+            if let Some(window) = self.parent.window() {
+                let _ = window.makeFirstResponder(Some(&self.parent));
             }
+            content.visible = false;
         }
     }
 }

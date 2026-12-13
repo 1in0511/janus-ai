@@ -72,11 +72,11 @@ fn equations_fit_narrow_pages_follow_the_theme_and_invalid_input_stays_readable(
             render(&context, &source, width);
             let output = render(&context, &source, width);
             for shape in &output.shapes {
-                if let egui::Shape::Rect(rect) = &shape.shape {
-                    if rect.brush.is_some() {
-                        assert!(rect.rect.right() <= width - 7., "formula must not overflow");
-                        assert_eq!(rect.fill, context.style().visuals.text_color());
-                    }
+                if let egui::Shape::Rect(rect) = &shape.shape
+                    && rect.brush.is_some()
+                {
+                    assert!(rect.rect.right() <= width - 7., "formula must not overflow");
+                    assert_eq!(rect.fill, context.style().visuals.text_color());
                 }
             }
             assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains(r"\unknown{x}"))));

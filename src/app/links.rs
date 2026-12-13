@@ -435,10 +435,10 @@ async fn read_all(
 pub(super) fn query(text: &str) -> Option<String> {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut query: String = line.chars().take(200).collect();
-    if query.len() < line.len() {
-        if let Some(space) = query.rfind(' ') {
-            query.truncate(space);
-        }
+    if query.len() < line.len()
+        && let Some(space) = query.rfind(' ')
+    {
+        query.truncate(space);
     }
     (!query.is_empty()).then_some(query)
 }

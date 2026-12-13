@@ -98,10 +98,11 @@ fn show_step(ui: &mut egui::Ui, step: &Step, preview: &mut Option<content::Previ
     atoms::animated_body(ui, id, openness, open, |ui| {
         details::show(ui, step, &mut detail_preview)
     });
-    if open && openness >= 1. {
-        if let Some(detail_preview) = detail_preview {
-            *preview = Some(detail_preview);
-        }
+    if open
+        && openness >= 1.
+        && let Some(detail_preview) = detail_preview
+    {
+        *preview = Some(detail_preview);
     }
     if !open && openness <= 0. && step.status == StepStatus::Running {
         let arguments: serde_json::Value =
@@ -173,10 +174,11 @@ pub(crate) fn show(
             }
             files::show(ui, steps, &mut run_preview);
         });
-        if open && openness >= 1. {
-            if let Some(run_preview) = run_preview {
-                *preview = Some(run_preview);
-            }
+        if open
+            && openness >= 1.
+            && let Some(run_preview) = run_preview
+        {
+            *preview = Some(run_preview);
         }
     });
 }

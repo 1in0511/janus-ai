@@ -78,8 +78,10 @@ fn atom_text(stream: &[u8], atom: Record) -> String {
     let data = &stream[atom.start..atom.end];
     let text = if atom.kind == TEXT_CHARACTERS {
         let units: Vec<u16> = data
-            .chunks_exact(2)
-            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|unit| u16::from_le_bytes(*unit))
             .collect();
         String::from_utf16_lossy(&units)
     } else {

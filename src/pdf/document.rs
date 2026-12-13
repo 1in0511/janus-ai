@@ -665,8 +665,10 @@ fn inflate(data: &[u8], limit: usize) -> Vec<u8> {
 fn text_string(bytes: &[u8]) -> String {
     if let Some(units) = bytes.strip_prefix(&[0xfe, 0xff]) {
         let units: Vec<u16> = units
-            .chunks_exact(2)
-            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_be_bytes(*pair))
             .collect();
         return String::from_utf16_lossy(&units);
     }

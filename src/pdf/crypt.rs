@@ -56,8 +56,8 @@ impl Decryptor {
             let mut key = standard.user_key.get(..32)?.to_vec();
             let cipher = Aes::new(&intermediate);
             let mut previous = [0u8; 16];
-            for block in key.chunks_exact_mut(16) {
-                let encrypted: [u8; 16] = block.try_into().expect("16 bytes");
+            for block in key.as_chunks_mut::<16>().0 {
+                let encrypted = *block;
                 let mut plain = cipher.decrypt(encrypted);
                 for (byte, before) in plain.iter_mut().zip(previous) {
                     *byte ^= before;
@@ -140,8 +140,8 @@ fn hash_2b(revision: u32, password: &[u8], salt: &[u8], user: &[u8]) -> [u8; 32]
         let cipher = Aes::new(&k[..16]);
         let mut previous: [u8; 16] = k[16..32].try_into().expect("16 bytes");
         let mut encrypted = Vec::with_capacity(block.len());
-        for chunk in block.chunks_exact(16) {
-            let mut input: [u8; 16] = chunk.try_into().expect("16 bytes");
+        for chunk in block.as_chunks::<16>().0 {
+            let mut input = *chunk;
             for (byte, before) in input.iter_mut().zip(previous) {
                 *byte ^= before;
             }
@@ -174,8 +174,8 @@ fn aes_cbc(key: &[u8], data: &[u8]) -> Vec<u8> {
     let cipher = Aes::new(key);
     let mut previous = *iv;
     let mut out = Vec::with_capacity(rest.len());
-    for chunk in rest.chunks_exact(16) {
-        let block: [u8; 16] = chunk.try_into().expect("16 bytes");
+    for chunk in rest.as_chunks::<16>().0 {
+        let block = *chunk;
         let plain = cipher.decrypt(block);
         out.extend(
             plain
@@ -222,7 +222,7 @@ fn md5(data: &[u8]) -> [u8; 16] {
     }
     message.extend(((data.len() as u64).wrapping_mul(8)).to_le_bytes());
     let mut state = [0x6745_2301u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
-    for chunk in message.chunks_exact(64) {
+    for chunk in message.as_chunks::<64>().0 {
         let words: [u32; 16] = std::array::from_fn(|i| {
             u32::from_le_bytes(chunk[4 * i..4 * i + 4].try_into().expect("4 bytes"))
         });
@@ -248,8 +248,8 @@ fn md5(data: &[u8]) -> [u8; 16] {
         }
     }
     let mut out = [0u8; 16];
-    for (bytes, value) in out.chunks_exact_mut(4).zip(state) {
-        bytes.copy_from_slice(&value.to_le_bytes());
+    for (bytes, value) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
+        *bytes = value.to_le_bytes();
     }
     out
 }
@@ -333,10 +333,7 @@ impl Aes {
     fn new(key: &[u8]) -> Self {
         let words = if key.len() >= 32 { 8 } else { 4 };
         let rounds = words + 6;
-        let mut schedule: Vec<[u8; 4]> = key[..4 * words]
-            .chunks_exact(4)
-            .map(|word| word.try_into().expect("4 bytes"))
-            .collect();
+        let mut schedule: Vec<[u8; 4]> = key[..4 * words].as_chunks::<4>().0.to_vec();
         let mut constant = 1u8;
         for index in words..4 * (rounds + 1) {
             let mut word = schedule[index - 1];
@@ -352,7 +349,9 @@ impl Aes {
             schedule.push(std::array::from_fn(|i| earlier[i] ^ word[i]));
         }
         let keys = schedule
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|block| std::array::from_fn(|i| block[i / 4][i % 4]))
             .collect();
         Self { keys }
@@ -366,7 +365,7 @@ impl Aes {
             // Row r moves r places left; the block is column by column.
             block = std::array::from_fn(|i| block[(i + 4 * (i % 4)) % 16]);
             if round != last {
-                for column in block.chunks_exact_mut(4) {
+                for column in block.as_chunks_mut::<4>().0 {
                     let [a, b, c, d] = [column[0], column[1], column[2], column[3]];
                     let [i, j, k, l] = [a, b, c, d].map(usize::from);
                     column[0] = TIMES_2[i] ^ TIMES_3[j] ^ c ^ d;
@@ -388,7 +387,7 @@ impl Aes {
             block = block.map(|byte| INVERSE_SBOX[usize::from(byte)]);
             add(&mut block, &self.keys[round]);
             if round != 0 {
-                for column in block.chunks_exact_mut(4) {
+                for column in block.as_chunks_mut::<4>().0 {
                     let [a, b, c, d] =
                         [column[0], column[1], column[2], column[3]].map(usize::from);
                     column[0] = TIMES_14[a] ^ TIMES_11[b] ^ TIMES_13[c] ^ TIMES_9[d];

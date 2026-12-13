@@ -464,11 +464,10 @@ impl Chat {
             if let super::execution::StepUpdate::Snapshot(step) = &mut update {
                 if step.kind == super::execution::StepKind::Model
                     && step.status == super::execution::StepStatus::Completed
+                    && let Some(message) = self.messages.get_mut(trace.message)
                 {
-                    if let Some(message) = self.messages.get_mut(trace.message) {
-                        message.reasoning_content = step.reasoning_content.clone();
-                        self.revisions.message(trace.message);
-                    }
+                    message.reasoning_content = step.reasoning_content.clone();
+                    self.revisions.message(trace.message);
                 }
                 step.text_offset = self.messages.get(trace.message).map(|m| m.content.len());
             }

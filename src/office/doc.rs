@@ -101,9 +101,11 @@ pub(super) fn text(data: &[u8], budget: usize) -> Result<String, Problem> {
                 .get(from..from.saturating_add(characters.saturating_mul(2)))
                 .unwrap_or_default();
             let mut units = bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .enumerate()
-                .map(|(index, unit)| (from + index * 2, u16::from_le_bytes([unit[0], unit[1]])));
+                .map(|(index, unit)| (from + index * 2, u16::from_le_bytes(*unit)));
             let mut pending = None;
             for (at, unit) in units.by_ref() {
                 match (pending.take(), unit) {

@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/rust-1.85%2B%20%C2%B7%20edition%202024-orange?style=flat-square&logo=rust" alt="Rust 1.85+, edition 2024">
+  <img src="https://img.shields.io/badge/rust-1.88%2B%20%C2%B7%20edition%202024-orange?style=flat-square&logo=rust" alt="Rust 1.88+, edition 2024">
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square" alt="Platform: macOS | Windows | Linux">
   <img src="https://img.shields.io/badge/GUI-egui%20%2F%20eframe%200.31-5c6bc0?style=flat-square" alt="GUI: egui / eframe 0.31">
   <img src="https://img.shields.io/badge/version-1.0.2-green?style=flat-square" alt="Version 1.0.2">
@@ -51,7 +51,7 @@ macOS・Windows・Linux 向けのインストーラーは [Releases](https://git
 
 インターフェースは英語と簡体字中国語に対応し、システムの言語に従います（それ以外の言語では英語）。「Settings → General」で切り替えられます。ライト／ダークの配色もシステムに従い、同じ場所で固定できます。Cmd+K（Ctrl+K）で全チャットを検索し、Cmd+F（Ctrl+F）で開いているチャット内の文字を探して、それを含むメッセージへ順に移動できます。チャットを右クリックすると上部に固定できます。返信の下の分岐ボタンを押すと、その時点から新しいチャットで続けられるため、別の方向を試しても元の会話は消えません。その横のモデル名から、別のモデルで返信を生成し直せます。ワークスペースのないチャットでは以前の返信も残り、返信の横の矢印で切り替えられます（最大 10 件）。新しいチャットには、最初の返信のあとでモデルが短いタイトルを付けます。入力欄の横にある目のボタンでワークスペースのチャットを読み取り専用にでき、モデルはファイルの読み取り・検索・調べものだけを行い、ファイルの変更、コマンドの実行、MCP ツールの使用はせず、代わりに行う変更を説明します。返信の生成中に Enter を押すと返信を止めてすぐ送信し、隣の時計ボタン（または Tab）なら返信が終わるのを待ってから自動で送信します。ワークスペースの横にある星のボタンで、そのチャットだけの指示（演じる役割など）を設定できます。「Settings → General」に保存したプロンプトは、入力欄で / を打つと選べます。ワークスペースのある会話では、@ とファイル名の一部を打つと、ワークスペースのファイルのパスをメッセージに書き込めます。ワークスペースのボタンは他のチャットで最近使ったフォルダーを一覧し、ダイアログを開かずに選べます。初回起動時にこのコンピューターで Ollama か LM Studio が動いていれば、ワンクリックで接続できます。サービスの「Advanced connection」でリクエストパラメーター（`{"temperature": 0.7}` のような JSON オブジェクト）を設定すると、そのサービスへのすべてのリクエストに加わります。同じ場所でリクエストヘッダーも設定でき、Cloudflare AI Gateway、Portkey、Helicone など独自のヘッダーを求めるゲートウェイに使えます。サービスが一覧に出さないモデル（Azure OpenAI のデプロイ名やゲートウェイの別名など）は、同じ場所の「Custom models」に書けます。Azure OpenAI は OpenAI のプリセットで、リソースのキー、アドレス `https://<リソース名>.openai.azure.com/openai/v1`、デプロイ名を「Custom models」に設定すれば使えます。Gemini など絵を描くモデルが描いた画像は返信の中に表示され、データフォルダーの `images/` に保存されます。画像を右クリックすると別の場所に保存できます。次のメッセージにはその画像が添えられるので、続けて手直しを頼めます。メッセージには画像、PDF、テキストファイル、Word・Excel・PowerPoint ファイル（旧形式の `.doc`・`.xls`・`.ppt` を含む）、LibreOffice の OpenDocument ファイル、EPUB 電子書籍、RTF ファイル、メール（`.eml` と Outlook の `.msg`。添付ファイルの文字も含む）、ZIP・tar・gzip アーカイブ（ファイル一覧と、読めるファイルの文字）、Jupyter ノートブック（画像データを除く）を添付できます（これらは文字に変換して保存するので、どのモデルでも読めます。ワークスペースのチャットでは `read_file` でも読めます）。PDF を直接読めないサービス（DeepSeek、Ollama、LM Studio などの Chat Completions サービス）や、長すぎる PDF（100 ページ超）では、Janus が PDF の文字をページごとに取り出して送ります。コピーや印刷だけを制限した暗号化 PDF も読めます。入力欄に長い文字（ログなど）を貼り付けると、テキストファイルとして添付され、入力欄が重くなりません。添付ファイルをクリックすると、その中身やモデルが受け取る文字を確認できます。Shift-JIS、EUC-KR、Big5、GBK のテキストファイル（日本語版 Excel が保存する CSV など）は、それぞれのエンコーディングで読み込みます。返信は Markdown の表、脚注、タスクリストに対応し、`$…$`、`$$…$$`、`\(…\)`、`\[…\]` で書かれた数式は数式として組まれます。コードはハイライトされ、HTML と SVG はその場でプレビューするか、ブラウザで開けます。
 
-ソースから実行（Rust 1.85 以上）：
+ソースから実行（Rust 1.88 以上）：
 
 ```sh
 cargo run --locked --bin janus

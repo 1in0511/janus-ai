@@ -88,10 +88,10 @@ impl TokenUsage {
         if let Some(output) = self.output {
             parts.push(tf!("输出 {output} tokens", "Output {output} tokens"));
         }
-        if parts.is_empty() {
-            if let Some(total) = self.total {
-                parts.push(tf!("共 {total} tokens", "Total {total} tokens"));
-            }
+        if parts.is_empty()
+            && let Some(total) = self.total
+        {
+            parts.push(tf!("共 {total} tokens", "Total {total} tokens"));
         }
         if let Some(reasoning) = self.reasoning.filter(|count| *count > 0) {
             let label = if self.output.is_some() && !self.reasoning_separate {

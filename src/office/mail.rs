@@ -526,8 +526,10 @@ fn property(
     let text = match file.stream(&at("001F")) {
         Some(bytes) => {
             let units: Vec<u16> = bytes
-                .chunks_exact(2)
-                .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|unit| u16::from_le_bytes(*unit))
                 .collect();
             String::from_utf16_lossy(&units)
         }
@@ -547,7 +549,9 @@ fn fixed(file: &super::compound::Compound, path: &str, top: bool) -> HashMap<u32
     let data = file.stream(&name).unwrap_or_default();
     let entries = data.get(if top { 32 } else { 24 }..).unwrap_or_default();
     entries
-        .chunks_exact(16)
+        .as_chunks::<16>()
+        .0
+        .iter()
         .map(|entry| {
             let tag = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
             let value = u64::from_le_bytes(entry[8..16].try_into().unwrap_or_default());

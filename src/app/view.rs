@@ -83,10 +83,10 @@ impl JanusApp {
             (chat.id, chat.revision(), &chat.title).hash(&mut hasher);
         }
         let signature = hasher.finish();
-        if let Some((cached, matches)) = &self.search_cache {
-            if *cached == signature {
-                return Some(matches.clone());
-            }
+        if let Some((cached, matches)) = &self.search_cache
+            && *cached == signature
+        {
+            return Some(matches.clone());
         }
         let matches: std::rc::Rc<[u64]> = self
             .state
@@ -337,21 +337,21 @@ impl JanusApp {
             }
         }
         self.dirty |= action.draft_changed;
-        if let Some(position) = action.remove_attachment {
-            if position < self.state.chats[index].draft_attachments.len() {
-                self.state.chats[index].draft_attachments.remove(position);
-                self.state.chats[index].touch();
-                self.dirty = true;
-            }
+        if let Some(position) = action.remove_attachment
+            && position < self.state.chats[index].draft_attachments.len()
+        {
+            self.state.chats[index].draft_attachments.remove(position);
+            self.state.chats[index].touch();
+            self.dirty = true;
         }
-        if action.edit_last && !self.active.contains_key(&self.state.chats[index].id) {
-            if let Some(position) = self.state.chats[index]
+        if action.edit_last
+            && !self.active.contains_key(&self.state.chats[index].id)
+            && let Some(position) = self.state.chats[index]
                 .messages
                 .iter()
                 .rposition(|message| message.role == crate::domain::Role::User)
-            {
-                self.edit_message(position);
-            }
+        {
+            self.edit_message(position);
         }
         if action.attach {
             self.choose_attachments();
@@ -563,10 +563,10 @@ impl JanusApp {
         match action {
             conversation::Action::None => return,
             conversation::Action::StopProcess(session) => {
-                if let Some(tools) = self.tool_sessions.get(&id) {
-                    if let Err(error) = tools.terminals().stop(&session) {
-                        self.show_toast(error, true);
-                    }
+                if let Some(tools) = self.tool_sessions.get(&id)
+                    && let Err(error) = tools.terminals().stop(&session)
+                {
+                    self.show_toast(error, true);
                 }
             }
             conversation::Action::Edit(position) => self.edit_message(position),

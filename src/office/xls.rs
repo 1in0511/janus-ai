@@ -87,8 +87,10 @@ fn characters(data: &[u8], at: usize, count: usize, wide: bool) -> (String, usiz
     if wide {
         let count = count.min(available / 2);
         let units: Vec<u16> = data[at..at + count * 2]
-            .chunks_exact(2)
-            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|unit| u16::from_le_bytes(*unit))
             .collect();
         (String::from_utf16_lossy(&units), at + count * 2)
     } else {
@@ -423,7 +425,9 @@ fn sheet(
             (0x00bd, Some((row, first))) => {
                 let mut more = true;
                 for (index, pair) in data[4..data.len().saturating_sub(2).max(4)]
-                    .chunks_exact(6)
+                    .as_chunks::<6>()
+                    .0
+                    .iter()
                     .enumerate()
                 {
                     let style = u16_at(pair, 0);

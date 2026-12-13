@@ -535,17 +535,17 @@ impl SessionTools {
             }
             let mut disabled = std::mem::take(&mut *self.0.swept_meanwhile.lock().unwrap());
             disabled.extend(self.sweep_git());
-            if !disabled.is_empty() {
-                if let Ok(Value::Object(mut output)) = serde_json::from_str(&result.output) {
-                    output.insert(
+            if !disabled.is_empty()
+                && let Ok(Value::Object(mut output)) = serde_json::from_str(&result.output)
+            {
+                output.insert(
                         "git_settings_disabled".into(),
                         json!({
                             "items": disabled,
                             "reason": "Git would run these whenever the user or an editor runs git here, outside Janus and without asking, so Janus commented them out or renamed them. Tell the user if the task needed them; they can re-enable them by hand.",
                         }),
                     );
-                    result.output = Value::Object(output).to_string();
-                }
+                result.output = Value::Object(output).to_string();
             }
         }
         result

@@ -29,10 +29,10 @@ pub(crate) fn show(
             ui.add(egui::Label::new(body).wrap());
             ui.add_space(16.);
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(alternative) = alternative {
-                    if ui.button(RichText::new(alternative).strong()).clicked() {
-                        action = Action::Alternative;
-                    }
+                if let Some(alternative) = alternative
+                    && ui.button(RichText::new(alternative).strong()).clicked()
+                {
+                    action = Action::Alternative;
                 }
                 let danger = theme::palette(ui.ctx()).error_text();
                 if ui.button(RichText::new(confirm).color(danger)).clicked() {

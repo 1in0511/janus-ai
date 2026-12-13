@@ -605,14 +605,14 @@ async fn discover(
             continue;
         };
         let text = |key: &str| found[key].as_str().map(str::to_owned);
-        if let Some(methods) = found["code_challenge_methods_supported"].as_array() {
-            if !methods.iter().any(|method| method == "S256") {
-                return Err(t!(
-                    "这个服务器不支持 PKCE（S256），无法安全登录",
-                    "This server does not support PKCE (S256), so Janus cannot sign in safely"
-                )
-                .into());
-            }
+        if let Some(methods) = found["code_challenge_methods_supported"].as_array()
+            && !methods.iter().any(|method| method == "S256")
+        {
+            return Err(t!(
+                "这个服务器不支持 PKCE（S256），无法安全登录",
+                "This server does not support PKCE (S256), so Janus cannot sign in safely"
+            )
+            .into());
         }
         if let (Some(authorization), Some(token)) =
             (text("authorization_endpoint"), text("token_endpoint"))

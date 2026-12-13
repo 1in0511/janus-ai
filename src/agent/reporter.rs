@@ -107,10 +107,9 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
         if matches!(
             &progress,
             TurnProgress::Receiving | TurnProgress::ToolPreparing(_)
-        ) {
-            if let Some(step) = self.steps.get_mut(&self.model_id) {
-                step.finish_thinking();
-            }
+        ) && let Some(step) = self.steps.get_mut(&self.model_id)
+        {
+            step.finish_thinking();
         }
         if let TurnProgress::Restarting { attempt, delay } = progress {
             self.restart(attempt, delay);

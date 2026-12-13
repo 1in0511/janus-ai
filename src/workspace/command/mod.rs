@@ -34,7 +34,9 @@ fn utf16_order(bytes: &[u8]) -> Option<(usize, bool)> {
     } else if cfg!(windows)
         && bytes.len() >= 8
         && bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .filter(|pair| pair[0] != 0 && pair[1] == 0)
             .count()
             >= bytes.len().div_ceil(6)
@@ -46,11 +48,11 @@ fn utf16_order(bytes: &[u8]) -> Option<(usize, bool)> {
 }
 
 fn utf16_text(data: &[u8], big_endian: bool) -> String {
-    let units = data.chunks_exact(2).map(|p| {
+    let units = data.as_chunks::<2>().0.iter().map(|&pair| {
         if big_endian {
-            u16::from_be_bytes([p[0], p[1]])
+            u16::from_be_bytes(pair)
         } else {
-            u16::from_le_bytes([p[0], p[1]])
+            u16::from_le_bytes(pair)
         }
     });
     char::decode_utf16(units)

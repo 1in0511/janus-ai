@@ -100,8 +100,10 @@ fn find(file: &mut (impl Read + Seek), wanted: impl Fn(&str) -> bool) -> Option<
             let body = extra.get(field + 4..field + 4 + usize::from(length))?;
             if id == 1 {
                 let mut values = body
-                    .chunks_exact(8)
-                    .map(|value| u64::from_le_bytes(value.try_into().expect("eight bytes")));
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|value| u64::from_le_bytes(*value));
                 for value in [&mut uncompressed, &mut compressed, &mut local] {
                     if *value == 0xffff_ffff {
                         *value = values.next()?;

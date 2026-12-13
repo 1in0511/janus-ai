@@ -147,10 +147,10 @@ fn failover_pins_the_continuation_and_does_not_repeat_executed_tools() {
         &crate::workspace::Workspace::open(&root).unwrap(),
         |_| {},
         |step| {
-            if let crate::domain::execution::StepUpdate::Snapshot(step) = step {
-                if step.result_confirmed {
-                    completions += 1;
-                }
+            if let crate::domain::execution::StepUpdate::Snapshot(step) = step
+                && step.result_confirmed
+            {
+                completions += 1;
             }
         },
     ))

@@ -57,11 +57,11 @@ impl Knowledge {
 
     pub(crate) fn catalog(workspace: Option<&Workspace>) -> Self {
         let mut knowledge = Self::default();
-        if let Some(workspace) = workspace {
-            if let Ok(text) = workspace.project_instructions(".") {
-                knowledge.instruction_tool = !text.is_empty();
-                knowledge.scopes.insert(scope_key(&text));
-            }
+        if let Some(workspace) = workspace
+            && let Ok(text) = workspace.project_instructions(".")
+        {
+            knowledge.instruction_tool = !text.is_empty();
+            knowledge.scopes.insert(scope_key(&text));
         }
         let home = janus::paths::home_directory();
         if let Some(home) = home {

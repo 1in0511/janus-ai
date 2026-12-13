@@ -54,11 +54,11 @@ fn character_ranges(text: &str, needle: &str) -> Vec<Range<usize>> {
     let mut open: Option<(usize, usize)> = None;
     let ends = text.char_indices().map(|(byte, _)| byte);
     for (character, byte) in ends.chain([text.len()]).enumerate() {
-        if let Some((start, end)) = open {
-            if byte == end {
-                ranges.push(start..character);
-                open = None;
-            }
+        if let Some((start, end)) = open
+            && byte == end
+        {
+            ranges.push(start..character);
+            open = None;
         }
         if open.is_none() && found.peek().is_some_and(|range| range.start == byte) {
             open = found.next().map(|range| (character, range.end));

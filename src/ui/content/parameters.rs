@@ -98,14 +98,13 @@ pub(crate) fn parameters(
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| arguments.to_string());
-        if let Ok(nested) = serde_json::from_str::<serde_json::Value>(&encoded) {
-            if nested
+        if let Ok(nested) = serde_json::from_str::<serde_json::Value>(&encoded)
+            && nested
                 .as_object()
                 .is_some_and(|object| !object.contains_key("arguments"))
-            {
-                parameters(ui, &encoded, path, preview);
-                return;
-            }
+        {
+            parameters(ui, &encoded, path, preview);
+            return;
         }
     }
     let mut metadata = object.clone();
