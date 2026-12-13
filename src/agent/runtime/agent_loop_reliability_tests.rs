@@ -892,6 +892,11 @@ fn tool_arguments_a_server_passes_on_as_written_are_mended_run_and_replayed_mend
                 "{\"path\":\"a.txt\",\"content\":\"one\ntwo\n\",}",
             ),
             raw(
+                "c-3",
+                "read_file",
+                &json!(json!({"path":"a.txt"}).to_string()).to_string(),
+            ),
+            raw(
                 "c-2",
                 "apply_patch",
                 "*** Begin Patch\n*** Update File: a.txt\n one\n-two\n+zwei\n*** End Patch",
@@ -902,16 +907,17 @@ fn tool_arguments_a_server_passes_on_as_written_are_mended_run_and_replayed_mend
         &[],
     );
     assert_eq!(result.unwrap(), "done");
-    for round in [1, 2] {
+    for round in [1, 2, 3] {
         let shown = tool_results(&sent[round]).pop().unwrap();
         assert!(!shown.contains("error"), "{shown}");
     }
     // Replayed as the JSON that ran, which servers that read past arguments accept.
-    let replayed: Vec<Value> = messages_of(&sent[2])
+    let replayed: Vec<Value> = messages_of(&sent[3])
         .iter()
         .filter_map(|m| m["tool_calls"][0]["function"]["arguments"].as_str())
         .map(|arguments| serde_json::from_str(arguments).unwrap())
         .collect();
     assert_eq!(replayed[0], json!({"path":"a.txt","content":"one\ntwo\n"}));
-    assert!(replayed[1]["patch"].as_str().unwrap().contains("+zwei"));
+    assert_eq!(replayed[1], json!({"path":"a.txt"}));
+    assert!(replayed[2]["patch"].as_str().unwrap().contains("+zwei"));
 }

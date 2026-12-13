@@ -141,10 +141,10 @@ impl Turn {
             if call.arguments.trim().is_empty() {
                 call.arguments = "{}".into();
             }
-            // Arguments a smaller model got wrong as JSON, mended where what it meant is
-            // plain, run and are replayed as mended: servers that read past calls' arguments
-            // would refuse them as written.
-            if serde_json::from_str::<Value>(&call.arguments).is_err()
+            // Arguments a smaller model got wrong as JSON, or a server encoded twice, mended
+            // where what was meant is plain, run and are replayed as mended: servers that
+            // read past calls' arguments would refuse them as written.
+            if !matches!(serde_json::from_str(&call.arguments), Ok(Value::Object(_)))
                 && let Some(mended) =
                     crate::agent::tools::mended_arguments(&call.name, &call.arguments)
             {
