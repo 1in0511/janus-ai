@@ -327,6 +327,33 @@ fn a_request_that_fails_after_its_last_model_call_is_marked_unfinished_later() {
 }
 
 #[test]
+fn a_reply_cut_off_at_the_output_limit_tells_the_model_to_write_in_parts() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    let limit = "模型输出达到长度限制（finish_reason=length），本轮未完成，未执行本轮工具。";
+    let mut chat = Chat::new(1);
+    chat.set_workspace(Some(std::env::temp_dir()));
+    chat.begin("write the report generator".into());
+    chat.start_trace(1);
+    chat.append_answer("Writing the generator now.");
+    let mut model = Step::new("model:1".into(), StepKind::Model, "Model".into());
+    model.finish(StepStatus::Failed, limit);
+    chat.update_step(1, model);
+    chat.begin("go on".into());
+    let context = chat.context();
+    let note = "[This reply stopped at the model's output limit before it finished, so a tool call it was still writing did not run. Keep each reply shorter: write a long file in parts, with write_file and append set to true for each part after the first.]";
+    assert_eq!(
+        context[2].content,
+        format!("Writing the generator now.\n\n{note}")
+    );
+    // Any other failure keeps the usual note.
+    chat.traces[0].steps[0].detail = "连接中断".into();
+    assert_eq!(
+        chat.context()[2].content,
+        "Writing the generator now.\n\n[This request ended with an error before it finished.]"
+    );
+}
+
+#[test]
 fn chats_match_their_title_or_messages_ignoring_letter_case() {
     let mut chat = Chat::new(1);
     chat.title = "Deploy notes".into();

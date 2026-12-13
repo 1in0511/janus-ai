@@ -959,6 +959,16 @@ pub(super) fn execute(
         };
         with_mark(text, |body| edited(body, args))?
     } else {
+        let append = flag(args, "append");
+        // Text added to a file in another encoding, or to one shown only in part, would
+        // leave it in two encodings or out of step with what the model saw.
+        if append && let Some(Err(error)) = &before {
+            return Err(tf!(
+                "只能在 1 MiB 以内的 UTF-8 文本文件末尾追加：{}",
+                "Text can only be appended to a UTF-8 text file of at most 1 MiB: {}",
+                error
+            ));
+        }
         // The start of a file read_text cannot take, for its line endings and mark.
         let head = match before {
             Some(Err(_)) => read_head(&dir, &path),
@@ -995,9 +1005,18 @@ pub(super) fn execute(
             _ if crlf => to_crlf(content),
             _ => content.to_owned(),
         };
-        // A byte order mark, which Windows PowerShell 5 needs to read UTF-8 scripts,
-        // stays.
-        if mark && !after.starts_with('\u{feff}') {
+        if append && let Some(text) = known {
+            after.insert_str(0, text);
+            if after.len() > MAX_FILE_BYTES {
+                return Err(t!(
+                    "追加后文件会超过 1 MiB",
+                    "The file would exceed 1 MiB with this appended"
+                )
+                .into());
+            }
+        } else if mark && !after.starts_with('\u{feff}') {
+            // A byte order mark, which Windows PowerShell 5 needs to read UTF-8
+            // scripts, stays.
             after.insert(0, '\u{feff}');
         }
         after
@@ -1011,12 +1030,16 @@ pub(super) fn execute(
         .into());
     }
     replace(&dir, &path, &after)?;
+    let appended = after.len().saturating_sub(known.map_or(0, str::len));
     let before = match before {
         None => Some(None),
         Some(Ok(text)) => Some(Some(text)),
         Some(Err(_)) => None,
     };
     let mut written = json!({"path":relative,"written_bytes":after.len()});
+    if name == "write_file" && flag(args, "append") {
+        written["appended_bytes"] = json!(appended);
+    }
     match before {
         Some(before) => changes.push(FileChange {
             path: relative.into(),

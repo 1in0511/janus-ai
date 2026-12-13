@@ -6,6 +6,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Added
 
+- `write_file` can append (`append: true`), so a model writes a long file in parts, a few hundred lines a call, instead of in one reply that runs past its output limit; each part can be undone. A workspace reply cut off at the output limit is marked so for the model, with that advice, rather than as an ordinary error, so asking it to continue does not end the same way.
 - An empty API key for a preset provider is taken from the environment variable its own tools read, such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `DASHSCOPE_API_KEY` or `OPENROUTER_API_KEY`, including one set in a shell profile when Janus is opened from the Finder or a launcher. Only the provider's own address, in either region, is sent it, never a gateway's; the key field says which variable is in use, and a first start without a service offers the provider whose key it finds in one click, before a local Ollama.
 - When a newer version is out, Settings → About shows what its release notes say is new, from the same request to GitHub that finds it.
 - o3, o4-mini and the GPT-5 models at OpenAI show a summary of their thinking as they think, where the organization is verified; for one that is not, OpenAI refuses summaries, and Janus asks once and leaves them out from then on for that model and key. When a service refuses one thing after another, such as streaming and then summaries, each is left out in turn instead of the request failing.

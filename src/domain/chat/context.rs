@@ -12,6 +12,9 @@ const STOPPED_REPLY: &str = "[The user stopped this reply before it finished.]";
 const UNFINISHED_REPLY: &str = "[This request ended with an error before a reply.]";
 /// Marks a reply cut short by an error, after what it had said.
 const FAILED_REPLY: &str = "[This request ended with an error before it finished.]";
+/// Marks a reply stopped by the model's output limit, often while it wrote a whole long
+/// file in one call, which then did not run; asked again, it would do the same.
+const LIMITED_REPLY: &str = "[This reply stopped at the model's output limit before it finished, so a tool call it was still writing did not run. Keep each reply shorter: write a long file in parts, with write_file and append set to true for each part after the first.]";
 
 impl Chat {
     /// The tool calls and their full results behind the reply at `position`.
@@ -99,6 +102,18 @@ impl Chat {
             .is_some_and(|step| step.status == StepStatus::Failed)
     }
 
+    /// The request ended at the model's output limit.
+    fn cut_off(&self, position: usize) -> bool {
+        self.traces
+            .iter()
+            .filter(|trace| trace.message == position)
+            .flat_map(|trace| &trace.steps)
+            .rfind(|step| step.kind == StepKind::Model)
+            .is_some_and(|step| {
+                step.status == StepStatus::Failed && step.detail.contains("finish_reason=length")
+            })
+    }
+
     fn stopped(&self, position: usize) -> bool {
         self.traces
             .iter()
@@ -175,15 +190,24 @@ impl Chat {
                 // it for a finished answer.
                 if message.role == Role::Assistant {
                     let stopped = self.stopped(index);
+                    let cut_off = !stopped && self.cut_off(index);
                     if message.content.trim().is_empty() {
                         message.content = if stopped {
                             STOPPED_REPLY
+                        } else if cut_off {
+                            LIMITED_REPLY
                         } else {
                             UNFINISHED_REPLY
                         }
                         .into();
                     } else if stopped || self.failed(index) {
-                        let mark = if stopped { STOPPED_REPLY } else { FAILED_REPLY };
+                        let mark = if stopped {
+                            STOPPED_REPLY
+                        } else if cut_off {
+                            LIMITED_REPLY
+                        } else {
+                            FAILED_REPLY
+                        };
                         message.content = format!("{}\n\n{mark}", message.content.trim_end());
                     }
                     if let Some(files) = self.undone_files(index).filter(|f| !f.is_empty()) {

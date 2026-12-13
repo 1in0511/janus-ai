@@ -441,6 +441,65 @@ fn crlf_files_are_edited_as_read_and_keep_their_line_endings() {
 }
 
 #[test]
+fn a_long_file_is_written_in_parts_by_appending() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    // The first part starts the file, folders and all.
+    ok(
+        &workspace,
+        "write_file",
+        json!({"path":"gen/report.py","content":"def one():\n    return 1\n","append":true}),
+    );
+    let second = ok(
+        &workspace,
+        "write_file",
+        json!({"path":"gen/report.py","content":"\ndef two():\n    return 2\n","append":true}),
+    );
+    let whole = "def one():\n    return 1\n\ndef two():\n    return 2\n";
+    assert_eq!(
+        fs::read_to_string(root.join("gen/report.py")).unwrap(),
+        whole
+    );
+    let output: serde_json::Value = serde_json::from_str(&second.output).unwrap();
+    assert_eq!(output["appended_bytes"], 25);
+    assert_eq!(output["written_bytes"], whole.len());
+    // Each part can be undone.
+    let change = second.change.unwrap();
+    assert_eq!(change.before.as_deref(), Some("def one():\n    return 1\n"));
+    assert_eq!(change.after, whole);
+    // A file with CRLF line endings gets them in each part, and its mark stays once.
+    fs::write(root.join("win.txt"), "\u{feff}a\r\n").unwrap();
+    ok(
+        &workspace,
+        "write_file",
+        json!({"path":"win.txt","content":"b\nc\n","append":true}),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("win.txt")).unwrap(),
+        "\u{feff}a\r\nb\r\nc\r\n"
+    );
+    // A file in another encoding is not appended to, nor one past 1 MiB.
+    fs::write(root.join("gbk.txt"), [0xC4, 0xE3, 0xBA, 0xC3]).unwrap();
+    let refused = workspace.execute(
+        "write_file",
+        &json!({"path":"gbk.txt","content":"more","append":true}).to_string(),
+    );
+    assert!(refused.output.contains("UTF-8"), "{}", refused.output);
+    assert_eq!(
+        fs::read(root.join("gbk.txt")).unwrap(),
+        [0xC4, 0xE3, 0xBA, 0xC3]
+    );
+    fs::write(root.join("big.txt"), "x".repeat(1_048_570)).unwrap();
+    let refused = workspace.execute(
+        "write_file",
+        &json!({"path":"big.txt","content":"0123456789","append":true}).to_string(),
+    );
+    assert!(refused.output.contains("1 MiB"), "{}", refused.output);
+    assert_eq!(fs::metadata(root.join("big.txt")).unwrap().len(), 1_048_570);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn pdfs_are_read_as_their_text() {
     let root = fixture();
     let workspace = Workspace::open(&root).unwrap();

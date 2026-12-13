@@ -135,7 +135,7 @@
   },
   {
     "name": "write_file",
-    "description": "Create or replace a UTF-8 file (at most 1 MiB). Read existing files first. Missing parent directories are created. A file with CRLF line endings keeps them unless line_endings is 'lf', and one with a UTF-8 byte order mark keeps it. PDF, Word, Excel, PowerPoint and binary files are not replaced with text.",
+    "description": "Create or replace a UTF-8 file (at most 1 MiB). Read existing files first. Missing parent directories are created. A file with CRLF line endings keeps them unless line_endings is 'lf', and one with a UTF-8 byte order mark keeps it. PDF, Word, Excel, PowerPoint and binary files are not replaced with text. With append true, content is added to the end of the file instead (or starts it): write a long file in parts this way, a few hundred lines a call, so no reply runs past the model's output limit.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -144,6 +144,9 @@
       ],
       "type": "object",
       "properties": {
+        "append": {
+          "type": "boolean"
+        },
         "content": {
           "type": "string"
         },
