@@ -363,7 +363,7 @@ impl JanusApp {
                     "The current model services, MCP servers, saved prompts and other settings are all replaced by those in the file. Chats are left alone."
                 )
                 .to_owned()
-                    + &new_commands(&self.state.settings.mcp_servers, &settings.mcp_servers),
+                    + &imported_risks(&self.state.settings, settings),
                 t!("导入并替换", "Import and replace"),
             ),
         };
@@ -565,8 +565,27 @@ pub(super) fn undo_body(files: &[String], reach: &crate::domain::UndoReach) -> S
     body
 }
 
+/// What imported settings would let run here that the current ones do not: the programs
+/// of new MCP servers, and fewer questions before tools run. To be read before a file from
+/// someone else is let in.
+pub(super) fn imported_risks(
+    current: &crate::domain::Settings,
+    imported: &crate::domain::Settings,
+) -> String {
+    let mut text = new_commands(&current.mcp_servers, &imported.mcp_servers);
+    if imported.approval < current.approval {
+        text.push_str(&tf!(
+            "\n\n“执行前确认”会从“{}”降为“{}”。",
+            "\n\nAsk before running goes down from “{}” to “{}”.",
+            current.approval.label(),
+            imported.approval.label()
+        ));
+    }
+    text
+}
+
 /// The programs MCP servers in an imported file would run on this computer that the
-/// current settings do not, to be read before a file from someone else is let in.
+/// current settings do not.
 pub(super) fn new_commands(
     current: &[crate::domain::settings::mcp::McpServer],
     imported: &[crate::domain::settings::mcp::McpServer],

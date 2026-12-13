@@ -311,8 +311,8 @@ impl SavedPrompt {
     }
 }
 
-/// Which tool calls wait for the user's go-ahead before they run.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Which tool calls wait for the user's go-ahead before they run, from the fewest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Approval {
     /// Commands run in the sandbox without asking.
@@ -322,6 +322,22 @@ pub(crate) enum Approval {
     Commands,
     /// Also every file the tools would write, move or delete.
     Changes,
+}
+
+impl Approval {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Never => t!(
+                "不询问（命令在沙箱中运行）",
+                "Never (commands run in the sandbox)"
+            ),
+            Self::Commands => t!("命令和 MCP 工具", "Commands and MCP tools"),
+            Self::Changes => t!(
+                "命令、MCP 工具和文件改动",
+                "Commands, MCP tools and file changes"
+            ),
+        }
+    }
 }
 impl Deref for Settings {
     type Target = ModelService;

@@ -115,24 +115,9 @@ pub(super) fn show(
         t!("执行前确认", "Ask before running"),
         &mut draft.approval,
         &[
-            (
-                Approval::Never,
-                t!(
-                    "不询问（命令在沙箱中运行）",
-                    "Never (commands run in the sandbox)"
-                ),
-            ),
-            (
-                Approval::Commands,
-                t!("命令和 MCP 工具", "Commands and MCP tools"),
-            ),
-            (
-                Approval::Changes,
-                t!(
-                    "命令、MCP 工具和文件改动",
-                    "Commands, MCP tools and file changes"
-                ),
-            ),
+            (Approval::Never, Approval::Never.label()),
+            (Approval::Commands, Approval::Commands.label()),
+            (Approval::Changes, Approval::Changes.label()),
         ],
     );
     if draft.network.native_commands() {

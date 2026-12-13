@@ -943,6 +943,15 @@ fn importing_settings_names_the_programs_their_mcp_servers_would_run() {
     // What already runs here, what is switched off and remote servers are not listed.
     assert!(!text.contains("memory") && !text.contains("off") && !text.contains("remote"));
     assert!(crate::app::confirm::new_commands(&current, &current).is_empty());
+    // Fewer questions before tools run is said too; more is not.
+    let careful = crate::domain::Settings {
+        approval: crate::domain::settings::Approval::Changes,
+        ..Default::default()
+    };
+    let lax = crate::domain::Settings::default();
+    let text = crate::app::confirm::imported_risks(&careful, &lax);
+    assert!(text.contains("降为") && text.contains("不询问"), "{text}");
+    assert!(crate::app::confirm::imported_risks(&lax, &careful).is_empty());
     let many: Vec<McpServer> = (0..9)
         .map(|at| server(&format!("s{at}"), "run", &[&"x".repeat(300)]))
         .collect();
