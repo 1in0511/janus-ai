@@ -14,7 +14,14 @@ pub(crate) fn spawn_models_from(
     let catalog_url = catalog_url.to_owned();
     std::thread::spawn(move || {
         let result = run_request(async {
-            let discovery = inference::fetch_models(&settings).await?;
+            let (discovery, moved) = inference::fetch_models(&settings).await?;
+            if let Some(to) = moved {
+                emit(Event::ServiceMoved {
+                    service: settings.id,
+                    from: settings.base_url.clone(),
+                    to,
+                });
+            }
             let names = discovery.models;
             // Deliver selectable names before waiting for the public catalog.
             emit(Event::Models {
@@ -84,7 +91,7 @@ pub(crate) fn spawn_local_servers(emit: Emit) {
                 },
                 ..Default::default()
             };
-            if let Ok(discovery) = run_request(inference::fetch_models(&settings))
+            if let Ok((discovery, _)) = run_request(inference::fetch_models(&settings))
                 && discovery.verified
                 && !discovery.models.is_empty()
             {

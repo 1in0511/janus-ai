@@ -25,6 +25,32 @@ impl JanusApp {
         self.models_loading = !self.models_pending.is_empty();
     }
 
+    /// Moves the service to its provider's address in the other region, where its key
+    /// worked, unless its address was changed meanwhile.
+    pub(super) fn service_moved(&mut self, service: u64, from: &str, to: String) {
+        let mut moved = false;
+        for settings in [&mut self.state.settings, &mut self.settings_draft] {
+            for target in
+                std::iter::once(&mut settings.connection).chain(&mut settings.other_services)
+            {
+                if target.id == service && target.base_url == from {
+                    target.base_url = to.clone();
+                    moved = true;
+                }
+            }
+        }
+        if moved {
+            self.dirty = true;
+            self.show_toast(
+                tf!(
+                    "这个 API key 属于服务商的另一个区域（国内站与国际站账号不通），地址已改为 {to}",
+                    "This API key belongs to the provider's other region (accounts in mainland China and elsewhere are separate), so the address is now {to}"
+                ),
+                false,
+            );
+        }
+    }
+
     pub(super) fn models_received(&mut self, service: u64, result: Result<Vec<String>, String>) {
         if !self.models_pending.remove(&service) {
             return;

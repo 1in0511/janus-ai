@@ -109,6 +109,7 @@ fn explicit_proxy_routes_remote_model_requests_and_loopback_bypasses_it() {
     assert_eq!(
         run_request(crate::inference::fetch_models(&settings))
             .unwrap()
+            .0
             .models,
         ["proxied"]
     );
@@ -123,6 +124,7 @@ fn explicit_proxy_routes_remote_model_requests_and_loopback_bypasses_it() {
     assert_eq!(
         run_request(crate::inference::fetch_models(&settings))
             .unwrap()
+            .0
             .models,
         ["local"]
     );

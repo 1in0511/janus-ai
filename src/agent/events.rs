@@ -93,4 +93,11 @@ pub(crate) enum Event {
         generation: u64,
         result: Result<Duration, String>,
     },
+    /// The service answered at its provider's address in the other region, `to`, and not
+    /// at `from`: its key belongs to that region.
+    ServiceMoved {
+        service: u64,
+        from: String,
+        to: String,
+    },
 }

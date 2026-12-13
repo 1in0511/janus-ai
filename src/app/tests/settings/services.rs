@@ -271,3 +271,45 @@ fn context_metadata_survives_autosave_and_stale_service_events_are_ignored() {
     assert!(app.state.settings.model_contexts.is_empty());
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn a_service_whose_key_worked_in_the_providers_other_region_moves_there_and_says_so() {
+    let mut app = app();
+    let usual = crate::domain::settings::Provider::Moonshot.base_url();
+    let other = "https://api.moonshot.cn/v1";
+    app.state.settings.connection.provider = crate::domain::settings::Provider::Moonshot;
+    app.state.settings.connection.base_url = usual.into();
+    app.open_settings();
+    let service = app.state.settings.id;
+    (app.emit)(Event::ServiceMoved {
+        service,
+        from: usual.into(),
+        to: other.into(),
+    });
+    app.events();
+    assert_eq!(app.state.settings.base_url, other);
+    assert_eq!(app.settings_draft.base_url, other);
+    assert!(app.dirty);
+    let toast = app.toast.take().expect("a note on the move");
+    assert!(
+        !toast.error && toast.message.contains(other),
+        "{}",
+        toast.message
+    );
+    // An address changed meanwhile stays as it is, and so does every service but the
+    // one that was tried.
+    let gateway = "https://gateway.example.com/v1";
+    app.settings_draft.base_url = gateway.into();
+    app.state.settings.connection.base_url = gateway.into();
+    for (service, from) in [(service, usual), (service + 1000, gateway)] {
+        (app.emit)(Event::ServiceMoved {
+            service,
+            from: from.into(),
+            to: other.into(),
+        });
+    }
+    app.events();
+    assert_eq!(app.settings_draft.base_url, gateway);
+    assert_eq!(app.state.settings.base_url, gateway);
+    assert!(app.toast.is_none());
+}

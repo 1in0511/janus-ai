@@ -325,7 +325,9 @@ fn a_service_s_own_headers_go_with_every_request_and_replace_janus_s() {
     settings.model = "gateway-model".into();
     settings.connection.headers =
         r#"{"X-Title": "Janus", "Authorization": "Bearer gateway-token"}"#.into();
-    let models = run_request(crate::inference::fetch_models(&settings)).unwrap();
+    let models = run_request(crate::inference::fetch_models(&settings))
+        .unwrap()
+        .0;
     assert_eq!(models.models, ["gateway-model"]);
     run_request(stream_chat(&settings, &[], |_| {}, |_| {})).unwrap_err();
     let requests = server.join().unwrap();
@@ -393,7 +395,9 @@ fn a_service_without_a_model_list_lists_the_models_named_by_hand() {
         r#"{"error":{"message":"Not Found"}}"#,
     )]);
     settings.connection.custom_models = "my-deployment, other-deployment".into();
-    let models = run_request(crate::inference::fetch_models(&settings)).unwrap();
+    let models = run_request(crate::inference::fetch_models(&settings))
+        .unwrap()
+        .0;
     assert_eq!(models.models, ["my-deployment", "other-deployment"]);
     assert!(!models.verified);
     server.join().unwrap();

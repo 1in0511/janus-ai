@@ -22,11 +22,67 @@ pub(crate) struct Discovery {
     pub verified: bool,
 }
 
-pub(crate) async fn fetch_models(settings: &Settings) -> Result<Discovery> {
-    discover(settings).await
+#[cfg(test)]
+thread_local! {
+    /// A usual address and its other region's, in place of every provider's, for tests.
+    pub(crate) static TEST_REGIONS: std::cell::RefCell<Option<(String, String)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-pub(crate) async fn test_connection(settings: &Settings) -> Result<()> {
+/// The provider's usual address and the one in its other region.
+fn regions(provider: crate::domain::settings::Provider) -> Option<(String, String)> {
+    #[cfg(test)]
+    if let Some(regions) = TEST_REGIONS.with(|regions| regions.borrow().clone()) {
+        return Some(regions);
+    }
+    let other = provider.other_region()?;
+    Some((provider.base_url().to_owned(), other.to_owned()))
+}
+
+/// `settings` at its provider's address in the other region, when it uses the preset's
+/// usual address and the provider keeps accounts apart by region.
+fn other_region(settings: &Settings) -> Option<Settings> {
+    let (usual, other) = regions(settings.provider)?;
+    if settings.base_url.trim().trim_end_matches('/') != usual {
+        return None;
+    }
+    let mut moved = settings.clone();
+    moved.connection.base_url = other;
+    Some(moved)
+}
+
+/// The models the service lists. One whose usual address refuses the key, or cannot be
+/// reached, is tried in its other region: the address that worked comes back with them.
+pub(crate) async fn fetch_models(settings: &Settings) -> Result<(Discovery, Option<String>)> {
+    let error = match discover(settings).await {
+        Ok(discovery) => return Ok((discovery, None)),
+        Err(error) => error,
+    };
+    if let Some(moved) = other_region(settings)
+        && let Ok(discovery) = discover(&moved).await
+        && discovery.verified
+    {
+        return Ok((discovery, Some(moved.connection.base_url)));
+    }
+    Err(error)
+}
+
+/// Checks that the service answers with this key, in the other region too, as
+/// `fetch_models` does: the address that worked there comes back.
+pub(crate) async fn test_connection(settings: &Settings) -> Result<Option<String>> {
+    let error = match probe(settings).await {
+        Ok(()) => return Ok(None),
+        Err(error) => error,
+    };
+    if let Some(moved) = other_region(settings)
+        && probe(&moved).await.is_ok()
+    {
+        return Ok(Some(moved.connection.base_url));
+    }
+    Err(error)
+}
+
+async fn probe(settings: &Settings) -> Result<()> {
     let discovery = match discover(settings).await {
         Ok(discovery) => discovery,
         // A service that lists no models is tried with one named by hand.

@@ -148,8 +148,16 @@ pub(crate) fn spawn_request(
 pub(crate) fn spawn_connection_test(settings: Settings, generation: u64, emit: Emit) {
     thread::spawn(move || {
         let started = Instant::now();
-        let result =
-            run_request(crate::inference::test_connection(&settings)).map(|_| started.elapsed());
+        let result = run_request(crate::inference::test_connection(&settings)).map(|moved| {
+            if let Some(to) = moved {
+                emit(Event::ServiceMoved {
+                    service: settings.id,
+                    from: settings.base_url.clone(),
+                    to,
+                });
+            }
+            started.elapsed()
+        });
         emit(Event::ConnectionTest { generation, result });
     });
 }
