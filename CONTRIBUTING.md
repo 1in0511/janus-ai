@@ -43,7 +43,6 @@ Add a test with each fix or feature. Interface code is tested too: the tests dri
 | `src/ui/` | The egui interface: pages, components and the markdown renderer |
 | `src/storage/` | The local SQLite store and other files in the data folder |
 | `src/domain/` | Chats, messages, settings and other shared types |
-| `paper/` | The design of the context architecture |
 
 ## Conventions
 
