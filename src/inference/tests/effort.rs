@@ -326,6 +326,18 @@ fn a_server_of_ones_own_turns_thinking_on_or_off_through_the_chat_template() {
             assert_eq!(body["enable_thinking"], on, "{body}");
         }
     }
+    // Other models switched by `thinking` on a gateway here are sent only that field,
+    // which their own services read.
+    for model in ["deepseek-chat", "doubao-seed-1.6", "kimi-k2.5"] {
+        let mut settings = configured(Provider::OpenAi, model, Effort::Off);
+        settings.base_url = "http://10.0.0.5:3000/v1".into();
+        let body = request_body(&settings, &[], Api::Chat);
+        assert_eq!(body["thinking"]["type"], "disabled", "{model}: {body}");
+        assert!(
+            body.get("chat_template_kwargs").is_none(),
+            "{model}: {body}"
+        );
+    }
     // A server of one's own in Anthropic's format reads no chat template switch.
     let mut settings = configured(Provider::Anthropic, "glm-4.6", Effort::Off);
     settings.base_url = "http://localhost:4000/v1".into();

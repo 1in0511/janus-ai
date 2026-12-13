@@ -1,6 +1,14 @@
 use super::{ReasoningEffort, ReasoningKind, ReasoningProfile};
 use crate::inference::native::model::{Api, ApiProtocol, ModelService, Provider};
 
+/// GLM 4.5 to 4.7, whose chat templates read `enable_thinking`, as a server of one's own
+/// is told it beside Zhipu's `thinking`. `model` is in lower case.
+pub(super) fn templated_glm(model: &str) -> bool {
+    ["glm-4.5", "glm-4.6", "glm-4.7"]
+        .iter()
+        .any(|name| model.contains(name))
+}
+
 pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningProfile> {
     use ReasoningEffort::*;
     use ReasoningKind::*;
@@ -92,10 +100,7 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
                 profile(QwenToggle, &[Off, On])
             };
         }
-        if ["glm-4.5", "glm-4.6", "glm-4.7"]
-            .iter()
-            .any(|name| model.contains(name))
-        {
+        if templated_glm(&model) {
             return profile(ThinkingToggle, &[Off, On]);
         }
     }

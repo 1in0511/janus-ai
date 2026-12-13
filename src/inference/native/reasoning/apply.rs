@@ -171,8 +171,12 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
             if profile.kind == ThinkingEffort && !off {
                 body["reasoning_effort"] = json!(effort.value());
             }
-            // GLM on a server of one's own reads the switch in its chat template.
-            if profile.kind == ThinkingToggle && template_kwargs(settings, api) {
+            // GLM 4.5 to 4.7 on a server of one's own reads the switch in its chat
+            // template; other models switched this way are sent only the field they read.
+            if profile.kind == ThinkingToggle
+                && template_kwargs(settings, api)
+                && super::profiles::templated_glm(&settings.model.to_ascii_lowercase())
+            {
                 body["chat_template_kwargs"] = json!({"enable_thinking": !off});
             }
         }
