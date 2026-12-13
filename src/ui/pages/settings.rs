@@ -1,5 +1,5 @@
 mod about;
-pub(crate) use about::UpdateStatus;
+pub(crate) use about::{UpdateStatus, bug_report_url};
 mod workspace;
 use crate::ui::components::preference_fields as controls;
 mod data;

@@ -682,3 +682,27 @@ fn a_long_tool_list_is_filtered_by_name_or_description() {
     assert_eq!(names("github"), ["search_code"]);
     assert!(names("nothing").is_empty());
 }
+
+#[test]
+fn a_bug_report_opens_with_this_version_and_system_filled_in() {
+    let url = bug_report_url();
+    assert!(
+        url.starts_with(concat!(
+            env!("CARGO_PKG_REPOSITORY"),
+            "/issues/new?template=bug_report.yml&"
+        )),
+        "{url}"
+    );
+    assert!(
+        url.contains(concat!("&version=", env!("CARGO_PKG_VERSION"), "&")),
+        "{url}"
+    );
+    // The fields it fills are the form's own, and the system one of its choices.
+    let form = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/.github/ISSUE_TEMPLATE/bug_report.yml"
+    ));
+    assert!(form.contains("id: version") && form.contains("id: os"));
+    let system = url.rsplit("&os=").next().unwrap();
+    assert!(form.contains(&format!("        - {system}\n")), "{system}");
+}

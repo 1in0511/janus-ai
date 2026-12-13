@@ -5,6 +5,22 @@ use eframe::egui::{self, RichText};
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const NOTICE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/NOTICE"));
 
+/// A new bug report with this version and system filled in, and nothing else about the
+/// user's setup.
+pub(crate) fn bug_report_url() -> String {
+    let system = if cfg!(target_os = "macos") {
+        "macOS"
+    } else if cfg!(windows) {
+        "Windows"
+    } else {
+        "Linux"
+    };
+    format!(
+        "{REPOSITORY}/issues/new?template=bug_report.yml&version={}&os={system}",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub(crate) enum UpdateStatus {
     #[default]
@@ -125,7 +141,7 @@ pub(super) fn show(
         (
             t!("问题反馈", "Feedback"),
             t!("提交 Issue", "Open an issue"),
-            format!("{REPOSITORY}/issues"),
+            bug_report_url(),
         ),
     ] {
         control_row(ui, |ui, _| {

@@ -92,6 +92,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Changed
 
+- Open an issue in Settings → About, and Report an issue after a crash, open the bug report form with Janus's version and system filled in.
 - Building from source needs Rust 1.88, as the code already did: it uses let chains, which Rust 1.85 to 1.87 cannot build, although 1.85 was stated. CI now builds with 1.88 too, and `time` is updated to 0.3.55, past RUSTSEC-2026-0009, which needed it.
 - The provider and model logos are built in, so they show at once, offline and where cdn.jsdelivr.net is slow or blocked, and Janus no longer fetches them from it.
 - An attached text file that would take most of the model's window, such as a long log, is sent as its start and end, a quarter of the window each, with a note of how much was left out between them, as a long PDF already was; the request used to fail as too long for the model. Text files up to 10 MB can be attached, up from 1 MB.

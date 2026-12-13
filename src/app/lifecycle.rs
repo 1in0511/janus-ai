@@ -367,10 +367,9 @@ impl JanusApp {
             self.show_toast(error, true);
         }
         if report {
-            context.open_url(egui::OpenUrl::new_tab(concat!(
-                env!("CARGO_PKG_REPOSITORY"),
-                "/issues/new?template=bug_report.yml"
-            )));
+            context.open_url(egui::OpenUrl::new_tab(
+                crate::ui::pages::settings::bug_report_url(),
+            ));
         }
         if dismiss || report {
             self.crashes = 0;
