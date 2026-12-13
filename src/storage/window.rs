@@ -8,6 +8,8 @@ pub(crate) const MIN_SIZE: [f32; 2] = [900., 608.];
 pub(crate) const DEFAULT_SIZE: [f32; 2] = [900., 650.];
 /// Larger than any display; a size past it is not a real one.
 const MAX_SIDE: f32 = 16_384.;
+/// The interface zoom a start opens with stays where the window can still be used.
+const ZOOM: std::ops::RangeInclusive<f32> = 0.5..=3.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WindowState {
@@ -15,6 +17,13 @@ pub(crate) struct WindowState {
     pub size: [f32; 2],
     #[serde(default)]
     pub maximized: bool,
+    /// The interface zoom (Cmd or Ctrl with + and −), 1 for none.
+    #[serde(default = "unzoomed")]
+    pub zoom: f32,
+}
+
+fn unzoomed() -> f32 {
+    1.
 }
 
 impl Default for WindowState {
@@ -22,6 +31,7 @@ impl Default for WindowState {
         Self {
             size: DEFAULT_SIZE,
             maximized: false,
+            zoom: unzoomed(),
         }
     }
 }
@@ -62,6 +72,11 @@ impl WindowState {
                 side(self.size[1], MIN_SIZE[1], DEFAULT_SIZE[1]),
             ],
             maximized: self.maximized,
+            zoom: if self.zoom.is_finite() {
+                self.zoom.clamp(*ZOOM.start(), *ZOOM.end())
+            } else {
+                unzoomed()
+            },
         }
     }
 
@@ -69,14 +84,17 @@ impl WindowState {
     /// full screen, so leaving either goes back to the size it had.
     ///
     /// `screen` is the content area in points, for systems that do not report where the
-    /// window is (Wayland); `zoom` is the interface zoom, which points are divided by but
-    /// the next launch does not start with.
+    /// window is (Wayland); `zoom` is the interface zoom, which points are divided by and
+    /// the next start opens with.
     pub(crate) fn follow(
         &mut self,
         viewport: &eframe::egui::ViewportInfo,
         screen: eframe::egui::Vec2,
         zoom: f32,
     ) {
+        if zoom.is_finite() && zoom > 0. {
+            self.zoom = zoom;
+        }
         // A minimized window reports neither its size nor, on Windows, being maximized.
         if viewport.minimized == Some(true) {
             return;
@@ -194,6 +212,7 @@ mod tests {
                 [1512., 950.]
             },
             maximized,
+            zoom: 1.,
         };
         assert_eq!(state, expected);
         state.follow(
@@ -215,7 +234,7 @@ mod tests {
         // Too small, absurd or broken values fall back to what the layout supports.
         WindowState {
             size: [200., f32::NAN],
-            maximized: false,
+            ..WindowState::default()
         }
         .save(&directory)
         .unwrap();
@@ -225,6 +244,51 @@ mod tests {
         );
         fs::write(directory.join(FILE), "not json").unwrap();
         assert_eq!(WindowState::load(&directory), WindowState::default());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn the_interface_zoom_is_kept_for_the_next_start() {
+        let directory = std::env::temp_dir().join(format!(
+            "janus-zoom-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let screen = egui::vec2(1000., 600.);
+        let viewport = egui::ViewportInfo {
+            inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+            minimized: Some(false),
+            ..Default::default()
+        };
+        let mut state = WindowState::default();
+        assert_eq!(state.zoom, 1.);
+        state.follow(&viewport, screen, 1.5);
+        assert_eq!(state.zoom, 1.5);
+        state.save(&directory).unwrap();
+        assert_eq!(WindowState::load(&directory).zoom, 1.5);
+        // Zoomed while minimized still counts; a broken value does not.
+        state.follow(
+            &egui::ViewportInfo {
+                minimized: Some(true),
+                ..viewport.clone()
+            },
+            egui::Vec2::ZERO,
+            1.2,
+        );
+        assert_eq!(state.zoom, 1.2);
+        state.follow(&viewport, screen, f32::NAN);
+        assert_eq!(state.zoom, 1.2);
+        // A file from before the zoom was kept opens unzoomed; one too far either way
+        // opens at the nearest zoom the window can still be used at.
+        fs::write(directory.join(FILE), r#"{"size":[1000,700]}"#).unwrap();
+        assert_eq!(WindowState::load(&directory).zoom, 1.);
+        fs::write(directory.join(FILE), r#"{"size":[1000,700],"zoom":40}"#).unwrap();
+        assert_eq!(WindowState::load(&directory).zoom, 3.);
+        fs::write(directory.join(FILE), r#"{"size":[1000,700],"zoom":0.01}"#).unwrap();
+        assert_eq!(WindowState::load(&directory).zoom, 0.5);
         fs::remove_dir_all(directory).unwrap();
     }
 }

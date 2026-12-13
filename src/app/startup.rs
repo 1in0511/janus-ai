@@ -143,6 +143,8 @@ impl JanusApp {
         }
         theme::apply(&cc.egui_ctx);
         theme::apply_preferences(&cc.egui_ctx, app.state.settings.preferences);
+        // The size the interface was zoomed to last time (Cmd or Ctrl with + and −).
+        cc.egui_ctx.set_zoom_factor(app.window.zoom);
         app.refresh_models();
         if app.needs_service() {
             app.background_requests

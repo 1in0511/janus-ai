@@ -92,7 +92,7 @@ Models on your own computer or network work like any other service. A workspace 
 
 ### Everyday use
 
-- **Language and look**: The interface is in English or Simplified Chinese, following the system language; change it under Settings → General. Light and dark colors follow the system too, or can be fixed there.
+- **Language and look**: The interface is in English or Simplified Chinese, following the system language; change it under Settings → General. Light and dark colors follow the system too, or can be fixed there. Cmd and + or − (Ctrl on Windows and Linux) make everything larger or smaller, Cmd 0 brings it back, and the next start keeps the size.
 - **Chats**: Cmd+K (Ctrl+K) searches all chats; Cmd+F (Ctrl+F) finds text in the open one and steps through the messages that hold it. Right-click a chat to pin it to the top. A new chat takes a short title from the model after its first reply.
 - **Branches and other models**: The branch button under a reply continues from there in a new chat, so trying another direction never deletes the old one. The model name beside it writes the reply again with another model; in a chat without a workspace, the replies written before are kept, and the arrows beside the reply go back to them (up to ten).
 - **Instructions and prompts**: The sparkle button beside the workspace gives one chat its own instructions, such as a role to play, and prompts saved under Settings → General are a `/` away in the message field.

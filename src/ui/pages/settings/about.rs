@@ -245,6 +245,18 @@ fn shortcuts(ui: &mut egui::Ui) {
         ),
         (
             t!(
+                "放大 / 缩小 / 恢复界面大小",
+                "Make the interface larger / smaller / its usual size"
+            ),
+            format!(
+                "{} / {} / {}",
+                format(Modifiers::COMMAND, Key::Plus),
+                format(Modifiers::COMMAND, Key::Minus),
+                format(Modifiers::COMMAND, Key::Num0)
+            ),
+        ),
+        (
+            t!(
                 "关闭弹出内容，或停止回复",
                 "Close what is open, or stop the reply"
             ),
