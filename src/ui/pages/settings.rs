@@ -57,6 +57,10 @@ pub(crate) enum DataAction {
 pub(crate) struct DataInfo {
     pub path: Option<PathBuf>,
     pub database_bytes: u64,
+    /// Copies of the data file in `backups/` and their size; counted only while the
+    /// Data tab is open.
+    pub backups: usize,
+    pub backup_bytes: u64,
     pub image_bytes: usize,
     pub conversations: usize,
     pub busy: bool,

@@ -106,6 +106,8 @@ fn all_settings_groups_fit_the_content_width_and_keep_data_actions_separate_from
     let info = DataInfo {
         path: None,
         database_bytes: 0,
+        backups: 3,
+        backup_bytes: 3 * 1_048_576,
         image_bytes: 0,
         conversations: 2,
         busy: false,
@@ -144,7 +146,7 @@ fn all_settings_groups_fit_the_content_width_and_keep_data_actions_separate_from
         (Tab::Services, "API 根地址"),
         (Tab::General, "阅读"),
         (Tab::Workspace, "默认指令"),
-        (Tab::Data, "本地数据"),
+        (Tab::Data, "备份：3 份，3.0 MiB"),
         (Tab::About, "快捷键"),
     ] {
         context.data_mut(|data| data.insert_temp(egui::Id::new("settings-tab"), tab));
@@ -199,6 +201,8 @@ fn a_new_version_shows_what_its_release_says_is_new() {
     let info = DataInfo {
         path: None,
         database_bytes: 0,
+        backups: 0,
+        backup_bytes: 0,
         image_bytes: 0,
         conversations: 0,
         busy: false,
@@ -341,6 +345,8 @@ fn the_api_key_page_is_linked_only_for_the_providers_own_address() {
     let info = DataInfo {
         path: None,
         database_bytes: 0,
+        backups: 0,
+        backup_bytes: 0,
         image_bytes: 0,
         conversations: 0,
         busy: false,
@@ -380,6 +386,8 @@ fn an_empty_key_field_says_which_environment_variable_supplies_the_key() {
     let info = DataInfo {
         path: None,
         database_bytes: 0,
+        backups: 0,
+        backup_bytes: 0,
         image_bytes: 0,
         conversations: 0,
         busy: false,

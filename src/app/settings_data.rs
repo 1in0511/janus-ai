@@ -25,6 +25,11 @@ impl JanusApp {
                     .sum()
             })
             .unwrap_or(0);
+        let showing = crate::ui::pages::settings::showing_data(context);
+        let (backups, backup_bytes) = match &path {
+            Some(path) if showing => backups(path),
+            _ => (0, 0),
+        };
         let loaders = context.loaders();
         let image_bytes = loaders
             .bytes
@@ -47,14 +52,12 @@ impl JanusApp {
         DataInfo {
             path,
             database_bytes,
+            backups,
+            backup_bytes,
             image_bytes,
             conversations: self.state.chats.len(),
             busy: self.data_busy,
-            usage: if crate::ui::pages::settings::showing_data(context) {
-                self.usage()
-            } else {
-                Vec::new()
-            },
+            usage: if showing { self.usage() } else { Vec::new() },
         }
     }
 
@@ -298,6 +301,21 @@ impl JanusApp {
         };
         self.show_toast(message, false);
     }
+}
+
+/// How many copies of the data file at `path` are in `backups/` beside it, and their size.
+fn backups(path: &std::path::Path) -> (usize, u64) {
+    let Ok(entries) = std::fs::read_dir(path.with_file_name("backups")) else {
+        return (0, 0);
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".sqlite3"))
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(std::fs::Metadata::is_file)
+        .fold((0, 0), |(count, bytes), file| {
+            (count + 1, bytes + file.len())
+        })
 }
 
 /// Shows `directory` in the system's file manager, creating it first.

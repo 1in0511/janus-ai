@@ -21,8 +21,8 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
         ui,
         t!("本地数据", "Local data"),
         t!(
-            "对话和设置以 SQLite 结构化存储。",
-            "Chats and settings are stored in SQLite."
+            "对话和设置以 SQLite 结构化存储；每天第一次启动时会在 backups 文件夹里留一份副本，保留最近三份。",
+            "Chats and settings are stored in SQLite. On the first start each day a copy goes to the backups folder, and the newest three are kept."
         ),
     );
     if let Some(path) = &info.path {
@@ -34,6 +34,14 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
         info.conversations,
         size(info.database_bytes)
     ));
+    if info.backups > 0 {
+        ui.label(tf!(
+            "备份：{} 份，{}",
+            "Backups: {}, {}",
+            info.backups,
+            size(info.backup_bytes)
+        ));
+    }
     if ui
         .add_enabled(
             info.path.is_some(),
