@@ -335,15 +335,17 @@ fn a_key_refused_at_a_regional_providers_address_points_to_its_other_region() {
 
 #[test]
 fn ollama_models_are_described_by_what_ollama_shows_of_them() {
-    let tags = r#"{"models":[{"name":"qwen3:8b"},{"name":"nomic-embed-text:latest"},{"name":"llama2:7b"},{"name":"gemma3:4b"},{"name":"old:1b"}]}"#;
+    let tags = r#"{"models":[{"name":"qwen3:8b"},{"name":"nomic-embed-text:latest"},{"name":"llama2:7b"},{"name":"gemma3:4b"},{"name":"old:1b"},{"name":"helper:20b"}]}"#;
     // Asked in the order the names sort in.
     let gemma = r#"{"capabilities":["completion","vision"],"model_info":{"general.architecture":"gemma3","gemma3.context_length":131072}}"#;
     let llama = r#"{"capabilities":["completion"],"model_info":{"general.architecture":"llama","llama.context_length":4096}}"#;
     let embed = r#"{"capabilities":["embedding"],"model_info":{"general.architecture":"nomic-bert","nomic-bert.context_length":2048}}"#;
     let old = r#"{"modelfile":"FROM old"}"#;
     let qwen = r#"{"capabilities":["completion","tools","thinking"],"model_info":{"general.architecture":"qwen3","qwen3.context_length":40960}}"#;
+    // gpt-oss under a name of its own.
+    let helper = r#"{"capabilities":["completion","tools","thinking"],"model_info":{"general.architecture":"gptoss","gptoss.context_length":131072}}"#;
     let (mut settings, server) = scripted_service(
-        [tags, gemma, llama, embed, old, qwen]
+        [tags, gemma, helper, llama, embed, old, qwen]
             .into_iter()
             .map(|s| ("200 OK", "application/json", s))
             .collect(),
@@ -356,7 +358,7 @@ fn ollama_models_are_described_by_what_ollama_shows_of_them() {
     // The embedding model is gone, and the one that calls tools comes first.
     assert_eq!(
         found.models,
-        ["qwen3:8b", "gemma3:4b", "llama2:7b", "old:1b"]
+        ["helper:20b", "qwen3:8b", "gemma3:4b", "llama2:7b", "old:1b"]
     );
     let context = |name: &str| found.contexts.get(name).cloned();
     // Never more than the fallback window, nor more than the model was trained on.
@@ -365,6 +367,22 @@ fn ollama_models_are_described_by_what_ollama_shows_of_them() {
     assert_eq!(context("gemma3:4b").unwrap().images, Some(true));
     assert_eq!(context("qwen3:8b").unwrap().images, Some(false));
     assert!(context("old:1b").is_none());
+    // Told to think only where Ollama says the model does, and as that model is told.
+    use crate::domain::settings::{ReasoningEffort::*, ReasoningKind::*};
+    let thinking = |name: &str| {
+        found
+            .reasoning
+            .get(name)
+            .map(|profile| (profile.kind, profile.levels.clone()))
+    };
+    assert_eq!(thinking("qwen3:8b"), Some((OllamaToggle, vec![Off, On])));
+    assert_eq!(
+        thinking("helper:20b"),
+        Some((OllamaLevel, vec![Low, Medium, High]))
+    );
+    assert_eq!(thinking("llama2:7b"), Some((OllamaToggle, vec![])));
+    assert_eq!(thinking("old:1b"), None);
+    assert_eq!(thinking("nomic-embed-text:latest"), None);
     let requests = server.join().unwrap();
     assert!(requests[0].starts_with("GET /api/tags HTTP/1.1"));
     assert!(requests[1].starts_with("POST /api/show HTTP/1.1"));
@@ -374,9 +392,9 @@ fn ollama_models_are_described_by_what_ollama_shows_of_them() {
         requests[1]
     );
     assert!(
-        requests[5].ends_with(r#"{"model":"qwen3:8b"}"#),
+        requests[6].ends_with(r#"{"model":"qwen3:8b"}"#),
         "{}",
-        requests[5]
+        requests[6]
     );
 }
 

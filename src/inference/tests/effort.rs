@@ -235,6 +235,53 @@ fn unsupported_levels_and_custom_wire_formats_do_not_emit_invalid_controls() {
 }
 
 #[test]
+fn an_ollama_model_is_told_to_think_as_ollama_says_it_does() {
+    let profile = |kind, levels: &[Effort]| ReasoningProfile {
+        kind,
+        levels: levels.to_vec(),
+        budget: None,
+        controls: Default::default(),
+    };
+    // Ollama says this Qwen3 does not think, whatever its name suggests.
+    let mut settings = configured(Provider::Ollama, "qwen3:8b-custom", Effort::On);
+    let model = settings.model.clone();
+    settings
+        .reasoning_profiles
+        .insert(model, profile(ReasoningKind::OllamaToggle, &[]));
+    assert!(ReasoningProfile::for_service(&settings).is_none());
+    assert!(
+        request_body(&settings, &[], Api::Ollama)
+            .get("think")
+            .is_none()
+    );
+    // And that this model, which no name rule knows, does.
+    let mut settings = configured(Provider::Ollama, "magistral:24b", Effort::Off);
+    assert!(ReasoningProfile::for_service(&settings).is_none());
+    let model = settings.model.clone();
+    settings.reasoning_profiles.insert(
+        model,
+        profile(ReasoningKind::OllamaToggle, &[Effort::Off, Effort::On]),
+    );
+    assert_eq!(
+        request_body(&settings, &[], Api::Ollama)["think"],
+        json!(false)
+    );
+    let mut settings = configured(Provider::Ollama, "helper:20b", Effort::High);
+    let model = settings.model.clone();
+    settings.reasoning_profiles.insert(
+        model,
+        profile(
+            ReasoningKind::OllamaLevel,
+            &[Effort::Low, Effort::Medium, Effort::High],
+        ),
+    );
+    assert_eq!(
+        request_body(&settings, &[], Api::Ollama)["think"],
+        json!("high")
+    );
+}
+
+#[test]
 fn discovered_levels_override_fallbacks_and_survive_service_switching_and_serialization() {
     let mut settings = configured(Provider::OpenRouter, "vendor/model", Effort::High);
     let model = settings.model.clone();

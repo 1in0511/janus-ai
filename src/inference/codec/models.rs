@@ -1,6 +1,6 @@
 use super::{Codec, Result, endpoint, transport};
 use crate::{
-    domain::{Settings, model::ModelContexts},
+    domain::{Settings, model::ModelContexts, settings::ReasoningProfile},
     inference::{
         errors::{Secrets, http_error},
         models::{Discovery, native_context},
@@ -9,7 +9,7 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     time::Duration,
 };
 
@@ -28,7 +28,7 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
     let mut seen = HashSet::new();
     let mut models = Vec::new();
     let mut contexts = ModelContexts::new();
-    let mut reasoning = std::collections::BTreeMap::new();
+    let mut reasoning = BTreeMap::new();
     for _ in 0..20 {
         let path = super::native::discovery::path(&codec.connection, codec.api, cursor.as_deref());
         let request = transport::authenticate(
@@ -120,6 +120,7 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
                 settings.connection.fallback_window(),
                 &mut models,
                 &mut contexts,
+                &mut reasoning,
             );
             return Ok(Discovery {
                 models,
@@ -141,21 +142,29 @@ struct Described {
     images: Option<bool>,
     /// Its window as the server runs it, or as it was trained, within the fallback.
     window: Option<u64>,
+    /// How it is told to think, where the server says whether it does: a model that
+    /// does not think gets a profile with no levels, so it is offered none.
+    reasoning: Option<ReasoningProfile>,
 }
 
 /// Uses what a local server described: embedding models are left out; models that call
 /// tools come first, so the one picked by default works in a workspace; vision models
 /// are known to take pictures; and a model is given the window the server runs it with,
-/// or the one it was trained on where that is shorter than the fallback. A model the
-/// server says nothing about, as an older one does, is left as it was.
+/// or the one it was trained on where that is shorter than the fallback; a model is
+/// told to think only where the server says it does. A model the server says nothing
+/// about, as an older one does, is left as it was.
 fn describe(
     described: HashMap<String, Described>,
     fallback: u32,
     models: &mut Vec<String>,
     contexts: &mut ModelContexts,
+    reasoning: &mut BTreeMap<String, ReasoningProfile>,
 ) {
     use crate::domain::model::{ContextSource, ModelContext};
     for (id, model) in &described {
+        if let Some(profile) = model.reasoning.as_ref().filter(|_| !model.embedding) {
+            reasoning.insert(id.clone(), profile.clone());
+        }
         if model.embedding || model.window.is_none() && model.images.is_none() {
             continue;
         }
@@ -197,11 +206,30 @@ async fn ollama_details(
                 .as_ref()
                 .is_some_and(|list| list.contains(&name))
         };
-        let trained = details["model_info"]["general.architecture"]
-            .as_str()
-            .and_then(|architecture| {
-                details["model_info"][format!("{architecture}.context_length")].as_u64()
-            });
+        let architecture = details["model_info"]["general.architecture"].as_str();
+        let trained = architecture.and_then(|architecture| {
+            details["model_info"][format!("{architecture}.context_length")].as_u64()
+        });
+        // Ollama refuses `think` from a model that does not think; gpt-oss takes a level
+        // where the others take true or false.
+        let reasoning = capabilities.as_ref().map(|_| {
+            use crate::domain::settings::{ReasoningEffort::*, ReasoningKind::*};
+            let gpt_oss = architecture.is_some_and(|name| name.replace('-', "") == "gptoss")
+                || id.to_ascii_lowercase().contains("gpt-oss");
+            let (kind, levels) = if !has("thinking") {
+                (OllamaToggle, Vec::new())
+            } else if gpt_oss {
+                (OllamaLevel, vec![Low, Medium, High])
+            } else {
+                (OllamaToggle, vec![Off, On])
+            };
+            ReasoningProfile {
+                kind,
+                levels,
+                budget: None,
+                controls: Default::default(),
+            }
+        });
         described.insert(
             id.clone(),
             Described {
@@ -209,6 +237,7 @@ async fn ollama_details(
                 tools: has("tools"),
                 images: capabilities.as_ref().map(|_| has("vision")),
                 window: trained.map(|trained| trained.min(fallback)),
+                reasoning,
             },
         );
     }
@@ -253,6 +282,7 @@ async fn lm_studio_details(
                     window: loaded
                         .and_then(Value::as_u64)
                         .or(longest.map(|longest| longest.min(fallback))),
+                    ..Default::default()
                 },
             );
         }
@@ -275,6 +305,7 @@ async fn lm_studio_details(
                     tools: false,
                     images: matches!(kind, "llm" | "vlm").then_some(kind == "vlm"),
                     window: loaded.or(longest.map(|longest| longest.min(fallback))),
+                    ..Default::default()
                 },
             );
         }
