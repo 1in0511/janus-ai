@@ -1,6 +1,7 @@
 import argparse
 import base64
 import contextlib
+import datetime
 import json
 import os
 import platform
@@ -261,6 +262,72 @@ def write_license_rtf(destination):
     )
 
 
+def appstream_metainfo(version):
+    """The AppStream description of Janus, for software centers."""
+    screenshots = "https://raw.githubusercontent.com/1in0511/janus-ai/main/assets/screenshots"
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>{DESKTOP_ID}</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Janus</name>
+  <summary>A desktop agent for your workspace</summary>
+  <summary xml:lang="zh-CN">工作区桌面 Agent</summary>
+  <description>
+    <p>Janus works on the files of a folder you choose with the model service of your choice: it reads, searches and edits them and runs commands in a sandbox, and what a reply changed can be put back.</p>
+    <p xml:lang="zh-CN">Janus 使用你选择的模型服务处理你指定文件夹中的文件：读取、搜索和修改文件，并在沙箱中运行命令；回复做出的修改可以撤销。</p>
+    <p>Every request and reply stays verbatim on this computer, and each model call gets a bounded context rebuilt for it instead of a compacted history. Plain chats, attachments, MCP tools and web search are included.</p>
+    <p xml:lang="zh-CN">每次请求和回复都原样保存在本机；每次调用模型时都会重新组装有界的上下文，而不是压缩历史。同时支持普通对话、附件、MCP 工具和网络搜索。</p>
+  </description>
+  <launchable type="desktop-id">{DESKTOP_ID}.desktop</launchable>
+  <icon type="stock">janus</icon>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <keywords>
+    <keyword>AI</keyword>
+    <keyword>agent</keyword>
+    <keyword>chat</keyword>
+    <keyword>LLM</keyword>
+  </keywords>
+  <url type="homepage">https://github.com/1in0511/janus-ai</url>
+  <url type="bugtracker">https://github.com/1in0511/janus-ai/issues</url>
+  <developer id="io.github.1in0511">
+    <name>huey1in</name>
+  </developer>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A workspace chat: the request, its tool calls, the changed file and the reply</caption>
+      <image>{screenshots}/en-light.png</image>
+    </screenshot>
+    <screenshot>
+      <image>{screenshots}/en-dark.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="{version}" date="{datetime.date.today().isoformat()}"/>
+  </releases>
+</component>
+"""
+
+
+def validate_linux_entries(desktop, metainfo):
+    """Checks the desktop entry and the AppStream file with the freedesktop tools where
+    they are installed, as on the release runner. An AppStream warning is printed; only
+    an error, which software centers would reject the file for, ends packaging."""
+    if shutil.which("desktop-file-validate"):
+        subprocess.run(["desktop-file-validate", str(desktop)], check=True)
+    if shutil.which("appstreamcli"):
+        result = subprocess.run(
+            ["appstreamcli", "validate", "--no-net", str(metainfo)],
+            capture_output=True, text=True,
+        )
+        report = result.stdout + result.stderr
+        print(report.strip())
+        if any(line.startswith("E:") for line in report.splitlines()):
+            sys.exit(f"{metainfo.name} is not valid AppStream metadata")
+
+
 def package_linux(stage, binary_dir, version, output):
     icons = stage / "icons"
     subprocess.run([str(binary_dir / "janus-icons"), str(icons)], check=True)
@@ -289,9 +356,25 @@ def package_linux(stage, binary_dir, version, output):
         f"StartupWMClass={DESKTOP_ID}\nCategories=Development;\nTerminal=false\n", encoding="utf-8",
     )
 
+    # What software centers show for the package: Ubuntu's App Center, GNOME Software
+    # and KDE Discover read it when the .deb is opened, apt the Description below.
+    metainfo = root / "usr/share/metainfo"
+    metainfo.mkdir(parents=True)
+    (metainfo / f"{DESKTOP_ID}.metainfo.xml").write_text(appstream_metainfo(version), encoding="utf-8")
+
+    validate_linux_entries(applications / f"{DESKTOP_ID}.desktop",
+                           metainfo / f"{DESKTOP_ID}.metainfo.xml")
+
     metadata = (f"Section: devel\nPriority: optional\nMaintainer: {MAINTAINER}\n"
                 "Homepage: https://github.com/1in0511/janus-ai\n")
-    description = "Description: Desktop workspace agent\n"
+    description = (
+        "Description: Desktop AI agent for your workspace\n"
+        " Janus works on the files of a folder you choose with the model service of\n"
+        " your choice: it reads, searches and edits them and runs commands in a\n"
+        " sandbox. Every request and reply stays verbatim on this computer, and each\n"
+        " model call gets a bounded context rebuilt for it instead of a compacted\n"
+        " history. Plain chats, attachments, MCP tools and web search are included.\n"
+    )
     source_control = stage / "debian/control"
     source_control.parent.mkdir()
     source_control.write_text(
