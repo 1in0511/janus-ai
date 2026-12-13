@@ -329,7 +329,7 @@ def main():
     }
     if system not in packagers:
         parser.error(f"Installer packaging is unavailable on {system}.")
-    version = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
+    version = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.M)[1]
     os_name, extension, package = packagers[system]
     filename = f"Janus-{version}-{os_name}-{arch}.{extension}"
     output = args.out.resolve()

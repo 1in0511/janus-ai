@@ -20,14 +20,17 @@ LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|COPYRIGHT)", re.IGNORECA
 
 
 def host_target():
-    output = subprocess.run(["rustc", "-vV"], check=True, capture_output=True, text=True).stdout
+    output = subprocess.run(
+        ["rustc", "-vV"], check=True, capture_output=True, text=True, encoding="utf-8"
+    ).stdout
     return next(line.split(": ", 1)[1] for line in output.splitlines() if line.startswith("host: "))
 
 
 def shipped_packages(target):
     metadata = json.loads(subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target],
-        cwd=ROOT, check=True, capture_output=True, text=True,
+        # Crate descriptions hold any text; Windows would read it in its own code page.
+        cwd=ROOT, check=True, capture_output=True, text=True, encoding="utf-8",
     ).stdout)
     packages = {package["id"]: package for package in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
