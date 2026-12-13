@@ -21,6 +21,45 @@ fn png(width: u32, height: u32, alpha: bool) -> Vec<u8> {
     bytes.into_inner()
 }
 
+/// A picture in another format, as Windows and scanners save them.
+pub(crate) fn encoded(width: u32, height: u32, alpha: bool, format: ImageFormat) -> Vec<u8> {
+    let picture = image::load_from_memory(&png(width, height, alpha)).unwrap();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut bytes, format).unwrap();
+    bytes.into_inner()
+}
+
+#[test]
+fn bmp_and_tiff_pictures_are_sent_as_png_or_jpeg() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    fs::write(
+        root.join("scan.tif"),
+        encoded(40, 30, false, ImageFormat::Tiff),
+    )
+    .unwrap();
+    fs::write(
+        root.join("icon.bmp"),
+        encoded(20, 20, true, ImageFormat::Bmp),
+    )
+    .unwrap();
+    let (output, picture) = view(&workspace, &json!({"path":"scan.tif"})).unwrap();
+    assert_eq!(output["width"], 40);
+    assert_eq!(picture.media_type, "image/jpeg");
+    let sent = image::load_from_memory(picture.data.as_deref().unwrap()).unwrap();
+    assert_eq!((sent.width(), sent.height()), (40, 30));
+    let (_, picture) = view(&workspace, &json!({"path":"icon.bmp"})).unwrap();
+    assert_eq!(picture.media_type, "image/png");
+    // Already a format every service takes, a small one is left as it is.
+    assert!(sendable(&png(40, 30, false)).unwrap().is_none());
+    let (bytes, kind) = sendable(&encoded(40, 30, false, ImageFormat::Bmp))
+        .unwrap()
+        .unwrap();
+    assert_eq!(kind, "image/jpeg");
+    assert_eq!(image::guess_format(&bytes).unwrap(), ImageFormat::Jpeg);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn a_small_image_goes_as_it_is_and_a_large_one_is_scaled_down() {
     let root = fixture();

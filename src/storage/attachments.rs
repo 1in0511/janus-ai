@@ -242,10 +242,13 @@ pub(crate) fn validate(name: &str, bytes: &[u8]) -> Result<&'static str, String>
             image::ImageFormat::WebP => "image/webp",
             // Some formats are known by two letters, as "P2" or "BM" may start a text.
             _ if text_type(name, bytes).is_ok() => return text_type(name, bytes),
+            // Sent as PNG or JPEG.
+            image::ImageFormat::Bmp => "image/bmp",
+            image::ImageFormat::Tiff => "image/tiff",
             _ => {
                 return Err(t!(
-                    "图片目前支持 PNG、JPEG 和 WebP",
-                    "Images must be PNG, JPEG or WebP"
+                    "图片目前支持 PNG、JPEG、WebP、BMP 和 TIFF",
+                    "Images must be PNG, JPEG, WebP, BMP or TIFF"
                 )
                 .into());
             }

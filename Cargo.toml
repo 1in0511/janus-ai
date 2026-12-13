@@ -11,8 +11,9 @@ default-run = "janus"
 [dependencies]
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "accesskit"] }
 egui_extras = { version = "0.31.1", default-features = false, features = ["svg", "syntect", "image", "file", "http"] }
-# Enable the image formats decoded by egui_extras loaders.
-image = { version = "0.25.9", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
+# Enable the image formats decoded by egui_extras loaders. BMP and TIFF pictures, as
+# Windows and scanners save them, are attached by converting them to PNG or JPEG.
+image = { version = "0.25.9", default-features = false, features = ["png", "jpeg", "webp", "ico", "bmp", "tiff"] }
 base64 = "0.22"
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 percent-encoding = "2"

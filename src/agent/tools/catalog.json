@@ -857,7 +857,7 @@
   },
   {
     "name": "view_image",
-    "description": "Look at an image file in the workspace: PNG, JPEG or WebP, up to 20 MiB. The picture follows in the next message, scaled down to at most 1568 pixels on its longer side. Use it to check charts, screenshots and other images you or the user made.",
+    "description": "Look at an image file in the workspace: PNG, JPEG, WebP, BMP or TIFF, up to 20 MiB. The picture follows in the next message, scaled down to at most 1568 pixels on its longer side. Use it to check charts, screenshots and other images you or the user made.",
     "parameters": {
       "additionalProperties": false,
       "required": [

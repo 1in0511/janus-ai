@@ -71,12 +71,23 @@ pub(crate) fn picture(bytes: Vec<u8>, name: String) -> Result<(Attachment, Value
 /// Claude takes no picture over a few megabytes or 8000 pixels a side. Others are kept
 /// as they are, at full detail.
 pub(crate) fn sendable(bytes: &[u8]) -> Result<Option<(Vec<u8>, &'static str)>, String> {
-    let side = ImageReader::new(std::io::Cursor::new(bytes))
+    let reader = ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
-        .ok()
+        .ok();
+    // BMP and TIFF pictures are sent as PNG or JPEG, which every service takes.
+    let taken = reader
+        .as_ref()
+        .and_then(ImageReader::format)
+        .is_some_and(|format| {
+            matches!(
+                format,
+                ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
+            )
+        });
+    let side = reader
         .and_then(|reader| reader.into_dimensions().ok())
         .map_or(0, |(width, height)| width.max(height));
-    if bytes.len() <= MAX_SENT && side < 8000 {
+    if taken && bytes.len() <= MAX_SENT && side < 8000 {
         return Ok(None);
     }
     let (sent, media_type, ..) = prepare(bytes.to_vec())?;
@@ -90,18 +101,20 @@ type Prepared = (Vec<u8>, &'static str, u32, u32, Option<(u32, u32)>);
 fn prepare(bytes: Vec<u8>) -> Result<Prepared, String> {
     let format = image::guess_format(&bytes).map_err(|_| {
         t!(
-            "不是可识别的图片：支持 PNG、JPEG 和 WebP",
-            "Not a recognized image: PNG, JPEG and WebP are supported"
+            "不是可识别的图片：支持 PNG、JPEG、WebP、BMP 和 TIFF",
+            "Not a recognized image: PNG, JPEG, WebP, BMP and TIFF are supported"
         )
     })?;
     let media_type = match format {
         ImageFormat::Png => "image/png",
         ImageFormat::Jpeg => "image/jpeg",
         ImageFormat::WebP => "image/webp",
+        // Sent as PNG or JPEG.
+        ImageFormat::Bmp | ImageFormat::Tiff => "",
         _ => {
             return Err(t!(
-                "图片格式不支持：支持 PNG、JPEG 和 WebP",
-                "Unsupported image format: PNG, JPEG and WebP are supported"
+                "图片格式不支持：支持 PNG、JPEG、WebP、BMP 和 TIFF",
+                "Unsupported image format: PNG, JPEG, WebP, BMP and TIFF are supported"
             )
             .into());
         }
@@ -117,7 +130,7 @@ fn prepare(bytes: Vec<u8>) -> Result<Prepared, String> {
         )
         .into());
     }
-    if width.max(height) <= MAX_SIDE && bytes.len() <= MAX_SENT {
+    if !media_type.is_empty() && width.max(height) <= MAX_SIDE && bytes.len() <= MAX_SENT {
         return Ok((bytes, media_type, width, height, None));
     }
     let mut picture = reader()
@@ -171,4 +184,4 @@ fn prepare(bytes: Vec<u8>) -> Result<Prepared, String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

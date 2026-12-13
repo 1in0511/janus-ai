@@ -111,6 +111,18 @@ fn inputs_are_bounded_validated_and_never_trust_serialized_paths() {
             .add_bytes("long.log", "line\n".repeat(400_000).as_bytes())
             .is_ok()
     );
+    // A BMP or TIFF picture is kept as one every service takes.
+    let scan =
+        crate::workspace::tools::image::tests::encoded(40, 30, false, image::ImageFormat::Tiff);
+    assert_eq!(
+        repository.add_bytes("scan.tiff", &scan).unwrap().media_type,
+        "image/jpeg"
+    );
+    assert!(
+        repository
+            .add_bytes("photo.gif", b"GIF89a\x01\0\x01\0")
+            .is_err()
+    );
     let mut file = repository.add_bytes("source.txt", b"hello").unwrap();
     let mut metadata = serde_json::to_value(&file).unwrap();
     metadata["path"] = serde_json::json!("/etc/passwd");
