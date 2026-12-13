@@ -88,3 +88,9 @@ tempfile = "3"
 
 [build-dependencies]
 embed-resource = "3"
+
+# The whole program optimized as one: the download is about a quarter smaller (macOS:
+# 30 MB to 23 MB) for a slower release build. Panics stay catchable, as requests rely on.
+[profile.release]
+lto = "fat"
+codegen-units = 1

@@ -106,6 +106,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Changed
 
+- The program is about a quarter smaller, built as one optimized whole: the macOS one goes from 30 MB to 23 MB.
 - Download, on the notice of a new version and on the About page, now fetches the installer for this computer rather than opening the release page: the `.dmg` for its chip, the `.msi` or the zip, the `.deb` or the tarball, as Janus was installed. Only a file of the release on GitHub is offered; without one, the release page opens as before.
 - Open an issue in Settings → About, and Report an issue after a crash, open the bug report form with Janus's version and system filled in.
 - Building from source needs Rust 1.88, as the code already did: it uses let chains, which Rust 1.85 to 1.87 cannot build, although 1.85 was stated. CI now builds with 1.88 too, and `time` is updated to 0.3.55, past RUSTSEC-2026-0009, which needed it.
