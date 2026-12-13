@@ -329,24 +329,31 @@ pub(super) fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result
                     continue;
                 }
             };
-            let lines: Vec<&str> = text.lines().collect();
+            // The lines are kept only for the context around matches.
+            let lines: Vec<&str> = if context > 0 {
+                text.lines().collect()
+            } else {
+                Vec::new()
+            };
             // One past the matches still wanted, which ends the context of the last.
-            let hits: Vec<usize> = (0..lines.len())
-                .filter(|&index| matcher.is_match(lines[index]))
+            let hits: Vec<(usize, &str)> = text
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| matcher.is_match(line))
                 .take(limit.saturating_sub(matches.len()) + 1)
                 .collect();
             // Lines before this one were already shown with an earlier match.
             let mut shown_until = 0;
-            for (k, &index) in hits.iter().enumerate() {
-                let Some(found) = matcher.find(lines[index]) else {
+            for (k, &(index, text)) in hits.iter().enumerate() {
+                let Some(found) = matcher.find(text) else {
                     continue;
                 };
-                let line = around(lines[index], found.start(), found.end());
+                let line = around(text, found.start(), found.end());
                 let mut entry = json!({"path":relative,"line":index+1,"text":line});
                 let mut size = line.len() + relative.len();
                 if context > 0 {
                     let from = index.saturating_sub(context).max(shown_until);
-                    let next = hits.get(k + 1).copied().unwrap_or(lines.len());
+                    let next = hits.get(k + 1).map_or(lines.len(), |&(next, _)| next);
                     let to = (index + 1 + context).min(next);
                     shown_until = to;
                     let near = |range: std::ops::Range<usize>| -> Vec<String> {
