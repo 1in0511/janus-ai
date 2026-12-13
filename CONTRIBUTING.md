@@ -48,6 +48,7 @@ Add a test with each fix or feature. Interface code is tested too: the tests dri
 
 - Interface text is written in both languages where it is used, Chinese first: `t!("设置", "Settings")`, or `tf!` when it has values in it.
 - Keep changes focused: one fix or feature per pull request, with the reason in the description.
+- Take a `std::sync::Mutex` with `.locked()` (`use janus::core::Lock;`) rather than `.lock().unwrap()`: a request that panics is caught, and a lock it held must not make everything after it panic too.
 - Commit messages start with a type: `feat:`, `fix:`, `docs:`, `test:`, `style:`, `refactor:`.
 - Security problems go through [SECURITY.md](SECURITY.md), not a public issue.
 - Changing what the database stores: raise `VERSION` in `src/storage/state_store/database.rs`, add a step to `MIGRATIONS` that brings the previous version up to it, and add a test that builds a database of the previous version and opens it (see `src/storage/state_store/tests/migration.rs`). Older versions of Janus then refuse the data instead of misreading it.
