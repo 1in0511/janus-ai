@@ -29,6 +29,7 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
     let mut models = Vec::new();
     let mut contexts = ModelContexts::new();
     let mut reasoning = BTreeMap::new();
+    let mut llama_cpp = false;
     for _ in 0..20 {
         let path = super::native::discovery::path(&codec.connection, codec.api, cursor.as_deref());
         let request = transport::authenticate(
@@ -87,6 +88,7 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
                     "The model protocol returned an invalid model ID"
                 ))?;
             models.push(id.to_owned());
+            llama_cpp |= model["janus_llama_cpp"] == true;
             if let Some(profile) = crate::inference::models::reasoning_profile(&model) {
                 reasoning.insert(id.to_owned(), profile);
             }
@@ -110,6 +112,7 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
                 super::native::model::Api::Ollama => {
                     ollama_details(settings, &codec, &http, &models).await
                 }
+                _ if llama_cpp => llama_cpp_details(settings, &codec, &http, &models).await,
                 super::native::model::Api::Chat if lm_studio_like(settings) => {
                     lm_studio_details(settings, &codec, &http).await
                 }
@@ -242,6 +245,34 @@ async fn ollama_details(
         );
     }
     described
+}
+
+/// What llama.cpp's server tells of the one model it runs: the context a request may
+/// fill, as it was started with (`-c`), and whether it takes images (`--mmproj`). A
+/// server started with a shorter context than the model was trained on would otherwise
+/// refuse the first long request. A router serving several models is left as it is.
+async fn llama_cpp_details(
+    settings: &Settings,
+    codec: &Codec,
+    http: &reqwest::Client,
+    models: &[String],
+) -> HashMap<String, Described> {
+    let [model] = models else {
+        return HashMap::new();
+    };
+    let wait = Duration::from_secs(3);
+    let Some(props) = local_json(settings, codec, http, "/props", None, wait).await else {
+        return HashMap::new();
+    };
+    let described = Described {
+        window: props
+            .pointer("/default_generation_settings/n_ctx")
+            .and_then(Value::as_u64)
+            .filter(|window| *window > 0),
+        images: props.pointer("/modalities/vision").and_then(Value::as_bool),
+        ..Default::default()
+    };
+    HashMap::from([(model.clone(), described)])
 }
 
 /// Whether the service may be LM Studio, which describes its models through its own

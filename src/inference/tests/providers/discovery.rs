@@ -399,6 +399,39 @@ fn ollama_models_are_described_by_what_ollama_shows_of_them() {
 }
 
 #[test]
+fn llama_cpp_gives_the_context_it_was_started_with() {
+    let listed = r#"{"object":"list","data":[{"id":"Qwen3-8B-Q4_K_M.gguf","object":"model","owned_by":"llamacpp","meta":{"n_ctx_train":40960}}]}"#;
+    let props = r#"{"default_generation_settings":{"id":0,"n_ctx":8192,"params":{}},"total_slots":1,"model_path":"Qwen3-8B-Q4_K_M.gguf","chat_template":"...","modalities":{"vision":true},"build_info":"b6000-abc"}"#;
+    let (mut settings, server) = scripted_service(vec![
+        ("200 OK", "application/json", listed),
+        ("200 OK", "application/json", props),
+    ]);
+    set_protocol(&mut settings, Api::Chat);
+    let found = run_request(crate::inference::fetch_models(&settings))
+        .unwrap()
+        .0;
+    assert_eq!(found.models, ["Qwen3-8B-Q4_K_M.gguf"]);
+    let context = &found.contexts["Qwen3-8B-Q4_K_M.gguf"];
+    assert_eq!((context.window, context.images), (8192, Some(true)));
+    let requests = server.join().unwrap();
+    assert!(
+        requests[1].starts_with("GET /props HTTP/1.1"),
+        "{}",
+        requests[1]
+    );
+
+    // A router serving several models is left as it is.
+    let listed = r#"{"object":"list","data":[{"id":"a.gguf","owned_by":"llamacpp"},{"id":"b.gguf","owned_by":"llamacpp"}]}"#;
+    let (mut settings, server) = scripted_service(vec![("200 OK", "application/json", listed)]);
+    set_protocol(&mut settings, Api::Chat);
+    let found = run_request(crate::inference::fetch_models(&settings))
+        .unwrap()
+        .0;
+    assert!(found.contexts.is_empty());
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
 fn lm_studio_models_are_described_by_its_own_api() {
     // LM Studio 0.4: the context a loaded model runs with is named.
     let listed = r#"{"data":[{"id":"google/gemma-4-26b-a4b"},{"id":"deepseek/deepseek-r1"},{"id":"text-embedding-nomic-embed-text-v1.5"},{"id":"other"},{"id":"openai/gpt-oss-20b"},{"id":"qwen/qwen4-35b-a3b"},{"id":"meta/llama-3.1-8b"}]}"#;

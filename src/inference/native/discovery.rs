@@ -106,7 +106,9 @@ pub(crate) fn response(service: &ModelService, api: Api, value: Value) -> Result
             .or_else(|| item.get("max_output_tokens"))
             .or_else(|| item.pointer("/top_provider/max_completion_tokens"))
             .and_then(Value::as_u64);
-        models.push(json!({"id":name,"context_length":window,"max_input_tokens":input,"janus_output":output,"janus_price":price,"janus_images":images,"janus_reasoning_profile":profile.map(|p|reasoning::present(p,&connection))}));
+        // llama.cpp's server says what it runs at /props.
+        let llama_cpp = item["owned_by"] == "llamacpp";
+        models.push(json!({"id":name,"context_length":window,"max_input_tokens":input,"janus_output":output,"janus_price":price,"janus_images":images,"janus_reasoning_profile":profile.map(|p|reasoning::present(p,&connection)),"janus_llama_cpp":llama_cpp}));
     }
     let cursor = match api {
         Api::Anthropic if value["has_more"] == true => Some(
