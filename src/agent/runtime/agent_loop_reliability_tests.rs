@@ -107,6 +107,44 @@ fn window(tokens: u32) -> impl FnOnce(&mut Settings) {
 }
 
 #[test]
+fn a_small_window_gets_the_tools_in_short_and_one_too_small_for_them_is_named() {
+    let request = || vec![Message::text(Role::User, "看看这个项目")];
+    let described = |body: &Value, name: &str| -> String {
+        body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["function"]["name"] == name)
+            .and_then(|tool| tool["function"]["description"].as_str())
+            .unwrap()
+            .to_owned()
+    };
+    // 8K, as llama.cpp and LM Studio are often started with: each tool says what it does.
+    let (result, sent) = drive_with(window(8_192), vec![answer("ok")], request());
+    assert_eq!(result.unwrap(), "ok");
+    assert_eq!(
+        described(&sent[0], "run_command"),
+        "Run a non-interactive /bin/sh command in the workspace OS filesystem sandbox."
+    );
+    let glob = described(&sent[0], "glob_files");
+    assert!(
+        glob.starts_with("Find workspace files with a glob, e.g.") && glob.len() > 40,
+        "{glob}"
+    );
+    // A larger window gets them whole.
+    let (_, sent) = drive_with(window(131_072), vec![answer("ok")], request());
+    assert!(described(&sent[0], "run_command").contains("start_process"));
+    // 4K cannot hold them: the window is named, and nothing is sent.
+    let (result, sent) = drive_with(window(4_096), vec![answer("never sent")], request());
+    let error = result.unwrap_err();
+    assert!(
+        error.contains("4096 token") && error.contains("工具说明") && error.contains("16K"),
+        "{error}"
+    );
+    assert!(sent.is_empty(), "{} requests were sent", sent.len());
+}
+
+#[test]
 fn a_current_request_larger_than_the_window_fails_explicitly_before_any_model_call() {
     let request = "请逐字处理这段材料：".to_owned() + &"材料".repeat(20_000);
     let (result, sent) = drive_with(

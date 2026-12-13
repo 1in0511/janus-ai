@@ -1093,6 +1093,35 @@ fn search(
         .to_string()
 }
 
+/// The first sentence of a tool's description, which says what it does.
+fn first_sentence(text: &str) -> &str {
+    let mut from = 0;
+    while let Some(at) = text[from..].find(['.', '。', '\n']) {
+        let end = from + at;
+        let sentence = text[..end].trim();
+        let after = text[end..].chars().nth(1);
+        let ends = match text[end..].chars().next() {
+            Some('\n') => !sentence.is_empty(),
+            Some('。') => return &text[..end + '。'.len_utf8()],
+            _ => {
+                after.is_none_or(char::is_whitespace)
+                    && !["e.g", "i.e", "etc"]
+                        .iter()
+                        .any(|word| sentence.ends_with(word))
+            }
+        };
+        if ends {
+            return if text[end..].starts_with('.') {
+                &text[..end + 1]
+            } else {
+                text[..end].trim_end()
+            };
+        }
+        from = end + 1;
+    }
+    text
+}
+
 /// Tokens the rendered messages may take, after the tool definitions and the
 /// model's output reserve.
 fn frame_budget(settings: &Settings, tool_specs: &[Value]) -> usize {
@@ -1118,6 +1147,15 @@ pub(super) async fn run(
     if !settings.model_takes_images(&settings.model) {
         definitions.retain(|definition| definition["name"] != "view_image");
     }
+    // On a small window, as local models are often run with, the tools say only what
+    // they do: their full descriptions would take much of it.
+    if estimate_tokens(&json!(definitions).to_string()) > input_limit(settings) / 4 {
+        for definition in &mut definitions {
+            if let Some(description) = definition["description"].as_str() {
+                definition["description"] = json!(first_sentence(description));
+            }
+        }
+    }
     // `recall` reads back earlier tool results; with every tool group disabled there
     // are none, and the request must advertise no tools at all.
     if !definitions.is_empty() {
@@ -1127,6 +1165,14 @@ pub(super) async fn run(
         .iter()
         .map(|d| json!({"type":"function","function":d}))
         .collect();
+    let tools_tokens = estimate_tokens(&json!(tool_specs).to_string());
+    if !tool_specs.is_empty() && tools_tokens + FRAME_TOKENS_MIN > input_limit(settings) {
+        let (model, window) = (&settings.model, settings.context_window());
+        return Err(tf!(
+            "{model} 的上下文窗口（{window} token）放不下工作区对话：工具说明就要约 {tools_tokens} token。请用更长的上下文长度加载模型（至少 16K），或在“设置 → 模型服务 → 高级连接 → 上下文窗口”里改正，或在“设置 → 工作区与工具”里关掉用不到的工具；不选工作区可以直接对话。",
+            "{model}'s context window ({window} tokens) is too small for a workspace chat: the tools alone take about {tools_tokens}. Load the model with a longer context (16K or more), correct it under Settings → Model services → Advanced connection → Context window, or switch off tools you do not need under Settings → Workspace and tools; without a workspace it can chat as it is."
+        ));
+    }
     let budget = frame_budget(settings, &tool_specs);
     // The index of earlier requests takes at most about a quarter of the frame.
     frame.index_bytes = budget.min(INDEX_BYTES);
