@@ -8,7 +8,10 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,9 +106,21 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
         } else {
             models.sort();
             models.dedup();
-            if codec.api == super::native::model::Api::Ollama {
-                ollama_details(settings, &codec, &http, &mut models, &mut contexts).await;
-            }
+            let described = match codec.api {
+                super::native::model::Api::Ollama => {
+                    ollama_details(settings, &codec, &http, &models).await
+                }
+                super::native::model::Api::Chat if lm_studio_like(settings) => {
+                    lm_studio_details(settings, &codec, &http).await
+                }
+                _ => HashMap::new(),
+            };
+            describe(
+                described,
+                settings.connection.fallback_window(),
+                &mut models,
+                &mut contexts,
+            );
             return Ok(Discovery {
                 models,
                 contexts,
@@ -117,84 +132,181 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
     Err(t!("模型列表分页过多", "The model list has too many pages").into())
 }
 
-/// What Ollama's `show` tells of each model it lists: embedding models, which cannot
-/// chat, are left out; models that call tools come first, so the one picked by default
-/// works in a workspace; vision models are known to take pictures; and a model trained
-/// on a shorter window than the service's fallback gets its own, as Ollama would
-/// otherwise be asked for more context than the model was trained on. A model it says
-/// nothing about, as an older Ollama does, is left as it was.
+/// What a local server tells of a model beyond its name.
+#[derive(Default)]
+struct Described {
+    /// An embedding model, which cannot chat.
+    embedding: bool,
+    tools: bool,
+    images: Option<bool>,
+    /// Its window as the server runs it, or as it was trained, within the fallback.
+    window: Option<u64>,
+}
+
+/// Uses what a local server described: embedding models are left out; models that call
+/// tools come first, so the one picked by default works in a workspace; vision models
+/// are known to take pictures; and a model is given the window the server runs it with,
+/// or the one it was trained on where that is shorter than the fallback. A model the
+/// server says nothing about, as an older one does, is left as it was.
+fn describe(
+    described: HashMap<String, Described>,
+    fallback: u32,
+    models: &mut Vec<String>,
+    contexts: &mut ModelContexts,
+) {
+    use crate::domain::model::{ContextSource, ModelContext};
+    for (id, model) in &described {
+        if model.embedding || model.window.is_none() && model.images.is_none() {
+            continue;
+        }
+        let window = model.window.unwrap_or(fallback as u64);
+        if let Some(mut context) = ModelContext::new(window, None, ContextSource::Service) {
+            context.images = model.images;
+            contexts.insert(id.clone(), context);
+        }
+    }
+    models.retain(|id| !described.get(id).is_some_and(|model| model.embedding));
+    // Stable: each group keeps its order.
+    models.sort_by_key(|id| !described.get(id).is_some_and(|model| model.tools));
+}
+
+/// What Ollama's `show` tells of each model it lists, within 10 s in all.
 async fn ollama_details(
     settings: &Settings,
     codec: &Codec,
     http: &reqwest::Client,
-    models: &mut Vec<String>,
-    contexts: &mut ModelContexts,
-) {
-    let fallback = settings.connection.fallback_window();
+    models: &[String],
+) -> HashMap<String, Described> {
+    let fallback = settings.connection.fallback_window() as u64;
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    let mut tools = HashSet::new();
-    let mut embedding = HashSet::new();
+    let mut described = HashMap::new();
     for id in models.iter().take(128) {
         let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
             break;
         };
-        let Some(details) =
-            ollama_show(settings, codec, http, id, left.min(Duration::from_secs(3))).await
-        else {
+        let path = super::native::wire::path(&codec.connection, codec.api, "show");
+        let body = json!({"model":id});
+        let Some(details) = local_json(settings, codec, http, &path, Some(body), left).await else {
             continue;
         };
-        let capabilities = details["capabilities"]
+        let capabilities: Option<Vec<&str>> = details["capabilities"]
             .as_array()
-            .map(|list| list.iter().filter_map(Value::as_str).collect::<Vec<_>>());
-        if let Some(capabilities) = &capabilities {
-            if !capabilities.contains(&"completion") && capabilities.contains(&"embedding") {
-                embedding.insert(id.clone());
-                continue;
-            }
-            if capabilities.contains(&"tools") {
-                tools.insert(id.clone());
-            }
-        }
+            .map(|list| list.iter().filter_map(Value::as_str).collect());
+        let has = |name: &str| {
+            capabilities
+                .as_ref()
+                .is_some_and(|list| list.contains(&name))
+        };
         let trained = details["model_info"]["general.architecture"]
             .as_str()
             .and_then(|architecture| {
                 details["model_info"][format!("{architecture}.context_length")].as_u64()
             });
-        let images = capabilities.as_ref().map(|list| list.contains(&"vision"));
-        if trained.is_none() && images.is_none() {
-            continue;
-        }
-        let window = trained.map_or(fallback as u64, |trained| trained.min(fallback as u64));
-        if let Some(mut context) = crate::domain::model::ModelContext::new(
-            window,
-            None,
-            crate::domain::model::ContextSource::Service,
-        ) {
-            context.images = images;
-            contexts.insert(id.clone(), context);
-        }
+        described.insert(
+            id.clone(),
+            Described {
+                embedding: has("embedding") && !has("completion"),
+                tools: has("tools"),
+                images: capabilities.as_ref().map(|_| has("vision")),
+                window: trained.map(|trained| trained.min(fallback)),
+            },
+        );
     }
-    models.retain(|id| !embedding.contains(id));
-    // Stable: each group keeps its order.
-    models.sort_by_key(|id| !tools.contains(id));
+    described
 }
 
-async fn ollama_show(
+/// Whether the service may be LM Studio, which describes its models through its own
+/// API beside the OpenAI one: an OpenAI-compatible address on this computer, or at LM
+/// Studio's usual port.
+fn lm_studio_like(settings: &Settings) -> bool {
+    let base = &settings.connection.base_url;
+    settings.connection.provider == crate::domain::settings::Provider::OpenAi
+        && (transport::loopback(base)
+            || reqwest::Url::parse(base).is_ok_and(|url| url.port() == Some(1234)))
+}
+
+/// What LM Studio's own API tells of its models: version 1 (LM Studio 0.4) names the
+/// context each loaded model runs with, version 0 only the longest it takes.
+async fn lm_studio_details(
     settings: &Settings,
     codec: &Codec,
     http: &reqwest::Client,
-    model: &str,
-    timeout: Duration,
+) -> HashMap<String, Described> {
+    let fallback = settings.connection.fallback_window() as u64;
+    let wait = Duration::from_secs(3);
+    let mut described = HashMap::new();
+    if let Some(list) = local_json(settings, codec, http, "/api/v1/models", None, wait).await
+        && let Some(models) = list["models"].as_array()
+    {
+        for model in models {
+            let Some(key) = model["key"].as_str() else {
+                continue;
+            };
+            let loaded = model.pointer("/loaded_instances/0/config/context_length");
+            let longest = model["max_context_length"].as_u64();
+            described.insert(
+                key.to_owned(),
+                Described {
+                    embedding: model["type"] == "embedding",
+                    tools: model["capabilities"]["trained_for_tool_use"] == true,
+                    images: model["capabilities"]["vision"].as_bool(),
+                    window: loaded
+                        .and_then(Value::as_u64)
+                        .or(longest.map(|longest| longest.min(fallback))),
+                },
+            );
+        }
+        return described;
+    }
+    if let Some(list) = local_json(settings, codec, http, "/api/v0/models", None, wait).await
+        && let Some(models) = list["data"].as_array()
+    {
+        for model in models {
+            let Some(id) = model["id"].as_str() else {
+                continue;
+            };
+            let kind = model["type"].as_str().unwrap_or_default();
+            let loaded = model["loaded_context_length"].as_u64();
+            let longest = model["max_context_length"].as_u64();
+            described.insert(
+                id.to_owned(),
+                Described {
+                    embedding: kind == "embeddings",
+                    tools: false,
+                    images: matches!(kind, "llm" | "vlm").then_some(kind == "vlm"),
+                    window: loaded.or(longest.map(|longest| longest.min(fallback))),
+                },
+            );
+        }
+    }
+    described
+}
+
+/// A JSON answer from the service at `path`, posting `body` if given; nothing when it
+/// fails or does not answer within `wait`. A path starting with `/` is taken from the
+/// server's root, past the base address's own path.
+async fn local_json(
+    settings: &Settings,
+    codec: &Codec,
+    http: &reqwest::Client,
+    path: &str,
+    body: Option<Value>,
+    wait: Duration,
 ) -> Option<Value> {
-    let path = super::native::wire::path(&codec.connection, codec.api, "show");
-    let request = transport::authenticate(
-        http.post(endpoint(settings, &path).ok()?)
-            .json(&json!({"model":model})),
-        &codec.auth(),
-        settings,
-    )
-    .ok()?
-    .timeout(timeout);
+    let url = match path.strip_prefix('/') {
+        Some(_) => reqwest::Url::parse(&settings.connection.base_url)
+            .ok()?
+            .join(path)
+            .ok()?,
+        None => endpoint(settings, path).ok()?,
+    };
+    let request = match body {
+        Some(body) => http.post(url).json(&body),
+        None => http.get(url),
+    };
+    let request = transport::authenticate(request, &codec.auth(), settings)
+        .ok()?
+        .timeout(wait.min(Duration::from_secs(3)));
     let response = transport::send(request).await.ok()?;
     if !response.status().is_success() {
         return None;

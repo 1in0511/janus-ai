@@ -90,7 +90,7 @@ pub(super) fn client(settings: &Settings) -> Result<Client> {
 }
 
 /// Whether `target` is on this computer.
-fn loopback(target: &str) -> bool {
+pub(super) fn loopback(target: &str) -> bool {
     Url::parse(target).ok().is_some_and(|url| {
         url.host_str().is_some_and(|host| {
             host.eq_ignore_ascii_case("localhost")

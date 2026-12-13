@@ -379,3 +379,74 @@ fn ollama_models_are_described_by_what_ollama_shows_of_them() {
         requests[5]
     );
 }
+
+#[test]
+fn lm_studio_models_are_described_by_its_own_api() {
+    // LM Studio 0.4: the context a loaded model runs with is named.
+    let listed = r#"{"data":[{"id":"google/gemma-4-26b-a4b"},{"id":"deepseek/deepseek-r1"},{"id":"text-embedding-nomic-embed-text-v1.5"},{"id":"other"}]}"#;
+    let described = r#"{"models":[
+        {"type":"llm","key":"google/gemma-4-26b-a4b","loaded_instances":[{"id":"google/gemma-4-26b-a4b","config":{"context_length":4096}}],"max_context_length":262144,"capabilities":{"vision":true,"trained_for_tool_use":true}},
+        {"type":"llm","key":"deepseek/deepseek-r1","loaded_instances":[],"max_context_length":131072,"capabilities":{"vision":false,"trained_for_tool_use":true}},
+        {"type":"embedding","key":"text-embedding-nomic-embed-text-v1.5","loaded_instances":[],"max_context_length":2048}
+    ]}"#;
+    let (mut settings, server) = scripted_service(vec![
+        ("200 OK", "application/json", listed),
+        ("200 OK", "application/json", described),
+    ]);
+    set_protocol(&mut settings, Api::Chat);
+    let found = run_request(crate::inference::fetch_models(&settings))
+        .unwrap()
+        .0;
+    assert_eq!(
+        found.models,
+        ["deepseek/deepseek-r1", "google/gemma-4-26b-a4b", "other"]
+    );
+    let gemma = &found.contexts["google/gemma-4-26b-a4b"];
+    assert_eq!((gemma.window, gemma.images), (4096, Some(true)));
+    let r1 = &found.contexts["deepseek/deepseek-r1"];
+    assert_eq!((r1.window, r1.images), (32_768, Some(false)));
+    assert!(!found.contexts.contains_key("other"));
+    let requests = server.join().unwrap();
+    assert!(
+        requests[1].starts_with("GET /api/v1/models HTTP/1.1"),
+        "{}",
+        requests[1]
+    );
+
+    // LM Studio 0.3: version 1 is not there; version 0 says the kind of each model.
+    let listed = r#"{"data":[{"id":"qwen2-vl-7b-instruct"},{"id":"meta-llama-3.1-8b-instruct"},{"id":"text-embedding-nomic-embed-text-v1.5"}]}"#;
+    let described = r#"{"object":"list","data":[
+        {"id":"qwen2-vl-7b-instruct","type":"vlm","state":"not-loaded","max_context_length":32768},
+        {"id":"meta-llama-3.1-8b-instruct","type":"llm","state":"loaded","max_context_length":131072},
+        {"id":"text-embedding-nomic-embed-text-v1.5","type":"embeddings","state":"not-loaded","max_context_length":2048}
+    ]}"#;
+    let (mut settings, server) = scripted_service(vec![
+        ("200 OK", "application/json", listed),
+        (
+            "404 Not Found",
+            "application/json",
+            r#"{"error":"Unexpected endpoint or method."}"#,
+        ),
+        ("200 OK", "application/json", described),
+    ]);
+    set_protocol(&mut settings, Api::Chat);
+    let found = run_request(crate::inference::fetch_models(&settings))
+        .unwrap()
+        .0;
+    assert_eq!(
+        found.models,
+        ["meta-llama-3.1-8b-instruct", "qwen2-vl-7b-instruct"]
+    );
+    assert_eq!(found.contexts["qwen2-vl-7b-instruct"].images, Some(true));
+    assert_eq!(found.contexts["meta-llama-3.1-8b-instruct"].window, 32_768);
+    assert_eq!(
+        found.contexts["meta-llama-3.1-8b-instruct"].images,
+        Some(false)
+    );
+    let requests = server.join().unwrap();
+    assert!(
+        requests[2].starts_with("GET /api/v0/models HTTP/1.1"),
+        "{}",
+        requests[2]
+    );
+}
