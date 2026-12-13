@@ -131,7 +131,7 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 - Windows：`%LOCALAPPDATA%\Janus`
 - Linux：`$XDG_DATA_HOME/janus`
 
-每天第一次启动时，Janus 会在同目录的 `backups/` 里保存一份 `state.sqlite3` 的副本（只有你能读），保留最近三份；附件不在其中。要恢复到某一天，先退出 Janus，再用那份副本替换 `state.sqlite3`。新版本改动数据格式之前，也会把旧版本留下的文件保存在这里（如 `before-upgrade-v6.sqlite3`），用于退回旧版本。
+每天第一次启动时，Janus 会在同目录的 `backups/` 里保存一份 `state.sqlite3` 的副本（含 API 密钥，只有你能读），保留最近三份；附件不在其中。要恢复到某一天，先退出 Janus，再用那份副本替换 `state.sqlite3`。新版本改动数据格式之前，也会把旧版本留下的文件保存在这里（如 `before-upgrade-v6.sqlite3`），用于退回旧版本。
 
 “设置 → 数据”可以把全部对话导出成一个文件，再导入回来（新增，不覆盖现有记录）。也可以导入 ChatGPT 或 Claude 导出的数据（.zip 文件或其中的 conversations.json）：每段对话按最后显示的分支导入为没有工作区的对话，保留文字以及 Claude 已提取文字的附件。这里的“导出设置”会把模型服务（含 API 密钥和请求头）、MCP 服务器、常用提示词和其他设置写进一个只有你能读的文件；在另一台电脑上用“导入设置”读入，确认后替换那里的设置，对话不受影响。
 

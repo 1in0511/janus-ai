@@ -131,7 +131,7 @@ Conversations, settings and API keys are stored locally in `state.sqlite3` (keys
 - Windows: `%LOCALAPPDATA%\Janus`
 - Linux: `$XDG_DATA_HOME/janus`
 
-On the first start each day, Janus keeps a copy of `state.sqlite3` in `backups/` beside it, readable only by you, and keeps the newest three; attachments are not copied. To go back to one, quit Janus and put it in place of `state.sqlite3`. Before a new version changes the file's format, the file as the earlier version left it is kept there too, as `before-upgrade-v6.sqlite3` or the like, for going back to that version.
+On the first start each day, Janus keeps a copy of `state.sqlite3`, API keys included, in `backups/` beside it, readable only by you, and keeps the newest three; attachments are not copied. To go back to one, quit Janus and put it in place of `state.sqlite3`. Before a new version changes the file's format, the file as the earlier version left it is kept there too, as `before-upgrade-v6.sqlite3` or the like, for going back to that version.
 
 Settings → Data exports all chats to one file and imports them again, adding to what is there. It also imports a data export from ChatGPT or Claude (the .zip file, or the conversations.json in it): each conversation comes in as a chat without a workspace, as last shown, with its text and Claude's extracted attachments. Export settings there writes the model services with their API keys and request headers, MCP servers, saved prompts and other settings to a file, readable only by you, to set up Janus on another computer with Import settings, which replaces the settings there after asking and leaves its chats alone.
 
