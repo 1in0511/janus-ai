@@ -284,7 +284,7 @@ pub(crate) fn validate(name: &str, bytes: &[u8]) -> Result<&'static str, String>
 /// other than UTF-8.
 fn not_text(bytes: &[u8]) -> bool {
     bytes.is_empty()
-        || bytes.len() > 2 * MAX_TEXT_BYTES
+        || bytes.len() > MAX_FILE_BYTES
         || image::guess_format(bytes).is_ok()
         || bytes.starts_with(b"%PDF-")
 }
@@ -295,10 +295,11 @@ fn text_type(name: &str, bytes: &[u8]) -> Result<&'static str, String> {
     if bytes.is_empty() {
         return Err(tf!("{name} 是空文件", "{name} is empty"));
     }
-    if bytes.len() > MAX_TEXT_BYTES {
+    // Text too long for a model's window is sent in part.
+    if bytes.len() > MAX_FILE_BYTES {
         return Err(tf!(
-            "文本文件 {name} 不能超过 1 MB",
-            "Text file {name} can't exceed 1 MB"
+            "文本文件 {name} 不能超过 10 MB",
+            "Text file {name} can't exceed 10 MB"
         ));
     }
     if std::str::from_utf8(bytes).is_err()

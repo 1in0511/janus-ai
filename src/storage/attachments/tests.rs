@@ -102,8 +102,14 @@ fn inputs_are_bounded_validated_and_never_trust_serialized_paths() {
     );
     assert!(
         repository
-            .add_bytes("large.txt", &vec![b'x'; MAX_TEXT_BYTES + 1])
+            .add_bytes("large.txt", &vec![b'x'; MAX_FILE_BYTES + 1])
             .is_err()
+    );
+    // A long log is taken, to be sent in part where it does not fit.
+    assert!(
+        repository
+            .add_bytes("long.log", "line\n".repeat(400_000).as_bytes())
+            .is_ok()
     );
     let mut file = repository.add_bytes("source.txt", b"hello").unwrap();
     let mut metadata = serde_json::to_value(&file).unwrap();
