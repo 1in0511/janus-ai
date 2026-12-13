@@ -6,6 +6,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Added
 
+- When a newer version is out, Settings → About shows what its release notes say is new, from the same request to GitHub that finds it.
 - o3, o4-mini and the GPT-5 models at OpenAI show a summary of their thinking as they think, where the organization is verified; for one that is not, OpenAI refuses summaries, and Janus asks once and leaves them out from then on for that model and key. When a service refuses one thing after another, such as streaming and then summaries, each is left out in turn instead of the request failing.
 - An API key pasted with a `Bearer ` in front, quotes around it, or a line break from the page it was copied from is saved without them, instead of failing every request.
 - A service address given as a full endpoint copied from a provider's example, such as `…/v1/chat/completions`, `/messages`, `/responses` or `/models`, is read as the address before it; and one that names a server alone, such as `https://api.example.com`, is tried at `/v1` when testing the connection finds nothing there, and changed to it, with a note, if the service answers.

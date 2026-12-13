@@ -50,7 +50,13 @@ fn release_versions_use_semver_precedence_and_exclude_unpublished_releases() {
         (format!("v{current}"), UpdateStatus::UpToDate),
         (format!("{current}+build.42"), UpdateStatus::UpToDate),
         ("v0.0.1".into(), UpdateStatus::UpToDate),
-        ("v99.0.0".into(), UpdateStatus::Available("99.0.0".into())),
+        (
+            "v99.0.0".into(),
+            UpdateStatus::Available {
+                version: "99.0.0".into(),
+                notes: String::new(),
+            },
+        ),
     ] {
         let body = serde_json::json!({"tag_name": tag, "draft": false, "prerelease": false});
         assert_eq!(response(200, &body.to_string()).unwrap(), expected);
@@ -63,6 +69,35 @@ fn release_versions_use_semver_precedence_and_exclude_unpublished_releases() {
         );
     }
     assert_eq!(response(404, "{}").unwrap(), UpdateStatus::Unpublished);
+}
+
+#[test]
+fn a_new_release_brings_its_notes_trimmed_and_bounded() {
+    let available = |body: serde_json::Value| {
+        let release = serde_json::json!({"tag_name": "v99.0.0", "draft": false, "prerelease": false, "body": body});
+        response(200, &release.to_string()).unwrap()
+    };
+    assert_eq!(
+        available(serde_json::json!("\n### Added\n\n- A thing\n\n")),
+        UpdateStatus::Available {
+            version: "99.0.0".into(),
+            notes: "### Added\n\n- A thing".into(),
+        }
+    );
+    assert_eq!(
+        available(serde_json::Value::Null),
+        UpdateStatus::Available {
+            version: "99.0.0".into(),
+            notes: String::new(),
+        }
+    );
+    let UpdateStatus::Available { notes, .. } =
+        available(serde_json::json!("新".repeat(MAX_NOTES + 10)))
+    else {
+        panic!("not available");
+    };
+    assert_eq!(notes.chars().count(), MAX_NOTES + 1);
+    assert!(notes.ends_with('…'));
 }
 
 #[test]
@@ -93,10 +128,19 @@ fn pending_checks_are_not_restarted_and_failures_allow_retry() {
     state.check(&egui::Context::default(), NetworkSettings::default());
     state.poll();
     assert_eq!(state.status, UpdateStatus::Checking);
-    send.send(Ok(UpdateStatus::Available("99.0.0".into())))
-        .unwrap();
+    send.send(Ok(UpdateStatus::Available {
+        version: "99.0.0".into(),
+        notes: String::new(),
+    }))
+    .unwrap();
     state.poll();
-    assert_eq!(state.status, UpdateStatus::Available("99.0.0".into()));
+    assert_eq!(
+        state.status,
+        UpdateStatus::Available {
+            version: "99.0.0".into(),
+            notes: String::new(),
+        }
+    );
     assert!(state.pending.is_none());
 
     let (send, receive) = mpsc::channel();
@@ -118,7 +162,10 @@ fn pending_checks_are_not_restarted_and_failures_allow_retry() {
 
 #[test]
 fn checks_on_start_stay_quiet_on_failure_and_point_out_versions_not_skipped() {
-    let available = || UpdateStatus::Available("99.0.0".into());
+    let available = || UpdateStatus::Available {
+        version: "99.0.0".into(),
+        notes: String::new(),
+    };
     for (automatic, result, skipped, status, notice) in [
         (
             true,

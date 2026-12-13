@@ -89,7 +89,7 @@ impl State {
             Err(_) if automatic => UpdateStatus::Idle,
             result => result.unwrap_or_else(UpdateStatus::Failed),
         };
-        if let UpdateStatus::Available(version) = &self.status
+        if let UpdateStatus::Available { version, .. } = &self.status
             && automatic
             && numbers(version) != Some(self.skipped)
         {
@@ -137,7 +137,13 @@ struct Release {
     tag_name: String,
     draft: bool,
     prerelease: bool,
+    /// The release notes, in Markdown; GitHub sends null for a release without any.
+    #[serde(default)]
+    body: Option<String>,
 }
+
+/// The longest release notes shown, in characters.
+const MAX_NOTES: usize = 20_000;
 
 async fn fetch(client: &Client, endpoint: &str) -> Result<UpdateStatus, String> {
     let response = client
@@ -200,7 +206,16 @@ async fn fetch(client: &Client, endpoint: &str) -> Result<UpdateStatus, String> 
     let current = Version::parse(env!("CARGO_PKG_VERSION"))
         .expect("Cargo package version must be valid SemVer");
     if latest.cmp_precedence(&current).is_gt() {
-        Ok(UpdateStatus::Available(latest.to_string()))
+        let notes = release.body.unwrap_or_default();
+        let notes = notes.trim();
+        let notes = match notes.char_indices().nth(MAX_NOTES) {
+            Some((end, _)) => format!("{}…", &notes[..end]),
+            None => notes.to_owned(),
+        };
+        Ok(UpdateStatus::Available {
+            version: latest.to_string(),
+            notes,
+        })
     } else {
         Ok(UpdateStatus::UpToDate)
     }

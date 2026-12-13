@@ -11,7 +11,11 @@ pub(crate) enum UpdateStatus {
     Idle,
     Checking,
     UpToDate,
-    Available(String),
+    Available {
+        version: String,
+        /// What the release says is new, in Markdown; empty when it says nothing.
+        notes: String,
+    },
     Unpublished,
     Failed(String),
 }
@@ -55,7 +59,7 @@ pub(super) fn show(
             if checking {
                 ui.add(egui::Spinner::new().size(16.));
                 ui.weak(t!("正在检查…", "Checking…"));
-            } else if matches!(status, UpdateStatus::Available(_)) {
+            } else if matches!(status, UpdateStatus::Available { .. }) {
                 ui.hyperlink_to(
                     t!("下载新版本", "Download the new version"),
                     format!("{REPOSITORY}/releases/latest"),
@@ -68,11 +72,24 @@ pub(super) fn show(
         UpdateStatus::UpToDate => {
             ui.weak(t!("当前已是最新版本", "You are on the latest version"));
         }
-        UpdateStatus::Available(version) => {
+        UpdateStatus::Available { version, notes } => {
             ui.weak(tf!(
                 "发现新版本 {version}",
                 "New version available: {version}"
             ));
+            if !notes.is_empty() {
+                egui::CollapsingHeader::new(t!("更新内容", "What's new"))
+                    .id_salt("release-notes")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("release-notes-scroll")
+                            .max_height(320.)
+                            .show(ui, |ui| {
+                                crate::ui::content::message(ui, notes, &mut None);
+                            });
+                    });
+            }
         }
         UpdateStatus::Unpublished => {
             ui.weak(t!("尚未发布正式版本", "No stable release yet"));

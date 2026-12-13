@@ -192,6 +192,79 @@ fn all_settings_groups_fit_the_content_width_and_keep_data_actions_separate_from
 }
 
 #[test]
+fn a_new_version_shows_what_its_release_says_is_new() {
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let mut draft = Settings::default();
+    let info = DataInfo {
+        path: None,
+        database_bytes: 0,
+        image_bytes: 0,
+        conversations: 0,
+        busy: false,
+        usage: Vec::new(),
+    };
+    context.data_mut(|data| data.insert_temp(egui::Id::new("settings-tab"), Tab::About));
+    let mut drawn = |status: &UpdateStatus| {
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = context.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(660., 900.),
+                    )),
+                    ..Default::default()
+                },
+                |context| {
+                    show(
+                        context,
+                        &mut draft,
+                        &ConnectionStatus::Idle,
+                        None,
+                        &info,
+                        status,
+                    );
+                },
+            );
+            texts = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+        }
+        texts.join("\n")
+    };
+    let shown = drawn(&UpdateStatus::Available {
+        version: "99.0.0".into(),
+        notes: "### Added\n\n- Pictures in replies load on a click".into(),
+    });
+    for expected in [
+        "发现新版本 99.0.0",
+        "更新内容",
+        "Added",
+        "Pictures in replies load on a click",
+    ] {
+        assert!(
+            shown.contains(expected),
+            "{expected:?} is not drawn:\n{shown}"
+        );
+    }
+    // A release that says nothing gets no empty heading.
+    let shown = drawn(&UpdateStatus::Available {
+        version: "99.0.0".into(),
+        notes: String::new(),
+    });
+    assert!(
+        shown.contains("发现新版本 99.0.0") && !shown.contains("更新内容"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn mcp_servers_are_applied_from_pasted_json_and_bad_json_is_explained() {
     let context = egui::Context::default();
     theme::apply(&context);
