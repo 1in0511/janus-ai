@@ -2,7 +2,7 @@
 
 All notable changes to Janus. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 1.1.0
 
 ### Added
 
@@ -378,7 +378,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A release's notes are its section of this changelog, filled into the draft release by the Release workflow.
 - Windows releases add a `.zip` beside the `.msi` that runs without installing; it keeps its data in `%LOCALAPPDATA%\Janus`, as the installed app does.
 - Linux releases add a portable `.tar.gz` beside the `.deb`, for distributions without dpkg: its `install.sh` installs Janus for the current user under `~/.local`, with its icon and app menu entry, and `--uninstall` removes it.
-- Saved data moves to version 9 (pinned chats, suggested titles and chat instructions) on first start. Earlier versions of Janus then refuse to open it and leave it unchanged.
+- Saved data moves to version 10 (pinned chats, suggested titles, chat instructions and earlier replies) on first start. Earlier versions of Janus then refuse to open it and leave it unchanged; the file as 1.0 left it is kept as `backups/before-upgrade-v6.sqlite3` in the data folder, which 1.0 opens again in place of `state.sqlite3`.
 
 ## 1.0.2
 
