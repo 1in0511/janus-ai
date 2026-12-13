@@ -386,8 +386,36 @@ fn results_become_text_and_marked_errors_fail() {
         }
     }
     assert_eq!(offered.len(), 4, "{offered:?}");
-    assert_eq!(offered[0], "mcp__srv____");
-    assert!(offered[1].starts_with("mcp__srv_____") && offered[1].len() == 21);
+    assert!(
+        offered[..2]
+            .iter()
+            .all(|name| name.starts_with("mcp__srv_____") && name.len() == 21)
+    );
+    assert_ne!(offered[0], offered[1]);
+    // Each keeps its name whatever else is offered, so switching one off renames none.
+    assert_eq!(
+        offered_name("srv", "搜索", |_| false).as_ref(),
+        Some(&offered[1])
+    );
+    assert_eq!(
+        offered_name("srv", "read_file", |name| name == "mcp__srv__other"),
+        Some("mcp__srv__read_file".into())
+    );
+    // The interface shows the names as the server gave them, and the model is told
+    // the tool's own name.
+    OFFERED
+        .locked()
+        .insert(offered[0].clone(), ("知识库".into(), "查询".into()));
+    assert_eq!(behavior(&offered[0]).unwrap().label, "知识库 · 查询");
+    let told = definition(&offered[0], "srv", &json!({"name": "查询"}));
+    assert!(
+        told["description"]
+            .as_str()
+            .unwrap()
+            .contains("Tool `查询` of")
+    );
+    let told = definition("mcp__srv__read", "srv", &json!({"name": "read"}));
+    assert_eq!(told["description"], "(Tool of the MCP server `srv`.)");
     assert!(offered.iter().all(|name| {
         name.len() <= 64
             && name
@@ -1045,13 +1073,35 @@ fn a_servers_own_proxy_settings_and_the_login_shells_path_are_kept() {
         Some("http://tools-proxy:1")
     );
     assert_eq!(given["NO_PROXY"].as_deref(), Some("*"));
-    // With a proxy of its own, it keeps that one, which NO_PROXY would turn off.
+    // A variable that only ends like one is not a proxy of its own.
+    config.env.insert("ENABLE_PROXY".into(), "1".into());
+    assert_eq!(
+        envs(&config)["HTTPS_PROXY"].as_deref(),
+        Some("http://tools-proxy:1")
+    );
+    // A list of its own of what to reach directly keeps the proxy for tools, in both
+    // cases, as programs read either.
+    config.env.insert("NO_PROXY".into(), "internal.corp".into());
+    let given = envs(&config);
+    assert_eq!(
+        given["HTTPS_PROXY"].as_deref(),
+        Some("http://tools-proxy:1")
+    );
+    assert_eq!(given["NO_PROXY"].as_deref(), Some("internal.corp"));
+    assert_eq!(given["no_proxy"].as_deref(), Some("internal.corp"));
+    // With a proxy of its own, it keeps that one, in both cases, and none of the proxy
+    // for tools, whose NO_PROXY would turn it off.
+    config.env.remove("NO_PROXY");
     config
         .env
         .insert("https_proxy".into(), "http://corp:8080".into());
     let given = envs(&config);
     assert_eq!(given["https_proxy"].as_deref(), Some("http://corp:8080"));
-    assert!(!given.contains_key("NO_PROXY") && !given.contains_key("HTTPS_PROXY"));
+    assert_eq!(given["HTTPS_PROXY"].as_deref(), Some("http://corp:8080"));
+    assert_ne!(
+        given.get("NO_PROXY").cloned().flatten().as_deref(),
+        Some("*")
+    );
     // `${PATH}` is the PATH the server is started with, the login shell's.
     let path = crate::platform::login::search_path();
     assert_eq!(
@@ -1189,10 +1239,16 @@ fn a_chat_still_holding_a_crashed_server_takes_the_one_started_in_its_place() {
     // Another chat takes that one rather than a third.
     run_request(third_chat[0].run(json!({"text": "c"}))).unwrap();
     assert!(Arc::ptr_eq(&third_chat[0].live(), &second));
-    // Once the server leaves the settings, a chat still holding the crashed one starts
+    // When that one crashes as well, a chat still holding the first starts it again
+    // rather than failing with the second for the rest of its request.
+    crash(&second);
+    run_request(second_chat[0].run(json!({"text": "b"}))).unwrap();
+    let third = second_chat[0].live();
+    assert!(!Arc::ptr_eq(&third, &second) && second.shared.closed());
+    // Once the server leaves the settings, a chat still holding a crashed one starts
     // nothing.
     retain_for(&root, &[]);
-    assert!(run_request(second_chat[0].run(json!({"text": "b"}))).is_err());
+    assert!(run_request(first_chat[0].run(json!({"text": "a"}))).is_err());
     assert!(SERVERS.locked().keys().all(|(r, _)| r != &root));
     let _ = std::fs::remove_dir_all(&root);
 }

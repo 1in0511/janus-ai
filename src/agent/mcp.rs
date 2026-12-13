@@ -129,6 +129,10 @@ pub(crate) struct RemoteTool {
 
 type Key = (PathBuf, McpServer);
 static SERVERS: LazyLock<Mutex<HashMap<Key, Arc<Server>>>> = LazyLock::new(Default::default);
+/// The server and tool each name offered stands for, as the interface shows them: the
+/// name may have lost characters, as one in Chinese does.
+static OFFERED: LazyLock<Mutex<HashMap<String, (String, String)>>> =
+    LazyLock::new(Default::default);
 
 /// The tools of the enabled servers, started for this workspace when first needed or
 /// again after they stopped. A server that fails is left out; the settings page says why.
@@ -168,6 +172,10 @@ pub(crate) async fn connect(
             }) else {
                 continue;
             };
+            OFFERED.locked().insert(
+                exposed.clone(),
+                (server.config.name.clone(), name.to_owned()),
+            );
             tools.push(RemoteTool {
                 definition: definition(&exposed, &server.config.name, &tool),
                 server: Mutex::new(server.clone()),
@@ -196,16 +204,14 @@ impl RemoteTool {
         if !failed {
             return Ok(current);
         }
-        let fresh = if current.shared.closed() {
-            // Another chat started it again, or it left the settings, where none is.
-            let key = (self.root.clone(), current.config.running());
-            match SERVERS.locked().get(&key) {
-                Some(server) if !Arc::ptr_eq(server, &current) => server.clone(),
-                _ => return Ok(current),
-            }
-        } else {
-            server(&self.root, &current.config, &self.network)
-        };
+        // Closed, it was started again by another chat or left the settings, where none
+        // is in its place. The one in its place is taken by the usual rules, which start
+        // it again too if it failed in turn.
+        let key = (self.root.clone(), current.config.running());
+        if current.shared.closed() && !SERVERS.locked().contains_key(&key) {
+            return Ok(current);
+        }
+        let fresh = server(&self.root, &current.config, &self.network);
         fresh
             .ready(tokio::time::Instant::now() + START_TIMEOUT)
             .await
@@ -395,8 +401,12 @@ pub(crate) fn tools(name: &str) -> Vec<(String, String)> {
 /// How the interface shows a call to a server's tool.
 pub(crate) fn behavior(name: &str) -> Option<ToolBehavior> {
     let (server, tool) = name.strip_prefix(PREFIX)?.split_once("__")?;
+    let label = match OFFERED.locked().get(name) {
+        Some((server, tool)) => format!("{server} · {tool}"),
+        None => format!("{server} · {tool}"),
+    };
     Some(ToolBehavior {
-        label: format!("{server} · {tool}"),
+        label,
         icon: crate::domain::tool::ToolIcon::Sparkle,
         ..Default::default()
     })
@@ -1137,14 +1147,17 @@ fn exposed_name(server: &str, tool: &str) -> String {
     name.chars().take(64).collect()
 }
 
-/// The name a server's tool is offered under: `exposed_name`, or, where a tool already
-/// offered reads the same once cut down to those characters and that length, as two
-/// named in Chinese do, that name marked with a few characters of its own; `None` only
-/// if even that is taken, as by the same tool listed twice.
+/// The name a server's tool is offered under: `exposed_name`, marked with a few
+/// characters of its own where that lost letters, as a name in Chinese does, or was cut
+/// short, or where a tool already offered reads the same. The mark does not depend on
+/// which other tools there are, so switching one off renames none; `None` only if even
+/// the marked name is taken, as by the same tool listed twice.
 fn offered_name(server: &str, tool: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
     use sha2::{Digest, Sha256};
     let plain = exposed_name(server, tool);
-    if !taken(&plain) {
+    let full = format!("{PREFIX}{server}__{tool}");
+    let lossy = !full.is_ascii() || full.len() > plain.len();
+    if !lossy && !taken(&plain) {
         return Some(plain);
     }
     let digest = Sha256::digest(format!("{server}\n{tool}").as_bytes());
@@ -1157,6 +1170,7 @@ fn offered_name(server: &str, tool: &str, taken: impl Fn(&str) -> bool) -> Optio
 }
 
 fn definition(name: &str, server: &str, tool: &Value) -> Value {
+    let own = tool["name"].as_str().unwrap_or_default();
     let mut description: String = tool["description"]
         .as_str()
         .or(tool["title"].as_str())
@@ -1167,7 +1181,13 @@ fn definition(name: &str, server: &str, tool: &Value) -> Value {
     if !description.is_empty() {
         description.push_str("\n\n");
     }
-    description.push_str(&format!("(Tool of the MCP server `{server}`.)"));
+    // A name that lost characters is told in full, as a user asking for that tool names
+    // it.
+    if name.strip_prefix(PREFIX) == Some(format!("{server}__{own}").as_str()) {
+        description.push_str(&format!("(Tool of the MCP server `{server}`.)"));
+    } else {
+        description.push_str(&format!("(Tool `{own}` of the MCP server `{server}`.)"));
+    }
     json!({"name": name, "description": description, "parameters": parameters(&tool["inputSchema"])})
 }
 
@@ -1296,12 +1316,27 @@ fn command(
 ) -> tokio::process::Command {
     let path = crate::platform::login::search_path();
     let mut command = tokio::process::Command::new(program(&config.command, &path));
-    // A server given a proxy of its own, or told to use none, gets none of the proxy
-    // settings for tools, whose `NO_PROXY=*` would otherwise turn its own off.
-    let own_proxy = config
-        .env
-        .keys()
-        .any(|key| key.to_ascii_lowercase().ends_with("_proxy"));
+    // A server given a proxy of its own gets none of the proxy settings for tools, whose
+    // `NO_PROXY=*` would otherwise turn its own off; one given only `NO_PROXY` keeps them
+    // with its own list. Each of these it sets is set in both cases: programs differ in
+    // which they read, and one inherited in the other case would win in some.
+    let mut own_proxy = false;
+    let mut both_cases = Vec::new();
+    for (key, value) in &config.env {
+        let lower = key.to_ascii_lowercase();
+        if !matches!(
+            lower.as_str(),
+            "http_proxy" | "https_proxy" | "all_proxy" | "no_proxy"
+        ) {
+            continue;
+        }
+        own_proxy |= lower != "no_proxy";
+        for variant in [lower.to_ascii_uppercase(), lower] {
+            if !config.env.contains_key(&variant) {
+                both_cases.push((variant, value.clone()));
+            }
+        }
+    }
     let proxy = proxy.iter().filter(|_| !own_proxy).cloned();
     // What a profile exports, as JAVA_HOME or a token, reaches the server as it does
     // when Janus is opened from a terminal, then the proxy for tools; the server's own
@@ -1312,6 +1347,7 @@ fn command(
         .envs(crate::platform::login::missing_variables())
         .env("PATH", &path)
         .envs(proxy)
+        .envs(both_cases)
         .envs(&config.env)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

@@ -13,8 +13,8 @@ pub(crate) fn answer(args: impl IntoIterator<Item = OsString>) -> Option<String>
                     "{version}\n\n{}\n\n  janus [folder]\n\n{}",
                     t!("用法：", "Usage:"),
                     t!(
-                        "  folder          以这个文件夹开一个工作区对话；Janus 已在运行时，在运行中的窗口里打开\n  -h, --help      显示本帮助\n  -V, --version   显示版本",
-                        "  folder          open a workspace chat in this folder, in the Janus already\n                  running if there is one\n  -h, --help      show this help\n  -V, --version   show the version"
+                        "  folder          以这个文件夹（或这个文件所在的文件夹）开一个工作区对话；Janus 已在运行时，在运行中的窗口里打开\n  -h, --help      显示本帮助\n  -V, --version   显示版本",
+                        "  folder          open a workspace chat in this folder, or in the folder of a file\n                  named instead, in the Janus already running if there is one\n  -h, --help      show this help\n  -V, --version   show the version"
                     )
                 ));
             }
@@ -35,7 +35,9 @@ pub(crate) fn print(text: &str) {
             windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
         );
     }
-    println!("{text}");
+    // Output closed early, as by `janus --help | head -1`, is no reason to fail.
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout(), "{text}");
 }
 
 #[cfg(test)]
