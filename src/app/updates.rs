@@ -140,6 +140,56 @@ struct Release {
     /// The release notes, in Markdown; GitHub sends null for a release without any.
     #[serde(default)]
     body: Option<String>,
+    /// The files attached to it, the installers among them.
+    #[serde(default)]
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// The name of the installer for this computer in the release of `version`, as
+/// `script/package_desktop.py` names it: the kind Janus was installed from, where that
+/// can be told.
+pub(super) fn installer(version: &str) -> Option<String> {
+    let program = std::env::current_exe().ok();
+    installer_for(
+        version,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        program.as_deref(),
+        std::env::var_os("ProgramFiles").as_deref(),
+    )
+}
+
+fn installer_for(
+    version: &str,
+    system: &str,
+    arch: &str,
+    program: Option<&std::path::Path>,
+    program_files: Option<&std::ffi::OsStr>,
+) -> Option<String> {
+    let arch = match arch {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        _ => return None,
+    };
+    let within =
+        |folder: &std::ffi::OsStr| program.is_some_and(|program| program.starts_with(folder));
+    let (system, kind) = match system {
+        "macos" => ("macos", "dmg"),
+        // The installer puts it in Program Files; the zip goes wherever it was unpacked.
+        "windows" if program_files.is_some_and(within) => ("windows", "msi"),
+        "windows" => ("windows", "zip"),
+        // The package puts it in /usr/bin; the tarball goes wherever it was unpacked.
+        "linux" if within("/usr".as_ref()) => ("linux", "deb"),
+        "linux" => ("linux", "tar.gz"),
+        _ => return None,
+    };
+    Some(format!("Janus-{version}-{system}-{arch}.{kind}"))
 }
 
 /// The longest release notes shown, in characters.
@@ -212,9 +262,22 @@ async fn fetch(client: &Client, endpoint: &str) -> Result<UpdateStatus, String> 
             Some((end, _)) => format!("{}…", &notes[..end]),
             None => notes.to_owned(),
         };
+        let version = latest.to_string();
+        // Only a file of this release on GitHub is offered, never an address elsewhere.
+        let download = installer(&version).and_then(|name| {
+            release
+                .assets
+                .into_iter()
+                .find(|asset| asset.name == name)
+                .map(|asset| asset.browser_download_url)
+                .filter(|url| {
+                    url.starts_with(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/download/"))
+                })
+        });
         Ok(UpdateStatus::Available {
-            version: latest.to_string(),
+            version,
             notes,
+            download,
         })
     } else {
         Ok(UpdateStatus::UpToDate)

@@ -247,6 +247,7 @@ fn a_new_version_shows_what_its_release_says_is_new() {
     let shown = drawn(&UpdateStatus::Available {
         version: "99.0.0".into(),
         notes: "### Added\n\n- Pictures in replies load on a click".into(),
+        download: None,
     });
     for expected in [
         "发现新版本 99.0.0",
@@ -263,6 +264,7 @@ fn a_new_version_shows_what_its_release_says_is_new() {
     let shown = drawn(&UpdateStatus::Available {
         version: "99.0.0".into(),
         notes: String::new(),
+        download: None,
     });
     assert!(
         shown.contains("发现新版本 99.0.0") && !shown.contains("更新内容"),

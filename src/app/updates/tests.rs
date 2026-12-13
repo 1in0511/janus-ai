@@ -55,6 +55,7 @@ fn release_versions_use_semver_precedence_and_exclude_unpublished_releases() {
             UpdateStatus::Available {
                 version: "99.0.0".into(),
                 notes: String::new(),
+                download: None,
             },
         ),
     ] {
@@ -82,6 +83,7 @@ fn a_new_release_brings_its_notes_trimmed_and_bounded() {
         UpdateStatus::Available {
             version: "99.0.0".into(),
             notes: "### Added\n\n- A thing".into(),
+            download: None,
         }
     );
     assert_eq!(
@@ -89,6 +91,7 @@ fn a_new_release_brings_its_notes_trimmed_and_bounded() {
         UpdateStatus::Available {
             version: "99.0.0".into(),
             notes: String::new(),
+            download: None,
         }
     );
     let UpdateStatus::Available { notes, .. } =
@@ -131,6 +134,7 @@ fn pending_checks_are_not_restarted_and_failures_allow_retry() {
     send.send(Ok(UpdateStatus::Available {
         version: "99.0.0".into(),
         notes: String::new(),
+        download: None,
     }))
     .unwrap();
     state.poll();
@@ -139,6 +143,7 @@ fn pending_checks_are_not_restarted_and_failures_allow_retry() {
         UpdateStatus::Available {
             version: "99.0.0".into(),
             notes: String::new(),
+            download: None,
         }
     );
     assert!(state.pending.is_none());
@@ -165,6 +170,7 @@ fn checks_on_start_stay_quiet_on_failure_and_point_out_versions_not_skipped() {
     let available = || UpdateStatus::Available {
         version: "99.0.0".into(),
         notes: String::new(),
+        download: None,
     };
     for (automatic, result, skipped, status, notice) in [
         (
@@ -229,4 +235,89 @@ fn a_check_asked_for_while_the_one_on_start_runs_shows_its_failure() {
     send.send(Err("offline".into())).unwrap();
     state.poll();
     assert_eq!(state.status, UpdateStatus::Failed("offline".into()));
+}
+
+#[test]
+fn the_installer_offered_is_the_kind_janus_was_installed_from() {
+    use std::{ffi::OsStr, path::Path};
+    let name = |system, arch, program: &str, program_files: Option<&str>| {
+        installer_for(
+            "2.0.0",
+            system,
+            arch,
+            Some(Path::new(program)),
+            program_files.map(OsStr::new),
+        )
+    };
+    assert_eq!(
+        name(
+            "macos",
+            "aarch64",
+            "/Applications/Janus.app/Contents/MacOS/janus",
+            None
+        )
+        .as_deref(),
+        Some("Janus-2.0.0-macos-arm64.dmg")
+    );
+    assert_eq!(
+        name("linux", "x86_64", "/usr/bin/janus", None).as_deref(),
+        Some("Janus-2.0.0-linux-x86_64.deb")
+    );
+    assert_eq!(
+        name("linux", "x86_64", "/home/me/janus/usr/bin/janus", None).as_deref(),
+        Some("Janus-2.0.0-linux-x86_64.tar.gz")
+    );
+    assert_eq!(
+        name("linux", "riscv64", "/usr/bin/janus", None),
+        None,
+        "no build for it"
+    );
+    assert_eq!(name("freebsd", "x86_64", "/usr/bin/janus", None), None);
+    #[cfg(windows)]
+    {
+        let files = Some(r"C:\Program Files");
+        assert_eq!(
+            name(
+                "windows",
+                "x86_64",
+                r"C:\Program Files\Janus\janus.exe",
+                files
+            )
+            .as_deref(),
+            Some("Janus-2.0.0-windows-x86_64.msi")
+        );
+        assert_eq!(
+            name("windows", "x86_64", r"D:\tools\Janus\janus.exe", files).as_deref(),
+            Some("Janus-2.0.0-windows-x86_64.zip")
+        );
+    }
+}
+
+#[test]
+fn a_new_release_offers_its_installer_for_this_computer_from_github_only() {
+    let Some(name) = installer("99.0.0") else {
+        return;
+    };
+    let download = |url: &str| {
+        let release = serde_json::json!({
+            "tag_name": "v99.0.0", "draft": false, "prerelease": false,
+            "assets": [
+                {"name": "SHA256SUMS", "browser_download_url": "https://github.com/1in0511/janus-ai/releases/download/v99.0.0/SHA256SUMS"},
+                {"name": name, "browser_download_url": url},
+            ],
+        });
+        match response(200, &release.to_string()).unwrap() {
+            UpdateStatus::Available { download, .. } => download,
+            other => panic!("{other:?}"),
+        }
+    };
+    let address = format!("https://github.com/1in0511/janus-ai/releases/download/v99.0.0/{name}");
+    assert_eq!(download(&address), Some(address.clone()));
+    assert_eq!(download(&format!("https://example.com/{name}")), None);
+    // A release without one is still offered, from its page.
+    let release = serde_json::json!({"tag_name": "v99.0.0", "draft": false, "prerelease": false, "assets": []});
+    assert!(matches!(
+        response(200, &release.to_string()).unwrap(),
+        UpdateStatus::Available { download: None, .. }
+    ));
 }

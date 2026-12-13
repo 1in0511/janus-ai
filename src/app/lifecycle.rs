@@ -416,10 +416,15 @@ impl JanusApp {
             });
         });
         if download {
-            context.open_url(egui::OpenUrl::new_tab(concat!(
-                env!("CARGO_PKG_REPOSITORY"),
-                "/releases/latest"
-            )));
+            // The installer for this computer where the release has one, else its page.
+            let address = match &self.updates.status {
+                crate::ui::pages::settings::UpdateStatus::Available {
+                    download: Some(address),
+                    ..
+                } => address.clone(),
+                _ => concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest").to_owned(),
+            };
+            context.open_url(egui::OpenUrl::new_tab(address));
         }
         if skip && let Some(numbers) = super::updates::numbers(version) {
             self.state.settings.preferences.skipped_update = numbers;

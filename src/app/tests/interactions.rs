@@ -305,6 +305,54 @@ fn a_newer_release_found_on_start_is_pointed_out_and_can_be_skipped() {
 }
 
 #[test]
+fn download_on_the_notice_fetches_the_installer_for_this_computer() {
+    use crate::ui::pages::settings::UpdateStatus;
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                time: Some(context.input(|input| input.time) + 1. / 60.),
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let installer = "https://github.com/1in0511/janus-ai/releases/download/v99.0.0/Janus-99.0.0-macos-arm64.dmg";
+    for (download, opened) in [
+        (Some(installer), installer),
+        (None, "https://github.com/1in0511/janus-ai/releases/latest"),
+    ] {
+        let mut app = app();
+        app.updates.notice = Some("99.0.0".into());
+        app.updates.status = UpdateStatus::Available {
+            version: "99.0.0".into(),
+            notes: String::new(),
+            download: download.map(str::to_owned),
+        };
+        frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        let output = frame(&mut app, click(&output, "下载新版本"));
+        let opens: Vec<&str> = output
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(opens, [opened]);
+        assert!(app.updates.notice.is_none());
+    }
+}
+
+#[test]
 fn the_search_shortcut_opens_the_sidebar_and_focuses_the_search() {
     let mut app = app();
     app.state.sidebar_open = false;

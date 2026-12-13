@@ -31,6 +31,8 @@ pub(crate) enum UpdateStatus {
         version: String,
         /// What the release says is new, in Markdown; empty when it says nothing.
         notes: String,
+        /// The address of its installer for this computer, when it has one.
+        download: Option<String>,
     },
     Unpublished,
     Failed(String),
@@ -75,10 +77,12 @@ pub(super) fn show(
             if checking {
                 ui.add(egui::Spinner::new().size(16.));
                 ui.weak(t!("正在检查…", "Checking…"));
-            } else if matches!(status, UpdateStatus::Available { .. }) {
+            } else if let UpdateStatus::Available { download, .. } = status {
                 ui.hyperlink_to(
                     t!("下载新版本", "Download the new version"),
-                    format!("{REPOSITORY}/releases/latest"),
+                    download
+                        .clone()
+                        .unwrap_or_else(|| format!("{REPOSITORY}/releases/latest")),
                 );
             }
             clicked
@@ -88,7 +92,7 @@ pub(super) fn show(
         UpdateStatus::UpToDate => {
             ui.weak(t!("当前已是最新版本", "You are on the latest version"));
         }
-        UpdateStatus::Available { version, notes } => {
+        UpdateStatus::Available { version, notes, .. } => {
             ui.weak(tf!(
                 "发现新版本 {version}",
                 "New version available: {version}"
