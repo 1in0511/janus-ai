@@ -1239,14 +1239,8 @@ pub(super) async fn run(
             }
         }
         let mut turn = result.map_err(|error| {
-            if error.contains("requires --jinja") {
-                format!(
-                    "{error}\n\n{}",
-                    t!(
-                        "llama.cpp 的服务要开启聊天模板（--jinja）才能调用工具：较新的版本默认开启，请去掉 --no-jinja，或检查 ~/.config/llama.cpp/config.ini 里是否写了 jinja = 0；旧版本请加上 --jinja 重新启动。",
-                        "llama.cpp's server calls tools only with its chat templates on (--jinja): newer builds have them on, so drop --no-jinja or a `jinja = 0` in ~/.config/llama.cpp/config.ini; start older builds with --jinja."
-                    )
-                )
+            if let Some(hint) = super::connectors::server_flag_hint(&error) {
+                format!("{error}\n\n{hint}")
             } else if super::connectors::tools_refused(&error) {
                 // A chat without a workspace goes on without tools; this one cannot.
                 format!(

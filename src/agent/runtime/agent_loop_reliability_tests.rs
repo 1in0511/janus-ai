@@ -824,6 +824,18 @@ fn a_model_that_takes_no_tools_says_what_a_workspace_chat_needs() {
     let error = result.unwrap_err();
     assert!(error.contains("--no-jinja"), "{error}");
     assert_eq!(bodies.len(), 1);
+    // vLLM started without a tool-call parser.
+    let refused = r#"400:{"object":"error","message":"\"auto\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set","type":"BadRequestError","param":null,"code":400}"#;
+    let (result, _) = drive_with(
+        |_| {},
+        vec![refused.to_string()],
+        vec![Message::text(Role::User, "看看这个项目")],
+    );
+    let error = result.unwrap_err();
+    assert!(
+        error.contains("hermes") && error.contains("与模型匹配"),
+        "{error}"
+    );
 
     // Other refusals keep their own words.
     let other = r#"400:{"error":{"message":"Invalid value for temperature"}}"#;

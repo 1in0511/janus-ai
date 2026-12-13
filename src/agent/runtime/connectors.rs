@@ -208,11 +208,32 @@ fn remember_refusal(settings: &Settings) {
 /// says ("does not support tools"), DeepSeek ("does not support Function Calling") or
 /// OpenRouter ("No endpoints found that support tool use"). Other complaints about the
 /// tools, such as too many of them or a malformed tool message, are not a refusal.
+/// What to start a self-hosted server with, where it refused tools for a flag it was
+/// started without: llama.cpp without its chat templates (with HTTP 500), vLLM without
+/// a tool-call parser.
+pub(super) fn server_flag_hint(error: &str) -> Option<&'static str> {
+    let error = error.to_lowercase();
+    if error.contains("requires --jinja") {
+        Some(t!(
+            "llama.cpp 的服务要开启聊天模板（--jinja）才能调用工具：较新的版本默认开启，请去掉 --no-jinja，或检查 ~/.config/llama.cpp/config.ini 里是否写了 jinja = 0；旧版本请加上 --jinja 重新启动。",
+            "llama.cpp's server calls tools only with its chat templates on (--jinja): newer builds have them on, so drop --no-jinja or a `jinja = 0` in ~/.config/llama.cpp/config.ini; start older builds with --jinja."
+        ))
+    } else if error.contains("--enable-auto-tool-choice")
+        || error.contains("requires --tool-call-parser")
+    {
+        Some(t!(
+            "vLLM 要加 --enable-auto-tool-choice 和与模型匹配的 --tool-call-parser 重新启动才能调用工具，例如 Qwen 用 hermes，gpt-oss 用 openai，Llama 3.1 用 llama3_json。",
+            "vLLM calls tools only when started with --enable-auto-tool-choice and the --tool-call-parser that matches the model, such as hermes for Qwen, openai for gpt-oss or llama3_json for Llama 3.1."
+        ))
+    } else {
+        None
+    }
+}
+
 pub(super) fn tools_refused(error: &str) -> bool {
     let error = error.to_lowercase();
     let any = |words: &[&str]| words.iter().any(|word| error.contains(word));
-    // llama.cpp's server started without its chat templates, with HTTP 500.
-    error.contains("requires --jinja")
+    server_flag_hint(&error).is_some()
         || any(&["http 400", "http 404", "http 422"])
             && any(&["tool", "function"])
             && any(&[

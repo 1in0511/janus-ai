@@ -336,6 +336,10 @@ fn only_a_refusal_of_tools_themselves_drops_them() {
             "Function calling is not enabled for models/gemma-3-27b-it",
         ),
         http(500, "tools param requires --jinja flag"),
+        http(
+            400,
+            r#""auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set"#,
+        ),
     ] {
         assert!(tools_refused(&refusal), "{refusal}");
     }
