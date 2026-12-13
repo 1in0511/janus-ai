@@ -19,6 +19,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// How long the browser has to finish signing in.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// The most an authorization server's JSON answer is read to.
+const ANSWER_LIMIT: usize = 1 << 20;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Tokens {
@@ -98,11 +100,12 @@ pub(crate) fn saved(url: &str) -> Option<Tokens> {
 /// Keeps `tokens` for the server at `url`, or forgets them.
 pub(crate) fn keep(url: &str, tokens: Option<&Tokens>) -> Result<(), String> {
     with_saved(|saved| {
+        let mut next = saved.clone();
         match tokens {
-            Some(tokens) => saved.insert(url.to_owned(), tokens.clone()),
-            None => saved.remove(url),
+            Some(tokens) => next.insert(url.to_owned(), tokens.clone()),
+            None => next.remove(url),
         };
-        write(saved)
+        commit(saved, next)
     })
 }
 
@@ -113,9 +116,21 @@ fn replace(url: &str, old: &Tokens, fresh: &Tokens) -> Result<(), String> {
         if saved.get(url) != Some(old) {
             return Ok(());
         }
+        // Kept even if it cannot be written: the old refresh token may be spent already.
         saved.insert(url.to_owned(), fresh.clone());
         write(saved)
     })
+}
+
+/// Writes `next` and only then takes it as what is kept: a sign-out that could not be
+/// written does not look done until the app is next started, nor a sign-in look kept.
+fn commit(
+    saved: &mut BTreeMap<String, Tokens>,
+    next: BTreeMap<String, Tokens>,
+) -> Result<(), String> {
+    write(&next)?;
+    *saved = next;
+    Ok(())
 }
 
 fn write(saved: &BTreeMap<String, Tokens>) -> Result<(), String> {
@@ -308,6 +323,10 @@ struct Endpoints {
     token: String,
     registration: Option<String>,
     scope: Option<String>,
+    /// The authorization server's issuer, when its metadata names it.
+    issuer: Option<String>,
+    /// Whether it says the browser comes back naming it (RFC 9207).
+    names_issuer: bool,
 }
 
 /// Signs in to the server at `url`: `open` is given the page to show in the browser.
@@ -316,6 +335,14 @@ pub(super) async fn sign_in(
     network: &NetworkSettings,
     open: impl FnOnce(String),
 ) -> Result<Tokens, String> {
+    if !secure(url) {
+        return Err(t!(
+            "只能登录使用 https 的服务器（本机上的除外），否则令牌会以明文传输",
+            "Janus signs in only to servers on https, or on this computer: a token sent over plain http can be read on the way"
+        )
+        .into());
+    }
+    let resource = resource_of(url);
     let challenge = ASKED.lock().unwrap().get(url).cloned();
     let endpoints = discover(network, url, challenge.as_deref()).await?;
     let Some(registration) = &endpoints.registration else {
@@ -372,13 +399,18 @@ pub(super) async fn sign_in(
             .append_pair("code_challenge", &challenge_of(&verifier))
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
-            .append_pair("resource", url);
+            .append_pair("resource", &resource);
         if let Some(scope) = &endpoints.scope {
             query.append_pair("scope", scope);
         }
     }
     open(page.to_string());
-    let code = tokio::time::timeout(SIGN_IN_TIMEOUT, callback(&listener, &state))
+    let expected = Return {
+        state,
+        issuer: endpoints.issuer.clone(),
+        names_issuer: endpoints.names_issuer,
+    };
+    let code = tokio::time::timeout(SIGN_IN_TIMEOUT, callback(&listener, &expected))
         .await
         .map_err(|_| {
             t!(
@@ -392,7 +424,7 @@ pub(super) async fn sign_in(
         ("redirect_uri", redirect.as_str()),
         ("client_id", client_id.as_str()),
         ("code_verifier", verifier.as_str()),
-        ("resource", url),
+        ("resource", resource.as_str()),
     ];
     if let Some(secret) = &client_secret {
         form.push(("client_secret", secret));
@@ -419,11 +451,12 @@ async fn refresh(network: &NetworkSettings, url: &str, old: &Tokens) -> Result<T
         .refresh_token
         .as_deref()
         .ok_or(t!("登录已过期", "The sign-in has expired"))?;
+    let resource = resource_of(url);
     let mut form = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh_token),
         ("client_id", old.client_id.as_str()),
-        ("resource", url),
+        ("resource", resource.as_str()),
     ];
     if let Some(secret) = &old.client_secret {
         form.push(("client_secret", secret));
@@ -450,9 +483,9 @@ fn poster(network: &NetworkSettings, url: &str) -> Result<reqwest::Client, Strin
     super::http::client_following(network, url, reqwest::redirect::Policy::none())
 }
 
-/// Whether `url` is fit to send codes and secrets to: https, or plain http on this
+/// Whether `url` is fit to send codes, secrets and tokens to: https, or plain http on this
 /// computer. Anything else could be a page that runs a program, or be read on the way.
-fn secure(url: &str) -> bool {
+pub(super) fn secure(url: &str) -> bool {
     reqwest::Url::parse(url).is_ok_and(|url| {
         url.scheme() == "https" || (url.scheme() == "http" && super::http::loopback(&url))
     })
@@ -503,7 +536,10 @@ async fn send(request: reqwest::RequestBuilder, step: &str) -> Result<Value, Str
             )
         })?;
     let status = response.status();
-    let body: Value = response.json().await.unwrap_or(Value::Null);
+    let body: Value = super::http::body_within(response, ANSWER_LIMIT)
+        .await
+        .and_then(|body| serde_json::from_slice(&body).ok())
+        .unwrap_or(Value::Null);
     if !status.is_success() {
         let reason = body["error_description"]
             .as_str()
@@ -521,8 +557,11 @@ async fn send(request: reqwest::RequestBuilder, step: &str) -> Result<Value, Str
     Ok(body)
 }
 
-/// A JSON object from `url`, if it has one.
+/// A JSON object from `url`, if it has one and is reached securely.
 async fn metadata(network: &NetworkSettings, url: &str) -> Option<Value> {
+    if !secure(url) {
+        return None;
+    }
     let response = super::http::client(network, url)
         .ok()?
         .get(url)
@@ -532,7 +571,35 @@ async fn metadata(network: &NetworkSettings, url: &str) -> Option<Value> {
         .await
         .ok()
         .filter(|response| response.status().is_success())?;
-    response.json::<Value>().await.ok().filter(Value::is_object)
+    let body = super::http::body_within(response, ANSWER_LIMIT).await?;
+    serde_json::from_slice::<Value>(&body)
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// The server's address as named to its authorization server (RFC 8707): without a user
+/// name, password, query or fragment, which could carry secrets.
+fn resource_of(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(mut parsed)
+            if parsed.password().is_some()
+                || !parsed.username().is_empty()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some() =>
+        {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            parsed.to_string()
+        }
+        _ => url.to_owned(),
+    }
+}
+
+/// Whether two issuers are the same, a trailing `/` aside.
+fn same_issuer(one: &str, other: &str) -> bool {
+    one.trim_end_matches('/') == other.trim_end_matches('/')
 }
 
 /// The scheme, host and port of `url`, and its path without a trailing `/`.
@@ -556,6 +623,7 @@ async fn discover(
         split(url).ok_or(t!("服务器地址无效", "The server address is not valid"))?;
     let mut places: Vec<String> = challenge
         .and_then(|challenge| parameter(challenge, "resource_metadata"))
+        .filter(|place| secure(place))
         .into_iter()
         .collect();
     if !path.is_empty() {
@@ -571,11 +639,14 @@ async fn discover(
             break;
         }
     }
-    let issuer = resource
+    let named = resource
         .as_ref()
         .and_then(|resource| resource["authorization_servers"][0].as_str())
-        .map(str::to_owned)
-        .unwrap_or_else(|| origin.clone());
+        .map(str::to_owned);
+    if let Some(named) = named.as_deref().filter(|named| !secure(named)) {
+        return Err(insecure(named));
+    }
+    let issuer = named.clone().unwrap_or_else(|| origin.clone());
     let scope = challenge
         .and_then(|challenge| parameter(challenge, "scope"))
         .or_else(|| {
@@ -605,6 +676,17 @@ async fn discover(
             continue;
         };
         let text = |key: &str| found[key].as_str().map(str::to_owned);
+        // Metadata for another issuer than the one named is not to be used (RFC 8414):
+        // it could send the sign-in, and its code, somewhere else.
+        if let Some(stated) = text("issuer")
+            && named.is_some()
+            && !same_issuer(&stated, &issuer)
+        {
+            return Err(tf!(
+                "授权服务器的信息属于另一个签发者（{stated}），不是 {issuer}，所以没有使用",
+                "The authorization server's details belong to another issuer ({stated}), not {issuer}, so they were not used"
+            ));
+        }
         if let Some(methods) = found["code_challenge_methods_supported"].as_array()
             && !methods.iter().any(|method| method == "S256")
         {
@@ -622,6 +704,8 @@ async fn discover(
                 token,
                 registration: text("registration_endpoint"),
                 scope,
+                issuer: text("issuer"),
+                names_issuer: found["authorization_response_iss_parameter_supported"] == true,
             });
         }
     }
@@ -631,6 +715,8 @@ async fn discover(
             token: format!("{origin}/token"),
             registration: Some(format!("{origin}/register")),
             scope,
+            issuer: None,
+            names_issuer: false,
         });
     }
     Err(t!(
@@ -646,13 +732,17 @@ fn checked(endpoints: Endpoints) -> Result<Endpoints, String> {
         .chain(&endpoints.registration);
     for address in addresses {
         if !secure(address) {
-            return Err(tf!(
-                "服务器的登录地址不安全（需要 https）：{address}",
-                "The server's sign-in address is not secure (it needs https): {address}"
-            ));
+            return Err(insecure(address));
         }
     }
     Ok(endpoints)
+}
+
+fn insecure(address: &str) -> String {
+    tf!(
+        "服务器的登录地址不安全（需要 https）：{address}",
+        "The server's sign-in address is not secure (it needs https): {address}"
+    )
 }
 
 /// The value of `name` in a `WWW-Authenticate` challenge such as
@@ -692,15 +782,25 @@ fn challenge_of(verifier: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
+/// What the browser coming back from signing in must bring.
+#[derive(Clone)]
+struct Return {
+    state: String,
+    /// The authorization server's issuer, which an `iss` it brings must be.
+    issuer: Option<String>,
+    /// Whether it must bring `iss`, the server having said it always does.
+    names_issuer: bool,
+}
+
 /// Waits for the browser to come back with the code. Each connection is read on its own,
 /// so one left open, by the browser or anything else, holds no other back.
-async fn callback(listener: &tokio::net::TcpListener, state: &str) -> Result<String, String> {
+async fn callback(listener: &tokio::net::TcpListener, expected: &Return) -> Result<String, String> {
     let (sender, mut outcomes) = tokio::sync::mpsc::channel(1);
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    tokio::spawn(come_back(stream, state.to_owned(), sender.clone()));
+                    tokio::spawn(come_back(stream, expected.clone(), sender.clone()));
                 }
                 // Out of connections, say: a moment before trying again.
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
@@ -712,10 +812,11 @@ async fn callback(listener: &tokio::net::TcpListener, state: &str) -> Result<Str
 
 /// Answers one connection to the loopback address with a page that says how signing in
 /// went; the code or the reason it failed goes to `outcomes`. Requests for anything else,
-/// or from another sign-in, are turned away.
+/// or from another sign-in, are turned away; one from another authorization server than
+/// the one asked (RFC 9207) ends the sign-in.
 async fn come_back(
     mut stream: tokio::net::TcpStream,
-    state: String,
+    expected: Return,
     outcomes: tokio::sync::mpsc::Sender<Result<String, String>>,
 ) {
     let mut request = Vec::new();
@@ -735,8 +836,19 @@ async fn come_back(
     let pairs: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
         .into_owned()
         .collect();
-    let outcome = if pairs.get("state") != Some(&state) {
+    let from_elsewhere = match (pairs.get("iss"), &expected.issuer) {
+        (Some(named), Some(issuer)) => !same_issuer(named, issuer),
+        (None, Some(_)) => expected.names_issuer,
+        (_, None) => false,
+    };
+    let outcome = if pairs.get("state") != Some(&expected.state) {
         None
+    } else if from_elsewhere {
+        Some(Err(t!(
+            "登录回应不是来自这个服务器的授权服务器，已拒绝",
+            "The sign-in came back from another authorization server than this server's, so it was turned away"
+        )
+        .to_owned()))
     } else if let Some(code) = pairs.get("code") {
         Some(Ok(code.clone()))
     } else {

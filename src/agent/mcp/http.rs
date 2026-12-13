@@ -29,7 +29,12 @@ struct Endpoint {
     introduction: Mutex<Option<Value>>,
     /// Held while a new session is opened, so calls that found the old one gone open one.
     reopening: tokio::sync::Mutex<()>,
+    /// Answers to the server's own requests that may be on their way at once.
+    replies: Arc<tokio::sync::Semaphore>,
 }
+
+/// How many answers to a server's own requests are sent at once; more are not answered.
+const REPLIES: usize = 8;
 
 /// Why a message was not taken.
 struct Refused {
@@ -68,8 +73,10 @@ impl Access {
         })
     }
 
+    /// Whether requests carry the token from signing in: not when the headers bring their
+    /// own credentials, nor to a server on plain http elsewhere, where it could be read.
     fn signs_in(&self) -> bool {
-        !self.headers.contains_key(AUTHORIZATION)
+        !self.headers.contains_key(AUTHORIZATION) && oauth::secure(&self.url)
     }
 
     fn with_token(&self, token: Option<&str>) -> HeaderMap {
@@ -212,6 +219,7 @@ impl Endpoint {
             version: Mutex::default(),
             introduction: Mutex::default(),
             reopening: tokio::sync::Mutex::new(()),
+            replies: Arc::new(tokio::sync::Semaphore::new(REPLIES)),
         })
     }
 
@@ -434,11 +442,16 @@ impl Endpoint {
     /// Handles one message from the server; returns the answer when it is the one awaited.
     fn receive(self: &Arc<Self>, message: Value, id: &Value) -> Option<Result<Value, String>> {
         if let Some(method) = message["method"].as_str() {
-            if let Some(request) = message.get("id") {
+            // A few at a time, each for a while at most: a server sending a flood of
+            // requests gets no flood of tasks and connections back.
+            if let Some(request) = message.get("id")
+                && let Ok(permit) = self.replies.clone().try_acquire_owned()
+            {
                 let reply = answer(request, method, &self.root);
                 let endpoint = self.clone();
                 tokio::spawn(async move {
-                    let _ = endpoint.post(&reply).await;
+                    let _ = tokio::time::timeout(QUIET_WAIT, endpoint.post(&reply)).await;
+                    drop(permit);
                 });
             } else if method == "notifications/tools/list_changed" {
                 self.shared.stale.store(true, Ordering::Relaxed);
@@ -465,7 +478,50 @@ impl Endpoint {
 }
 
 pub(super) fn client(network: &NetworkSettings, url: &str) -> Result<reqwest::Client, String> {
-    client_following(network, url, reqwest::redirect::Policy::limited(5))
+    client_following(network, url, within_site())
+}
+
+/// Follows a server's redirects on its own host, five at most, and never from https to
+/// plain http: the headers a server is given, credentials among them, go along with each.
+fn within_site() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let Some(last) = attempt.previous().last() else {
+            return attempt.follow();
+        };
+        let next = attempt.url();
+        let upgrade = last.scheme() == "http" && next.scheme() == "https";
+        let same = next.host_str() == last.host_str()
+            && (next.port_or_known_default() == last.port_or_known_default() || upgrade)
+            && (next.scheme() == last.scheme() || upgrade);
+        if attempt.previous().len() > 5 {
+            let error = t!(
+                "服务器的重定向太多",
+                "The server redirected the request too many times"
+            );
+            attempt.error(error)
+        } else if !same {
+            let place = format!("{}{}", next.origin().ascii_serialization(), next.path());
+            let error = tf!(
+                "服务器把请求转到了别处（{place}），Janus 不会把 headers 和登录信息带过去；如果这是新地址，请直接填写它",
+                "The server sent the request elsewhere ({place}); Janus does not take headers or sign-ins along, so if that is its new address, put it in instead"
+            );
+            attempt.error(error)
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
+/// What `response` says, if that is no more than `limit` bytes and it all comes.
+pub(super) async fn body_within(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > limit {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
 }
 
 /// Whether `url` names this computer.
@@ -482,14 +538,22 @@ pub(super) fn loopback(url: &reqwest::Url) -> bool {
 /// How long a notification or the body of a refusal is waited for.
 pub(super) const QUIET_WAIT: Duration = Duration::from_secs(30);
 
-/// The start of what a server said with a refusal, or nothing if it does not finish
-/// saying it soon.
-pub(super) async fn error_body(response: reqwest::Response) -> String {
-    tokio::time::timeout(QUIET_WAIT, response.text())
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default()
+/// The start of what a server said with a refusal: as much as comes soon, and no more
+/// than is worth showing.
+pub(super) async fn error_body(mut response: reqwest::Response) -> String {
+    const LIMIT: usize = 64 << 10;
+    let mut body = Vec::new();
+    let _ = tokio::time::timeout(QUIET_WAIT, async {
+        while let Ok(Some(chunk)) = response.chunk().await {
+            body.extend_from_slice(&chunk);
+            if body.len() >= LIMIT {
+                body.truncate(LIMIT);
+                break;
+            }
+        }
+    })
+    .await;
+    String::from_utf8_lossy(&body).into_owned()
 }
 
 /// A client for requests to `url`, through the proxy the settings give tools unless `url`
@@ -532,7 +596,11 @@ pub(super) fn client_following(
 }
 
 pub(super) fn describe(error: &reqwest::Error) -> String {
-    if error.is_timeout() {
+    if error.is_redirect()
+        && let Some(reason) = std::error::Error::source(error)
+    {
+        reason.to_string()
+    } else if error.is_timeout() {
         t!("连接服务器超时", "The connection to the server timed out").into()
     } else if error.is_connect() {
         t!(

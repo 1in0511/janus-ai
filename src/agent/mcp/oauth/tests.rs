@@ -42,6 +42,8 @@ struct Fake {
     challenge: std::sync::Mutex<String>,
     registered: AtomicUsize,
     refreshed: AtomicUsize,
+    /// Whether its authorization server's metadata names another issuer.
+    other_issuer: AtomicBool,
     done: AtomicBool,
 }
 
@@ -134,7 +136,11 @@ fn answer(mut stream: std::net::TcpStream, fake: &Fake, origin: &str) {
             "scopes_supported": ["tools"],
         })),
         ("GET", "/.well-known/oauth-authorization-server/auth") => json(json!({
-            "issuer": format!("{origin}/auth"),
+            "issuer": match fake.other_issuer.load(Ordering::Relaxed) {
+                true => "https://elsewhere.example/auth".to_owned(),
+                false => format!("{origin}/auth/"),
+            },
+            "authorization_response_iss_parameter_supported": true,
             "authorization_endpoint": format!("{origin}/auth/authorize"),
             "token_endpoint": format!("{origin}/auth/token"),
             "registration_endpoint": format!("{origin}/auth/register"),
@@ -158,7 +164,7 @@ fn answer(mut stream: std::net::TcpStream, fake: &Fake, origin: &str) {
             assert_eq!(query["scope"], "tools");
             *fake.challenge.lock().unwrap() = query["code_challenge"].clone();
             let back = format!(
-                "{}?code=code-1&state={}",
+                "{}?code=code-1&state={}&iss={origin}/auth",
                 query["redirect_uri"], query["state"]
             );
             (
@@ -339,6 +345,17 @@ fn a_server_that_asks_is_signed_in_to_and_its_token_refreshed() {
 }
 
 #[test]
+fn metadata_for_another_issuer_is_not_used() {
+    let (url, fake) = fake_server();
+    fake.other_issuer.store(true, Ordering::Relaxed);
+    let network = Default::default();
+    let error = run_request(sign_in(&url, &network, |_| panic!("no page is opened"))).unwrap_err();
+    assert!(error.contains("elsewhere.example"), "{error}");
+    assert_eq!(fake.registered.load(Ordering::Relaxed), 0);
+    fake.done.store(true, Ordering::Relaxed);
+}
+
+#[test]
 fn signing_in_says_why_it_cannot() {
     let network = Default::default();
     // Nothing listens there.
@@ -368,11 +385,194 @@ fn signing_in_says_why_it_cannot() {
                     let _ = stream.read_to_string(&mut response);
                 }
             });
-            callback(&listener, "s1").await
+            callback(&listener, &expect(None, false)).await
         })
         .unwrap_err();
     assert!(error.contains("access_denied"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// What a browser coming back with state `s1` must bring.
+fn expect(issuer: Option<&str>, names_issuer: bool) -> Return {
+    Return {
+        state: "s1".into(),
+        issuer: issuer.map(str::to_owned),
+        names_issuer,
+    }
+}
+
+/// What waiting for the browser comes to when it comes back with `query`.
+fn come_back_with(query: &str, expected: Return) -> Result<String, String> {
+    let query = query.to_owned();
+    run_request(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(stream, "GET /callback?{query} HTTP/1.1\r\n\r\n").unwrap();
+            let mut response = String::new();
+            let _ = stream.read_to_string(&mut response);
+        });
+        tokio::time::timeout(Duration::from_secs(5), callback(&listener, &expected))
+            .await
+            .map_err(|_| "no answer".to_owned())?
+    })
+}
+
+#[test]
+fn a_code_from_another_authorization_server_is_turned_away() {
+    let issuer = Some("https://as.example");
+    let elsewhere = "state=s1&code=x&iss=https%3A%2F%2Fevil.example";
+    assert!(come_back_with(elsewhere, expect(issuer, false)).is_err());
+    // One that says it always names itself must.
+    assert!(come_back_with("state=s1&code=x", expect(issuer, true)).is_err());
+    assert_eq!(
+        come_back_with("state=s1&code=x", expect(issuer, false)).as_deref(),
+        Ok("x")
+    );
+    let named = "state=s1&code=x&iss=https%3A%2F%2Fas.example%2F";
+    assert_eq!(
+        come_back_with(named, expect(issuer, true)).as_deref(),
+        Ok("x")
+    );
+    // Without an issuer to hold it to, as for servers without metadata, it is taken.
+    assert_eq!(
+        come_back_with(elsewhere, expect(None, false)).as_deref(),
+        Ok("x")
+    );
+}
+
+#[test]
+fn only_secure_servers_are_signed_in_to_or_sent_tokens() {
+    let network = Default::default();
+    let error = run_request(sign_in("http://plain.example/mcp", &network, |_| {})).unwrap_err();
+    assert!(
+        error.contains("明文") || error.contains("plain http"),
+        "{error}"
+    );
+    // Tokens kept for such a server, as by an older version, are not sent to it.
+    let tokens = Tokens {
+        access_token: "secret".into(),
+        refresh_token: None,
+        renew_at: None,
+        token_endpoint: "https://a.example/token".into(),
+        client_id: "c".into(),
+        client_secret: None,
+    };
+    for (url, sent) in [
+        ("http://plain.example/mcp", false),
+        ("https://tls.example/mcp", true),
+    ] {
+        keep(url, Some(&tokens)).unwrap();
+        let config = McpServer {
+            url: url.into(),
+            ..Default::default()
+        };
+        let access = super::super::http::Access::new(&config, &network).unwrap();
+        let headers = access.current();
+        assert_eq!(
+            headers.contains_key(reqwest::header::AUTHORIZATION),
+            sent,
+            "{url}"
+        );
+        keep(url, None).unwrap();
+    }
+    // The resource named to the authorization server carries none of the address's secrets.
+    assert_eq!(
+        resource_of("https://user:pass@a.example/mcp?key=s3cret#part"),
+        "https://a.example/mcp"
+    );
+    assert_eq!(resource_of("https://a.example"), "https://a.example");
+}
+
+/// A server on this computer that gives `answers` in turn, as status, headers and body,
+/// then stops.
+fn serve(answers: Vec<(&'static str, String, String)>) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for (stream, (status, headers, body)) in listener.incoming().zip(answers) {
+            let Ok(mut stream) = stream else { return };
+            let mut buffer = [0; 4096];
+            let _ = stream.read(&mut buffer);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    origin
+}
+
+fn ok(body: Value) -> (&'static str, String, String) {
+    ("200 OK", String::new(), body.to_string())
+}
+
+fn moved(to: &str) -> (&'static str, String, String) {
+    (
+        "307 Temporary Redirect",
+        format!("Location: {to}\r\n"),
+        String::new(),
+    )
+}
+
+#[test]
+fn what_servers_say_is_read_only_so_far() {
+    let network = Default::default();
+    let fetch = |url: String| {
+        run_request(async { Ok::<_, String>(metadata(&network, &url).await) }).unwrap()
+    };
+    let small = serve(vec![ok(json!({"a": 1}))]);
+    assert!(fetch(format!("{small}/meta")).is_some());
+    let huge = json!({"a": "x".repeat(ANSWER_LIMIT)});
+    let large = serve(vec![ok(huge.clone())]);
+    assert!(fetch(format!("{large}/meta")).is_none());
+    // A refusal is shown from its start, not read to the end of however much it says.
+    let refusal = serve(vec![(
+        "500 Internal Server Error",
+        String::new(),
+        huge.to_string(),
+    )]);
+    let shown = run_request(async {
+        let response = reqwest::get(format!("{refusal}/x")).await.unwrap();
+        Ok::<_, String>(super::super::http::error_body(response).await)
+    })
+    .unwrap();
+    assert_eq!(shown.len(), 64 << 10);
+    assert!(shown.starts_with("{\"a\":\"xxx"), "{}", &shown[..20]);
+}
+
+#[test]
+fn redirects_stay_on_the_server_they_were_sent_to() {
+    let network = Default::default();
+    let get = |url: String| {
+        run_request(async {
+            let client = super::super::http::client(&network, &url)?;
+            match client.get(&url).send().await {
+                Ok(response) => Ok(response.status().as_u16()),
+                Err(error) => Err(super::super::http::describe(&error)),
+            }
+        })
+    };
+    // Within the server it is followed.
+    let target = serve(vec![moved("/meta"), ok(json!({"a": 1}))]);
+    assert_eq!(get(format!("{target}/x")), Ok(200));
+    let port = target.rsplit(':').next().unwrap().to_owned();
+    // Another port is another site, and so is another name for this computer.
+    for elsewhere in [
+        format!("{target}/meta"),
+        format!("http://localhost:{port}/meta"),
+    ] {
+        let near = serve(vec![moved(&elsewhere)]);
+        let error = get(format!("{near}/x")).unwrap_err();
+        assert!(error.contains(&elsewhere), "{error}");
+    }
+    // Metadata behind such a redirect is not taken.
+    let near = serve(vec![moved(&format!("http://localhost:{port}/meta"))]);
+    let found =
+        run_request(async { Ok::<_, String>(metadata(&network, &format!("{near}/m")).await) });
+    assert!(found.unwrap().is_none());
 }
 
 #[test]
@@ -431,6 +631,8 @@ fn codes_and_secrets_go_only_to_secure_addresses() {
         token: "https://a.example/token".into(),
         registration: Some("https://a.example/register".into()),
         scope: None,
+        issuer: None,
+        names_issuer: false,
     };
     assert!(checked(endpoints("https://a.example/authorize")).is_ok());
     let error = checked(endpoints("calculator://open")).err().unwrap();
