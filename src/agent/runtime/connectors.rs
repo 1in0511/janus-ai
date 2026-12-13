@@ -211,16 +211,18 @@ fn remember_refusal(settings: &Settings) {
 pub(super) fn tools_refused(error: &str) -> bool {
     let error = error.to_lowercase();
     let any = |words: &[&str]| words.iter().any(|word| error.contains(word));
-    any(&["http 400", "http 404", "http 422"])
-        && any(&["tool", "function"])
-        && any(&[
-            "not support",
-            "not supported",
-            "unsupported",
-            "not enabled",
-            "not available",
-            "no endpoints found",
-        ])
+    // llama.cpp's server started without its chat templates, with HTTP 500.
+    error.contains("requires --jinja")
+        || any(&["http 400", "http 404", "http 422"])
+            && any(&["tool", "function"])
+            && any(&[
+                "not support",
+                "not supported",
+                "unsupported",
+                "not enabled",
+                "not available",
+                "no endpoints found",
+            ])
 }
 
 /// Makes the request smaller when it no longer fits the window, in this order: the

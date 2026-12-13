@@ -30,11 +30,14 @@ impl Failure {
         }
     }
     pub(super) fn http(status: u16, message: String, retry_after: Option<Duration>) -> Self {
+        let settled = message.contains("requires --jinja");
         Self {
             message,
             // 529 is Anthropic's "overloaded"; 520-524 are a proxy (Cloudflare) failing
             // to reach the service.
-            retryable: matches!(status, 408 | 429 | 500 | 502..=504 | 520..=524 | 529),
+            // llama.cpp refuses tools with a 500 when started without `--jinja`, which
+            // no later try changes.
+            retryable: matches!(status, 408 | 429 | 500 | 502..=504 | 520..=524 | 529) && !settled,
             delay: retry_after,
             unusable: false,
         }

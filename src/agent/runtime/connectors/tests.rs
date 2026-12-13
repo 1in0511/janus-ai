@@ -335,6 +335,7 @@ fn only_a_refusal_of_tools_themselves_drops_them() {
             400,
             "Function calling is not enabled for models/gemma-3-27b-it",
         ),
+        http(500, "tools param requires --jinja flag"),
     ] {
         assert!(tools_refused(&refusal), "{refusal}");
     }
@@ -477,4 +478,25 @@ fn a_plain_chat_the_service_finds_too_long_is_fitted_again_and_sent_once_more() 
         bodies[1].len()
     );
     assert!(bodies[1].contains("CURRENT"));
+}
+
+#[test]
+fn llama_cpp_started_without_its_templates_is_answered_without_tools_at_once() {
+    // llama.cpp refuses tools with a 500, which no later try changes.
+    let refused = r#"{"error":{"code":500,"message":"tools param requires --jinja flag","type":"server_error"}}"#;
+    let plain = answer("plain answer");
+    let transcript = [Message::text(Role::User, "hello")];
+    let (bodies, out) = drive_responses(
+        "jinja",
+        false,
+        128_000,
+        &transcript,
+        vec![
+            ("500 Internal Server Error", "application/json", refused),
+            ("200 OK", "application/json", plain.as_str()),
+        ],
+    );
+    assert_eq!(out.unwrap(), "plain answer");
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[1].get("tools").is_none(), "{}", bodies[1]);
 }

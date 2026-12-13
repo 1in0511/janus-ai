@@ -30,12 +30,17 @@ fn drive_files_with(
     let workspace = crate::workspace::Workspace::open(root.path()).unwrap();
     let tools = SessionTools::new(workspace.clone());
     let (mut settings, server) = scripted_service(
-        // A body starting `400:` is a refusal of the request with that body.
+        // A body starting `400:` or `500:` is a refusal of the request with that body.
         script
             .iter()
-            .map(|b| match b.strip_prefix("400:") {
-                Some(body) => ("400 Bad Request", "application/json", body),
-                None => ("200 OK", "application/json", b.as_str()),
+            .map(|b| {
+                if let Some(body) = b.strip_prefix("400:") {
+                    ("400 Bad Request", "application/json", body)
+                } else if let Some(body) = b.strip_prefix("500:") {
+                    ("500 Internal Server Error", "application/json", body)
+                } else {
+                    ("200 OK", "application/json", b.as_str())
+                }
             })
             .collect(),
     );
@@ -807,6 +812,17 @@ fn a_model_that_takes_no_tools_says_what_a_workspace_chat_needs() {
     let error = result.unwrap_err();
     assert!(error.contains("does not support tools"), "{error}");
     assert!(error.contains("支持工具调用的模型"), "{error}");
+    assert_eq!(bodies.len(), 1);
+
+    // llama.cpp started without its chat templates: said at once, with what to change.
+    let refused = r#"500:{"error":{"code":500,"message":"tools param requires --jinja flag","type":"server_error"}}"#;
+    let (result, bodies) = drive_with(
+        |_| {},
+        vec![refused.to_string()],
+        vec![Message::text(Role::User, "看看这个项目")],
+    );
+    let error = result.unwrap_err();
+    assert!(error.contains("--no-jinja"), "{error}");
     assert_eq!(bodies.len(), 1);
 
     // Other refusals keep their own words.
