@@ -872,3 +872,20 @@ async fn a_patch_given_as_text_replaces_whole_lines_only() {
         "{out}"
     );
 }
+
+#[test]
+fn without_a_sandbox_on_windows_the_user_hears_of_running_commands_in_powershell() {
+    let reason = unavailable("WSL2/Bubblewrap", "wsl.exe was not found", true);
+    assert!(reason.starts_with("WSL2/Bubblewrap 沙箱不可用：wsl.exe was not found。"));
+    assert!(
+        reason.contains("不使用 WSL，直接在 PowerShell 中运行命令"),
+        "{reason}"
+    );
+    // The words are those of the setting itself.
+    assert!(
+        include_str!("../../ui/pages/settings/workspace.rs")
+            .contains("\"不使用 WSL，直接在 PowerShell 中运行命令\"")
+    );
+    let reason = unavailable("Bubblewrap", "bwrap: No permissions", false);
+    assert!(!reason.contains("PowerShell"), "{reason}");
+}
