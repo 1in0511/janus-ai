@@ -60,10 +60,14 @@ impl Chat {
                 .get("not_undoable")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0) as usize;
-            reach.kept += output
-                .get("kept_copies")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0) as usize;
+            // Copies counted only while they are still there: they go after a week.
+            let kept_in = output.get("kept_in").and_then(serde_json::Value::as_str);
+            if kept_in.is_some_and(|place| std::path::Path::new(place).is_dir()) {
+                reach.kept += output
+                    .get("kept_copies")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0) as usize;
+            }
             reach.unrecorded |= output
                 .get("changes_unrecorded")
                 .and_then(serde_json::Value::as_bool)

@@ -686,11 +686,23 @@ fn what_undo_cannot_reach_is_read_from_the_reply_s_steps() {
     let mut blind = Step::new("tool:1:1".into(), StepKind::Tool, "运行命令".into());
     blind.output = r#"{"exit_code":0,"changes_unrecorded":true}"#.into();
     let mut gone = Step::new("tool:1:2".into(), StepKind::Tool, "删除文件".into());
-    gone.output = r#"{"deleted":true,"not_undoable":1,"kept_copies":1}"#.into();
+    let here = std::env::temp_dir();
+    gone.output = serde_json::json!({
+        "deleted": true, "not_undoable": 1, "kept_copies": 1, "kept_in": here,
+    })
+    .to_string();
     gone.finish(StepStatus::Completed, "完成");
+    // Copies that went after a week are not said to be kept.
+    let mut long_ago = Step::new("tool:1:3".into(), StepKind::Tool, "删除文件".into());
+    long_ago.output = serde_json::json!({
+        "deleted": true, "kept_copies": 4, "kept_in": here.join("janus-copies-gone-long-ago"),
+    })
+    .to_string();
+    long_ago.finish(StepStatus::Completed, "完成");
     blind.finish(StepStatus::Completed, "完成");
     chat.update_step(4, blind);
     chat.update_step(4, gone);
+    chat.update_step(4, long_ago);
     chat.messages.last_mut().unwrap().content = "Built.".into();
     let reply = chat.messages.len() - 1;
     assert_eq!(

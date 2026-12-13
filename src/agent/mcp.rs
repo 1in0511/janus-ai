@@ -292,6 +292,10 @@ fn base64_bytes(data: &str) -> Option<Vec<u8>> {
 /// Stops the servers that are no longer configured, or whose configuration changed.
 /// Turning one of a server's tools off or on leaves it running.
 pub(crate) fn retain(configs: &[McpServer]) {
+    // Tests running alongside have servers of their own, theirs to stop.
+    if cfg!(test) {
+        return;
+    }
     stop(|_, config| !wanted(configs, config));
 }
 

@@ -14,16 +14,20 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-/// A regular UTF-8 text file in the workspace, at most 1 MiB.
-/// Says in a tool's result where the copies of what undo cannot put back are kept.
+/// Says in a tool's result where the copies of what undo cannot put back are kept, and
+/// how many of those files were not copied.
 pub(super) fn kept_note(output: &mut Value, keeper: &super::kept::Keeper) {
     if let Some(place) = keeper.place() {
         output["kept_copies"] = json!(keeper.kept);
         output["kept_in"] = json!(place.to_string_lossy());
         output["kept_days"] = json!(super::kept::KEPT_FOR.as_secs() / 86_400);
     }
+    if keeper.missed > 0 {
+        output["not_kept"] = json!(keeper.missed);
+    }
 }
 
+/// A regular UTF-8 text file in the workspace, at most 1 MiB.
 pub(super) fn read_text(dir: &Dir, path: &Path) -> Result<String, String> {
     text(read_small(dir, path)?)
 }
@@ -753,7 +757,11 @@ pub(super) fn execute(
                     Err(error)
                 }
             })
-            .map_err(|_| t!("无法删除文件", "Cannot delete the file"))?;
+            .map_err(|_| {
+                // Still there, so its copy is not needed.
+                keeper.discard();
+                t!("无法删除文件", "Cannot delete the file")
+            })?;
         let mut output = json!({"path":relative,"deleted":true});
         match before {
             Some(before) => changes.push(FileChange {
@@ -1049,7 +1057,11 @@ pub(super) fn execute(
     if before.as_ref().is_some_and(Result::is_err) {
         keeper.keep(&dir, &path);
     }
-    replace(&dir, &path, &after)?;
+    if let Err(error) = replace(&dir, &path, &after) {
+        // Not written over, so its copy is not needed.
+        keeper.discard();
+        return Err(error);
+    }
     let appended = after.len().saturating_sub(known.map_or(0, str::len));
     let before = match before {
         None => Some(None),

@@ -58,8 +58,14 @@ impl JanusApp {
             conversations: self.state.chats.len(),
             busy: self.data_busy,
             kept_files: showing
-                && std::fs::read_dir(crate::workspace::tools::kept::folder())
-                    .is_ok_and(|mut entries| entries.next().is_some()),
+                && std::fs::read_dir(crate::workspace::tools::kept::folder()).is_ok_and(
+                    // A folder of copies, not a file such as Finder's .DS_Store.
+                    |entries| {
+                        entries
+                            .flatten()
+                            .any(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                    },
+                ),
             usage: if showing { self.usage() } else { Vec::new() },
         }
     }

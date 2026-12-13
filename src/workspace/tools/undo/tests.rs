@@ -271,6 +271,44 @@ fn a_folder_deleted_whole_comes_back_with_its_text_files() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_delete_that_stops_part_way_says_where_the_copies_are() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = fixture();
+    fs::create_dir_all(root.join("d/locked")).unwrap();
+    fs::write(root.join("d/a.bin"), [0u8, 1, 2]).unwrap();
+    fs::write(root.join("d/locked/b.txt"), "b\n").unwrap();
+    let locked =
+        |mode| fs::set_permissions(root.join("d/locked"), fs::Permissions::from_mode(mode));
+    locked(0o500).unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let result = workspace.execute(
+        "delete_directory",
+        &json!({"path":"d","recursive":true}).to_string(),
+    );
+    locked(0o700).unwrap();
+    // Run with the right to remove it anyway, as root is, there is nothing to see.
+    if root.join("d/locked").exists() {
+        let output: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+        let error = output["error"].as_str().unwrap();
+        assert!(error.contains("1 个撤销无法恢复的文件已复制到"), "{error}");
+        let place = error
+            .split("已复制到 ")
+            .nth(1)
+            .unwrap()
+            .split("，保留")
+            .next()
+            .unwrap();
+        assert_eq!(
+            fs::read(std::path::Path::new(place).join("d/a.bin")).unwrap(),
+            [0u8, 1, 2]
+        );
+        fs::remove_dir_all(place).unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn text_undo_cannot_read_is_copied_before_it_is_written_over() {
     let root = fixture();
     let latin = b"caf\xe9 au lait\n".to_vec();

@@ -66,7 +66,7 @@
   },
   {
     "name": "delete_file",
-    "description": "Delete one file or symbolic link in the workspace. Does not delete directories or follow a final symbolic link. Only delete files requested by the user or required by their task. A binary or large file that undo cannot restore is copied first to the folder named by kept_in, for kept_days days; tell the user if they may want it back.",
+    "description": "Delete one file or symbolic link in the workspace. Does not delete directories or follow a final symbolic link. Only delete files requested by the user or required by their task. A binary or large file that undo cannot restore is copied first, when it can be, to the folder named by kept_in, for kept_days days; not_kept says it was not (over 256 MiB, or in a dependency, build or cache folder such as node_modules or target). Tell the user if they may want it back.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -99,7 +99,7 @@
   },
   {
     "name": "delete_directory",
-    "description": "Delete a workspace directory. Empty directories only unless recursive is explicitly true. Cannot delete the workspace root. Recursive deletion removes its contents; use only when requested or necessary. Binary or large files in it that undo cannot restore are copied first to the folder named by kept_in, for kept_days days.",
+    "description": "Delete a workspace directory. Empty directories only unless recursive is explicitly true. Cannot delete the workspace root. Recursive deletion removes its contents; use only when requested or necessary. Files in it that undo cannot restore (binary, large, or past what undo keeps) are copied first, when they can be, to the folder named by kept_in, for kept_days days; not_kept counts those that were not (over 256 MiB, in dependency, build or cache folders such as node_modules or target, or past 1 GiB or 2000 files a call).",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -135,7 +135,7 @@
   },
   {
     "name": "write_file",
-    "description": "Create or replace a UTF-8 file (at most 1 MiB). Read existing files first. Missing parent directories are created. A file with CRLF line endings keeps them unless line_endings is 'lf', and one with a UTF-8 byte order mark keeps it. PDF, Word, Excel, PowerPoint and binary files are not replaced with text. With append true, content is added to the end of the file instead (or starts it): write a long file in parts this way, a few hundred lines a call, so no reply runs past the model's output limit.",
+    "description": "Create or replace a UTF-8 file (at most 1 MiB). Read existing files first. Missing parent directories are created. A file with CRLF line endings keeps them unless line_endings is 'lf', and one with a UTF-8 byte order mark keeps it. PDF, Word, Excel, PowerPoint and binary files are not replaced with text. With append true, content is added to the end of the file instead (or starts it): write a long file in parts this way, a few hundred lines a call, so no reply runs past the model's output limit. Replacing a file undo cannot restore (not UTF-8, or over 1 MiB) copies it first to the folder named by kept_in, for kept_days days.",
     "parameters": {
       "additionalProperties": false,
       "required": [

@@ -10,9 +10,10 @@ use std::{
 
 /// How long kept files stay.
 pub(crate) const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-/// The largest file kept, and the most one tool call keeps.
+/// The largest file kept, and the most one tool call keeps, in bytes and in files.
 const MAX_FILE: u64 = 256 << 20;
 const MAX_CALL: u64 = 1 << 30;
+const MAX_COPIES: usize = 2000;
 /// Folders of installed packages, build output and caches, which are made again rather
 /// than kept.
 const REBUILT: &[&str] = &[
@@ -60,7 +61,10 @@ pub(crate) struct Keeper<'a> {
     root: &'a Path,
     place: Option<PathBuf>,
     room: u64,
+    copies_left: usize,
     pub kept: usize,
+    /// Files it was asked to keep that it did not.
+    pub missed: usize,
 }
 
 impl<'a> Keeper<'a> {
@@ -69,14 +73,29 @@ impl<'a> Keeper<'a> {
             root,
             place: None,
             room: MAX_CALL,
+            copies_left: MAX_COPIES,
             kept: 0,
+            missed: 0,
         }
     }
 
     /// Copies the file at `path`, relative to the workspace root, before it is deleted
     /// or written over; whether it was. One too large, or past what a call keeps, is not.
     pub(crate) fn keep(&mut self, dir: &Dir, path: &Path) -> bool {
-        self.copy(dir, path).unwrap_or(false)
+        let kept = self.copy(dir, path).unwrap_or(false);
+        if !kept {
+            self.missed += 1;
+        }
+        kept
+    }
+
+    /// Throws the copies away, when what they were kept for did not happen.
+    pub(crate) fn discard(&mut self) {
+        if let Some(place) = self.place.take() {
+            let _ = std::fs::remove_dir_all(place);
+        }
+        self.kept = 0;
+        self.missed = 0;
     }
 
     fn copy(&mut self, dir: &Dir, path: &Path) -> io::Result<bool> {
@@ -92,7 +111,7 @@ impl<'a> Keeper<'a> {
                 _ => return Ok(false),
             }
         }
-        if relative.as_os_str().is_empty() {
+        if relative.as_os_str().is_empty() || self.copies_left == 0 {
             return Ok(false);
         }
         let mut source = dir.open(path)?;
@@ -112,11 +131,13 @@ impl<'a> Keeper<'a> {
         let target = place.join(relative);
         std::fs::create_dir_all(target.parent().unwrap_or(&place))?;
         let mut file = private_file(&target)?;
-        let copied = io::copy(&mut io::Read::take(&mut source, MAX_FILE + 1), &mut file)
-            .and_then(|copied| file.sync_all().map(|()| copied));
+        // Not synced file by file: on macOS that is a full flush each, and a folder of
+        // many files would hold the call up for minutes.
+        let copied = io::copy(&mut io::Read::take(&mut source, MAX_FILE + 1), &mut file);
         match copied {
             Ok(copied) if copied <= MAX_FILE.min(self.room) => {
                 self.room -= copied;
+                self.copies_left -= 1;
                 self.kept += 1;
                 Ok(true)
             }
@@ -131,6 +152,15 @@ impl<'a> Keeper<'a> {
     /// The folder the copies are in, once one is kept.
     pub(crate) fn place(&self) -> Option<&Path> {
         self.place.as_deref().filter(|_| self.kept > 0)
+    }
+}
+
+impl Drop for Keeper<'_> {
+    /// A folder made for copies none of which could be made is not left behind.
+    fn drop(&mut self) {
+        if self.kept == 0 {
+            self.discard();
+        }
     }
 }
 
@@ -154,20 +184,29 @@ fn new_place(root: &Path) -> io::Result<PathBuf> {
         .take(60)
         .collect();
     let base = folder();
-    std::fs::create_dir_all(&base)?;
+    private_folder(&base, true)?;
     for attempt in 1..100 {
         let mut label = format!("{stamp} {name}").trim().to_owned();
         if attempt > 1 {
             label.push_str(&format!(" ({attempt})"));
         }
         let place = base.join(label);
-        match std::fs::create_dir(&place) {
+        match private_folder(&place, false) {
             Ok(()) => return Ok(place),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
     }
     Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// A folder only the user can open, with the folders above it when `parents` is true.
+fn private_folder(path: &Path, parents: bool) -> io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(parents);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
 }
 
 /// A new file readable and writable by the user only.
@@ -224,8 +263,43 @@ mod tests {
         let place = keeper.place().unwrap().to_path_buf();
         assert_eq!(std::fs::read(place.join("a.bin")).unwrap(), [0u8; 64]);
         assert!(!place.join("b.bin").exists());
+        // What it did not keep is counted, for the tool's result to say.
+        assert_eq!((keeper.kept, keeper.missed), (1, 3));
+        // Copies of what was not deleted after all are thrown away.
+        keeper.discard();
+        assert!(!place.exists());
+        assert!(keeper.place().is_none());
+        drop(keeper);
+        // So many files a call, and no more.
+        let mut keeper = Keeper::new(&root);
+        keeper.copies_left = 1;
+        assert!(keeper.keep(&dir, Path::new("a.bin")));
+        assert!(
+            !keeper.keep(&dir, Path::new("b.bin")),
+            "past the files a call keeps"
+        );
+        let place = keeper.place().unwrap().to_path_buf();
+        drop(keeper);
+        assert!(place.join("a.bin").exists(), "what was kept stays");
         std::fs::remove_dir_all(place).unwrap();
         // Windows does not remove a folder that is still open.
+        drop(dir);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_folder_none_of_whose_copies_could_be_made_is_not_left() {
+        let root = crate::workspace::fixture();
+        std::fs::write(root.join("a.bin"), [0u8; 8]).unwrap();
+        let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
+        let mut keeper = Keeper::new(&root);
+        // The folder for this call's copies is made, then the copy cannot be written.
+        let place = new_place(&root).unwrap();
+        std::fs::write(place.join("a.bin"), "already here").unwrap();
+        keeper.place = Some(place.clone());
+        assert!(!keeper.keep(&dir, Path::new("a.bin")));
+        drop(keeper);
+        assert!(!place.exists());
         drop(dir);
         std::fs::remove_dir_all(root).unwrap();
     }

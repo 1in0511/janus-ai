@@ -63,10 +63,21 @@ pub(super) fn execute(
                 .map(|(_, change)| change),
         );
         removed.map_err(|error| {
-            tf!(
+            let mut message = tf!(
                 "删除目录失败：{error}",
                 "Failed to delete the directory: {error}"
-            )
+            );
+            // Some files may be gone already; their copies are where the model can say.
+            if let Some(place) = keeper.place() {
+                message.push_str(&tf!(
+                    "。删除前，其中 {} 个撤销无法恢复的文件已复制到 {}，保留 {} 天",
+                    ". Before the delete, {} files in it that undo cannot restore were copied to {}, kept for {} days",
+                    keeper.kept,
+                    place.display(),
+                    super::kept::KEPT_FOR.as_secs() / 86_400
+                ));
+            }
+            message
         })?;
         let mut output = json!({"path":relative,"deleted":true});
         if !left.is_empty() {
