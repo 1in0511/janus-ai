@@ -202,10 +202,13 @@ impl ModelService {
     }
 
     pub(crate) fn context_window(&self) -> u32 {
-        self.detected_context().map_or_else(
-            || self.context_window_tokens.clamp(4096, 2_097_152),
-            |context| context.window,
-        )
+        self.detected_context()
+            .map_or_else(|| self.fallback_window(), |context| context.window)
+    }
+
+    /// The window of a model the service and catalog say nothing about.
+    pub(crate) fn fallback_window(&self) -> u32 {
+        self.context_window_tokens.clamp(4096, 2_097_152)
     }
 
     /// How long a reply to ask for when no output limit is set: as long as the model

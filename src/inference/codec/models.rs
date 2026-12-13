@@ -103,6 +103,9 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
         } else {
             models.sort();
             models.dedup();
+            if codec.api == super::native::model::Api::Ollama {
+                ollama_details(settings, &codec, &http, &mut models, &mut contexts).await;
+            }
             return Ok(Discovery {
                 models,
                 contexts,
@@ -112,6 +115,91 @@ pub(in crate::inference) async fn discover(settings: &Settings) -> Result<Discov
         }
     }
     Err(t!("模型列表分页过多", "The model list has too many pages").into())
+}
+
+/// What Ollama's `show` tells of each model it lists: embedding models, which cannot
+/// chat, are left out; models that call tools come first, so the one picked by default
+/// works in a workspace; vision models are known to take pictures; and a model trained
+/// on a shorter window than the service's fallback gets its own, as Ollama would
+/// otherwise be asked for more context than the model was trained on. A model it says
+/// nothing about, as an older Ollama does, is left as it was.
+async fn ollama_details(
+    settings: &Settings,
+    codec: &Codec,
+    http: &reqwest::Client,
+    models: &mut Vec<String>,
+    contexts: &mut ModelContexts,
+) {
+    let fallback = settings.connection.fallback_window();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut tools = HashSet::new();
+    let mut embedding = HashSet::new();
+    for id in models.iter().take(128) {
+        let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            break;
+        };
+        let Some(details) =
+            ollama_show(settings, codec, http, id, left.min(Duration::from_secs(3))).await
+        else {
+            continue;
+        };
+        let capabilities = details["capabilities"]
+            .as_array()
+            .map(|list| list.iter().filter_map(Value::as_str).collect::<Vec<_>>());
+        if let Some(capabilities) = &capabilities {
+            if !capabilities.contains(&"completion") && capabilities.contains(&"embedding") {
+                embedding.insert(id.clone());
+                continue;
+            }
+            if capabilities.contains(&"tools") {
+                tools.insert(id.clone());
+            }
+        }
+        let trained = details["model_info"]["general.architecture"]
+            .as_str()
+            .and_then(|architecture| {
+                details["model_info"][format!("{architecture}.context_length")].as_u64()
+            });
+        let images = capabilities.as_ref().map(|list| list.contains(&"vision"));
+        if trained.is_none() && images.is_none() {
+            continue;
+        }
+        let window = trained.map_or(fallback as u64, |trained| trained.min(fallback as u64));
+        if let Some(mut context) = crate::domain::model::ModelContext::new(
+            window,
+            None,
+            crate::domain::model::ContextSource::Service,
+        ) {
+            context.images = images;
+            contexts.insert(id.clone(), context);
+        }
+    }
+    models.retain(|id| !embedding.contains(id));
+    // Stable: each group keeps its order.
+    models.sort_by_key(|id| !tools.contains(id));
+}
+
+async fn ollama_show(
+    settings: &Settings,
+    codec: &Codec,
+    http: &reqwest::Client,
+    model: &str,
+    timeout: Duration,
+) -> Option<Value> {
+    let path = super::native::wire::path(&codec.connection, codec.api, "show");
+    let request = transport::authenticate(
+        http.post(endpoint(settings, &path).ok()?)
+            .json(&json!({"model":model})),
+        &codec.auth(),
+        settings,
+    )
+    .ok()?
+    .timeout(timeout);
+    let response = transport::send(request).await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    transport::read_json(response).await.ok()
 }
 
 fn parse_fallback(page: Page) -> Result<Discovery> {

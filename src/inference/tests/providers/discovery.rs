@@ -332,3 +332,50 @@ fn a_key_refused_at_a_regional_providers_address_points_to_its_other_region() {
         assert_eq!(hint(elsewhere), None, "{elsewhere}");
     }
 }
+
+#[test]
+fn ollama_models_are_described_by_what_ollama_shows_of_them() {
+    let tags = r#"{"models":[{"name":"qwen3:8b"},{"name":"nomic-embed-text:latest"},{"name":"llama2:7b"},{"name":"gemma3:4b"},{"name":"old:1b"}]}"#;
+    // Asked in the order the names sort in.
+    let gemma = r#"{"capabilities":["completion","vision"],"model_info":{"general.architecture":"gemma3","gemma3.context_length":131072}}"#;
+    let llama = r#"{"capabilities":["completion"],"model_info":{"general.architecture":"llama","llama.context_length":4096}}"#;
+    let embed = r#"{"capabilities":["embedding"],"model_info":{"general.architecture":"nomic-bert","nomic-bert.context_length":2048}}"#;
+    let old = r#"{"modelfile":"FROM old"}"#;
+    let qwen = r#"{"capabilities":["completion","tools","thinking"],"model_info":{"general.architecture":"qwen3","qwen3.context_length":40960}}"#;
+    let (mut settings, server) = scripted_service(
+        [tags, gemma, llama, embed, old, qwen]
+            .into_iter()
+            .map(|s| ("200 OK", "application/json", s))
+            .collect(),
+    );
+    set_protocol(&mut settings, Api::Ollama);
+    settings.base_url = settings.base_url.trim_end_matches("/v1").to_owned();
+    let found = run_request(crate::inference::fetch_models(&settings))
+        .unwrap()
+        .0;
+    // The embedding model is gone, and the one that calls tools comes first.
+    assert_eq!(
+        found.models,
+        ["qwen3:8b", "gemma3:4b", "llama2:7b", "old:1b"]
+    );
+    let context = |name: &str| found.contexts.get(name).cloned();
+    // Never more than the fallback window, nor more than the model was trained on.
+    assert_eq!(context("qwen3:8b").unwrap().window, 32_768);
+    assert_eq!(context("llama2:7b").unwrap().window, 4096);
+    assert_eq!(context("gemma3:4b").unwrap().images, Some(true));
+    assert_eq!(context("qwen3:8b").unwrap().images, Some(false));
+    assert!(context("old:1b").is_none());
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("GET /api/tags HTTP/1.1"));
+    assert!(requests[1].starts_with("POST /api/show HTTP/1.1"));
+    assert!(
+        requests[1].ends_with(r#"{"model":"gemma3:4b"}"#),
+        "{}",
+        requests[1]
+    );
+    assert!(
+        requests[5].ends_with(r#"{"model":"qwen3:8b"}"#),
+        "{}",
+        requests[5]
+    );
+}
