@@ -159,7 +159,7 @@ impl Codec {
             // model's window, a rate limit counting it or a balance that cannot cover
             // it, is left to the service's own default.
             output: self.refused.output
-                || self.connection.default_output.is_some()
+                || native::wire::default_output(&self.connection, self.api).is_some()
                     && [
                         "max_tokens",
                         "max_completion_tokens",

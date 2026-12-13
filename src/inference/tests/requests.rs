@@ -263,6 +263,54 @@ fn an_output_limit_the_service_refuses_is_left_to_its_own_default() {
 }
 
 #[test]
+fn an_output_limit_refusal_is_not_answered_by_asking_again_where_none_was_sent() {
+    use crate::domain::model::{ContextSource, ModelContext};
+    use crate::inference::{Api, codec::Codec};
+    let mut settings = Settings {
+        connection: crate::domain::settings::ModelService {
+            base_url: "https://gateway.example/v1".into(),
+            model: "limit-refusal-fixture".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut context = ModelContext::new(131_072, None, ContextSource::ModelsDev).unwrap();
+    context.output = Some(65_536);
+    let model = settings.model.clone();
+    settings.model_contexts.insert(model, context);
+    let body = crate::inference::protocol::request_body(&settings, &[]);
+    // The Responses API's own default is the model's limit, so none is sent, and a
+    // refusal that names the field is not about one Janus chose.
+    set_protocol(&mut settings, Api::Responses);
+    let mut codec = Codec::new(&settings).unwrap();
+    let sent = codec.request(&settings, &body).unwrap();
+    assert!(
+        sent.body.get("max_output_tokens").is_none(),
+        "{}",
+        sent.body
+    );
+    let again = codec
+        .retry(
+            &settings,
+            &body,
+            400,
+            "max_output_tokens must be at least 16",
+        )
+        .unwrap();
+    assert!(again.is_none());
+    // Where it was sent, the request goes again without it.
+    set_protocol(&mut settings, Api::Chat);
+    let mut codec = Codec::new(&settings).unwrap();
+    let sent = codec.request(&settings, &body).unwrap();
+    assert_eq!(sent.body["max_tokens"], 32_768);
+    let again = codec
+        .retry(&settings, &body, 400, "Invalid max_tokens value")
+        .unwrap()
+        .unwrap();
+    assert!(again.body.get("max_tokens").is_none(), "{}", again.body);
+}
+
+#[test]
 fn unsupported_chat_endpoint_falls_back_once_and_remembers_responses_for_followups() {
     let stream = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\",\"output_index\":0}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
     let (mut settings, server) = scripted_service(vec![
