@@ -225,6 +225,8 @@ mod tests {
         assert_eq!(std::fs::read(place.join("a.bin")).unwrap(), [0u8; 64]);
         assert!(!place.join("b.bin").exists());
         std::fs::remove_dir_all(place).unwrap();
+        // Windows does not remove a folder that is still open.
+        drop(dir);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
