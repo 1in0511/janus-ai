@@ -637,6 +637,12 @@ impl JanusApp {
             .map(|s| s.terminals().snapshots())
             .unwrap_or_default();
         let models = self.offered_models();
+        let starting = match self.tool_sessions.get(&id) {
+            Some(tools) if self.active.contains_key(&id) => {
+                crate::agent::mcp::starting(&tools.mcp_root())
+            }
+            _ => Vec::new(),
+        };
         let action = ui
             .add_enabled_ui(!self.questions.contains_key(&id), |ui| {
                 conversation::show(
@@ -650,6 +656,7 @@ impl JanusApp {
                         find: &mut self.find,
                         models: &models,
                         settings: &self.state.settings,
+                        starting: &starting,
                     },
                 )
             })

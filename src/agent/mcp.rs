@@ -452,6 +452,24 @@ fn stop(matches: impl Fn(&Path, &McpServer) -> bool) {
     });
 }
 
+/// The servers a request in `root` waits for, by name: those still starting that have
+/// not yet kept a request waiting for its whole time, after which none waits for them.
+pub(crate) fn starting(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = SERVERS
+        .locked()
+        .iter()
+        .filter(|((at, _), server)| {
+            at == root
+                && !server.shared.outwaited.load(Ordering::Relaxed)
+                && matches!(*server.shared.state.borrow(), State::Starting)
+        })
+        .map(|((_, config), _)| config.name.clone())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// The latest state of each server by name, across workspaces.
 pub(crate) fn states() -> HashMap<String, State> {
     let servers = SERVERS.locked();

@@ -127,3 +127,43 @@ fn early_parts_of_a_reply_being_written_are_not_laid_out_while_far_out_of_view()
         "the start of the reply, far above the view, keeps its measured room instead"
     );
 }
+
+#[test]
+fn a_request_waiting_for_an_mcp_server_to_start_says_which() {
+    let mut app = app();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let root = crate::workspace::fixture();
+    app.state.chats[0].set_workspace(Some(root.clone()));
+    running(&mut app);
+    let tools = crate::agent::SessionTools::new(crate::workspace::Workspace::open(&root).unwrap());
+    let mut server = crate::agent::mcp::tests::fake("slow-to-start");
+    // It never answers, as one being downloaded the first time takes a while to.
+    server.env.insert("FAKE_SILENT".into(), "1".into());
+    tools.set_mcp(&[server]);
+    app.tool_sessions.insert(1, tools.clone());
+    let output = chat_frame(&mut app, &context, Vec::new());
+    assert!(visible(&output, "正在启动请求…"));
+    let preparing = std::thread::spawn({
+        let tools = tools.clone();
+        move || crate::agent::run_request(tools.prepare())
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        let output = chat_frame(&mut app, &context, Vec::new());
+        if visible(&output, "正在等待 MCP 服务器 slow-to-start 启动…") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the wait is not named"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    preparing.join().unwrap().unwrap();
+    // Having kept one request waiting for its whole time, it keeps no other waiting.
+    let output = chat_frame(&mut app, &context, Vec::new());
+    assert!(visible(&output, "正在启动请求…"));
+    crate::agent::mcp::stop_root(&tools.mcp_root());
+    let _ = std::fs::remove_dir_all(&root);
+}

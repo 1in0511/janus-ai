@@ -31,6 +31,8 @@ pub(crate) struct Conversation<'a> {
     pub models: &'a [String],
     /// Where model prices are looked up.
     pub settings: &'a crate::domain::Settings,
+    /// The MCP servers the running request waits for before it is sent.
+    pub starting: &'a [String],
 }
 
 pub(crate) enum Action {
@@ -50,6 +52,25 @@ pub(crate) enum Action {
     RestartWith(usize, String, String),
     /// Show another of the replies to the message at this position.
     ShowReply(usize, usize),
+}
+
+/// What a request that has shown nothing yet is doing: waiting for `servers` to start,
+/// which the first time may take a while as a package is downloaded, or starting.
+fn starting(servers: &[String]) -> String {
+    match servers {
+        [] => t!("正在启动请求…", "Starting request…").to_owned(),
+        [server] => tf!(
+            "正在等待 MCP 服务器 {server} 启动…",
+            "Waiting for the MCP server {server} to start…"
+        ),
+        _ => {
+            let servers = servers.join(t!("、", ", "));
+            tf!(
+                "正在等待 MCP 服务器 {servers} 启动…",
+                "Waiting for the MCP servers {servers} to start…"
+            )
+        }
+    }
 }
 
 /// Far above the newest message, a round button over the bottom of the view takes the
@@ -295,10 +316,13 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                     } else if busy
                                         && !traces.iter().any(|trace| !trace.steps.is_empty())
                                     {
-                                        ui.label(
-                                            RichText::new(t!("正在启动请求…", "Starting request…"))
-                                                .weak(),
-                                        );
+                                        ui.label(RichText::new(starting(props.starting)).weak());
+                                        if !props.starting.is_empty() {
+                                            // Says so once they have started, though the
+                                            // request has nothing to show yet.
+                                            ui.ctx()
+                                                .request_repaint_after(Duration::from_millis(250));
+                                        }
                                     }
                                     ui.add_space(24.);
                                 });
