@@ -39,7 +39,8 @@ impl McpServer {
     }
 }
 
-/// Reads `{"mcpServers": {name: {command, args, env, disabled}}}`; the wrapper may be left out.
+/// Reads `{"mcpServers": {name: {command, args, env, disabled}}}`; the wrapper may be left
+/// out, or be VS Code's `servers`.
 pub(crate) fn parse(text: &str) -> Result<Vec<McpServer>, String> {
     let text = text.trim();
     if text.is_empty() {
@@ -47,7 +48,17 @@ pub(crate) fn parse(text: &str) -> Result<Vec<McpServer>, String> {
     }
     let value: Value =
         serde_json::from_str(text).map_err(|e| tf!("JSON 无效：{e}", "Invalid JSON: {e}"))?;
-    let servers = value.get("mcpServers").unwrap_or(&value);
+    // VS Code's `mcp.json` names them `servers`, beside the `inputs` it asks the user for.
+    let servers = value
+        .get("mcpServers")
+        .or_else(|| {
+            value.get("servers").filter(|servers| {
+                servers.is_object()
+                    && servers.get("command").is_none()
+                    && servers.get("url").is_none()
+            })
+        })
+        .unwrap_or(&value);
     let Value::Object(servers) = servers else {
         return Err(t!(
             "应为对象：{\"mcpServers\": {\"名称\": {\"command\": …}}}",
@@ -274,6 +285,23 @@ mod tests {
             parse(r#"{"a":{"command":"node","args":["build/index.js"],"cwd":"/srv/x"}}"#).unwrap();
         assert_eq!(placed[0].cwd, "/srv/x");
         assert_eq!(parse(&render(&placed)).unwrap(), placed);
+        // VS Code's form, with what it asks the user for beside the servers; a server named
+        // `servers` is still one.
+        let code = parse(
+            r#"{"inputs":[{"type":"promptString","id":"token","password":true}],
+                "servers":{
+                    "github":{"type":"http","url":"https://api.githubcopilot.com/mcp/","headers":{"Authorization":"Bearer ${input:token}"}},
+                    "fs":{"type":"stdio","command":"npx","args":["-y","server"]}
+                }}"#,
+        )
+        .unwrap();
+        let names: Vec<&str> = code.iter().map(|server| server.name.as_str()).collect();
+        assert_eq!(names, ["fs", "github"]);
+        assert_eq!(code[1].url, "https://api.githubcopilot.com/mcp/");
+        assert_eq!(
+            parse(r#"{"servers":{"command":"x"}}"#).unwrap()[0].name,
+            "servers"
+        );
         // The wrapper may be left out, and nothing at all means no servers.
         assert_eq!(parse(r#"{"a":{"command":"x"}}"#).unwrap()[0].command, "x");
         assert!(parse("  ").unwrap().is_empty());

@@ -170,11 +170,8 @@ pub(crate) async fn connect(
     let now = tokio::time::Instant::now();
     let deadline = now + REQUEST_WAIT;
     for (config, server) in servers {
-        let deadline = match server.shared.outwaited.load(Ordering::Relaxed) {
-            true => now,
-            false => deadline,
-        };
-        if let Err(error) = server.ready(deadline).await {
+        let wait = !server.shared.outwaited.load(Ordering::Relaxed);
+        if let Err(error) = server.ready(deadline, wait).await {
             crate::trace::event(
                 || json!({"event":"mcp_unavailable","server":server.config.name,"error":error}),
             );
@@ -244,7 +241,7 @@ impl RemoteTool {
         }
         let fresh = server(&self.root, &current.config, &self.network);
         fresh
-            .ready(tokio::time::Instant::now() + START_TIMEOUT)
+            .ready(tokio::time::Instant::now() + START_TIMEOUT, true)
             .await
             .map_err(|error| fresh.told(&error))?;
         *self.server.locked() = fresh.clone();
@@ -1001,7 +998,8 @@ async fn pump(
             if !answers(&message) {
                 continue;
             }
-            let Some(reply) = message["id"].as_u64().and_then(|id| pending.remove(&id)) else {
+            let Some(reply) = request_number(&message["id"]).and_then(|id| pending.remove(&id))
+            else {
                 continue;
             };
             let _ = reply.send(outcome(&message));
@@ -1031,6 +1029,21 @@ async fn read_message(
 
 /// Whether a message without a method answers a request: it holds a result or an error.
 /// A log line in JSON a program prints, which may have an `id` of its own, does not.
+/// The number of the request a message answers: as Janus sent it, or as a server wrote
+/// it back, as text or with a decimal point.
+fn request_number(id: &Value) -> Option<u64> {
+    match id {
+        Value::Number(number) => number.as_u64().or_else(|| {
+            number
+                .as_f64()
+                .filter(|n| n.fract() == 0. && (0.0..9.0e15).contains(n))
+                .map(|n| n as u64)
+        }),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
 fn answers(message: &Value) -> bool {
     message.get("result").is_some() || message.get("error").is_some()
 }
@@ -1184,10 +1197,17 @@ async fn list_tools(outgoing: &mpsc::UnboundedSender<Outgoing>) -> Result<Vec<Va
 }
 
 impl Server {
-    async fn ready(&self, deadline: tokio::time::Instant) -> Result<(), String> {
+    /// Waits until `deadline` for the server to be ready, or only while `wait` for it to
+    /// start, and lists its tools again if they changed.
+    async fn ready(&self, deadline: tokio::time::Instant, wait: bool) -> Result<(), String> {
         let mut state = self.shared.state.subscribe();
+        let started_by = if wait {
+            deadline
+        } else {
+            tokio::time::Instant::now()
+        };
         let waited = tokio::time::timeout_at(
-            deadline,
+            started_by,
             state.wait_for(|state| !matches!(state, State::Starting)),
         )
         .await;
@@ -1299,7 +1319,8 @@ fn definition(name: &str, server: &str, tool: &Value) -> Value {
     json!({"name": name, "description": description, "parameters": parameters(&tool["inputSchema"])})
 }
 
-/// The input schema, as an object schema without the keys some providers refuse.
+/// The input schema, as an object schema without what some providers refuse: one tool
+/// they refuse fails every request that offers it.
 fn parameters(schema: &Value) -> Value {
     let mut schema = match schema {
         Value::Object(map) => map.clone(),
@@ -1307,11 +1328,66 @@ fn parameters(schema: &Value) -> Value {
     };
     schema.remove("$schema");
     schema.remove("$id");
+    // Claude takes no choice of shapes at the top, as a union written with zod makes:
+    // the fields of every shape are offered together, those all shapes need required.
+    for key in ["anyOf", "oneOf", "allOf"] {
+        let Some(Value::Array(shapes)) = schema.remove(key) else {
+            continue;
+        };
+        let mut properties = match schema.remove("properties") {
+            Some(Value::Object(properties)) => properties,
+            _ => Map::new(),
+        };
+        let mut required: Vec<Value> = match schema.remove("required") {
+            Some(Value::Array(required)) => required,
+            _ => Vec::new(),
+        };
+        for shape in &shapes {
+            for (name, field) in shape["properties"].as_object().into_iter().flatten() {
+                properties
+                    .entry(name.clone())
+                    .or_insert_with(|| field.clone());
+            }
+            if key == "allOf" {
+                for name in shape["required"].as_array().into_iter().flatten() {
+                    if !required.contains(name) {
+                        required.push(name.clone());
+                    }
+                }
+            }
+        }
+        schema.insert("properties".into(), Value::Object(properties));
+        if !required.is_empty() {
+            schema.insert("required".into(), Value::Array(required));
+        }
+    }
     schema.insert("type".into(), json!("object"));
     schema
         .entry("properties")
         .or_insert_with(|| Value::Object(Map::new()));
-    Value::Object(schema)
+    let mut schema = Value::Object(schema);
+    with_items(&mut schema);
+    schema
+}
+
+/// Gives every list in a schema the `items` OpenAI requires: any value, where none was
+/// said.
+fn with_items(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            let list = match map.get("type") {
+                Some(Value::String(kind)) => kind == "array",
+                Some(Value::Array(kinds)) => kinds.iter().any(|kind| kind == "array"),
+                _ => false,
+            };
+            if list && !map.contains_key("items") {
+                map.insert("items".into(), json!({}));
+            }
+            map.values_mut().for_each(with_items);
+        }
+        Value::Array(values) => values.iter_mut().for_each(with_items),
+        _ => {}
+    }
 }
 
 /// A tool result as text the model reads; a result the server marks as an error fails.

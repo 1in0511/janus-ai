@@ -478,7 +478,10 @@ impl Endpoint {
             }
             return None;
         }
-        (&message["id"] == id && super::answers(&message)).then(|| outcome(&message))
+        let same = &message["id"] == id
+            || super::request_number(&message["id"])
+                .is_some_and(|number| super::request_number(id) == Some(number));
+        (same && super::answers(&message)).then(|| outcome(&message))
     }
 
     /// Ends the session, if the server keeps one.

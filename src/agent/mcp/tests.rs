@@ -45,6 +45,8 @@ fn fake_server() {
     let mut cancelled = Vec::new();
     // Once its tools changed, listing them fails.
     let mut changed = false;
+    // Once grown, it lists one more tool.
+    let mut grown = false;
     for line in stdin.lock().lines() {
         let Ok(message) = serde_json::from_str::<Value>(&line.unwrap()) else {
             continue;
@@ -65,14 +67,19 @@ fn fake_server() {
             Some("notifications/initialized") => {
                 write(json!({"jsonrpc":"2.0","id":"roots-1","method":"roots/list"}))
             }
-            Some("tools/list") if message["params"]["cursor"].is_null() => write(reply(json!({
-                "tools": [{
+            Some("tools/list") if message["params"]["cursor"].is_null() => {
+                let mut tools = vec![json!({
                     "name": "echo",
                     "description": "Repeats the text.",
                     "inputSchema": {"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "properties": {"text": {"type": "string"}}},
-                }],
-                "nextCursor": "2",
-            }))),
+                })];
+                if grown {
+                    // Not at once, as a real server takes a moment.
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    tools.push(json!({"name": "added", "inputSchema": {"type": "object"}}));
+                }
+                write(reply(json!({"tools": tools, "nextCursor": "2"})))
+            }
             Some("tools/list") => write(reply(json!({"tools": [
                 {"name": "fail", "inputSchema": {"type": "object"}},
                 {"name": "where.am/i", "annotations": {"readOnlyHint": true}},
@@ -82,6 +89,11 @@ fn fake_server() {
                 let result = match message["params"]["name"].as_str() {
                     // Never answers, until the client gives up on it.
                     Some("echo") if arguments["text"] == "wait" => continue,
+                    Some("echo") if arguments["text"] == "grow" => {
+                        grown = true;
+                        write(json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}));
+                        json!({"content": [{"type": "text", "text": "grown"}]})
+                    }
                     Some("echo") if arguments["text"] == "change" => {
                         changed = true;
                         write(json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}));
@@ -864,6 +876,45 @@ fn placeholders_are_filled_in_as_other_clients_write_them() {
 }
 
 #[test]
+fn input_schemas_are_offered_in_a_shape_every_model_service_takes() {
+    // A union at the top, which Claude refuses, and lists without `items`, which
+    // OpenAI refuses.
+    let schema = json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "anyOf": [
+            {"type": "object", "properties": {"kind": {"const": "file"}, "path": {"type": "string"}}, "required": ["kind", "path"]},
+            {"type": "object", "properties": {"kind": {"const": "url"}, "url": {"type": "string"}, "tags": {"type": "array"}}},
+        ],
+    });
+    let offered = parameters(&schema);
+    assert_eq!(offered["type"], "object");
+    assert!(offered.get("anyOf").is_none() && offered.get("$schema").is_none());
+    let fields: Vec<&String> = offered["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(fields, ["kind", "path", "tags", "url"]);
+    // Either shape may be given, so neither's fields are required.
+    assert!(offered.get("required").is_none(), "{offered}");
+    assert_eq!(offered["properties"]["tags"]["items"], json!({}));
+    // Shapes that all apply keep what each requires.
+    let offered = parameters(&json!({
+        "type": "object",
+        "properties": {"query": {"type": ["array", "null"], "items": {"type": "string"}}},
+        "required": ["query"],
+        "allOf": [{"properties": {"limit": {"type": "integer"}}, "required": ["limit"]}],
+        "$defs": {"names": {"type": "array"}},
+    }));
+    assert_eq!(offered["required"], json!(["query", "limit"]));
+    assert_eq!(
+        offered["properties"]["query"]["items"],
+        json!({"type": "string"})
+    );
+    assert_eq!(offered["$defs"]["names"]["items"], json!({}));
+    // A schema that is fine stays as it was.
+    let plain =
+        json!({"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]});
+    assert_eq!(parameters(&plain), plain);
+}
+
+#[test]
 fn a_null_error_beside_a_result_is_no_error() {
     assert_eq!(
         outcome(&json!({"jsonrpc":"2.0","id":1,"result":{"ok":true},"error":null})),
@@ -1003,6 +1054,33 @@ fn a_server_whose_new_tool_list_fails_keeps_offering_the_tools_it_had() {
     assert_eq!(changed["result"], "changed");
     let names: Vec<String> = offer().iter().map(|t| t.name().to_owned()).collect();
     assert_eq!(names.len(), 3, "the tools listed before stay: {names:?}");
+    stop(|r, _| r == root);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_server_once_slow_to_start_still_has_its_new_tools_listed() {
+    let root = workspace_root();
+    let config = fake("growing");
+    let offer = || {
+        run_request(async {
+            Ok::<_, String>(
+                connect(&root, std::slice::from_ref(&config), &Default::default()).await,
+            )
+        })
+        .unwrap()
+    };
+    let tools = offer();
+    assert_eq!(tools.len(), 3);
+    // As after a first request waited for its start in full.
+    server(&root, &config, &Default::default())
+        .shared
+        .outwaited
+        .store(true, Ordering::Relaxed);
+    let grown = run_request(tools[0].run(json!({"text": "grow"}))).unwrap();
+    assert_eq!(grown["result"], "grown");
+    let names: Vec<String> = offer().iter().map(|t| t.name().to_owned()).collect();
+    assert_eq!(names.len(), 4, "{names:?}");
     stop(|r, _| r == root);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -1214,7 +1292,7 @@ fn what_a_program_printed_as_it_failed_stays_on_the_settings_page() {
     let shown = run_request(async {
         Ok::<_, String>(
             program
-                .ready(tokio::time::Instant::now() + Duration::from_secs(10))
+                .ready(tokio::time::Instant::now() + Duration::from_secs(10), true)
                 .await,
         )
     })
@@ -1232,7 +1310,7 @@ fn what_a_program_printed_as_it_failed_stays_on_the_settings_page() {
     run_request(async {
         Ok::<_, String>(
             remote
-                .ready(tokio::time::Instant::now() + Duration::from_secs(10))
+                .ready(tokio::time::Instant::now() + Duration::from_secs(10), true)
                 .await,
         )
     })
@@ -1281,6 +1359,50 @@ fn a_log_line_in_json_with_an_id_is_not_taken_for_the_answer() {
     })
     .unwrap();
     assert_eq!(answer.unwrap(), json!({"done": true}));
+}
+
+#[test]
+fn an_answer_whose_id_came_back_as_text_or_a_decimal_is_still_taken() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    for written in [json!("7"), json!(7.0)] {
+        let shared = fresh_shared();
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let (reader, writer) = tokio::io::split(ours);
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let (reply, answer) = oneshot::channel();
+        sender
+            .send(Outgoing::Request {
+                id: 7,
+                method: "tools/call",
+                params: json!({}),
+                reply,
+            })
+            .unwrap();
+        let line = json!({"jsonrpc": "2.0", "id": written, "result": {"done": true}});
+        let answer = run_request(async {
+            let (their_reader, mut their_writer) = tokio::io::split(theirs);
+            let server = async move {
+                let mut lines = tokio::io::BufReader::new(their_reader).lines();
+                lines.next_line().await.unwrap().unwrap();
+                their_writer
+                    .write_all(format!("{line}\n").as_bytes())
+                    .await
+                    .unwrap();
+                std::future::pending::<()>().await;
+            };
+            Ok::<_, String>(tokio::select! {
+                _ = pump(reader, writer, receiver, Path::new(""), &shared, false) => unreachable!(),
+                _ = server => unreachable!(),
+                answer = answer => answer.unwrap(),
+                _ = tokio::time::sleep(Duration::from_secs(5)) => Err("no answer taken".into()),
+            })
+        })
+        .unwrap();
+        assert_eq!(answer, Ok(json!({"done": true})), "{written}");
+    }
+    assert_eq!(request_number(&json!("x")), None);
+    assert_eq!(request_number(&json!(7.5)), None);
+    assert_eq!(request_number(&json!(-1)), None);
 }
 
 #[test]

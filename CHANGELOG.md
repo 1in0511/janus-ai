@@ -181,6 +181,11 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - An error llama.cpp's server reports while it answers, such as a request over its context, was lost, so the request was not shortened to fit and was tried again in vain.
   - A reply cut off by the connection closing partway, streamed or not, ended with an error about unreadable JSON instead of being asked for again.
   - An empty answer after a failed try was not asked for again as an empty answer alone is.
+- MCP servers, from a review of the MCP client:
+  - A tool whose input schema offers a choice of shapes at the top, as a union written with zod does, or a list without saying what it holds, made Claude or OpenAI refuse every request in the chats that use its server; such schemas are now sent in a shape both take, with the tool's name and description unchanged.
+  - A server that took longer than a request waits to start the first time never had its tools listed again when it said they changed.
+  - VS Code's `mcp.json`, with its servers under `servers` beside the `inputs` it asks for, can be pasted in as it is.
+  - A server that writes a request's number back as text or with a decimal point, as some do, is no longer waited on for an answer it already gave.
 - Slow frames with long chats and long histories, from a performance review:
   - A reply that ran hundreds of commands was laid out again in full on every frame, even far out of view and long finished, so scrolling or typing in its chat stuttered: 17 ms a frame with tool details shown, now under 1 ms. Only the part of a reply being written that is in view is laid out again.
   - Opening a chat, or showing its earlier messages, highlighted every code block and drew every formula on the page at once; those out of view now wait until they are scrolled to. A chat of long code blocks opened in 184 ms, now 7 ms.
