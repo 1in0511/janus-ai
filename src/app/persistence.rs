@@ -82,17 +82,25 @@ impl JanusApp {
         let Some(store) = &self.unreadable else {
             return;
         };
-        let Some(backup) = store.latest_backup() else {
+        let Some(offered) = store.latest_backup() else {
             return;
         };
-        match store.restore(&backup) {
-            Ok(_) => {
+        match store.restore_latest() {
+            Ok(backup) => {
                 self.unreadable = None;
-                self.notice = Some(tf!(
+                let mut notice = tf!(
                     "已换上 {} 的副本。重新打开 Janus 即可看到其中的对话；在此之前的修改不会保存。",
                     "The copy from {} is in place. Reopen Janus to see its chats; changes made until then are not saved.",
                     backup_day(&backup)
-                ));
+                );
+                if backup != offered {
+                    notice.push_str(&tf!(
+                        "（{} 的副本也读不出，已改用更早的一份。）",
+                        " (The copy from {} could not be read either, so an earlier one was used.)",
+                        backup_day(&offered)
+                    ));
+                }
+                self.notice = Some(notice);
             }
             Err(error) => self.show_toast(
                 tf!(

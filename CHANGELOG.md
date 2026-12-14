@@ -161,6 +161,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - An undo that put no file back, as when an editor held them locked, could not be tried again; now it can.
   - The daily copy was made only at start, so a window left open for weeks made none; it is now made after the first save of each day.
   - A copy put back in place of an unreadable history is on disk before it takes the history's name, so a power cut just after cannot leave an empty file.
+  - Restoring the newest daily copy when it is damaged too, as by the same failing disk, now falls back to the day before instead of stopping.
+  - A history file found empty while daily copies of it remain read as a fresh start, and the empty history was saved over it until the copies aged out; it now counts as unreadable, so the copy can be put back.
 
 - Workspace tools, from a review of them:
   - Text appended to a file whose last line had no line break was glued onto that line, `return 1def b():`; it now starts a line of its own, in the file's line endings.

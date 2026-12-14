@@ -94,6 +94,15 @@ impl Store {
         if !self.path.try_exists()? {
             return Ok(SavedState::default());
         }
+        // Only a database that once held something has daily copies: one found empty
+        // beside them lost its data, and reading it as a fresh start would save over it
+        // until the copies age out.
+        if database::blank(&self.path)? && self.latest_backup().is_some() {
+            return Err(io::Error::other(t!(
+                "历史记录文件是空的，但数据目录里还有每日副本",
+                "The history file is empty, but the data folder still has daily copies"
+            )));
+        }
         let state = database::load(&self.path)?;
         // Deleting a chat or a draft attachment only drops its rows; the files go here,
         // once the saved state is known. A failure leaves files behind, never data lost.
@@ -193,16 +202,57 @@ impl Store {
     /// the copy is known to open: the unreadable one is set aside first, as `set_aside`
     /// does, and nothing changes when the copy cannot be read either. Returns the
     /// folder the unreadable one went to.
+    #[cfg(test)]
     pub(crate) fn restore(&self, backup: &Path) -> io::Result<PathBuf> {
         self.wait()?;
-        let trial = self.path.with_extension("restoring");
-        let discard = || {
-            let _ = fs::remove_file(&trial);
-            let mut journal = OsString::from(trial.as_os_str());
-            journal.push("-journal");
-            let _ = fs::remove_file(journal);
-        };
-        discard();
+        self.try_copy(backup)?;
+        self.put_copy_in_place()
+    }
+
+    /// [`Self::restore`] with the newest daily copy that opens: one the same failing
+    /// disk damaged too gives way to the day before it. Returns the copy put in place.
+    pub(crate) fn restore_latest(&self) -> io::Result<PathBuf> {
+        self.wait()?;
+        let mut refused = None;
+        for (copy, bytes) in database::daily_copies(&self.path.with_file_name("backups"))
+            .into_iter()
+            .rev()
+        {
+            if bytes == 0 {
+                continue;
+            }
+            match self.try_copy(&copy) {
+                Ok(()) => return self.put_copy_in_place().map(|_| copy),
+                Err(error) => {
+                    refused.get_or_insert(error);
+                }
+            }
+        }
+        Err(refused.unwrap_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                t!("没有可用的副本", "There is no copy to restore"),
+            )
+        }))
+    }
+
+    fn trial_path(&self) -> PathBuf {
+        self.path.with_extension("restoring")
+    }
+
+    fn discard_trial(&self) {
+        let trial = self.trial_path();
+        let _ = fs::remove_file(&trial);
+        let mut journal = OsString::from(trial.as_os_str());
+        journal.push("-journal");
+        let _ = fs::remove_file(journal);
+    }
+
+    /// Copies `backup` beside the database and opens it there; nothing is left
+    /// behind when it cannot be read.
+    fn try_copy(&self, backup: &Path) -> io::Result<()> {
+        let trial = self.trial_path();
+        self.discard_trial();
         let placed = fs::copy(backup, &trial).and_then(|bytes| {
             // An empty file reads as no history at all, which would replace the damaged
             // one with nothing.
@@ -223,23 +273,28 @@ impl Store {
                 .and_then(|file| file.sync_all())?;
             database::load(&trial).map(|_| ())
         });
-        if let Err(error) = placed {
-            discard();
-            return Err(error);
+        if placed.is_err() {
+            self.discard_trial();
         }
+        placed
+    }
+
+    /// Sets the unreadable database aside and gives the copy [`Self::try_copy`] made
+    /// its name. Returns the folder the unreadable one went to.
+    fn put_copy_in_place(&self) -> io::Result<PathBuf> {
         let aside = match self.set_aside() {
             Ok(aside) => aside,
             Err(error) => {
-                discard();
+                self.discard_trial();
                 return Err(error);
             }
         };
-        if let Err(error) = fs::rename(&trial, &self.path) {
+        if let Err(error) = fs::rename(self.trial_path(), &self.path) {
             // Put the damaged file back, so the notice and its buttons still apply.
             if let Some(name) = self.path.file_name() {
                 let _ = fs::rename(aside.join(name), &self.path);
             }
-            discard();
+            self.discard_trial();
             return Err(error);
         }
         #[cfg(unix)]

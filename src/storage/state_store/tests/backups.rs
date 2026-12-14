@@ -128,6 +128,76 @@ fn a_damaged_database_is_replaced_by_the_newest_copy_once_the_copy_opens() {
 }
 
 #[test]
+fn a_newest_copy_damaged_too_gives_way_to_the_day_before() {
+    let store = store();
+    let state = fixture();
+    store.save(&state).unwrap();
+    store.back_up();
+    store.load().unwrap();
+    let dated = |name: &str, seconds: u64| {
+        let path = backups(&store).join(name);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+        path
+    };
+    let older = backups(&store).join("state-2020-01-01.sqlite3");
+    fs::rename(
+        backups(&store).join(format!("state-{}.sqlite3", crate::domain::date::today())),
+        &older,
+    )
+    .unwrap();
+    dated("state-2020-01-01.sqlite3", 1_577_836_800);
+    fs::write(
+        backups(&store).join("state-2020-01-02.sqlite3"),
+        b"damaged too",
+    )
+    .unwrap();
+    let newest = dated("state-2020-01-02.sqlite3", 1_577_923_200);
+    let garbage = b"no database here, only some text the disk left behind".repeat(40);
+    fs::write(&store.path, &garbage).unwrap();
+    assert_eq!(store.latest_backup().unwrap(), newest);
+
+    assert_eq!(store.restore_latest().unwrap(), older);
+    assert_state(&Store::new(store.path.clone()).load().unwrap(), &state);
+    assert!(!store.path.with_extension("restoring").exists());
+
+    // With no copy that opens, nothing changes.
+    fs::write(&store.path, &garbage).unwrap();
+    fs::write(&older, b"damaged as well").unwrap();
+    assert!(store.restore_latest().is_err());
+    assert_eq!(fs::read(&store.path).unwrap(), garbage);
+    assert!(!store.path.with_extension("restoring").exists());
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_database_found_empty_beside_its_copies_is_not_read_as_a_fresh_start() {
+    let store = store();
+    let state = fixture();
+    // An empty file with no copies is a first save cut short: no saved state yet.
+    fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+    fs::write(&store.path, b"").unwrap();
+    assert!(store.load().unwrap().chats.is_empty());
+    store.save(&state).unwrap();
+    store.back_up();
+    store.load().unwrap();
+
+    fs::write(&store.path, b"").unwrap();
+    let Err(error) = store.load() else {
+        panic!("an emptied database read as a fresh start");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert!(error.to_string().contains("每日副本"));
+    store.restore_latest().unwrap();
+    assert_state(&Store::new(store.path.clone()).load().unwrap(), &state);
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn no_copy_is_made_where_it_would_leave_too_little_room_to_save() {
     const MIB: u64 = 1 << 20;
     assert!(room_for_backup(10 * MIB, Some(200 * MIB)));

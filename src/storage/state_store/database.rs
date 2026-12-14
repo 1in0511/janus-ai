@@ -383,7 +383,7 @@ pub(super) fn sweep_attachments(path: &Path) -> io::Result<usize> {
 /// Whether the file holds no data at all: a first save that failed or was cut short
 /// leaves the file it created empty, which is no saved state rather than an unreadable
 /// one. Opening rolls back what such a save left half-written.
-fn blank(path: &Path) -> io::Result<bool> {
+pub(super) fn blank(path: &Path) -> io::Result<bool> {
     if fs::metadata(path)?.len() == 0 {
         return Ok(true);
     }
