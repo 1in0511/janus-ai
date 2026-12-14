@@ -57,9 +57,11 @@ fn append_node(
     formulas: &mut Vec<super::super::math::InlineFormula>,
 ) {
     let text = match &node.event {
-        Event::Text(text) | Event::DisplayMath(text) => text.to_string(),
+        Event::Text(text) => text.to_string(),
         Event::Html(text) | Event::InlineHtml(text) => crate::ui::content::markdown::html(text),
-        Event::InlineMath(text) => {
+        // A `$$` formula where only a line of text fits, in a table cell or a heading,
+        // is drawn in the line.
+        Event::InlineMath(text) | Event::DisplayMath(text) => {
             let section = job.sections.len();
             if super::super::math::append(ui, text, style, job, formulas) {
                 if let Some(link) = style.link {

@@ -165,6 +165,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - Every table column was the same width, so a column of numbers took as much room as one of sentences; each is as wide as its text, and long text shares the rest.
   - Bold text or inline code still streaming in showed its opening `**` or backtick as typed until the closing one arrived; it shows as it will.
   - A web address with an apostrophe, as `https://en.wikipedia.org/wiki/Conway's_Game_of_Life`, was cut off at it.
+  - A `$$` formula in a table cell or a heading showed as its LaTeX source; it is drawn in the line.
 
 - Long tasks in workspace chats, from a review of the agent loop:
   - Files attached to an earlier request were left out of later ones, so "now fix the bug in the log I sent" found nothing; their text stays within recall, and the request names the reference that reads it.

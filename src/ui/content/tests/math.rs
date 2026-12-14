@@ -292,3 +292,16 @@ fn bold_prices_stay_bold_and_are_not_taken_for_a_formula() {
         assert_eq!(formulas(&output), formulas_left, "{source:?}: {text}");
     }
 }
+
+#[test]
+fn a_display_formula_in_a_table_cell_or_heading_is_drawn() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    egui_extras::install_image_loaders(&context);
+    let source = "## Area $$x^2$$\n\n| Formula | Note |\n|---|---|\n| $$a^2+b^2$$ | sides |";
+    render(&context, source, 600.);
+    let output = render(&context, source, 600.);
+    let text = texts(&output);
+    assert_eq!(formulas(&output), 2, "{text}");
+    assert!(!text.contains("x^2") && !text.contains("a^2"), "{text}");
+}
