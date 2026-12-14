@@ -57,6 +57,13 @@ impl Store {
     }
 
     pub(crate) fn default_path() -> PathBuf {
+        // Tests keep away from the history of the Janus in everyday use: an app without
+        // a store of its own puts pasted files and read pages beside this path.
+        #[cfg(test)]
+        return std::env::temp_dir()
+            .join(format!("janus-test-data-{}", std::process::id()))
+            .join("state.sqlite3");
+        #[cfg(not(test))]
         janus::paths::data_directory().join("state.sqlite3")
     }
 

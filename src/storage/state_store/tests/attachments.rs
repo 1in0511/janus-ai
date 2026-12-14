@@ -148,3 +148,12 @@ fn a_picture_too_large_for_a_service_is_kept_smaller_and_others_as_they_are() {
     assert_eq!(kept.data.as_deref(), Some(small.as_slice()));
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn tests_keep_away_from_the_everyday_history() {
+    // An app in a test has no store of its own, and puts pasted files and read pages
+    // beside this path: in the data folder, they piled up among the user's attachments.
+    let everyday = janus::paths::default_data_directory();
+    assert!(!Store::default_path().starts_with(&everyday));
+    assert!(Store::default_path().starts_with(std::env::temp_dir()));
+}
