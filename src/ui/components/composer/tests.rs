@@ -568,13 +568,14 @@ fn a_picture_that_comes_with_pasted_text_is_not_attached() {
     let mut run = |text: &mut String, events| {
         frame_in(&context, &settings, text, &mut focus, events, None, None)
     };
-    let release = || egui::Event::Key {
+    let v = |pressed, modifiers| egui::Event::Key {
         key: Key::V,
         physical_key: None,
-        pressed: false,
+        pressed,
         repeat: false,
-        modifiers: Modifiers::COMMAND,
+        modifiers,
     };
+    let release = || v(false, Modifiers::COMMAND);
     let mut text = String::new();
     run(&mut text, vec![]);
     run(&mut text, vec![]);
@@ -584,6 +585,19 @@ fn a_picture_that_comes_with_pasted_text_is_not_attached() {
     assert!(!action.paste_image, "cells copied from a spreadsheet");
     let (action, ..) = run(&mut text, vec![release()]);
     assert!(action.paste_image, "a picture alone is attached");
+    // Command let go before V.
+    let (action, ..) = run(&mut text, vec![v(false, Modifiers::NONE)]);
+    assert!(
+        action.paste_image,
+        "a picture pasted with Command let go first"
+    );
+    // A V typed as a letter is no paste.
+    let typed = vec![v(true, Modifiers::NONE), egui::Event::Text("v".into())];
+    let (action, ..) = run(&mut text, typed);
+    assert!(!action.paste_image);
+    let (action, ..) = run(&mut text, vec![v(false, Modifiers::NONE)]);
+    assert!(!action.paste_image, "a typed v");
+    assert!(text.ends_with('v'), "{text}");
 }
 
 #[test]

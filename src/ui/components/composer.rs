@@ -257,7 +257,21 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                             }
                         });
                     }
-                    let released = ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::V, pressed: false, modifiers, .. } if modifiers.command)));
+                    // The paste shortcut reaches egui only as V coming up: its press
+                    // becomes the paste, or nothing when the clipboard holds no text.
+                    // Command may be let go first. A V typed as a letter comes down too.
+                    let typed_v_id = edit_id.with("typed-v");
+                    let mut typed_v = ui.data(|data| data.get_temp(typed_v_id).unwrap_or(false));
+                    let mut released = false;
+                    ui.input(|input| {
+                        for event in &input.events {
+                            if let egui::Event::Key { key: Key::V, pressed, .. } = event {
+                                released |= !*pressed && !typed_v;
+                                typed_v = *pressed;
+                            }
+                        }
+                    });
+                    ui.data_mut(|data| data.insert_temp(typed_v_id, typed_v));
                     if released {
                         let now = ui.input(|input| input.time);
                         let pasted_text = ui

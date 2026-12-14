@@ -214,3 +214,52 @@ fn formula_pictures_out_of_view_for_a_while_are_let_go() {
     frame(41.1, true);
     assert!(textures() > 0, "drawn again, it loads again");
 }
+
+#[test]
+fn copying_a_selection_with_inline_formulas_copies_them_as_written() {
+    let context = egui::Context::default();
+    let source = "Before $E = mc^2$ after $x$ end.\n\nThen $y^2$ last.";
+    let run = |events: Vec<egui::Event>| {
+        content_frame(&context, events, |ui, request| message(ui, source, request)).0
+    };
+    let output = run(vec![]);
+    let rect = |starts: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text.starts_with(starts) => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let start = rect("Before").left_center() + egui::vec2(0.5, 0.);
+    let end = rect("Then").right_center() - egui::vec2(0.5, 0.);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run(vec![egui::Event::PointerMoved(start), button(start, true)]);
+    run(vec![egui::Event::PointerMoved(end)]);
+    run(vec![button(end, false)]);
+    let output = run(vec![egui::Event::Copy]);
+    let copied = output
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .expect("a copy");
+    assert!(
+        copied.starts_with("Before $E = mc^2$ after $x$ end."),
+        "{copied:?}"
+    );
+    assert!(copied.ends_with("Then $y^2$ last."), "{copied:?}");
+    assert!(!copied.contains('\u{a0}'), "{copied:?}");
+}

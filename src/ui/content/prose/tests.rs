@@ -327,3 +327,75 @@ fn latex_delimiters_become_dollars_in_place_outside_code_only() {
     }
     assert_eq!(convert("\\(x\\), \\(f(t)\\)"), "${x}$, ${f(t)}$");
 }
+
+#[test]
+fn chinese_emphasis_with_punctuation_just_inside_its_markers_is_still_emphasis() {
+    fn marked(nodes: &[tree::Node<'_>], found: &mut Vec<(&'static str, String)>) {
+        for node in nodes {
+            let kind = match &node.event {
+                pulldown_cmark::Event::Start(pulldown_cmark::Tag::Strong) => Some("strong"),
+                pulldown_cmark::Event::Start(pulldown_cmark::Tag::Emphasis) => Some("em"),
+                pulldown_cmark::Event::Start(pulldown_cmark::Tag::Strikethrough) => Some("strike"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                found.push((kind, tree::text(&node.children)));
+            }
+            marked(&node.children, found);
+        }
+    }
+    let read = |source: &str| {
+        let nodes = details::parse(source, 0, 0);
+        let mut found = Vec::new();
+        marked(&nodes, &mut found);
+        (found, tree::text(&nodes))
+    };
+    for (source, kind, inner, whole) in [
+        ("- **优点：**速度快", "strong", "优点：", "优点：速度快"),
+        ("**注意：**这个方法", "strong", "注意：", "注意：这个方法"),
+        (
+            "1. **安装依赖（可选）**然后运行",
+            "strong",
+            "安装依赖（可选）",
+            "安装依赖（可选）然后运行",
+        ),
+        (
+            "这是一个**“重要”**的概念",
+            "strong",
+            "“重要”",
+            "这是一个“重要”的概念",
+        ),
+        ("*斜体：*文字", "em", "斜体：", "斜体：文字"),
+        ("~~删除：~~文字", "strike", "删除：", "删除：文字"),
+        ("**注意:**这个", "strong", "注意:", "注意:这个"),
+        (
+            "**注意：**API 已更新",
+            "strong",
+            "注意：",
+            "注意：API 已更新",
+        ),
+        ("这是**🔥热门**内容", "strong", "🔥热门", "这是🔥热门内容"),
+        (
+            "[**说明：**见此](https://a.example)处",
+            "strong",
+            "说明：",
+            "说明：见此处",
+        ),
+    ] {
+        let (found, text) = read(source);
+        assert_eq!(found, vec![(kind, inner.to_owned())], "{source}");
+        assert_eq!(text, whole, "{source}");
+    }
+    // Code, math, an escaped mark and English read just as CommonMark has them.
+    for source in [
+        "`**注意：**这个`",
+        "$**注意：**这个$",
+        "**注意\\.**这个",
+        "**foo.**bar",
+        "```\n**注意：**这个\n```",
+    ] {
+        let (found, text) = read(source);
+        assert!(found.is_empty(), "{source}: {found:?}");
+        assert!(text.contains("**"), "{source}: {text}");
+    }
+}

@@ -215,3 +215,48 @@ fn only_code_short_enough_to_draw_at_once_is_highlighted() {
     assert!(sections(&line.repeat(10)) > 10, "short code is highlighted");
     assert_eq!(sections(&line.repeat(5000)), 1, "long code is shown plain");
 }
+
+#[test]
+fn a_selection_through_a_code_block_copies_its_code_and_not_its_header() {
+    let context = egui::Context::default();
+    let source = "前文\n\n```rust\nlet answer = 42;\n```\n\n后文";
+    let run = |events: Vec<egui::Event>| frame(&context, source, events).0;
+    let output = run(vec![]);
+    let rect = |label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let start = rect("前文").left_center() + egui::vec2(0.5, 0.);
+    let end = rect("后文").right_center() - egui::vec2(0.5, 0.);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run(vec![egui::Event::PointerMoved(start), button(start, true)]);
+    run(vec![egui::Event::PointerMoved(end)]);
+    run(vec![button(end, false)]);
+    let output = run(vec![egui::Event::Copy]);
+    let copied = output
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .expect("a copy");
+    assert!(copied.starts_with("前文"), "{copied:?}");
+    assert!(copied.contains("let answer = 42;"), "{copied:?}");
+    assert!(copied.ends_with("后文"), "{copied:?}");
+    assert!(!copied.contains("rust"), "{copied:?}");
+}

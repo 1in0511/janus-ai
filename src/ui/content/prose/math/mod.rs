@@ -1,4 +1,5 @@
 mod cache;
+mod copy;
 mod inline;
 
 use crate::ui::atoms::{self, Icon, MenuItem, TooltipExt};

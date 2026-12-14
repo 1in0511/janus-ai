@@ -66,6 +66,14 @@ pub(in crate::ui::content::prose) fn paint(
     origin: egui::Pos2,
     id: egui::Id,
 ) {
+    super::copy::note(
+        ui.ctx(),
+        galley.text(),
+        formulas.iter().filter_map(|formula| {
+            let section = galley.job.sections.get(formula.section)?;
+            Some((section.byte_range.clone(), formula.source.as_str()))
+        }),
+    );
     for formula in formulas {
         for row in &galley.rows {
             if let Some(glyph) = row

@@ -286,15 +286,21 @@ fn code_block(
                         }
                     }
                     if let Some(diff) = diff {
-                        ui.label(
-                            RichText::new(format!("−{}", diff.removed))
-                                .size(code_font_size(ui.ctx()))
-                                .color(colors.diff_removed_text()),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("−{}", diff.removed))
+                                    .size(code_font_size(ui.ctx()))
+                                    .color(colors.diff_removed_text()),
+                            )
+                            .selectable(false),
                         );
-                        ui.label(
-                            RichText::new(format!("+{}", diff.added))
-                                .size(code_font_size(ui.ctx()))
-                                .color(colors.diff_added_text()),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("+{}", diff.added))
+                                    .size(code_font_size(ui.ctx()))
+                                    .color(colors.diff_added_text()),
+                            )
+                            .selectable(false),
                         );
                     }
                     ui.add_sized(
@@ -305,6 +311,7 @@ fn code_block(
                                 .color(colors.muted),
                         )
                         .truncate()
+                        .selectable(false)
                         .halign(egui::Align::Min),
                     )
                     .tooltip(label);
@@ -338,7 +345,7 @@ fn code_block(
             }
             let theme = egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style());
             let highlight_language = super::language::syntax_token(language);
-            let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+            let layout = |ui: &egui::Ui, text: &str, wrap_width: f32| {
                 let mut job = if let Some(diff) = diff {
                     diff_layout(ui, diff)
                 } else if language == "text" || text.len() > MAX_HIGHLIGHTED_BYTES {
@@ -356,22 +363,18 @@ fn code_block(
                 job.wrap.max_width = wrap_width;
                 ui.fonts(|fonts| fonts.layout_job(job))
             };
-            let mut text = diff.map(|diff| diff.source.as_str()).unwrap_or(source);
+            let text = diff.map(|diff| diff.source.as_str()).unwrap_or(source);
             let background = ui.painter().add(egui::Shape::Noop);
             let marks = super::find::reserve(ui);
-            let output = egui::TextEdit::multiline(&mut text)
-                .code_editor()
-                .lock_focus(false)
-                .frame(false)
-                .margin(0.)
-                .desired_width(ui.available_width())
-                .desired_rows(1)
-                .layouter(&mut layouter)
-                .show(ui);
-            super::find::mark(ui, marks, &output.galley, output.galley_pos);
+            // A label rather than a read-only text box, so a selection that starts in the
+            // prose around it runs through the code too and copies it.
+            let span = ui.available_rect_before_wrap().x_range();
+            let galley = layout(ui, text, ui.available_width());
+            let response = ui.add(egui::Label::new(galley.clone()).selectable(true));
+            let galley_pos = response.rect.left_top();
+            super::find::mark(ui, marks, &galley, galley_pos);
             if let Some(diff) = diff {
-                let shapes = output
-                    .galley
+                let shapes = galley
                     .rows
                     .iter()
                     .filter_map(|row| {
@@ -382,14 +385,8 @@ fn code_block(
                             LineKind::Context => return None,
                         };
                         let rect = egui::Rect::from_min_max(
-                            egui::pos2(
-                                output.response.rect.left(),
-                                output.galley_pos.y + row.rect.top(),
-                            ),
-                            egui::pos2(
-                                output.response.rect.right(),
-                                output.galley_pos.y + row.rect.bottom(),
-                            ),
+                            egui::pos2(span.min, galley_pos.y + row.rect.top()),
+                            egui::pos2(span.max, galley_pos.y + row.rect.bottom()),
                         );
                         Some(egui::Shape::rect_filled(rect, 0., color))
                     })

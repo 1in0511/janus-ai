@@ -155,6 +155,13 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Replies on screen, from a review of how they are drawn and copied:
+  - Chinese bold, italic or struck-through text with punctuation just inside its markers, as in `**注意：**这个` or `这是**“重要”**的`, showed the `**` as typed, since CommonMark asks for a space or punctuation beside them; such text is now emphasised. Code, math and English read as before.
+  - A web address written straight before Chinese text, as in `访问https://example.com了解更多`, took the sentence into the link; it now ends where the Chinese starts, unless that follows a `/`, `=` or another part of the address.
+  - Copying a selection with an inline formula in it gave two blank spaces where the formula was; it now copies the formula as written, `$…$`.
+  - A selection running through a code block left the code out and copied its language label instead; it now copies the code, and the header's labels are not selected.
+  - Pasting a picture with Command (Ctrl) let go before V did nothing; it is attached as when the keys come up the other way round.
+
 - Tool calls and MCP servers, from a review of the agent loop:
   - A tool result holding JSON, as many MCP servers return, or build output in colour, could reach the model as only an "omitted" marker: the quotes, line breaks and escape codes it is written with counted against the room of the result itself. Each field now weighs as it is written and keeps its share.
   - The same call twice in one round, as a model repeating itself makes it, ran twice: an issue filed or a message sent twice. It now runs once, and the copy is told so.

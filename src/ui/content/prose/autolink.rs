@@ -14,11 +14,27 @@ pub(super) fn ranges(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
         {
             return None;
         }
-        let url = trim_punctuation(found.as_str());
+        let url = trim_punctuation(before_chinese(found.as_str()));
         let parsed = reqwest::Url::parse(url).ok()?;
         parsed.host_str()?;
         Some(found.start()..found.start() + url.len())
     })
+}
+
+/// `url` up to Chinese, Japanese or Korean written straight after a letter or digit, as in
+/// `访问https://example.com了解更多`, where the sentence goes on without a space. After a
+/// `/`, `=` or other separator such text is a path or a query, as in `/wiki/中国`.
+fn before_chinese(url: &str) -> &str {
+    let mut previous = ' ';
+    for (at, ch) in url.char_indices() {
+        let cjk = matches!(ch as u32,
+            0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF);
+        if cjk && previous.is_ascii_alphanumeric() {
+            return &url[..at];
+        }
+        previous = ch;
+    }
+    url
 }
 
 fn trim_punctuation(mut url: &str) -> &str {
@@ -73,6 +89,22 @@ mod tests {
             (
                 "https://example.com/中文路径。",
                 vec!["https://example.com/中文路径"],
+            ),
+            (
+                "访问https://example.com了解更多，或见https://github.com/a/b查看。",
+                vec!["https://example.com", "https://github.com/a/b"],
+            ),
+            (
+                "https://zh.wikipedia.org/wiki/中国 https://a.example/s?q=中文 https://例子.测试/页",
+                vec![
+                    "https://zh.wikipedia.org/wiki/中国",
+                    "https://a.example/s?q=中文",
+                    "https://例子.测试/页",
+                ],
+            ),
+            (
+                "https://de.wikipedia.org/wiki/Straße",
+                vec!["https://de.wikipedia.org/wiki/Straße"],
             ),
             (
                 "http:// https://? javascript:alert(1) nothttps://example.com",

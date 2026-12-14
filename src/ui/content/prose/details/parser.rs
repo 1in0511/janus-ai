@@ -140,26 +140,7 @@ pub(in crate::ui::content::prose) fn latex_delimiters(source: &str) -> String {
     if !source.contains("\\[") && !source.contains("\\(") {
         return source.to_owned();
     }
-    let mut code = Vec::new();
-    let mut code_start = None;
-    for (event, range) in
-        Parser::new_ext(source, crate::ui::content::markdown::options()).into_offset_iter()
-    {
-        match event {
-            Event::Start(Tag::CodeBlock(_)) => code_start = Some(range.start),
-            Event::End(pulldown_cmark::TagEnd::CodeBlock) => {
-                if let Some(start) = code_start.take() {
-                    code.push(start..range.end);
-                }
-            }
-            Event::Code(_) | Event::InlineMath(_) | Event::DisplayMath(_) => code.push(range),
-            _ => {}
-        }
-    }
-    // A block still being written runs to the end.
-    if let Some(start) = code_start {
-        code.push(start..source.len());
-    }
+    let code = verbatim(source, false);
     let in_code = |at: usize| code.iter().any(|range| range.contains(&at));
     let mut out = source.as_bytes().to_vec();
     let mut at = 0;
@@ -211,6 +192,144 @@ pub(in crate::ui::content::prose) fn latex_delimiters(source: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| source.to_owned())
 }
 
+/// Where `source` holds code or math, and with `html` raw HTML too, whose text Markdown
+/// leaves as written.
+fn verbatim(source: &str, html: bool) -> Vec<Range<usize>> {
+    let mut code = Vec::new();
+    let mut code_start = None;
+    for (event, range) in
+        Parser::new_ext(source, crate::ui::content::markdown::options()).into_offset_iter()
+    {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => code_start = Some(range.start),
+            Event::Start(Tag::HtmlBlock) if html => code_start = Some(range.start),
+            Event::End(pulldown_cmark::TagEnd::CodeBlock) => {
+                if let Some(start) = code_start.take() {
+                    code.push(start..range.end);
+                }
+            }
+            Event::End(pulldown_cmark::TagEnd::HtmlBlock) if html => {
+                if let Some(start) = code_start.take() {
+                    code.push(start..range.end);
+                }
+            }
+            Event::Code(_) | Event::InlineMath(_) | Event::DisplayMath(_) => code.push(range),
+            Event::Html(_) | Event::InlineHtml(_) if html => code.push(range),
+            _ => {}
+        }
+    }
+    // A block still being written runs to the end.
+    if let Some(start) = code_start {
+        code.push(start..source.len());
+    }
+    code
+}
+
+/// Stand-ins for punctuation, one per UTF-8 length, that Markdown reads as neither
+/// punctuation nor space.
+const STAND_INS: [char; 4] = ['\u{1}', '\u{80}', '\u{E000}', '\u{F0000}'];
+
+/// `source` with the punctuation just inside a `*` or `~~` run that has a letter just
+/// outside it, as in `**注意：**这个` or `这是**“重要”**的`, swapped for a stand-in of the
+/// same length, and where each swap was made. CommonMark lets such a run open or close
+/// only beside a space or punctuation, which Chinese, written without spaces, seldom
+/// has there, so the markers would otherwise show as typed. Code, math and HTML stay as
+/// they are.
+fn cjk_emphasis(source: &str) -> (String, Vec<(usize, char)>) {
+    if !source.contains(['*', '~']) || source.contains(STAND_INS) {
+        return (source.to_owned(), Vec::new());
+    }
+    let bytes = source.as_bytes();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let delimiter = bytes[at];
+        if delimiter != b'*' && delimiter != b'~' {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while bytes.get(at) == Some(&delimiter) {
+            at += 1;
+        }
+        // A single `~` cannot sit inside a word, and three or more start a code block.
+        if delimiter == b'~' && at - start != 2 {
+            continue;
+        }
+        let (Some(before), Some(after)) = (
+            source[..start].chars().next_back(),
+            source[at..].chars().next(),
+        ) else {
+            continue;
+        };
+        // An opening run: a letter outside, punctuation inside.
+        if swappable(source, at, after, before) {
+            found.push(at);
+        }
+        // A closing one.
+        let mark = start - before.len_utf8();
+        if swappable(source, mark, before, after) {
+            found.push(mark);
+        }
+    }
+    if found.is_empty() {
+        return (source.to_owned(), Vec::new());
+    }
+    let skip = verbatim(source, true);
+    found.retain(|at| !skip.iter().any(|range| range.contains(at)));
+    found.sort_unstable();
+    found.dedup();
+    let mut out = source.as_bytes().to_vec();
+    let mut swaps = Vec::with_capacity(found.len());
+    for at in found {
+        let original = source[at..].chars().next().unwrap();
+        let stand_in = STAND_INS[original.len_utf8() - 1];
+        stand_in.encode_utf8(&mut out[at..at + original.len_utf8()]);
+        swaps.push((at, original));
+    }
+    match String::from_utf8(out) {
+        Ok(out) => (out, swaps),
+        Err(_) => (source.to_owned(), Vec::new()),
+    }
+}
+
+/// Whether `mark`, at `at` just inside a delimiter run with `outside` just beyond it,
+/// keeps the run from opening or closing and can be swapped without changing anything
+/// else Markdown reads: punctuation other than ASCII has no meaning there, and the ASCII
+/// marks taken are ones that end a clause, and only beside a letter of another script.
+fn swappable(source: &str, at: usize, mark: char, outside: char) -> bool {
+    if !outside.is_alphanumeric() {
+        return false;
+    }
+    if mark.is_ascii() {
+        !outside.is_ascii()
+            && matches!(mark, ':' | ',' | '.' | '?' | '!' | '%' | '"' | '\'')
+            && !source[..at].ends_with('\\')
+            && !(mark == '!' && source[at + 1..].starts_with('['))
+    } else {
+        !mark.is_alphanumeric() && !mark.is_whitespace()
+    }
+}
+
+/// `text`, read from `range` of the swapped source, with each stand-in back as the mark
+/// it replaced.
+fn restore(text: &str, range: Range<usize>, swaps: &[(usize, char)]) -> String {
+    let first = swaps.partition_point(|(at, _)| *at < range.start);
+    let mut originals = swaps[first..]
+        .iter()
+        .take_while(|(at, _)| *at < range.end)
+        .map(|(_, original)| *original);
+    text.chars()
+        .map(|c| {
+            if STAND_INS.contains(&c) {
+                originals.next().unwrap_or(c)
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 pub(in crate::ui::content::prose) fn parse(
     source: &str,
     base: usize,
@@ -230,6 +349,7 @@ pub(in crate::ui::content::prose) fn parse(
         masked[panel.range.end - 1] = b'\n';
     }
     let masked = latex_delimiters(&String::from_utf8(masked).unwrap());
+    let (masked, swaps) = cjk_emphasis(&masked);
     let events: Vec<_> = pulldown_cmark::TextMergeWithOffset::new(
         Parser::new_ext(&masked, crate::ui::content::markdown::options()).into_offset_iter(),
     )
@@ -244,6 +364,9 @@ pub(in crate::ui::content::prose) fn parse(
                     .is_some_and(u8::is_ascii_digit) =>
             {
                 Event::Text(masked[range.clone()].to_owned().into())
+            }
+            Event::Text(text) if !swaps.is_empty() && text.contains(STAND_INS) => {
+                Event::Text(restore(&text, range.clone(), &swaps).into())
             }
             event => event,
         };
