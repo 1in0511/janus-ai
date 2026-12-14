@@ -720,7 +720,7 @@ fn continuing_from_a_reply_opens_a_copy_and_keeps_the_original() {
 }
 
 #[test]
-fn command_and_a_digit_open_the_chat_listed_in_that_place_and_a_backslash_hides_the_list() {
+fn keys_open_chats_in_the_sidebar_order_and_a_backslash_hides_the_list() {
     let mut app = app();
     app.state.chats[0].draft.clear();
     let now = crate::domain::now();
@@ -738,25 +738,27 @@ fn command_and_a_digit_open_the_chat_listed_in_that_place_and_a_backslash_hides_
     }
     let context = egui::Context::default();
     theme::apply(&context);
-    let press = |app: &mut JanusApp, key: egui::Key| {
+    let press_with = |app: &mut JanusApp, modifiers: Modifiers, key: egui::Key| {
         context.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(900., 650.),
                 )),
+                modifiers,
                 events: vec![egui::Event::Key {
                     key,
                     physical_key: None,
                     pressed: true,
                     repeat: false,
-                    modifiers: Modifiers::COMMAND,
+                    modifiers,
                 }],
                 ..Default::default()
             },
             |context| app.draw(context),
         )
     };
+    let press = |app: &mut JanusApp, key: egui::Key| press_with(app, Modifiers::COMMAND, key);
     // The empty chat 1 is not listed; the pinned chat comes first.
     press(&mut app, egui::Key::Num1);
     assert_eq!(app.state.selected, Some(4));
@@ -774,6 +776,23 @@ fn command_and_a_digit_open_the_chat_listed_in_that_place_and_a_backslash_hides_
     assert!(!app.state.sidebar_open);
     press(&mut app, egui::Key::Backslash);
     assert!(app.state.sidebar_open);
+    // Ctrl+Tab and Ctrl+Shift+Tab step through the same list, round from either end,
+    // with nothing typed in the message box.
+    let (next, previous) = (Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT);
+    let mut visited = Vec::new();
+    for modifiers in [next, next, previous, previous] {
+        press_with(&mut app, modifiers, egui::Key::Tab);
+        visited.push(app.state.selected.unwrap());
+    }
+    assert_eq!(visited, [4, 2, 4, 3]);
+    assert!(app.state.chats.iter().all(|chat| chat.draft.is_empty()));
+    // From a chat not in the list: the last one back, the first one on.
+    app.select_chat(1);
+    press_with(&mut app, previous, egui::Key::Tab);
+    assert_eq!(app.state.selected, Some(3));
+    app.select_chat(1);
+    press_with(&mut app, next, egui::Key::Tab);
+    assert_eq!(app.state.selected, Some(4));
 }
 
 #[test]
@@ -2055,6 +2074,8 @@ fn a_new_chat_can_start_in_the_folder_another_chat_works_in() {
     project.set_workspace(Some(opened.clone()));
     app.state.chats.push(project);
     app.next_chat = 3;
+    // Not "新对话", which the new chat below is called too.
+    app.state.chats[0].title = "Plain chat".into();
     let context = egui::Context::default();
     theme::apply(&context);
     let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
@@ -2111,8 +2132,7 @@ fn a_new_chat_can_start_in_the_folder_another_chat_works_in() {
     assert_eq!(app.state.chats.len(), chats);
     // A chat with no folder has no such item, and the keys make a plain new chat.
     let output = frame(&mut app, vec![]);
-    let plain = app.state.chats[0].title.clone();
-    frame(&mut app, right_click(&output, &plain));
+    frame(&mut app, right_click(&output, "Plain chat"));
     let output = frame(&mut app, vec![]);
     let shown = |label: &str| {
         output.shapes.iter().any(|shape| {

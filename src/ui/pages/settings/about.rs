@@ -232,6 +232,14 @@ fn shortcuts(ui: &mut egui::Ui) {
             ),
         ),
         (
+            t!("下一个 / 上一个对话", "Next / previous chat"),
+            format!(
+                "{} / {}",
+                format(Modifiers::CTRL, Key::Tab),
+                format(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
+            ),
+        ),
+        (
             t!(
                 "在侧栏中选中多个对话，一起删除",
                 "Pick several chats in the sidebar to delete together"

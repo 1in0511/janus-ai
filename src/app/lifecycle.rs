@@ -199,6 +199,13 @@ impl JanusApp {
                     self.select_chat(id);
                 }
             }
+            // Ctrl+Tab and Ctrl+Shift+Tab go to the next and the previous chat, as tabs
+            // in a browser. Shift first: the shorter pattern matches with it held too.
+            let back =
+                context.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab));
+            if back || context.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Tab)) {
+                self.step_chat(if back { -1 } else { 1 });
+            }
         }
         if !blocked
             && self.page == Page::Chat
@@ -463,5 +470,32 @@ impl JanusApp {
         if download || skip || later {
             self.updates.notice = None;
         }
+    }
+}
+
+impl JanusApp {
+    /// Opens the chat `step` places after the open one in the sidebar's order, going
+    /// round from either end; from outside the list, the first or the last one.
+    fn step_chat(&mut self, step: isize) {
+        let matches = self.search_matches();
+        let listed: Vec<u64> = crate::ui::layout::sidebar::listed(
+            &self.state.chats,
+            matches.as_deref(),
+            self.state.settings.preferences.chats_by_folder,
+        )
+        .iter()
+        .map(|chat| chat.id)
+        .collect();
+        if listed.is_empty() {
+            return;
+        }
+        let open = self.state.selected.filter(|_| self.page == Page::Chat);
+        let count = listed.len() as isize;
+        let next = match open.and_then(|open| listed.iter().position(|id| *id == open)) {
+            Some(place) => (place as isize + step).rem_euclid(count),
+            None if step > 0 => 0,
+            None => count - 1,
+        };
+        self.select_chat(listed[next as usize]);
     }
 }
