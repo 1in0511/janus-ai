@@ -63,8 +63,12 @@ pub(super) fn show_streamed(
     stream: Option<super::streaming::Stream<'_>>,
     preview: &mut Option<PreviewRequest>,
 ) {
+    let closed;
     let source = match stream {
-        Some(stream) if stream.animate => without_underline(source),
+        Some(stream) if stream.animate => {
+            closed = closing_marks(without_underline(source));
+            closed.as_ref()
+        }
         _ => source,
     };
     let nodes = cache::nodes(ui.ctx(), source);
@@ -102,6 +106,60 @@ fn without_underline(source: &str) -> &str {
         &source[..start]
     } else {
         source
+    }
+}
+
+/// `source` with the bold or inline code its last paragraph opened and has not closed
+/// yet closed at its end, as a reply streaming in has before the closing marks arrive:
+/// the text shows as it will, rather than with the marks as typed. Only added at the
+/// end, so the offsets that name what is shown stay as they are.
+fn closing_marks(source: &str) -> std::borrow::Cow<'_, str> {
+    let fences = source
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start_matches(' ');
+            line.starts_with("```") || line.starts_with("~~~")
+        })
+        .count();
+    let paragraph = &source[source.rfind("\n\n").map_or(0, |at| at + 2)..];
+    if fences % 2 == 1 || paragraph.ends_with(char::is_whitespace) {
+        return source.into();
+    }
+    // Inline code first: what it holds is not Markdown.
+    let mut outside = String::new();
+    let mut code = false;
+    let mut ticks = 0;
+    let mut chars = paragraph.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if c != '`' {
+            if !code {
+                outside.push(c);
+            }
+            continue;
+        }
+        let run = paragraph[at..].len() - paragraph[at..].trim_start_matches('`').len();
+        for _ in 1..run {
+            chars.next();
+        }
+        // Only single backticks: a longer run is closed only by one as long.
+        if run == 1 {
+            ticks += 1;
+            code = !code;
+        }
+    }
+    let mut closers = String::new();
+    if ticks % 2 == 1 && !paragraph.ends_with('`') {
+        closers.push('`');
+    }
+    let opened = outside.matches("**").count() % 2 == 1;
+    let after = outside.rsplit_once("**").map_or("", |(_, after)| after);
+    if opened && after.starts_with(|c: char| !c.is_whitespace() && c != '*') {
+        closers.push_str("**");
+    }
+    if closers.is_empty() {
+        source.into()
+    } else {
+        format!("{source}{closers}").into()
     }
 }
 

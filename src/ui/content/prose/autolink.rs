@@ -4,7 +4,9 @@ use std::{ops::Range, sync::OnceLock};
 pub(super) fn ranges(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     let pattern = PATTERN.get_or_init(|| {
-        Regex::new(r#"(?i)https?://[^\s<>"'`，。！？；：、（）【】《》「」『』“”‘’…]+"#).unwrap()
+        // An apostrophe stays, as in `/wiki/Conway's_Game_of_Life`; one that ends the
+        // address, as a closing quote, is trimmed with the other punctuation.
+        Regex::new(r#"(?i)https?://[^\s<>"`，。！？；：、（）【】《》「」『』“”‘’…]+"#).unwrap()
     });
     pattern.find_iter(text).filter_map(|found| {
         if text[..found.start()]
@@ -46,7 +48,7 @@ fn trim_punctuation(mut url: &str) -> &str {
         }
     }
     while let Some(&last) = url.as_bytes().last() {
-        if matches!(last, b'.' | b',' | b';' | b':' | b'!' | b'?') {
+        if matches!(last, b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'') {
             url = &url[..url.len() - 1];
         } else if let Some(index) = PAIRS
             .iter()
@@ -105,6 +107,13 @@ mod tests {
             (
                 "https://de.wikipedia.org/wiki/Straße",
                 vec!["https://de.wikipedia.org/wiki/Straße"],
+            ),
+            (
+                "See https://en.wikipedia.org/wiki/Conway's_Game_of_Life or 'https://example.com'.",
+                vec![
+                    "https://en.wikipedia.org/wiki/Conway's_Game_of_Life",
+                    "https://example.com",
+                ],
             ),
             (
                 "http:// https://? javascript:alert(1) nothttps://example.com",

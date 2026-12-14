@@ -178,3 +178,33 @@ fn a_list_marker_still_on_its_own_does_not_turn_the_line_above_into_a_heading() 
     let (plain, _) = frame(&context, "Title", vec![]);
     assert_ne!(fonts(&heading, "Title"), fonts(&plain, "Title"));
 }
+
+#[test]
+fn bold_and_code_still_streaming_in_show_without_their_marks() {
+    let shown = |source: &str, streaming: bool| {
+        let context = egui::Context::default();
+        crate::ui::theme::apply(&context);
+        let render = |context: &egui::Context| match streaming {
+            true => streamed_frame(context, source, vec![]).0,
+            false => frame(context, source, vec![]).0,
+        };
+        render(&context);
+        render(&context)
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    assert_eq!(shown("Say **Import", true), "Say Import");
+    assert_eq!(shown("Run `cargo", true), "Run cargo");
+    assert_eq!(shown("**Run `cargo", true), "Run cargo");
+    // Nothing to close: a code block still being written, or a mark with nothing after it.
+    assert!(shown("```\nlet **x", true).contains("let **x"));
+    assert!(shown("Say **", true).contains("**"));
+    // A reply that has finished shows what it says.
+    assert_eq!(shown("Say **Import", false), "Say **Import");
+}
