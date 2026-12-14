@@ -170,7 +170,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - On Linux, certificates on Arch and openSUSE, and Java's configuration on Debian, Ubuntu and Fedora, linked to folders commands could not read, so HTTPS and `java` failed.
   - In WSL, commands found neither the tools they had installed in their own home nor rustup's, had no user name, and could not reach a proxy on `127.0.0.1`, which is the Linux machine there; a proxy on localhost is now reached at the Windows host's address unless WSL mirrors Windows' network.
   - Package mirrors set in the shell profile, `pip.conf`, `.npmrc` or Cargo's configuration did not reach commands, so installs that work in a terminal timed out in Janus; they now do, without any that holds a password.
-  - On Windows, the system proxy, as Clash sets it, was not used for commands, and in PowerShell mode an "offline" setting left from WSL took commands' proxy away while showing them online.
+  - On Windows, the system proxy, as Clash sets it, and on Linux the one set in GNOME's settings, was not used in Auto mode for commands, nor on Linux for model requests; and on Windows in PowerShell mode an "offline" setting left from WSL took commands' proxy away while showing them online.
   - The home folder, or a folder holding it, could be chosen as a workspace, which opened `.ssh` and the shell's startup files to commands; it is now refused.
 
 - Tool calls and MCP servers, from a review of the agent loop:

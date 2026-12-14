@@ -578,3 +578,35 @@ fn windows_proxy_settings_become_proxy_variables() {
     assert!(read(false, "127.0.0.1:7890", "").0.is_empty());
     assert!(read(true, "socks=s:1080", "").0.is_empty());
 }
+
+#[test]
+fn gnome_proxy_settings_become_proxy_variables() {
+    use super::network::gnome_proxy_from as read;
+    let listed = "org.gnome.system.proxy autoconfig-url ''
+org.gnome.system.proxy ignore-hosts ['localhost', '127.0.0.0/8', '::1', '*.corp']
+org.gnome.system.proxy mode 'manual'
+org.gnome.system.proxy use-same-proxy true
+org.gnome.system.proxy.http authentication-password ''
+org.gnome.system.proxy.http host '127.0.0.1'
+org.gnome.system.proxy.http port 7890
+org.gnome.system.proxy.https host ''
+org.gnome.system.proxy.https port 0
+org.gnome.system.proxy.socks host '127.0.0.1'
+org.gnome.system.proxy.socks port 7891
+";
+    let (proxies, bypass) = read(listed);
+    assert_eq!(
+        proxies,
+        [
+            ("HTTP_PROXY", "http://127.0.0.1:7890"),
+            ("http_proxy", "http://127.0.0.1:7890"),
+            ("HTTPS_PROXY", "http://127.0.0.1:7890"),
+            ("https_proxy", "http://127.0.0.1:7890"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+    assert_eq!(bypass, "localhost,127.0.0.0/8,::1,.corp");
+    assert!(read(&listed.replace("'manual'", "'none'")).0.is_empty());
+    assert!(read(&listed.replace("'manual'", "'auto'")).0.is_empty());
+    assert!(read("").0.is_empty());
+}

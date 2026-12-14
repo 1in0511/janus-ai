@@ -378,10 +378,94 @@ fn proxies_in(lookup: &dyn Fn(&str) -> Option<String>) -> Proxies {
 /// The HTTP and HTTPS proxies set in the system's network settings, as variables.
 fn system_proxy() -> Proxies {
     let found = system_proxy_from(&scutil_proxy());
-    if found.0.is_empty() {
-        return windows_proxy();
+    if !found.0.is_empty() {
+        return found;
     }
-    found
+    let found = windows_proxy();
+    if !found.0.is_empty() {
+        return found;
+    }
+    gnome_proxy()
+}
+
+/// The proxy set in GNOME's settings, which its Settings app and many Linux desktops write.
+#[cfg(target_os = "linux")]
+fn gnome_proxy() -> Proxies {
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, String)>> =
+        std::sync::Mutex::new(None);
+    gnome_proxy_from(&quick_output(
+        &LAST,
+        "gsettings",
+        &["list-recursively", "org.gnome.system.proxy"],
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn gnome_proxy() -> Proxies {
+    (Vec::new(), String::new())
+}
+
+/// The variables `gsettings list-recursively org.gnome.system.proxy` describes, when its
+/// mode is manual. SOCKS is left out, as on macOS.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn gnome_proxy_from(text: &str) -> Proxies {
+    let mut values = std::collections::HashMap::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(3, ' ');
+        if let (Some(schema), Some(key), Some(value)) = (parts.next(), parts.next(), parts.next()) {
+            values.insert((schema, key), value.trim());
+        }
+    }
+    let unquote = |value: &str| value.trim().trim_matches('\'').to_owned();
+    let schema = "org.gnome.system.proxy";
+    if values
+        .get(&(schema, "mode"))
+        .map(|mode| unquote(mode))
+        .as_deref()
+        != Some("manual")
+    {
+        return (Vec::new(), String::new());
+    }
+    let address = |kind: &str| {
+        let schema = format!("{schema}.{kind}");
+        let host = unquote(values.get(&(schema.as_str(), "host"))?);
+        let port = values.get(&(schema.as_str(), "port"))?.trim();
+        let host = match host.contains(':') && !host.starts_with('[') {
+            true => format!("[{host}]"),
+            false => host,
+        };
+        (!host.is_empty() && port != "0").then(|| format!("http://{host}:{port}"))
+    };
+    let http = address("http");
+    let same = values
+        .get(&(schema, "use-same-proxy"))
+        .is_some_and(|value| value.trim() == "true");
+    let https = address("https").or_else(|| http.clone().filter(|_| same));
+    let mut proxies = Vec::new();
+    for (url, names) in [
+        (http, ["HTTP_PROXY", "http_proxy"]),
+        (https, ["HTTPS_PROXY", "https_proxy"]),
+    ] {
+        if let Some(url) = url {
+            proxies.extend(names.map(|name| (name.to_owned(), url.clone())));
+        }
+    }
+    // A list written as GVariant text: ['localhost', '127.0.0.0/8', '::1'].
+    let bypass = values
+        .get(&(schema, "ignore-hosts"))
+        .map(|list| {
+            list.trim()
+                .trim_start_matches('@')
+                .trim_start_matches("as ")
+                .trim_matches(['[', ']'])
+                .split(',')
+                .map(unquote)
+                .filter_map(|entry| bypass_entry(&entry))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+    (proxies, bypass)
 }
 
 /// The proxy set in Windows' settings, as tools such as Clash set it with "system proxy".
@@ -500,22 +584,37 @@ pub(super) fn internet_settings_proxy(enabled: bool, server: &str, overrides: &s
     (proxies, bypass)
 }
 
-/// What `scutil --proxy` prints, asked again at most every few seconds and given up on
-/// when it takes too long, since every command and page read asks.
+/// What `scutil --proxy` prints.
 #[cfg(target_os = "macos")]
 fn scutil_proxy() -> String {
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, String)>> =
+        std::sync::Mutex::new(None);
+    quick_output(&LAST, "/usr/sbin/scutil", &["--proxy"])
+}
+
+/// What `program` prints, asked again at most every few seconds and given up on when it
+/// takes too long, since every command and page read asks.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn quick_output(
+    last: &std::sync::Mutex<Option<(std::time::Instant, String)>>,
+    program: &str,
+    args: &[&str],
+) -> String {
     use std::time::{Duration, Instant};
-    static LAST: std::sync::Mutex<Option<(Instant, String)>> = std::sync::Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut last = last.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some((at, text)) = &*last
         && at.elapsed() < Duration::from_secs(5)
     {
         return text.clone();
     }
     let text = (|| {
-        let mut child = std::process::Command::new("/usr/sbin/scutil")
-            .arg("--proxy")
-            .env_clear()
+        let mut command = std::process::Command::new(program);
+        // gsettings needs the session's D-Bus address; scutil needs nothing.
+        if cfg!(target_os = "macos") {
+            command.env_clear();
+        }
+        let mut child = command
+            .args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
