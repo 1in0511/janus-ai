@@ -325,7 +325,7 @@ impl JanusApp {
                         match welcome::show(ui, needs_service, offer, has_workspace, |ui| {
                             self.composer(ui)
                         }) {
-                            Some(welcome::Action::AddService) => self.open_settings(),
+                            Some(welcome::Action::AddService) => self.open_service_settings(),
                             Some(welcome::Action::UseLocalServer(server)) => {
                                 self.use_local_server(server)
                             }

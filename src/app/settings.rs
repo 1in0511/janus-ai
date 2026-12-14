@@ -42,6 +42,12 @@ impl JanusApp {
         self.model_menu_requested = false;
     }
 
+    /// Settings at Model services, whichever tab was open last.
+    pub(super) fn open_service_settings(&mut self) {
+        self.open_settings();
+        self.services_tab = true;
+    }
+
     pub(super) fn close_preferences(&mut self) {
         if self.page == Page::Chat {
             return;

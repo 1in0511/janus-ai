@@ -99,6 +99,24 @@ fn a_catalog_fallback_is_not_reported_as_a_successful_connectivity_test() {
 }
 
 #[test]
+fn a_server_with_no_models_yet_says_how_to_get_one() {
+    let empty = r#"{"models":[]}"#;
+    let (mut settings, server) = service("200 OK", empty, 1);
+    settings.provider = Provider::Ollama;
+    settings.protocol = crate::domain::settings::ApiProtocol::Ollama;
+    let error = run_request(crate::inference::test_connection(&settings)).unwrap_err();
+    assert!(error.contains("ollama pull"), "{error}");
+    server.join().unwrap();
+    // One named by hand is what it chats with.
+    let (mut settings, server) = service("200 OK", empty, 1);
+    settings.provider = Provider::Ollama;
+    settings.protocol = crate::domain::settings::ApiProtocol::Ollama;
+    settings.custom_models = "qwen3".into();
+    run_request(crate::inference::test_connection(&settings)).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
 fn failed_authentication_does_not_return_a_fallback_catalog() {
     let (mut settings, server) = service("403 Forbidden", "{}", 1);
     settings.provider = Provider::Zai;

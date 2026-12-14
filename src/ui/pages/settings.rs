@@ -77,6 +77,16 @@ pub(crate) fn show_data_tab(context: &egui::Context) {
     context.data_mut(|data| data.insert_temp(egui::Id::new("settings-tab"), Tab::Data));
 }
 
+/// Shows Model services when the page is next drawn.
+pub(crate) fn show_services_tab(context: &egui::Context) {
+    context.data_mut(|data| data.insert_temp(egui::Id::new("settings-tab"), Tab::Services));
+}
+
+#[cfg(test)]
+pub(crate) fn show_general_tab(context: &egui::Context) {
+    context.data_mut(|data| data.insert_temp(egui::Id::new("settings-tab"), Tab::General));
+}
+
 /// Whether the settings page shows the Data tab, the only one that needs `DataInfo::usage`.
 pub(crate) fn showing_data(context: &egui::Context) -> bool {
     context.data(|data| data.get_temp::<Tab>(egui::Id::new("settings-tab"))) == Some(Tab::Data)

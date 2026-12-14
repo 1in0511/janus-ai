@@ -127,6 +127,15 @@ async fn probe(settings: &Settings) -> Result<()> {
         Err(error) => return Err(error),
     };
     if discovery.verified {
+        // A server with nothing to chat with, as Ollama before a model is pulled, says
+        // what to do instead of passing and leaving an empty model menu.
+        if discovery.models.is_empty() && settings.custom_model_names().is_empty() {
+            return Err(t!(
+                "已连接，但这个服务还没有模型。Ollama 先运行 ollama pull qwen3；LM Studio 先下载并加载一个模型；也可以在 高级连接 → 自定义模型 里填写模型名。",
+                "Connected, but this service has no models yet. For Ollama, run ollama pull qwen3 first; in LM Studio, download and load a model; or name one under Advanced connection → Custom models."
+            )
+            .into());
+        }
         return Ok(());
     }
     // A public catalog cannot verify credentials. Services without /models

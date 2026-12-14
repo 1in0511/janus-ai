@@ -131,12 +131,18 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
             );
         }
     });
-    action.edited |= atoms::text_input(
+    let key_edited = atoms::text_input(
         ui,
         &mut draft.api_key,
         t!("输入 API Key", "Enter API key"),
         true,
     );
+    action.edited |= key_edited;
+    // A key pasted before any address is for the provider's own, which the field only
+    // hinted at.
+    if key_edited && draft.base_url.trim().is_empty() && !draft.api_key.trim().is_empty() {
+        draft.base_url = draft.provider.base_url().into();
+    }
     // An empty key at the provider's own address is taken from its usual variable.
     if let Some((variable, _)) = draft.environment_key(false) {
         ui.label(
@@ -159,6 +165,9 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
             .clicked()
         {
             action.test_connection = true;
+        }
+        if !draft.connection.configured() {
+            ui.label(RichText::new(t!("先填写 API 根地址", "Enter the API base URL first")).weak());
         }
         if !action.edited {
             match status {

@@ -155,6 +155,14 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- First start, packaging and the READMEs, from a review of what a new user meets:
+  - A key pasted into the first service, still on the OpenAI preset, left the address empty and Test connection greyed out without saying why; the key now fills in the provider's address, and the button says when an address is missing.
+  - Add model service on the start page, and sending with no service, opened Settings on whichever tab was open last; they open Model services.
+  - A local server with no model yet, as Ollama before a pull, passed the connection test and left an empty model menu; the test and the menu now say to pull or load one, or to name one under Custom models.
+  - On a Windows PC without the Visual C++ runtime, as a fresh install or Windows Sandbox, Janus did not start for want of `VCRUNTIME140.dll`; the runtime is now built into `janus.exe`, and the release checks it. Its Properties also show its name and version.
+  - On Linux, message boxes such as "Janus is already running" need `zenity`, which KDE systems often lack; the `.deb` recommends it, and `install.sh` says when it, GTK 3 or WebKitGTK 4.1 is missing, instead of installing an app that silently does not start.
+  - The Chinese and Japanese READMEs said Linux commands see the workspace at `/workspace`, left out the Windows proxy and package mirror notes, and named Japanese menus the app does not have. The READMEs now also say how to add a local server after the first start and what building an installer needs.
+
 - Attachments, saved history and web pages, from a review of them:
   - A photo a phone took sideways, as phones tag one in the file rather than turn it, went to the model and was kept on its side; it is turned upright.
   - A picture over 10 MB or 40 megapixels, as a camera or a long screenshot makes, was refused; it is kept smaller, as it would be sent anyway, up to 50 MB and 100 megapixels.

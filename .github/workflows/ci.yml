@@ -13,6 +13,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# janus.exe carries the C runtime inside it: a PC without the Visual C++
+# redistributable, as a fresh Windows install or Windows Sandbox, has no
+# VCRUNTIME140.dll, and Janus would not start there.
+env:
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+
 jobs:
   format:
     name: Format

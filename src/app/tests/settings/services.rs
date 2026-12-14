@@ -35,6 +35,63 @@ fn unconfigured_settings_offer_connection_setup() {
 }
 
 #[test]
+fn a_key_pasted_into_the_first_service_goes_to_the_provider_s_own_address() {
+    let mut app = app();
+    app.state.settings = crate::domain::Settings::default();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::apply_system_fonts(&context).unwrap();
+    // Settings were last left on another tab.
+    crate::ui::pages::settings::show_general_tab(&context);
+    app.open_service_settings();
+    let screen = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(660., 900.),
+    ));
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: screen,
+                events,
+                ..Default::default()
+            },
+            |context| app.settings_page(context),
+        )
+    };
+    let find = |output: &egui::FullOutput, label: &str| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == label => {
+                Some(text.pos + text.galley.size() / 2.)
+            }
+            _ => None,
+        })
+    };
+    let output = frame(&mut app, Vec::new());
+    assert!(
+        find(&output, "测试连接").is_some(),
+        "Model services is shown"
+    );
+    assert!(find(&output, "先填写 API 根地址").is_some());
+    let key = find(&output, "输入 API Key").unwrap();
+    let click = |pressed| egui::Event::PointerButton {
+        pos: key,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(
+        &mut app,
+        vec![egui::Event::PointerMoved(key), click(true), click(false)],
+    );
+    frame(&mut app, vec![egui::Event::Text("sk-fixture".into())]);
+    assert_eq!(app.settings_draft.api_key, "sk-fixture");
+    assert_eq!(app.settings_draft.base_url, "https://api.openai.com/v1");
+    let output = frame(&mut app, Vec::new());
+    assert!(find(&output, "先填写 API 根地址").is_none());
+}
+
+#[test]
 fn changing_only_the_provider_invalidates_cached_models_and_stale_results() {
     let mut app = app();
     let directory = attach_store(&mut app);

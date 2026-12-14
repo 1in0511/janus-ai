@@ -150,7 +150,7 @@ impl JanusApp {
             .services()
             .any(|service| settings.service_available(service))
         {
-            self.open_settings();
+            self.open_service_settings();
             self.show_toast(
                 t!(
                     "先添加一个模型服务，填好 API 地址和密钥后就能开始对话。",

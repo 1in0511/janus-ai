@@ -128,6 +128,7 @@ impl JanusApp {
             confirm: None,
             folders: None,
             quit_confirmed: false,
+            services_tab: false,
             unreadable,
             data_kept,
             notice,

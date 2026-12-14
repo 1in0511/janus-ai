@@ -44,6 +44,12 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 echo "Installed Janus to $prefix/bin/janus; it is in the app menu as Janus."
 command -v bwrap >/dev/null 2>&1 || echo "Workspace commands need Bubblewrap: install the bubblewrap package."
+command -v zenity >/dev/null 2>&1 || echo 'Messages such as "Janus is already running", and folder pickers on a desktop without a portal, need zenity: install the zenity package.'
+missing=$(ldd "$here/janus" 2>/dev/null | awk '/not found/ {print $1}' | tr '\\n' ' ')
+if [ -n "$missing" ]; then
+    echo "Janus will not start until these libraries are installed: $missing"
+    echo "They come with GTK 3 and WebKitGTK 4.1: libgtk-3-0 and libwebkit2gtk-4.1-0 on Debian and Ubuntu, gtk3 and webkit2gtk4.1 on Fedora, gtk3 and webkit2gtk-4.1 on Arch, gtk3 and libwebkit2gtk-4_1-0 on openSUSE."
+fi
 """
 
 
@@ -390,7 +396,7 @@ def package_linux(stage, binary_dir, version, output):
     package_control.write_text(
         f"Package: janus\nVersion: {version}\nArchitecture: {architecture}\n{metadata}"
         f"Depends: {dependencies}, libegl1, libgl1, libxkbcommon-x11-0\n"
-        f"Recommends: bubblewrap, fonts-noto-cjk, xdg-desktop-portal\n{description}",
+        f"Recommends: bubblewrap, fonts-noto-cjk, xdg-desktop-portal, zenity\n{description}",
         encoding="utf-8",
     )
     subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(root), str(output)], check=True)

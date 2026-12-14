@@ -153,6 +153,8 @@ pub(crate) struct JanusApp {
     folders: Option<crate::platform::open_folder::Inbox>,
     /// The user said to quit even though replies were being written.
     quit_confirmed: bool,
+    /// Settings open next on Model services, as for a first service to add.
+    services_tab: bool,
     /// The store whose database could not be read at startup, kept until the user
     /// sets it aside; nothing is saved meanwhile, so the original file stays intact.
     unreadable: Option<Store>,

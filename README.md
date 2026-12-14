@@ -46,7 +46,7 @@
 
 ## Install and build
 
-Installers for macOS, Windows and Linux are on the [Releases](https://github.com/1in0511/janus-ai/releases/latest) page. On Windows, the `.zip` runs without installing: unpack it and start `janus.exe`. On a Linux distribution without dpkg, such as Fedora or Arch, unpack the `.tar.gz` and run `./install.sh`, which installs Janus for your user under `~/.local` (`./install.sh --uninstall` removes it). On start, Janus asks GitHub once for the latest release and points out a newer one; nothing else is sent, and it can be turned off under Settings → About.
+Installers for macOS, Windows and Linux are on the [Releases](https://github.com/1in0511/janus-ai/releases/latest) page. On Windows, the `.zip` runs without installing: unpack it and start `janus.exe`. On a Linux distribution without dpkg, such as Fedora or Arch, unpack the `.tar.gz` and run `./install.sh`, which installs Janus for your user under `~/.local` (`./install.sh --uninstall` removes it) and names any library still missing: Janus needs GTK 3 and WebKitGTK 4.1 (`gtk3` and `webkit2gtk4.1` on Fedora, `gtk3` and `webkit2gtk-4.1` on Arch), and `zenity` for its message boxes. On start, Janus asks GitHub once for the latest release and points out a newer one; nothing else is sent, and it can be turned off under Settings → About.
 
 The installers are not signed with a paid developer certificate yet, so the system asks before the first start. On macOS, if Janus will not open, go to System Settings → Privacy & Security, scroll to Security and click Open Anyway (or run `xattr -dr com.apple.quarantine /Applications/Janus.app` once). On Windows, SmartScreen may say it protected your PC: click More info, then Run anyway.
 
@@ -64,6 +64,8 @@ Build an installer (macOS `.dmg`, Windows `.msi`, Linux `.deb`, with a portable 
 cargo build --locked --release --bins -p janus
 python3 script/package_desktop.py
 ```
+
+Packaging needs Python 3, and on Windows the WiX Toolset 3 (`candle.exe` and `light.exe` on `PATH`, as `choco install wixtoolset --version 3.14.1` puts them; run the script with `py` where `python3` is not found), on Linux `dpkg-dev`.
 
 During development, point `JANUS_DATA_DIR` at a separate directory so your everyday data stays untouched:
 
@@ -83,7 +85,7 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 
 ### Local models
 
-Models on your own computer or network work like any other service. A workspace chat needs one that calls tools, served so that its tool calls come back as tool calls, and a context of 16K tokens or more; 32K leaves room to work, and on a smaller window Janus sends the tools in short.
+Models on your own computer or network work like any other service. A workspace chat needs one that calls tools, served so that its tool calls come back as tool calls, and a context of 16K tokens or more; 32K leaves room to work, and on a smaller window Janus sends the tools in short. The start page offers a server it finds running while no service is set up; to add one later, use the Ollama preset, or the OpenAI preset with the server's address: `http://localhost:1234/v1` for LM Studio, `http://localhost:8080/v1` for llama.cpp. A server with no model yet says so when tested: pull one first, as `ollama pull qwen3`, or download and load one in LM Studio.
 
 - **Ollama**: Use local Ollama on the start page, or the Ollama preset. Models that call tools are listed first, and only those Ollama says think get a thinking setting. Janus has Ollama run each model with 32K tokens of context, or what it was trained on if less; Fallback window tokens under the service's Advanced connection changes that, and more takes more memory.
 - **LM Studio**: Use local LM Studio on the start page. Load the model with a context length of 16K or more, which Janus reads; LM Studio 0.4.8 and later also say how each model can think.

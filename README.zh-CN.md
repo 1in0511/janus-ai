@@ -46,7 +46,7 @@
 
 ## 安装与构建
 
-macOS、Windows、Linux 安装包见 [Releases](https://github.com/1in0511/janus-ai/releases/latest)。Windows 上的 `.zip` 是免安装版，解压后直接运行 `janus.exe`。Fedora、Arch 等没有 dpkg 的 Linux 发行版，解压 `.tar.gz` 后运行 `./install.sh`，会为当前用户安装到 `~/.local`（`./install.sh --uninstall` 卸载）。Janus 启动时会向 GitHub 查询一次最新发行版，有新版本时提示；除此之外不发送任何内容，可在 设置 → 关于 中关闭。
+macOS、Windows、Linux 安装包见 [Releases](https://github.com/1in0511/janus-ai/releases/latest)。Windows 上的 `.zip` 是免安装版，解压后直接运行 `janus.exe`。Fedora、Arch 等没有 dpkg 的 Linux 发行版，解压 `.tar.gz` 后运行 `./install.sh`，会为当前用户安装到 `~/.local`（`./install.sh --uninstall` 卸载），并列出还缺的库：Janus 需要 GTK 3 和 WebKitGTK 4.1（Fedora 上是 `gtk3` 和 `webkit2gtk4.1`，Arch 上是 `gtk3` 和 `webkit2gtk-4.1`），提示框需要 `zenity`。Janus 启动时会向 GitHub 查询一次最新发行版，有新版本时提示；除此之外不发送任何内容，可在 设置 → 关于 中关闭。
 
 安装包暂未使用付费开发者证书签名，所以第一次启动时系统会拦一下。macOS 上如果打不开，到 系统设置 → 隐私与安全性，在“安全性”一栏点“仍要打开”（或运行一次 `xattr -dr com.apple.quarantine /Applications/Janus.app`）。Windows 上如果 SmartScreen 提示“已保护你的电脑”，点“更多信息”，再点“仍要运行”。
 
@@ -64,6 +64,8 @@ cargo run --locked --bin janus
 cargo build --locked --release --bins -p janus
 python3 script/package_desktop.py
 ```
+
+打包需要 Python 3；Windows 上还需要 WiX Toolset 3（`candle.exe` 和 `light.exe` 在 `PATH` 上，`choco install wixtoolset --version 3.14.1` 会装好；找不到 `python3` 时用 `py` 运行脚本），Linux 上需要 `dpkg-dev`。
 
 开发时请用 `JANUS_DATA_DIR` 指定单独的数据目录，避免改动正在使用的数据：
 
@@ -83,7 +85,7 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 
 ### 本地模型
 
-在自己电脑或局域网上运行的模型，和其他模型服务一样使用。工作区对话需要能调用工具的模型，服务端要把它的工具调用解析成工具调用，上下文至少 16K token；32K 更从容，窗口更小时 Janus 会只发送工具说明的第一句。
+在自己电脑或局域网上运行的模型，和其他模型服务一样使用。工作区对话需要能调用工具的模型，服务端要把它的工具调用解析成工具调用，上下文至少 16K token；32K 更从容，窗口更小时 Janus 会只发送工具说明的第一句。还没有配置服务时，开始页会提示正在运行的本地服务；之后再添加，用 Ollama 预设，或用 OpenAI 预设填上服务地址：LM Studio 是 `http://localhost:1234/v1`，llama.cpp 是 `http://localhost:8080/v1`。服务里还没有模型时，测试连接会直接说明：先下载一个，比如 `ollama pull qwen3`，或在 LM Studio 里下载并加载。
 
 - **Ollama**：在开始页点“使用本机 Ollama”，或选择 Ollama 预设。能调用工具的模型排在前面，只有 Ollama 说会思考的模型才有思考设置。Janus 让 Ollama 以 32K token 的上下文运行模型（模型训练时的上下文更短则用它）；服务“高级连接”里的“备用窗口 token”可以修改，越大越占内存。
 - **LM Studio**：在开始页点“使用本机 LM Studio”。加载模型时把上下文长度设为 16K 以上，Janus 会读取这个长度；LM Studio 0.4.8 及以上还会说明每个模型能怎样设置思考。
@@ -107,11 +109,11 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 
 ## 工作区命令
 
-模型运行的命令在沙箱里执行：可以读取系统和常用工具链，只能写工作区和命令自己的主目录、缓存目录。命令结束时，它启动的程序也一起结束，自行脱离成守护进程的也不例外；服务器和监视程序放在模型启动的终端里，一直运行到被停止或 Janus 退出。命令能找到登录 shell 的 `PATH` 上的程序（Homebrew、nvm、pyenv、Cargo 等），这些程序所在的文件夹可读，但你的主目录本身和 `.ssh` 这类存放密钥的文件夹始终不可读。提交使用你 git 配置里的姓名和邮箱；命令使用登录 shell 或系统设置里的代理（网络设置里另行指定的除外），并信任那里额外添加的根证书。每个工作区的主目录和缓存保存在用户缓存目录中，装好的工具和下载过的依赖下一条命令还能用。`.git/config` 和 `.git/hooks` 只读。工作区里其他仓库（嵌套、链接或裸仓库）中新加的、会让 git 运行程序的设置和钩子，比如 `core.fsmonitor` 或 `pre-commit` 钩子，会在每条命令之后、以及后台进程运行期间每隔几秒被注释掉或改名，并告诉模型是哪些。工作区里的其他文件都可写，包括 `AGENTS.md` 和技能目录，这样 `git checkout` 之类的命令才能正常运行；之后的请求会把它们当作指令读取，命令对它们的改动和对其他文件的改动一样，会列在该步骤里。命令默认可以联网；在 设置 → 工作区与工具 中关闭“命令可以联网”后，命令只能访问本机（localhost），模型也会被告知。在 macOS 上，本机运行的代理也在可访问范围内，命令仍可能经由它连到外网；Linux 和 WSL 上的命令有自己独立的回环地址。搜索网页、读取网页工具和 MCP 服务器不受影响。如果想在执行前把关，可以在 设置 → 工作区与工具 → 执行前确认 中选择让命令和 MCP 工具、或者连同文件改动，都先等你确认（所有 MCP 工具都会询问，不论服务器怎么标注）；每次可以允许一次、在本次请求中都允许，或者拒绝，被拒绝的调用不会执行。
+模型运行的命令在沙箱里执行：可以读取系统和常用工具链，只能写工作区和命令自己的主目录、缓存目录。命令结束时，它启动的程序也一起结束，自行脱离成守护进程的也不例外；服务器和监视程序放在模型启动的终端里，一直运行到被停止或 Janus 退出。命令能找到登录 shell 的 `PATH` 上的程序（Homebrew、nvm、pyenv、Cargo 等），这些程序所在的文件夹可读，但你的主目录本身和 `.ssh` 这类存放密钥的文件夹始终不可读。提交使用你 git 配置里的姓名和邮箱；shell 配置文件里设置的软件包镜像（`GOPROXY`、`PIP_INDEX_URL`、`HF_ENDPOINT` 等）、`pip.conf`、`.npmrc` 或 Cargo 的 `[source]` 表也会沿用，含密码的除外；命令使用登录 shell 或系统设置里的代理（网络设置里另行指定的除外），并信任那里额外添加的根证书。每个工作区的主目录和缓存保存在用户缓存目录中，装好的工具和下载过的依赖下一条命令还能用。`.git/config` 和 `.git/hooks` 只读。工作区里其他仓库（嵌套、链接或裸仓库）中新加的、会让 git 运行程序的设置和钩子，比如 `core.fsmonitor` 或 `pre-commit` 钩子，会在每条命令之后、以及后台进程运行期间每隔几秒被注释掉或改名，并告诉模型是哪些。工作区里的其他文件都可写，包括 `AGENTS.md` 和技能目录，这样 `git checkout` 之类的命令才能正常运行；之后的请求会把它们当作指令读取，命令对它们的改动和对其他文件的改动一样，会列在该步骤里。命令默认可以联网；在 设置 → 工作区与工具 中关闭“命令可以联网”后，命令只能访问本机（localhost），模型也会被告知。在 macOS 上，本机运行的代理也在可访问范围内，命令仍可能经由它连到外网；Linux 和 WSL 上的命令有自己独立的回环地址。搜索网页、读取网页工具和 MCP 服务器不受影响。如果想在执行前把关，可以在 设置 → 工作区与工具 → 执行前确认 中选择让命令和 MCP 工具、或者连同文件改动，都先等你确认（所有 MCP 工具都会询问，不论服务器怎么标注）；每次可以允许一次、在本次请求中都允许，或者拒绝，被拒绝的调用不会执行。
 
 - macOS：系统自带（`sandbox-exec`），无需安装。
-- Windows：需要 WSL2，并在默认发行版中安装 Bubblewrap（在管理员 PowerShell 中运行 `wsl --install`，重启后在 WSL 终端里运行 `sudo apt install bubblewrap`）；命令里工作区位于 `/workspace`。没有 WSL 时，可以在“设置 → 工作区与工具”中改为在 Windows PowerShell 中运行命令：此时没有沙箱，每条命令运行前都会先询问。
-- Linux：需要 Bubblewrap（`sudo apt install bubblewrap`）；命令里工作区位于 `/workspace`。Ubuntu 23.10 起系统用 AppArmor 限制非特权用户命名空间，而 Bubblewrap 需要它；可以只为 `bwrap` 放开：
+- Windows：需要 WSL2，并在默认发行版中安装 Bubblewrap（在管理员 PowerShell 中运行 `wsl --install`，重启后在 WSL 终端里运行 `sudo apt install bubblewrap`）；命令里工作区位于 `/workspace`，Windows 上监听 `127.0.0.1` 的代理要通过 Windows 主机的地址访问（WSL 镜像 Windows 网络时除外），所以代理需要允许来自局域网的连接（例如 Clash 的“允许局域网”）。没有 WSL 时，可以在“设置 → 工作区与工具”中改为在 Windows PowerShell 中运行命令：此时没有沙箱，每条命令运行前都会先询问。
+- Linux：需要 Bubblewrap（`sudo apt install bubblewrap`）；命令看到的工作区就在它原来的位置，所以在工作区里建的虚拟环境在 Janus 内外都能用。Ubuntu 23.10 起系统用 AppArmor 限制非特权用户命名空间，而 Bubblewrap 需要它；可以只为 `bwrap` 放开：
 
 ```sh
 sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'

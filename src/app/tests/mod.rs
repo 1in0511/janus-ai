@@ -76,6 +76,7 @@ fn app() -> JanusApp {
         confirm: None,
         folders: None,
         quit_confirmed: false,
+        services_tab: false,
         unreadable: None,
         notice: None,
         crashes: 0,

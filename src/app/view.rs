@@ -641,6 +641,9 @@ impl JanusApp {
     }
 
     pub(super) fn settings_page(&mut self, context: &egui::Context) {
+        if std::mem::take(&mut self.services_tab) {
+            settings::show_services_tab(context);
+        }
         let info = self.data_info(context);
         let action = settings::show(
             context,
