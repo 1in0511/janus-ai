@@ -1711,6 +1711,7 @@ fn the_workspace_button_offers_the_folders_other_chats_used() {
     // A chat's own folder is not offered again.
     assert_eq!(app.recent_workspaces(1), std::slice::from_ref(&second));
 
+    crate::platform::editors::pretend_installed();
     let context = egui::Context::default();
     theme::apply(&context);
     chat_frame(&mut app, &context, vec![]);
@@ -1735,7 +1736,17 @@ fn the_workspace_button_offers_the_folders_other_chats_used() {
     };
     assert!(!shown(&output));
     chat_frame(&mut app, &context, click(&output, &name));
-    assert!(shown(&chat_frame(&mut app, &context, vec![])));
+    let output = chat_frame(&mut app, &context, vec![]);
+    assert!(shown(&output));
+    // And to open it in a code editor installed here.
+    chat_frame(&mut app, &context, click(&output, "在 Zed 中打开"));
+    assert_eq!(
+        crate::platform::editors::OPENED.with(|opened| opened.take()),
+        [(
+            "Zed",
+            vec![janus::paths::plain(&Workspace::open(&second).unwrap().root)]
+        )]
+    );
     std::fs::remove_dir_all(first).unwrap();
     std::fs::remove_dir_all(second).unwrap();
 }
@@ -2405,11 +2416,32 @@ fn a_changed_file_is_shown_or_its_path_copied_only_inside_the_chats_folder() {
         "{copied}"
     );
     assert!(std::path::Path::new(&copied).is_absolute(), "{copied}");
+    // In an editor: one that takes folders opens the file in the folder's window.
+    crate::platform::editors::pretend_installed();
+    let opened_in = || crate::platform::editors::OPENED.with(|opened| opened.take());
+    let plain = |path: &std::path::Path| janus::paths::plain(path);
+    let (_, _, toast) = ask(&mut app, FileAsk::Edit("src/main.rs".into(), 0));
+    assert_eq!(toast, None);
+    assert_eq!(
+        opened_in(),
+        [(
+            "VS Code",
+            vec![plain(&opened), plain(&opened.join("src/main.rs"))]
+        )]
+    );
+    ask(&mut app, FileAsk::Edit("src/main.rs".into(), 1));
+    assert_eq!(
+        opened_in(),
+        [("Zed", vec![plain(&opened.join("src/main.rs"))])]
+    );
     // Out of the folder, or gone: nothing opens, and the user is told.
     let outside = root.join("outside.txt").display().to_string();
     for path in ["../outside.txt", &outside, "src/gone.rs"] {
         let (shown, copied, toast) = ask(&mut app, FileAsk::Reveal(path.into()));
         assert!(shown.is_empty() && copied.is_none(), "{path}");
+        assert!(toast.is_some(), "{path}");
+        let (_, _, toast) = ask(&mut app, FileAsk::Edit(path.into(), 0));
+        assert!(opened_in().is_empty(), "{path}");
         assert!(toast.is_some(), "{path}");
     }
     std::fs::remove_dir_all(root).unwrap();

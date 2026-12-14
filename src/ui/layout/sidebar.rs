@@ -125,20 +125,23 @@ fn folder_names<'a>(chats: &[&'a Chat]) -> std::collections::HashMap<&'a std::pa
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| janus::paths::plain(folder).display().to_string())
     };
-    folders
+    let named: Vec<_> = folders
+        .into_iter()
+        .map(|folder| (folder, name(folder)))
+        .collect();
+    let mut uses = std::collections::HashMap::new();
+    for (_, name) in &named {
+        *uses.entry(name.as_str()).or_insert(0) += 1;
+    }
+    named
         .iter()
-        .map(|folder| {
-            let shared = folders
-                .iter()
-                .filter(|other| name(other) == name(folder))
-                .count()
-                > 1;
+        .map(|(folder, name)| {
             let parent = folder.parent().and_then(|parent| parent.file_name());
             let label = match parent {
-                Some(parent) if shared => {
-                    format!("{}/{}", parent.to_string_lossy(), name(folder))
+                Some(parent) if uses[name.as_str()] > 1 => {
+                    format!("{}/{name}", parent.to_string_lossy())
                 }
-                _ => name(folder),
+                _ => name.clone(),
             };
             (*folder, label)
         })

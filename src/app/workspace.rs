@@ -106,7 +106,7 @@ impl JanusApp {
         asked: crate::ui::components::execution_log::FileAsk,
     ) {
         use crate::ui::components::execution_log::FileAsk;
-        let (FileAsk::Reveal(path) | FileAsk::CopyPath(path)) = &asked;
+        let (FileAsk::Reveal(path) | FileAsk::CopyPath(path) | FileAsk::Edit(path, _)) = &asked;
         let Some(file) = self.changed_file(path) else {
             self.show_toast(
                 t!(
@@ -126,6 +126,24 @@ impl JanusApp {
             FileAsk::CopyPath(_) => {
                 context.copy_text(janus::paths::plain(&file).display().to_string());
                 self.show_toast(t!("已复制路径", "Path copied"), false);
+            }
+            FileAsk::Edit(_, editor) => {
+                if !file.exists() {
+                    self.show_toast(
+                        t!("这个文件已经不在了", "The file is no longer there"),
+                        true,
+                    );
+                    return;
+                }
+                let folder = self
+                    .current_index()
+                    .and_then(|index| self.state.chats[index].workspace.clone());
+                let editor = crate::platform::editors::installed().get(editor);
+                if let (Some(folder), Some(editor)) = (folder, editor)
+                    && let Err(error) = crate::platform::editors::open(editor, &folder, Some(&file))
+                {
+                    self.show_toast(&error, true);
+                }
             }
         }
     }

@@ -22,6 +22,8 @@ pub(crate) enum FileAsk {
     /// Show the file in the system's file manager.
     Reveal(String),
     CopyPath(String),
+    /// Open the file in the editor found at this place in `editors::installed`.
+    Edit(String, usize),
 }
 
 fn asked_id() -> egui::Id {
@@ -105,14 +107,23 @@ pub(super) fn show(
                     selected.as_deref() == Some(file.path),
                 );
                 ui.set_opacity(previous_opacity);
-                let items = [
+                let editors = super::super::workspace_picker::editor_labels();
+                let items: Vec<_> = [
                     MenuItem::new(super::super::workspace_picker::reveal_label(), Icon::Folder),
                     MenuItem::new(t!("复制路径", "Copy path"), Icon::Copy),
-                ];
+                ]
+                .into_iter()
+                .chain(
+                    editors
+                        .iter()
+                        .map(|label| MenuItem::new(label, Icon::CodeFile)),
+                )
+                .collect();
                 let asked = match atoms::context_menu(ui, &response, &items) {
                     Some(0) => Some(FileAsk::Reveal(file.path.to_owned())),
                     Some(1) => Some(FileAsk::CopyPath(file.path.to_owned())),
-                    _ => None,
+                    Some(index) => Some(FileAsk::Edit(file.path.to_owned(), index - 2)),
+                    None => None,
                 };
                 if let Some(asked) = asked {
                     ui.data_mut(|data| data.insert_temp(asked_id(), asked));

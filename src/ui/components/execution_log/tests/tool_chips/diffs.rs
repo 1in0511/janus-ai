@@ -193,12 +193,15 @@ fn a_changed_file_can_be_shown_in_its_folder_or_its_path_copied() {
     let context = egui::Context::default();
     theme::apply(&context);
     let trace = fixture();
+    crate::platform::editors::pretend_installed();
     for (item, asked) in [
         ("复制路径", FileAsk::CopyPath("page.html".into())),
         (
             crate::ui::components::workspace_picker::reveal_label(),
             FileAsk::Reveal("page.html".into()),
         ),
+        ("在 Zed 中打开", FileAsk::Edit("page.html".into(), 1)),
+        ("在 VS Code 中打开", FileAsk::Edit("page.html".into(), 0)),
     ] {
         // Away from the chip, so no diff shown on hover names the file too.
         frame(

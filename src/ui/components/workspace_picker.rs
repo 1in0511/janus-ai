@@ -10,6 +10,17 @@ pub(crate) enum Action {
     Open(PathBuf),
     /// Show the chat's folder in the system's file manager.
     Reveal,
+    /// Open the chat's folder in the editor found at this place in
+    /// `editors::installed`.
+    Edit(usize),
+}
+
+/// A menu item's label for each editor installed, in `editors::installed` order.
+pub(crate) fn editor_labels() -> Vec<String> {
+    crate::platform::editors::installed()
+        .iter()
+        .map(|editor| tf!("在 {} 中打开", "Open in {}", editor.name))
+        .collect()
 }
 
 /// What showing a folder in the file manager is called here.
@@ -31,6 +42,7 @@ pub(crate) fn show(
     recent: &[PathBuf],
 ) -> Option<Action> {
     let mut action = None;
+    let editors = editor_labels();
     ui.spacing_mut().item_spacing.x = 2.;
     let label = workspace
         .and_then(|path| path.file_name())
@@ -79,13 +91,20 @@ pub(crate) fn show(
                 Icon::New,
             )))
             .chain(workspace.map(|_| MenuItem::new(reveal_label(), Icon::Folder)))
+            .chain(
+                editors
+                    .iter()
+                    .filter(|_| workspace.is_some())
+                    .map(|label| MenuItem::new(label, Icon::CodeFile)),
+            )
             .collect();
         match atoms::menu_below(ui, &response, &items, 240.) {
             Some(index) if index < recent.len() => {
                 action = Some(Action::Open(recent[index].clone()))
             }
             Some(index) if index == recent.len() => action = Some(Action::Choose),
-            Some(_) => action = Some(Action::Reveal),
+            Some(index) if index == recent.len() + 1 => action = Some(Action::Reveal),
+            Some(index) => action = Some(Action::Edit(index - recent.len() - 2)),
             None => {}
         }
     }
@@ -98,20 +117,26 @@ pub(crate) fn show(
             )
             .into()
         });
-    match atoms::context_menu(
-        ui,
-        &response,
-        &[
-            MenuItem::new(t!("更换工作区…", "Change workspace…"), Icon::Folder),
-            MenuItem::new(t!("移除工作区", "Remove workspace"), Icon::Close)
-                .enabled(workspace.is_some()),
-            MenuItem::new(reveal_label(), Icon::Folder).enabled(workspace.is_some()),
-        ],
-    ) {
+    let items: Vec<MenuItem<'_>> = [
+        MenuItem::new(t!("更换工作区…", "Change workspace…"), Icon::Folder),
+        MenuItem::new(t!("移除工作区", "Remove workspace"), Icon::Close)
+            .enabled(workspace.is_some()),
+        MenuItem::new(reveal_label(), Icon::Folder).enabled(workspace.is_some()),
+    ]
+    .into_iter()
+    .chain(
+        editors
+            .iter()
+            .filter(|_| workspace.is_some())
+            .map(|label| MenuItem::new(label, Icon::CodeFile)),
+    )
+    .collect();
+    match atoms::context_menu(ui, &response, &items) {
         Some(0) => action = Some(Action::Choose),
         Some(1) => action = Some(Action::Clear),
         Some(2) => action = Some(Action::Reveal),
-        _ => {}
+        Some(index) => action = Some(Action::Edit(index - 3)),
+        None => {}
     }
     response.tooltip(tooltip);
     if workspace.is_some()

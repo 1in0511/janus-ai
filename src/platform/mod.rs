@@ -1,6 +1,7 @@
 pub(crate) mod command_line;
 pub(crate) mod copied;
 pub(crate) mod disk;
+pub(crate) mod editors;
 pub(crate) mod encoding;
 pub(crate) mod login;
 #[cfg(target_os = "macos")]
