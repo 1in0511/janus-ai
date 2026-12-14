@@ -166,6 +166,48 @@ async fn a_command_that_plants_a_program_in_a_nested_repository_has_it_disabled(
     assert!(output.get("git_settings_disabled").is_none(), "{output}");
 }
 
+#[test]
+fn sweeps_at_the_same_time_disable_and_report_a_setting_once() {
+    let fixture = Fixture::new();
+    let session = fixture.session.clone();
+    let config = session.workspace().root.join("lib/.git/config");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::create_dir_all(config.with_file_name("objects")).unwrap();
+    fs::create_dir_all(config.with_file_name("refs")).unwrap();
+    fs::write(config.with_file_name("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(&config, "[core]\n\tbare = false\n").unwrap();
+    session
+        .0
+        .git_baseline
+        .get_or_init(|| git_guard::baseline(&session.workspace().root));
+    // As the background watch sweeps while a command's own sweep takes what was found:
+    // whichever finds the setting, it is told once, with that command.
+    for round in 0..20 {
+        fs::write(
+            &config,
+            format!("[core]\n\tbare = false\n\tfsmonitor = ./run-me-{round}.sh\n"),
+        )
+        .unwrap();
+        let start = Arc::new(std::sync::Barrier::new(5));
+        let watches: Vec<_> = (0..4)
+            .map(|_| {
+                let (session, start) = (session.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    session.sweep_git(false)
+                })
+            })
+            .collect();
+        start.wait();
+        let mut told = session.sweep_git(true);
+        for watch in watches {
+            assert!(watch.join().unwrap().is_empty());
+        }
+        told.extend(session.sweep_git(true));
+        assert_eq!(told, ["lib/.git/config: core.fsmonitor"], "round {round}");
+    }
+}
+
 #[tokio::test]
 async fn a_repository_laid_out_with_the_file_tools_has_its_programs_disabled() {
     let fixture = Fixture::new();

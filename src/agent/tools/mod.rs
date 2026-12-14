@@ -201,7 +201,7 @@ impl SessionTools {
     pub(crate) fn shutdown(&self) {
         self.0.closed.send_replace(true);
         self.0.terminals.shutdown();
-        self.sweep_git();
+        self.sweep_git(false);
     }
     pub(crate) fn set_network(&self, network: &crate::domain::settings::NetworkSettings) {
         let cut_off = {
@@ -464,23 +464,30 @@ impl SessionTools {
         message
     }
     /// Disable git settings and hooks that commands added since the first one; a
-    /// background process may have written them after its tool call returned.
-    fn sweep_git(&self) -> Vec<String> {
-        let Some(baseline) = self.0.git_baseline.get() else {
-            return Vec::new();
-        };
-        let sandboxed = !self.0.network.locked().native_commands();
-        let disabled = git_guard::sweep(&self.0.workspace.root, baseline, sandboxed);
-        if !disabled.is_empty() {
-            crate::trace::event(|| json!({"event":"git_guard","disabled":disabled}));
+    /// background process may have written them after its tool call returned. What is
+    /// disabled is kept to be told with the next command's result, and, with `take`,
+    /// everything kept so far is returned. Sweeps run one at a time, under the lock on
+    /// what they keep, so the background watch and a command's own sweep never both
+    /// disable, and report, the same setting.
+    fn sweep_git(&self, take: bool) -> Vec<String> {
+        let mut swept = self.0.swept_meanwhile.locked();
+        if let Some(baseline) = self.0.git_baseline.get() {
+            let sandboxed = !self.0.network.locked().native_commands();
+            let disabled = git_guard::sweep(&self.0.workspace.root, baseline, sandboxed);
+            if !disabled.is_empty() {
+                crate::trace::event(|| json!({"event":"git_guard","disabled":disabled}));
+            }
+            swept.extend(disabled);
         }
-        disabled
+        match take {
+            true => std::mem::take(&mut *swept),
+            false => Vec::new(),
+        }
     }
     /// Sweeps once a request is stopped, whatever its command was doing; what is
     /// disabled is reported with the next command's result.
     pub(crate) fn sweep_after_stop(&self) {
-        let disabled = self.sweep_git();
-        self.0.swept_meanwhile.locked().extend(disabled);
+        self.sweep_git(false);
     }
     /// Sweeps every few seconds while the session's background processes run: one can
     /// add a hook after its tool call returned, and the user may run git before the next
@@ -509,8 +516,7 @@ impl SessionTools {
                                 .any(|process| process.status.active()))
                 };
                 let still = running();
-                let disabled = tools.sweep_git();
-                tools.0.swept_meanwhile.locked().extend(disabled);
+                tools.sweep_git(false);
                 if !still {
                     tools.0.watching.store(false, Ordering::Release);
                     // A process started meanwhile found the watch still on.
@@ -522,7 +528,7 @@ impl SessionTools {
         });
     }
     pub(crate) async fn prepare(&self) -> Result<(), String> {
-        self.sweep_git();
+        self.sweep_git(false);
         let servers = self.0.mcp.locked().clone();
         let remote = if servers.is_empty() || !self.group_allowed("mcp") {
             Vec::new()
@@ -771,9 +777,8 @@ impl SessionTools {
             if name == "start_process" {
                 self.watch_processes();
             }
-            let mut disabled = std::mem::take(&mut *self.0.swept_meanwhile.locked());
-            disabled.extend(put_back);
-            disabled.extend(self.sweep_git());
+            let mut disabled = put_back;
+            disabled.extend(self.sweep_git(true));
             if !disabled.is_empty()
                 && let Ok(Value::Object(mut output)) = serde_json::from_str(&result.output)
             {

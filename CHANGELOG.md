@@ -176,6 +176,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - A name on the internet that answered with a local address, at once or on a later lookup, took a page read for the model to this computer or the local network; over a direct connection, a page now goes only where its name first led, and a name it redirects to must lead to the internet.
   - On macOS, commands could use the clipboard, start or drive other apps through `open` or Apple events, and read the databases and logs Homebrew's services keep in its `var` folder; none of these is reachable from the sandbox now.
   - A file tool's write that a process running meanwhile turned into `.git` by swapping a folder for a link could change the repository's own config or hooks, which commands cannot; what changes there during a file tool's write is put back.
+  - A git setting a command planted could be reported twice, with that command and again with the next one, when the background check found it at the moment the command's own check did; checks now run one at a time and each setting is told once.
 
 - First start, packaging and the READMEs, from a review of what a new user meets:
   - A key pasted into the first service, still on the OpenAI preset, left the address empty and Test connection greyed out without saying why; the key now fills in the provider's address, and the button says when an address is missing.
