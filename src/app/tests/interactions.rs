@@ -2217,3 +2217,51 @@ fn escape_lets_chats_picked_in_the_sidebar_go() {
     );
     assert!(app.marked.is_empty());
 }
+
+#[test]
+fn a_changed_file_is_shown_or_its_path_copied_only_inside_the_chats_folder() {
+    use crate::ui::components::execution_log::FileAsk;
+    let mut app = app();
+    let root = crate::workspace::fixture();
+    let project = root.join("project");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(root.join("outside.txt"), "secret\n").unwrap();
+    let opened = crate::workspace::Workspace::open(&project).unwrap().root;
+    app.state.chats[0].set_workspace(Some(opened.clone()));
+    let context = egui::Context::default();
+    let ask = |app: &mut JanusApp, asked: FileAsk| {
+        let output = context.run(egui::RawInput::default(), |context| {
+            app.file_asked(context, asked.clone())
+        });
+        let shown = crate::app::settings_data::SHOWN.with(|shown| shown.take());
+        let copied = output
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            });
+        let toast = app.toast.take().map(|toast| toast.message);
+        (shown, copied, toast)
+    };
+    let (shown, _, toast) = ask(&mut app, FileAsk::Reveal("src/main.rs".into()));
+    assert_eq!(shown, [opened.join("src/main.rs")]);
+    assert_eq!(toast, None);
+    let (_, copied, _) = ask(&mut app, FileAsk::CopyPath("./src/main.rs".into()));
+    let copied = copied.expect("the path is copied");
+    assert!(
+        std::path::Path::new(&copied).ends_with("src/main.rs"),
+        "{copied}"
+    );
+    assert!(std::path::Path::new(&copied).is_absolute(), "{copied}");
+    // Out of the folder, or gone: nothing opens, and the user is told.
+    let outside = root.join("outside.txt").display().to_string();
+    for path in ["../outside.txt", &outside, "src/gone.rs"] {
+        let (shown, copied, toast) = ask(&mut app, FileAsk::Reveal(path.into()));
+        assert!(shown.is_empty() && copied.is_none(), "{path}");
+        assert!(toast.is_some(), "{path}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

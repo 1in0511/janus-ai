@@ -1,6 +1,7 @@
 mod details;
 mod diff_preview;
 mod files;
+pub(crate) use files::{FileAsk, take_file_ask};
 mod row;
 
 use crate::{

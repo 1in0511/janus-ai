@@ -1,7 +1,11 @@
 use super::diff_preview;
 use crate::{
     domain::{changes::FileChange, execution::Step},
-    ui::{atoms, content, theme::trace_body_font_size},
+    ui::{
+        atoms::{self, Icon, MenuItem},
+        content,
+        theme::trace_body_font_size,
+    },
 };
 use eframe::egui::{self, RichText};
 use std::collections::HashMap;
@@ -10,6 +14,27 @@ pub(super) struct Change<'a> {
     pub path: &'a str,
     pub before: Option<&'a str>,
     pub after: &'a str,
+}
+
+/// What a changed file's menu asks of the app, which knows the folder its path is in.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum FileAsk {
+    /// Show the file in the system's file manager.
+    Reveal(String),
+    CopyPath(String),
+}
+
+fn asked_id() -> egui::Id {
+    egui::Id::new("changed-file-ask")
+}
+
+/// What a changed file's menu asked for this frame, once.
+pub(crate) fn take_file_ask(context: &egui::Context) -> Option<FileAsk> {
+    context.data_mut(|data| {
+        let asked = data.get_temp::<FileAsk>(asked_id());
+        data.remove::<FileAsk>(asked_id());
+        asked
+    })
 }
 
 pub(super) fn collect(steps: &[Step]) -> Vec<Change<'_>> {
@@ -80,6 +105,18 @@ pub(super) fn show(
                     selected.as_deref() == Some(file.path),
                 );
                 ui.set_opacity(previous_opacity);
+                let items = [
+                    MenuItem::new(super::super::workspace_picker::reveal_label(), Icon::Folder),
+                    MenuItem::new(t!("复制路径", "Copy path"), Icon::Copy),
+                ];
+                let asked = match atoms::context_menu(ui, &response, &items) {
+                    Some(0) => Some(FileAsk::Reveal(file.path.to_owned())),
+                    Some(1) => Some(FileAsk::CopyPath(file.path.to_owned())),
+                    _ => None,
+                };
+                if let Some(asked) = asked {
+                    ui.data_mut(|data| data.insert_temp(asked_id(), asked));
+                }
                 if response.clicked() {
                     selected = if selected.as_deref() == Some(file.path) {
                         None
@@ -87,9 +124,11 @@ pub(super) fn show(
                         Some(file.path.into())
                     };
                 }
+                // Not under the chip's menu, which it would cover.
                 if ui.is_enabled()
                     && (response.hovered() || response.has_focus())
                     && response.rect.intersects(ui.clip_rect())
+                    && !ui.memory(|memory| memory.any_popup_open())
                 {
                     hovered = Some((index, response.rect, diff));
                 }

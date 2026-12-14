@@ -97,3 +97,54 @@ impl JanusApp {
         }
     }
 }
+
+impl JanusApp {
+    /// What a changed file's menu asked for, of the file in the open chat's folder.
+    pub(super) fn file_asked(
+        &mut self,
+        context: &eframe::egui::Context,
+        asked: crate::ui::components::execution_log::FileAsk,
+    ) {
+        use crate::ui::components::execution_log::FileAsk;
+        let (FileAsk::Reveal(path) | FileAsk::CopyPath(path)) = &asked;
+        let Some(file) = self.changed_file(path) else {
+            self.show_toast(
+                t!(
+                    "这个文件不在对话的文件夹中",
+                    "The file is not in the chat's folder"
+                ),
+                true,
+            );
+            return;
+        };
+        match asked {
+            FileAsk::Reveal(_) => {
+                if let Err(error) = super::settings_data::show_file(&file) {
+                    self.show_toast(error, true);
+                }
+            }
+            FileAsk::CopyPath(_) => {
+                context.copy_text(janus::paths::plain(&file).display().to_string());
+                self.show_toast(t!("已复制路径", "Path copied"), false);
+            }
+        }
+    }
+
+    /// A changed file's path, as a reply shows it, in the open chat's folder: none
+    /// when the chat has no folder or the path would lead out of it.
+    fn changed_file(&self, path: &str) -> Option<std::path::PathBuf> {
+        let root = self
+            .current_index()
+            .and_then(|index| self.state.chats[index].workspace.clone())?;
+        let relative = std::path::Path::new(path);
+        relative
+            .components()
+            .all(|part| {
+                matches!(
+                    part,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            })
+            .then(|| root.join(relative))
+    }
+}

@@ -187,3 +187,43 @@ fn a_diff_hover_near_the_bottom_is_painted_above_the_chip_outside_the_parent_cli
         assert!(position.y > 12. && position.y < 248.);
     }
 }
+
+#[test]
+fn a_changed_file_can_be_shown_in_its_folder_or_its_path_copied() {
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let trace = fixture();
+    for (item, asked) in [
+        ("复制路径", FileAsk::CopyPath("page.html".into())),
+        (
+            crate::ui::components::workspace_picker::reveal_label(),
+            FileAsk::Reveal("page.html".into()),
+        ),
+    ] {
+        // Away from the chip, so no diff shown on hover names the file too.
+        frame(
+            &context,
+            &trace,
+            vec![egui::Event::PointerMoved(egui::pos2(880., 620.))],
+        );
+        let initial = advance(&context, &trace, 24);
+        let chip = point(&initial, "page.html");
+        let mut events = click(chip);
+        for event in &mut events {
+            if let egui::Event::PointerButton { button, .. } = event {
+                *button = egui::PointerButton::Secondary;
+            }
+        }
+        frame(&context, &trace, events);
+        let menu = advance(&context, &trace, 4);
+        frame(&context, &trace, click(point(&menu, item)));
+        assert_eq!(
+            crate::ui::components::execution_log::take_file_ask(&context),
+            Some(asked)
+        );
+        assert_eq!(
+            crate::ui::components::execution_log::take_file_ask(&context),
+            None
+        );
+    }
+}

@@ -421,6 +421,60 @@ pub(super) fn open_folder(directory: &std::path::Path) -> Result<(), &'static st
     show_folder(directory)
 }
 
+/// Shows `file` chosen in its folder in the system's file manager, which opens nothing:
+/// on Linux, where file managers have no one way to be told which file to choose, the
+/// folder it is in.
+pub(super) fn show_file(file: &std::path::Path) -> Result<(), &'static str> {
+    if file.symlink_metadata().is_err() {
+        return Err(t!("这个文件已经不在了", "The file is no longer there"));
+    }
+    #[cfg(test)]
+    {
+        SHOWN.with(|shown| shown.borrow_mut().push(file.to_path_buf()));
+        Ok(())
+    }
+    #[cfg(all(not(test), target_os = "macos"))]
+    {
+        let mut command = std::process::Command::new("/usr/bin/open");
+        command.arg("-R").arg(file);
+        run(command)
+    }
+    #[cfg(all(not(test), target_os = "windows"))]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer takes the file after `/select,` in quotes of its own, and not
+        // Windows' long-path form, `\\?\C:\…`.
+        let mut command = std::process::Command::new("explorer");
+        command.raw_arg(format!(
+            "/select,\"{}\"",
+            janus::paths::plain(file).display()
+        ));
+        run(command)
+    }
+    #[cfg(all(not(test), not(any(target_os = "macos", target_os = "windows"))))]
+    {
+        show_folder(file.parent().unwrap_or(file))
+    }
+}
+
+#[cfg(all(not(test), any(target_os = "macos", target_os = "windows")))]
+fn run(mut command: std::process::Command) -> Result<(), &'static str> {
+    let mut child = command
+        .spawn()
+        .map_err(|_| t!("无法打开文件夹", "Could not open the folder"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The files tests have asked to show: they never open a file manager.
+    pub(super) static SHOWN: std::cell::RefCell<Vec<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Shows `directory`, which is there, in the system's file manager. A folder is only
 /// ever opened, never a file, which the system might run.
 pub(super) fn show_folder(directory: &std::path::Path) -> Result<(), &'static str> {
