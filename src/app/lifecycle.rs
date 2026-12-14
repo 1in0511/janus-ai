@@ -94,9 +94,9 @@ impl eframe::App for JanusApp {
         for (_, job) in self.active.drain() {
             let _ = job.cancel.send(());
         }
-        self.dirty = true;
-        if let Err(error) = self.save_state() {
-            eprintln!("janus: {error}");
+        let folder = self.data_folder();
+        if let Some(path) = self.save_before_quit(&folder) {
+            eprintln!("janus: the chats were kept in {}", path.display());
         }
     }
 }
@@ -232,7 +232,8 @@ impl JanusApp {
                 .as_ref()
                 .filter(|_| !kept)
                 .and_then(crate::storage::Store::latest_backup);
-            let (mut set_aside, mut open, mut restore) = (false, false, false);
+            let (mut set_aside, mut open, mut restore, mut dismissed) =
+                (false, false, false, false);
             egui::TopBottomPanel::bottom("notice").show(context, |ui| {
                 ui.add(egui::Label::new(notice).wrap());
                 if unreadable {
@@ -262,8 +263,16 @@ impl JanusApp {
                             .clicked();
                         open = ui.button(t!("打开数据目录", "Open data folder")).clicked();
                     });
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        open = ui.button(t!("打开数据目录", "Open data folder")).clicked();
+                        dismissed = ui.button(t!("知道了", "Dismiss")).clicked();
+                    });
                 }
             });
+            if dismissed {
+                self.notice = None;
+            }
             if restore {
                 self.restore_backup();
             } else if set_aside {

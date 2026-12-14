@@ -144,6 +144,13 @@ impl JanusApp {
         if app.current_index().is_none() {
             app.new_chat();
         }
+        let unsaved = super::persistence::unsaved_at_quit(&app.data_folder());
+        if let Some(said) = super::persistence::unsaved_notice(&unsaved) {
+            app.notice = Some(match app.notice.take() {
+                Some(notice) => format!("{notice}\n\n{said}"),
+                None => said,
+            });
+        }
         theme::apply(&cc.egui_ctx);
         theme::apply_preferences(&cc.egui_ctx, app.state.settings.preferences);
         // The size the interface was zoomed to last time (Cmd or Ctrl with + and −).

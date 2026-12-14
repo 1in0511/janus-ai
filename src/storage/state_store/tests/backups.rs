@@ -198,6 +198,38 @@ fn a_database_found_empty_beside_its_copies_is_not_read_as_a_fresh_start() {
 }
 
 #[test]
+fn a_database_gone_from_beside_its_copies_is_not_read_as_a_fresh_start() {
+    // Read as one, its attachments were swept away on the next start and its copies
+    // pushed out of `backups/` by those of the new history a few days later.
+    let store = store();
+    let state = fixture();
+    store.save(&state).unwrap();
+    store.back_up();
+    store.load().unwrap();
+    fs::remove_file(&store.path).unwrap();
+    let Err(error) = store.load() else {
+        panic!("a missing database read as a fresh start");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert!(error.to_string().contains("每日副本"));
+    store.restore_latest().unwrap();
+    assert_state(&Store::new(store.path.clone()).load().unwrap(), &state);
+
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+
+    // Starting afresh instead keeps the copies aside.
+    let store = self::store();
+    store.save(&state).unwrap();
+    store.back_up();
+    store.load().unwrap();
+    fs::remove_file(&store.path).unwrap();
+    assert!(store.load().is_err());
+    let aside = store.set_aside().unwrap();
+    assert!(aside.join("backups").read_dir().unwrap().next().is_some());
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn no_copy_is_made_where_it_would_leave_too_little_room_to_save() {
     const MIB: u64 = 1 << 20;
     assert!(room_for_backup(10 * MIB, Some(200 * MIB)));

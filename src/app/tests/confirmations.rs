@@ -228,6 +228,43 @@ fn redoing_the_latest_exchange_needs_no_confirmation() {
 }
 
 #[test]
+fn editing_a_message_whose_earlier_replies_were_kept_asks_first() {
+    let mut app = app();
+    app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
+    exchanges(&mut app, 2);
+    // The last reply was written again once: two replies are kept for the message.
+    let chat = &mut app.state.chats[0];
+    chat.restart_from(2, "question 1").unwrap();
+    chat.messages.last_mut().unwrap().content = "answer 1, again".into();
+    chat.finish(None);
+    assert_eq!(chat.versions[&2].count(), 2);
+
+    // Editing the message would drop both, so it waits for the user.
+    app.request_restart(2, "question 1, reworded".into(), true, None);
+    match &app.confirm {
+        Some(Pending::Restart { later, dropped, .. }) => assert_eq!((*later, *dropped), (0, 2)),
+        _ => panic!("dropping kept replies should wait for confirmation"),
+    }
+    assert_eq!(app.state.chats[0].messages[2].content, "question 1");
+    assert!(app.active.is_empty());
+    // Continuing in a new chat leaves both replies where they were.
+    let pending = app.confirm.take().unwrap();
+    app.in_new_chat(pending);
+    assert_eq!(app.state.chats.len(), 2);
+    let original = app.state.chats.iter().find(|chat| chat.id == 1).unwrap();
+    assert_eq!(original.versions[&2].count(), 2);
+    assert_eq!(original.messages[2].content, "question 1");
+    app.stop(app.state.selected.unwrap());
+
+    // Regenerating keeps them, and asks nothing.
+    app.state.selected = Some(1);
+    app.request_restart(2, "question 1".into(), false, None);
+    assert!(app.confirm.is_none());
+    assert!(app.active.contains_key(&1));
+    app.stop(1);
+}
+
+#[test]
 fn escape_on_an_idle_chat_keeps_its_background_processes() {
     let mut app = app();
     let root = crate::workspace::fixture();

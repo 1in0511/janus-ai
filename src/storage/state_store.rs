@@ -97,12 +97,18 @@ impl Store {
 
     pub(crate) fn load(&self) -> io::Result<SavedState> {
         self.wait()?;
+        // Only a database that once held something has daily copies: one gone or found
+        // empty beside them lost its data, and reading that as a fresh start would sweep
+        // its attachments away on the next start and save over its copies in a few days.
         if !self.path.try_exists()? {
+            if self.latest_backup().is_some() {
+                return Err(io::Error::other(t!(
+                    "历史记录文件不见了，但数据目录里还有每日副本",
+                    "The history file is missing, but the data folder still has daily copies"
+                )));
+            }
             return Ok(SavedState::default());
         }
-        // Only a database that once held something has daily copies: one found empty
-        // beside them lost its data, and reading it as a fresh start would save over it
-        // until the copies age out.
         if database::blank(&self.path)? && self.latest_backup().is_some() {
             return Err(io::Error::other(t!(
                 "历史记录文件是空的，但数据目录里还有每日副本",
@@ -186,11 +192,17 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => return Err(error),
         };
-        if let Err(error) = fs::rename(&self.path, backup.join(name)) {
-            if journal_moved {
-                let _ = fs::rename(&moved_journal, &journal);
+        match fs::rename(&self.path, backup.join(name)) {
+            Ok(()) => {}
+            // A history file that is gone has nothing to move; its attachments and
+            // copies went aside above all the same.
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !self.path.try_exists()? => {}
+            Err(error) => {
+                if journal_moved {
+                    let _ = fs::rename(&moved_journal, &journal);
+                }
+                return Err(error);
             }
-            return Err(error);
         }
         self.revisions.borrow_mut().clear();
         Ok(backup)

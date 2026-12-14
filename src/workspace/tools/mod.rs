@@ -285,7 +285,8 @@ impl Workspace {
             let before = tokio::task::spawn_blocking(move || {
                 let snapshots = super::snapshots::Snapshots::open(&workspace)?;
                 let tree = snapshots.take()?;
-                Some((snapshots, tree))
+                let outside = snapshots.outside();
+                Some((snapshots, tree, outside))
             })
             .await
             .ok()
@@ -294,9 +295,16 @@ impl Workspace {
             let mut changes = Vec::new();
             let root = self.root.clone();
             let changed = match before {
-                Some((snapshots, before)) => tokio::task::spawn_blocking(move || {
+                Some((snapshots, before, outside)) => tokio::task::spawn_blocking(move || {
                     let after = snapshots.take()?;
                     let mut changed = snapshots.changes(&before, &after);
+                    // Large and ignored files it changed or removed are not in the
+                    // snapshots, and undo cannot put them back either.
+                    changed.untracked += outside
+                        .changed(&root)
+                        .iter()
+                        .filter(|path| !changed.created.contains(path))
+                        .count();
                     // What undo cannot put back is copied from the snapshot before it.
                     let mut keeper = kept::Keeper::new(&root);
                     for (path, bytes) in std::mem::take(&mut changed.lost) {

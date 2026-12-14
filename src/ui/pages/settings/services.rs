@@ -37,37 +37,20 @@ pub(super) fn show(
         }
         // Removing a service drops its key and settings, so it takes a second click
         // within a few seconds.
-        let armed_id = egui::Id::new(("remove-service-armed", draft.id));
-        let now = ui.input(|input| input.time);
-        let armed = ui
-            .data(|data| data.get_temp::<f64>(armed_id))
-            .is_some_and(|at| now - at < 3.);
-        let label = if armed {
-            t!("确认移除", "Confirm removal")
-        } else {
-            t!("移除服务", "Remove service")
-        };
-        let button = if armed {
-            // Repaint so the button turns back once the few seconds are up.
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(250));
-            egui::Button::new(RichText::new(label).color(theme::palette(ui.ctx()).error_text()))
-        } else {
-            egui::Button::new(label)
-        };
-        if ui.add_enabled(draft.can_remove_service(), button).clicked() {
-            if armed {
-                ui.data_mut(|data| data.remove::<f64>(armed_id));
-                action.edited |= draft.remove_service();
-                selected = draft.id;
-                // A service added next may take the removed one's id.
-                ui.data_mut(|data| {
-                    let generation = data.get_temp_mut_or_default::<u64>(generation_id);
-                    *generation += 1;
-                });
-            } else {
-                ui.data_mut(|data| data.insert_temp(armed_id, now));
-            }
+        if atoms::remove_button(
+            ui,
+            egui::Id::new(("remove-service-armed", draft.id)),
+            t!("移除服务", "Remove service"),
+            t!("确认移除", "Confirm removal"),
+            draft.can_remove_service(),
+        ) {
+            action.edited |= draft.remove_service();
+            selected = draft.id;
+            // A service added next may take the removed one's id.
+            ui.data_mut(|data| {
+                let generation = data.get_temp_mut_or_default::<u64>(generation_id);
+                *generation += 1;
+            });
         }
     });
     if selected != draft.id {

@@ -18,7 +18,8 @@ pub(crate) struct UndoReach {
     /// Some changes were found by comparing the workspace before and after a command,
     /// so they include edits made by anyone while it ran.
     pub from_command: bool,
-    /// Changed files that were not recorded: binary, too large, new or past the limits.
+    /// Changed files that were not recorded: binary, too large, Git-ignored, new or past
+    /// the limits.
     pub left: usize,
     /// Of those deleted or written over, how many were copied to the kept-files folder.
     pub kept: usize,

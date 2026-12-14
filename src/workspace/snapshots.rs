@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex, MutexGuard, OnceLock},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// Files larger than this are left out, as the file tools leave them.
@@ -37,6 +37,8 @@ const ATTRIBUTES: &str = "* -text -filter -ident -working-tree-encoding\n";
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 /// How long a workspace found too large is left alone before it is tried again.
 const TOO_LARGE_FOR: Duration = Duration::from_secs(60 * 60);
+/// The files and folders left out of a snapshot that are noted, at most.
+const MAX_OUTSIDE: usize = 2_000;
 
 pub(crate) struct Snapshots {
     git: PathBuf,
@@ -45,6 +47,50 @@ pub(crate) struct Snapshots {
     /// Held while Git works in the store: its index takes one writer, and a lock left
     /// by a stopped Git is only cleared while no other is at work there.
     writing: Arc<Mutex<()>>,
+    /// The files the last snapshot left out as too large or unreadable, as they were.
+    left_out: Mutex<Vec<(String, Noted)>>,
+}
+
+/// A file or folder as it was when noted.
+#[derive(Clone, Copy, PartialEq)]
+enum Noted {
+    File(u64, Option<SystemTime>),
+    Folder,
+}
+
+impl Noted {
+    fn of(path: &Path) -> Option<Self> {
+        let metadata = std::fs::symlink_metadata(path).ok()?;
+        if metadata.is_dir() {
+            Some(Noted::Folder)
+        } else if metadata.is_file() {
+            Some(Noted::File(metadata.len(), metadata.modified().ok()))
+        } else {
+            None
+        }
+    }
+}
+
+/// What snapshots leave out and a command can still change or delete: files past the
+/// size limit, files the workspace's ignore rules hide, such as `.env`, and folders they
+/// hide whole, such as `node_modules`. Undo cannot put these back, but one a command
+/// changed or removed is still counted among what it cannot, rather than not at all.
+#[derive(Default)]
+pub(crate) struct Outside(Vec<(String, Noted)>);
+
+impl Outside {
+    /// Those under `root` changed or gone since they were noted, by path; a folder
+    /// counts only once it is gone.
+    pub(crate) fn changed(&self, root: &Path) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(path, noted)| match (noted, Noted::of(&root.join(path))) {
+                (Noted::Folder, now) => now != Some(Noted::Folder),
+                (noted, now) => now != Some(*noted),
+            })
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -163,6 +209,7 @@ impl Snapshots {
             writing: writing(&store),
             store,
             root: workspace.root.clone(),
+            left_out: Mutex::default(),
         };
         snapshots.prepare(busy).then_some(snapshots)
     }
@@ -199,6 +246,48 @@ impl Snapshots {
             && std::fs::write(info.join("exclude"), EXCLUDE).is_ok()
             && std::fs::write(info.join("attributes"), ATTRIBUTES).is_ok()
             && std::fs::write(marker, "").is_ok()
+    }
+
+    /// What the snapshot taken last left out, and what the workspace's ignore rules
+    /// hide, as it is now; see [`Outside`].
+    pub(crate) fn outside(&self) -> Outside {
+        let mut noted = std::mem::take(
+            &mut *self
+                .left_out
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        let listed = self.run(
+            &[
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ],
+            None,
+        );
+        for path in listed
+            .iter()
+            .flat_map(|listed| listed.split(|byte| *byte == 0))
+        {
+            if noted.len() >= MAX_OUTSIDE {
+                break;
+            }
+            let Ok(path) = std::str::from_utf8(path) else {
+                continue;
+            };
+            let path = path.trim_end_matches('/');
+            // The Finder rewrites these whenever a folder is looked at.
+            if path.is_empty() || path.rsplit('/').next() == Some(".DS_Store") {
+                continue;
+            }
+            if let Some(now) = Noted::of(&self.root.join(path)) {
+                noted.push((path.to_owned(), now));
+            }
+        }
+        Outside(noted)
     }
 
     /// Takes in the workspace as it is now and names the snapshot, or `None` when it
@@ -269,12 +358,24 @@ impl Snapshots {
         }
         let mut update = Vec::new();
         let mut leave_out = Vec::new();
+        let mut noted = Vec::new();
         for path in paths {
             let Some(relative) = std::str::from_utf8(path).ok() else {
                 continue;
             };
             let path_here = self.root.join(relative);
-            let target = match std::fs::symlink_metadata(&path_here) {
+            let metadata = std::fs::symlink_metadata(&path_here);
+            if let Ok(metadata) = &metadata
+                && metadata.is_file()
+                && metadata.len() > MAX_FILE
+                && noted.len() < MAX_OUTSIDE
+            {
+                noted.push((
+                    relative.to_owned(),
+                    Noted::File(metadata.len(), metadata.modified().ok()),
+                ));
+            }
+            let target = match metadata {
                 Ok(metadata) if metadata.is_symlink() => &mut update,
                 // A file Git cannot read would stop the whole update.
                 Ok(metadata)
@@ -290,6 +391,10 @@ impl Snapshots {
             target.extend_from_slice(path);
             target.push(0);
         }
+        *self
+            .left_out
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = noted;
         if !leave_out.is_empty()
             && self
                 .run(

@@ -52,15 +52,44 @@ impl Chat {
             .messages
             .get(reply_at)
             .filter(|reply| reply.role == Role::Assistant && !reply.content.trim().is_empty());
+        let mut kept = None;
         if reply.is_some() {
             let shown = versions.shown.min(versions.others.len());
             versions.others.insert(shown, self.reply_version(reply_at));
+            kept = Some(shown);
         }
+        // The oldest goes, unless it is the reply shown until now, which the user went
+        // back to: the next oldest goes instead.
         while versions.others.len() >= MAX_VERSIONS {
-            versions.others.remove(0);
+            let oldest = usize::from(kept == Some(0));
+            versions.others.remove(oldest);
+            if let Some(at) = kept.as_mut()
+                && *at > oldest
+            {
+                *at -= 1;
+            }
         }
         versions.shown = versions.others.len();
         (!versions.others.is_empty()).then_some(versions)
+    }
+
+    /// How many replies to the message at `position` sending it again as `content`
+    /// would drop, the one shown included, when earlier ones were kept for it and would
+    /// not be any longer, as when the message was edited; otherwise none.
+    pub(crate) fn replies_dropped(&self, position: usize, content: &str) -> usize {
+        let Some(versions) = self.versions.get(&position) else {
+            return 0;
+        };
+        let unchanged = self
+            .messages
+            .get(position)
+            .is_some_and(|message| message.content.trim() == content.trim());
+        let later = position + 2 < self.messages.len();
+        if self.workspace.is_none() && unchanged && !later {
+            0
+        } else {
+            versions.count()
+        }
     }
 
     fn reply_version(&self, reply_at: usize) -> ReplyVersion {

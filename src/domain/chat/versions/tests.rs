@@ -160,6 +160,40 @@ fn at_most_ten_replies_are_kept_dropping_the_oldest() {
 }
 
 #[test]
+fn at_the_limit_the_reply_gone_back_to_is_kept_and_the_next_oldest_goes() {
+    let mut chat = Chat::new(1);
+    answered(&mut chat, 1, "Q", "reply 1", "m");
+    for request in 2..=10 {
+        regenerate(&mut chat, request, &format!("reply {request}"), "m");
+    }
+    // The first reply was the one the user liked; trimming used to drop exactly it.
+    chat.show_reply(0, 0);
+    regenerate(&mut chat, 11, "reply 11", "m");
+    let replies: Vec<_> = (0..chat.versions[&0].count())
+        .map(|index| {
+            chat.show_reply(0, index);
+            chat.messages[1].content.clone()
+        })
+        .collect();
+    assert_eq!(replies.len(), 10);
+    assert_eq!(replies[0], "reply 1");
+    assert!(!replies.contains(&"reply 2".to_owned()), "{replies:?}");
+    assert_eq!(replies[9], "reply 11");
+}
+
+#[test]
+fn an_edit_says_how_many_kept_replies_it_would_drop() {
+    let mut chat = Chat::new(1);
+    answered(&mut chat, 1, "Q", "A", "m");
+    assert_eq!(chat.replies_dropped(0, "Another question"), 0);
+    regenerate(&mut chat, 2, "B", "m");
+    regenerate(&mut chat, 3, "C", "m");
+    assert_eq!(chat.replies_dropped(0, "Q"), 0);
+    assert_eq!(chat.replies_dropped(0, " Q \n"), 0);
+    assert_eq!(chat.replies_dropped(0, "Another question"), 3);
+}
+
+#[test]
 fn a_branch_takes_the_earlier_replies_only_with_the_reply() {
     let mut chat = Chat::new(1);
     answered(&mut chat, 1, "Q", "A", "m");

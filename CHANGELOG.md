@@ -155,6 +155,13 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Data that could be lost, from an audit of saving, restoring and undo:
+  - A history file gone from the data folder while its daily copies were still there was read as a first start: the old chats' attachments were deleted on the next start, and their copies pushed out of `backups/` a few days later. Janus now offers to restore the newest copy, as it does for an emptied file.
+  - Editing a message whose reply had been written again several times dropped every kept reply without asking; it now asks first, with Continue in a new chat as the other choice.
+  - With ten replies kept, writing the reply again while looking at the oldest one dropped exactly that one; the next oldest goes instead.
+  - A last save that failed as Janus quit, which Cmd+Q on macOS does without asking, lost what was not saved. The chats now go to a file in the data folder, which the next start points out and Import chats reads back.
+  - Files over 1 MiB and files Git ignores, such as `.env`, that a command changed or deleted went unseen; they are now counted among what undo cannot put back, and so is a folder Git ignores that a command deleted.
+  - A saved prompt with text in it now takes a second click to remove, as a model service does.
 - Crashes that text from outside could cause, from an audit of what models, services and files can send:
   - A reply with a definition list inside a quote, as in `> Term` then `> : Definition`, closed the window whenever its chat was shown, and at every start if it was the chat left open. Definition lists are no longer read, since models hardly write them; should the Markdown reader still trip over a reply, it shows as plain text.
   - A reply with `<detailſ>`, its last letter a long s, closed the window the same way.

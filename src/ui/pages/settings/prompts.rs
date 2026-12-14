@@ -23,7 +23,6 @@ pub(super) fn show(ui: &mut egui::Ui, prompts: &mut Vec<SavedPrompt>) -> bool {
     for (index, prompt) in prompts.iter_mut().enumerate() {
         ui.push_id(("saved-prompt", generation, index), |ui| {
             ui.horizontal(|ui| {
-                let remove = t!("删除", "Remove");
                 let width = ui.available_width() - 72.;
                 ui.allocate_ui(egui::vec2(width, 0.), |ui| {
                     ui.set_width(width);
@@ -34,7 +33,20 @@ pub(super) fn show(ui: &mut egui::Ui, prompts: &mut Vec<SavedPrompt>) -> bool {
                         false,
                     );
                 });
-                if ui.button(remove).clicked() {
+                // A prompt with words in it takes a second click: once removed, its
+                // text is gone.
+                let empty = prompt.name.trim().is_empty() && prompt.prompt.trim().is_empty();
+                let id = ui.id().with("remove");
+                if (empty && ui.button(t!("删除", "Remove")).clicked())
+                    || (!empty
+                        && atoms::remove_button(
+                            ui,
+                            id,
+                            t!("删除", "Remove"),
+                            t!("确认删除", "Confirm"),
+                            true,
+                        ))
+                {
                     removed = Some(index);
                 }
             });
@@ -78,4 +90,69 @@ pub(super) fn show(ui: &mut egui::Ui, prompts: &mut Vec<SavedPrompt>) -> bool {
         );
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(
+        context: &egui::Context,
+        prompts: &mut Vec<SavedPrompt>,
+        at: Option<egui::Pos2>,
+    ) -> egui::FullOutput {
+        let events = at.map_or_else(Vec::new, |at| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            vec![egui::Event::PointerMoved(at), button(true), button(false)]
+        });
+        context.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |context| {
+                egui::CentralPanel::default().show(context, |ui| show(ui, prompts));
+            },
+        )
+    }
+
+    fn position(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    Some(text.pos + text.galley.size() / 2.)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {label}"))
+    }
+
+    #[test]
+    fn a_saved_prompt_with_words_in_it_takes_a_second_click_to_remove() {
+        // One click on Remove took its text away for good.
+        let context = egui::Context::default();
+        let mut prompts = vec![SavedPrompt {
+            name: "translate".into(),
+            prompt: "Translate this into French: {{input}}".into(),
+        }];
+        let output = frame(&context, &mut prompts, None);
+        frame(&context, &mut prompts, Some(position(&output, "删除")));
+        assert_eq!(prompts.len(), 1);
+        let output = frame(&context, &mut prompts, None);
+        frame(&context, &mut prompts, Some(position(&output, "确认删除")));
+        assert!(prompts.is_empty());
+
+        // An empty one, just added, goes at once.
+        prompts.push(SavedPrompt::default());
+        let output = frame(&context, &mut prompts, None);
+        frame(&context, &mut prompts, Some(position(&output, "删除")));
+        assert!(prompts.is_empty());
+    }
 }

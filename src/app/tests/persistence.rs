@@ -277,3 +277,35 @@ fn saves_that_keep_failing_are_tried_less_often() {
     assert!(app.store.as_ref().unwrap().is_saving());
     std::fs::remove_file(blocker).unwrap();
 }
+
+#[test]
+fn chats_a_quit_could_not_save_are_kept_in_a_file_the_next_start_points_out() {
+    // Cmd+Q on macOS quits without asking, so a failing last save lost them silently.
+    let mut app = app();
+    let folder = attach_store(&mut app);
+    std::fs::create_dir_all(&folder).unwrap();
+    let blocker = folder.join("not-a-folder");
+    std::fs::write(&blocker, "a file where the data folder would be").unwrap();
+    app.store = Some(Store::new(blocker.join("state.sqlite3")));
+    app.state.chats[0].begin("asked just before quitting".into());
+    app.state.chats[0].finish(None);
+    let kept = app.save_before_quit(&folder).expect("the chats are kept");
+    let database = folder.join("import.sqlite3");
+    let chats = crate::storage::archive::import_into(&kept, &database).unwrap();
+    assert_eq!(chats[0].messages[0].content, "asked just before quitting");
+
+    // The next start says where they are, once.
+    let files = crate::app::persistence::unsaved_at_quit(&folder);
+    assert_eq!(files.len(), 1);
+    let notice = crate::app::persistence::unsaved_notice(&files).unwrap();
+    assert!(notice.contains(&files[0].display().to_string()), "{notice}");
+    assert!(crate::app::persistence::unsaved_at_quit(&folder).is_empty());
+
+    // A quit that saves leaves no file, and so does one with nothing to save.
+    let mut saved = self::app();
+    saved.store = Some(Store::new(folder.join("state.sqlite3")));
+    assert!(saved.save_before_quit(&folder).is_none());
+    assert!(self::app().save_before_quit(&folder).is_none());
+    assert!(crate::app::persistence::unsaved_at_quit(&folder).is_empty());
+    std::fs::remove_dir_all(folder).unwrap();
+}

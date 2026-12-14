@@ -339,3 +339,39 @@ fn a_store_in_use_is_not_started_over_and_old_unused_ones_are_pruned() {
     assert!(!folder.exists(), "once unused, an old store goes");
     fs::remove_dir_all(store).unwrap();
 }
+
+#[test]
+fn large_and_ignored_files_a_command_changes_are_counted_though_not_kept() {
+    // They are left out of the snapshots, so deleting or emptying one, as `rm -rf data
+    // .env` or `> .env` does, went unseen: not even counted as what undo cannot put back.
+    if git().is_none() {
+        return;
+    }
+    let root = fixture();
+    let store = fixture();
+    let mut workspace = Workspace::open(&root).unwrap();
+    workspace.snapshots = Some(store.join("snapshots"));
+    fs::write(root.join(".gitignore"), ".env\ndata/\nbuild/\n").unwrap();
+    fs::write(root.join(".env"), "API_KEY=only-copy\n").unwrap();
+    fs::create_dir(root.join("data")).unwrap();
+    fs::write(root.join("data/results.csv"), "a,b\n1,2\n").unwrap();
+    fs::create_dir(root.join("build")).unwrap();
+    fs::write(root.join("build/out.o"), "object").unwrap();
+    fs::write(root.join("kept.env.example"), "API_KEY=\n").unwrap();
+    fs::write(root.join("photo.jpg"), vec![0xffu8; 2 << 20]).unwrap();
+    fs::write(root.join("video.mp4"), vec![0xeeu8; 2 << 20]).unwrap();
+    let snapshots = Snapshots::open(&workspace).unwrap();
+    snapshots.take().unwrap();
+    let outside = snapshots.outside();
+    assert!(outside.changed(&root).is_empty());
+    fs::write(root.join(".env"), "").unwrap();
+    fs::remove_dir_all(root.join("data")).unwrap();
+    fs::remove_file(root.join("photo.jpg")).unwrap();
+    // What a build does inside a folder it owns is not counted.
+    fs::write(root.join("build/out.o"), "rebuilt object").unwrap();
+    let mut changed = outside.changed(&root);
+    changed.sort();
+    assert_eq!(changed, [".env", "data", "photo.jpg"]);
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(store).unwrap();
+}

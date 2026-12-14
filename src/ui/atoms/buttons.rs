@@ -156,3 +156,36 @@ pub(crate) fn nav_button(ui: &mut egui::Ui, icon: Icon, label: &str, selected: b
     );
     response
 }
+
+/// A button for removing something that cannot be got back: the first click turns it
+/// into `confirm`, in red, and only a second click within a few seconds removes. Returns
+/// whether that second click came. `id` tells apart the buttons of different things.
+pub(crate) fn remove_button(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    label: &str,
+    confirm: &str,
+    enabled: bool,
+) -> bool {
+    let now = ui.input(|input| input.time);
+    let armed = ui
+        .data(|data| data.get_temp::<f64>(id))
+        .is_some_and(|at| now - at < 3.);
+    let button = if armed {
+        // Repaint so the button turns back once the few seconds are up.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(250));
+        egui::Button::new(egui::RichText::new(confirm).color(theme::palette(ui.ctx()).error_text()))
+    } else {
+        egui::Button::new(label)
+    };
+    if !ui.add_enabled(enabled, button).clicked() {
+        return false;
+    }
+    if armed {
+        ui.data_mut(|data| data.remove::<f64>(id));
+    } else {
+        ui.data_mut(|data| data.insert_temp(id, now));
+    }
+    armed
+}

@@ -1,5 +1,13 @@
 use super::JanusApp;
-use std::time::Instant;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+/// How a file of chats Janus could not save as it quit is named, as `<start><time>.json`,
+/// and with `.new` before `.json` until the next start has pointed it out.
+const UNSAVED: &str = "unsaved-chats-";
 
 impl JanusApp {
     pub(super) fn autosave_state(&mut self, context: &eframe::egui::Context) {
@@ -114,6 +122,41 @@ impl JanusApp {
 
     /// Saves now what is not saved yet. A save still running in the background counts:
     /// its result is not known, and closing on a failure no one heard of loses it.
+    /// The folder the history is kept in, where it could be read or not.
+    pub(super) fn data_folder(&self) -> PathBuf {
+        self.store
+            .as_ref()
+            .or(self.unreadable.as_ref())
+            .and_then(|store| store.path.parent().map(Path::to_path_buf))
+            .unwrap_or_else(janus::paths::data_directory)
+    }
+
+    /// The last save, as Janus quits. Should it fail, the chats go to a file in `folder`
+    /// that the next start points out and Import in Settings → Data reads back: Cmd+Q
+    /// on macOS quits without the question closing the window asks, and what was not
+    /// saved would be gone. Returns the file.
+    pub(super) fn save_before_quit(&mut self, folder: &Path) -> Option<PathBuf> {
+        // With no history to save to, only changes made in this run are worth a file.
+        let changed = self.store.is_some() || self.dirty || self.unsaved_changes;
+        self.dirty = true;
+        let error = self.save_state().err()?;
+        eprintln!("janus: {error}");
+        if !changed {
+            return None;
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis());
+        let path = folder.join(format!("{UNSAVED}{stamp}.new.json"));
+        match crate::storage::archive::export(&path, self.state.chats.clone()) {
+            Ok(_) => Some(path),
+            Err(error) => {
+                eprintln!("janus: {error}");
+                None
+            }
+        }
+    }
+
     pub(super) fn save_state(&mut self) -> Result<(), String> {
         if self.dirty || self.store.as_ref().is_some_and(|store| store.is_saving()) {
             self.last_save = Instant::now();
@@ -135,6 +178,35 @@ impl JanusApp {
         }
         Ok(())
     }
+}
+
+/// The files of chats a quit could not save that no start has pointed out yet, which
+/// lose their `.new` so each is pointed out once.
+pub(super) fn unsaved_at_quit(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let stamp = name.strip_prefix(UNSAVED)?.strip_suffix(".new.json")?;
+            let shown = folder.join(format!("{UNSAVED}{stamp}.json"));
+            fs::rename(entry.path(), &shown).ok().map(|()| shown)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// What the start says about `files`, chats a quit could not save.
+pub(super) fn unsaved_notice(files: &[PathBuf]) -> Option<String> {
+    let newest = files.last()?;
+    Some(tf!(
+        "上次退出时有改动没能保存，那时的全部对话已存到 {}。可以在 设置 → 数据 用“导入对话”读回，已有的对话不会被覆盖。",
+        "Some changes could not be saved when Janus last quit; all chats as they were then are in {}. Read them back with Import chats in Settings → Data; chats already here are not overwritten.",
+        newest.display()
+    ))
 }
 
 /// The day a daily copy was made, from its name, such as `state-2026-12-12.sqlite3`.

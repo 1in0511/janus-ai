@@ -18,6 +18,8 @@ pub(super) enum Pending {
         /// The replies dropped whose file changes can still be undone, and the files.
         changed: Vec<usize>,
         files: Vec<String>,
+        /// How many replies kept for the message an edit drops, the one shown included.
+        dropped: usize,
     },
     /// Put back the files the reply at `position` changed.
     Undo {
@@ -109,7 +111,8 @@ impl JanusApp {
     /// Restart from the user message at `position`. Redoing the latest exchange runs at
     /// once, as it always has; restarting further back would delete every exchange after
     /// it, so the user confirms that first. So does dropping a reply that changed files:
-    /// its changes could no longer be undone, and the new reply would start from them.
+    /// its changes could no longer be undone, and the new reply would start from them;
+    /// and editing a message whose earlier replies were kept, which drops them all.
     pub(super) fn request_restart(
         &mut self,
         position: usize,
@@ -137,7 +140,8 @@ impl JanusApp {
             .collect();
         files.sort();
         files.dedup();
-        if later == 0 && changed.is_empty() {
+        let dropped = chat.replies_dropped(position, &content);
+        if later == 0 && changed.is_empty() && dropped == 0 {
             // A message held to go after the reply being restarted waits for the new
             // one, as it does after the dialog.
             let chat = chat.id;
@@ -157,6 +161,7 @@ impl JanusApp {
                 model,
                 changed,
                 files,
+                dropped,
             });
         }
     }
@@ -292,7 +297,9 @@ impl JanusApp {
             return;
         }
         let alternative = match &pending {
-            Pending::Restart { later: 0, .. } => {
+            Pending::Restart {
+                later: 0, changed, ..
+            } if !changed.is_empty() => {
                 Some(t!("保留改动并重新生成", "Keep the changes and regenerate"))
             }
             Pending::Restart { .. } => Some(t!("在新对话中继续", "Continue in a new chat")),
@@ -318,6 +325,7 @@ impl JanusApp {
                 edited,
                 changed,
                 files,
+                dropped,
                 ..
             } => (
                 if *edited {
@@ -326,7 +334,11 @@ impl JanusApp {
                     t!("重新生成这条回复？", "Regenerate this reply?").to_owned()
                 },
                 match later {
-                    0 => restart_changes_body(files),
+                    0 if !changed.is_empty() => restart_changes_body(files),
+                    0 => tf!(
+                        "这条消息的 {dropped} 条回复都会被删除，无法恢复。也可以在新对话中继续，这里保持原样。",
+                        "All {dropped} replies to this message will be deleted. This can't be undone. You can also continue in a new chat and keep this one as it is."
+                    ),
                     _ => {
                         let mut body = tf!(
                             "这会永久删除此后的 {later} 轮对话及其工具记录，无法恢复。也可以在新对话中继续，这里保持原样。",
@@ -344,7 +356,10 @@ impl JanusApp {
                     }
                 },
                 match later {
-                    0 => t!("还原文件并重新生成", "Restore the files and regenerate"),
+                    0 if !changed.is_empty() => {
+                        t!("还原文件并重新生成", "Restore the files and regenerate")
+                    }
+                    0 => t!("删除这些回复并重新生成", "Delete them and regenerate"),
                     _ => t!("删除后续并继续", "Delete later turns and continue"),
                 },
             ),
@@ -405,8 +420,9 @@ impl JanusApp {
                     position,
                     content,
                     model,
+                    changed,
                     ..
-                } => self.restart_confirmed(chat, position, &content, model),
+                } if !changed.is_empty() => self.restart_confirmed(chat, position, &content, model),
                 pending => self.in_new_chat(pending),
             },
             confirm_dialog::Action::KeepOpen => self.confirm = Some(pending),
@@ -471,7 +487,7 @@ impl JanusApp {
     }
 
     /// Does what `pending` asked in a copy of the chat, leaving the original whole.
-    fn in_new_chat(&mut self, pending: Pending) {
+    pub(super) fn in_new_chat(&mut self, pending: Pending) {
         if let Pending::Restart {
             chat,
             position,
@@ -561,15 +577,15 @@ pub(super) fn undo_body(files: &[String], reach: &crate::domain::UndoReach) -> S
     let mut notes = Vec::new();
     if reach.from_command {
         notes.push(t!(
-            "其中命令改动的文件按命令前后的差别记录，命令运行期间你或其他程序对它们的修改也会一起还原。Git 忽略的文件（如 .env）和带自己 .git 的子仓库里的文件不做比较，命令对它们的改动不会还原。",
-            "Files a command changed were found by comparing before and after it ran, so edits you or other programs made to them meanwhile go back too. Files Git ignores, such as .env, and files in nested repositories with a .git of their own are not compared, so a command's changes to them stay."
+            "其中命令改动的文件按命令前后的差别记录，命令运行期间你或其他程序对它们的修改也会一起还原。Git 忽略的文件（如 .env）只看是否被改动或删除，带自己 .git 的子仓库里的文件不做比较，命令对它们的改动都不会还原。",
+            "Files a command changed were found by comparing before and after it ran, so edits you or other programs made to them meanwhile go back too. Files Git ignores, such as .env, are only checked for being changed or deleted, and files in nested repositories with a .git of their own are not compared; a command's changes to either stay."
         )
         .to_owned());
     }
     if reach.left > 0 {
         notes.push(tf!(
-            "另有 {} 个文件的改动没有记录（新建、二进制或过大的文件，或移动的文件夹），会保留现状。",
-            "{} other changed files were not recorded (new, binary or large files, or moved folders) and stay as they are.",
+            "另有 {} 个文件的改动没有记录（新建、二进制、过大或 Git 忽略的文件，或移动、删除的文件夹），会保留现状。",
+            "{} other changed files were not recorded (new, binary, large or Git-ignored files, or moved or deleted folders) and stay as they are.",
             reach.left
         ));
     }
