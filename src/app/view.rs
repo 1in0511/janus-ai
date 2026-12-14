@@ -151,6 +151,7 @@ impl JanusApp {
                 matches: matches.as_deref(),
                 search_focus: &mut self.search_focus,
                 marked: &mut self.marked,
+                by_folder: self.state.settings.preferences.chats_by_folder,
             },
         );
         if self.question_open() {
@@ -194,6 +195,11 @@ impl JanusApp {
             }
             Some(sidebar::Action::ExportMarkdown(id)) => self.export(id, false),
             Some(sidebar::Action::ExportPage(id)) => self.export(id, true),
+            Some(sidebar::Action::ByFolder(on)) => {
+                self.state.settings.preferences.chats_by_folder = on;
+                self.settings_draft.preferences.chats_by_folder = on;
+                self.dirty = true;
+            }
             Some(sidebar::Action::Delete(id)) => self.request_delete(id),
             Some(sidebar::Action::DeleteMany(ids)) => self.request_delete_many(ids),
             None => {}

@@ -32,6 +32,8 @@ pub(crate) struct SidebarState<'a> {
     /// The chats picked with Cmd (Ctrl) or Shift held, to delete together, in the order
     /// they were picked.
     pub marked: &'a mut Vec<u64>,
+    /// List chats under the folder each works in, rather than by date.
+    pub by_folder: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,12 +62,19 @@ pub(crate) enum Action {
     DeleteMany(Vec<u64>),
     /// A new chat in this folder, the one a chat works in.
     NewChatIn(std::path::PathBuf),
+    /// List chats by folder, or by date again.
+    ByFolder(bool),
 }
 
 /// The chats the sidebar lists, in its order: the search matches while there is a
 /// search, otherwise every chat with something in it; pinned ones first, each part
-/// newest first.
-pub(crate) fn listed<'a>(chats: &'a [Chat], matches: Option<&[u64]>) -> Vec<&'a Chat> {
+/// newest first. By folder, the others go together by the folder they work in, the
+/// folder used most recently first.
+pub(crate) fn listed<'a>(
+    chats: &'a [Chat],
+    matches: Option<&[u64]>,
+    by_folder: bool,
+) -> Vec<&'a Chat> {
     let matches: Option<std::collections::HashSet<u64>> =
         matches.map(|matches| matches.iter().copied().collect());
     let mut listed: Vec<_> = chats
@@ -78,7 +87,62 @@ pub(crate) fn listed<'a>(chats: &'a [Chat], matches: Option<&[u64]>) -> Vec<&'a 
         })
         .collect();
     listed.sort_by_key(|chat| (!chat.pinned, std::cmp::Reverse(chat.updated_at)));
+    if by_folder {
+        let mut latest = std::collections::HashMap::new();
+        for chat in listed.iter().filter(|chat| !chat.pinned) {
+            latest
+                .entry(chat.workspace.as_deref())
+                .or_insert(chat.updated_at);
+        }
+        // Stable: within a folder the chats stay newest first.
+        listed.sort_by_key(|chat| {
+            let folder = (!chat.pinned).then_some(chat.workspace.as_deref());
+            let latest = folder.map(|folder| std::cmp::Reverse(latest[&folder]));
+            (!chat.pinned, latest, folder)
+        });
+    }
     listed
+}
+
+/// What a run of chats in the sidebar goes under: a time, or a folder (none for chats
+/// without one).
+#[derive(Clone, Copy, PartialEq)]
+enum Heading<'a> {
+    Time(Group),
+    Folder(Option<&'a std::path::Path>),
+}
+
+/// Folder headings by the folder's name, with its parent's where two listed folders
+/// share a name.
+fn folder_names<'a>(chats: &[&'a Chat]) -> std::collections::HashMap<&'a std::path::Path, String> {
+    let folders: std::collections::BTreeSet<&std::path::Path> = chats
+        .iter()
+        .filter_map(|chat| chat.workspace.as_deref())
+        .collect();
+    let name = |folder: &std::path::Path| {
+        folder
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| janus::paths::plain(folder).display().to_string())
+    };
+    folders
+        .iter()
+        .map(|folder| {
+            let shared = folders
+                .iter()
+                .filter(|other| name(other) == name(folder))
+                .count()
+                > 1;
+            let parent = folder.parent().and_then(|parent| parent.file_name());
+            let label = match parent {
+                Some(parent) if shared => {
+                    format!("{}/{}", parent.to_string_lossy(), name(folder))
+                }
+                _ => name(folder),
+            };
+            (*folder, label)
+        })
+        .collect()
 }
 
 /// Where a chat goes in the sidebar: pinned, by how recent it is, then by month this
@@ -144,6 +208,48 @@ impl Group {
             }
             Group::InYear(year) => tf!("{year} 年", "{year}"),
         }
+    }
+}
+
+/// A heading over chats, with a menu to list them the other way and, over a folder's
+/// chats, to start a new one there.
+fn heading_label(
+    ui: &mut egui::Ui,
+    heading: Heading<'_>,
+    names: &std::collections::HashMap<&std::path::Path, String>,
+    by_folder: bool,
+) -> Option<Action> {
+    let label = match heading {
+        Heading::Time(group) => group.label(),
+        Heading::Folder(Some(folder)) => names.get(folder).cloned().unwrap_or_default(),
+        Heading::Folder(None) => t!("没有文件夹", "No folder").into(),
+    };
+    let mut response = ui.add(
+        egui::Label::new(RichText::new(label).small().weak())
+            .truncate()
+            .sense(egui::Sense::click()),
+    );
+    if let Heading::Folder(Some(folder)) = heading {
+        response = response.on_hover_text(janus::paths::plain(folder).display().to_string());
+    }
+    let mut items = vec![if by_folder {
+        MenuItem::new(t!("按时间分组", "Group by date"), Icon::Clock)
+    } else {
+        MenuItem::new(t!("按文件夹分组", "Group by folder"), Icon::Folder)
+    }];
+    if let Heading::Folder(Some(_)) = heading {
+        items.push(MenuItem::new(
+            t!("在此文件夹新建对话", "New chat in this folder"),
+            Icon::New,
+        ));
+    }
+    match atoms::context_menu(ui, &response, &items) {
+        Some(0) => Some(Action::ByFolder(!by_folder)),
+        Some(_) => match heading {
+            Heading::Folder(Some(folder)) => Some(Action::NewChatIn(folder.to_path_buf())),
+            _ => None,
+        },
+        None => None,
     }
 }
 
@@ -225,7 +331,12 @@ pub(crate) fn show(
                     });
                 });
             ui.add_space(8.);
-            let chats = listed(state.chats, state.matches);
+            let chats = listed(state.chats, state.matches, state.by_folder);
+            let names = if state.by_folder {
+                folder_names(&chats)
+            } else {
+                Default::default()
+            };
             // Only chats in the list stay picked, so a delete takes no chat out of view.
             state
                 .marked
@@ -272,7 +383,7 @@ pub(crate) fn show(
             scroll::show(ui, "chat-history", ScrollArea::vertical(), |ui| {
                 let now = now();
                 let offset = crate::domain::date::utc_offset();
-                let mut previous_group = None;
+                let mut previous_heading = None;
                 // Every row is one height, so that rows out of view only take their
                 // space and thousands of chats (an imported history) cost little each
                 // frame.
@@ -287,11 +398,18 @@ pub(crate) fn show(
                     let id = chat.id;
                     let title = &chat.title;
                     let group = Group::of(chat, now, offset);
-                    if previous_group != Some(group) {
+                    let heading = if state.by_folder && group != Group::Pinned {
+                        Heading::Folder(chat.workspace.as_deref())
+                    } else {
+                        Heading::Time(group)
+                    };
+                    if previous_heading != Some(heading) {
                         ui.add_space(std::mem::take(&mut skipped));
                         ui.add_space(10.);
-                        ui.label(RichText::new(group.label()).small().weak());
-                        previous_group = Some(group);
+                        if let Some(chosen) = heading_label(ui, heading, &names, state.by_folder) {
+                            action = Some(chosen);
+                        }
+                        previous_heading = Some(heading);
                     }
                     let top = ui.cursor().top() + skipped;
                     let selected = state.page == Page::Chat && state.selected == Some(id);
@@ -502,9 +620,9 @@ mod tests {
         ));
         let chats = [blank, used];
         let ids = |listed: Vec<&Chat>| listed.iter().map(|chat| chat.id).collect::<Vec<_>>();
-        assert_eq!(ids(listed(&chats, None)), [2]);
-        assert_eq!(ids(listed(&chats, Some(&[1, 2]))), [2]);
-        assert!(listed(&chats, Some(&[3])).is_empty());
+        assert_eq!(ids(listed(&chats, None, false)), [2]);
+        assert_eq!(ids(listed(&chats, Some(&[1, 2]), false)), [2]);
+        assert!(listed(&chats, Some(&[3]), false).is_empty());
     }
 
     #[test]

@@ -51,6 +51,15 @@ pub(super) fn show(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
             (Appearance::Dark, t!("深色", "Dark")),
         ],
     );
+    changed |= controls::choice(
+        ui,
+        t!("侧栏对话", "Sidebar chats"),
+        &mut p.chats_by_folder,
+        &[
+            (false, t!("按时间分组", "By date")),
+            (true, t!("按文件夹分组", "By folder")),
+        ],
+    );
     ui.add_space(24.);
     controls::section(
         ui,

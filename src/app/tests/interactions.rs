@@ -562,7 +562,7 @@ fn a_pinned_chat_with_nothing_in_it_is_not_taken_for_a_new_one() {
     assert_eq!(app.state.chats.len(), count + 1);
     let pinned = 5;
     assert!(
-        crate::ui::layout::sidebar::listed(&app.state.chats, None)
+        crate::ui::layout::sidebar::listed(&app.state.chats, None, false)
             .iter()
             .any(|chat| chat.id == pinned)
     );
@@ -1427,7 +1427,7 @@ fn a_chat_with_only_instructions_stays_listed_and_is_not_reused() {
             chat.instructions = "Play a pirate.".into();
         }
         assert!(
-            crate::ui::layout::sidebar::listed(&app.state.chats, None)
+            crate::ui::layout::sidebar::listed(&app.state.chats, None, false)
                 .iter()
                 .any(|chat| chat.id == id)
         );
@@ -2110,6 +2110,131 @@ fn a_new_chat_can_start_in_the_folder_another_chat_works_in() {
     };
     assert!(shown("删除对话"), "the menu is open");
     assert!(!shown("在此文件夹新建对话"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn chats_can_be_listed_under_the_folder_each_works_in() {
+    let mut app = app();
+    let root = crate::workspace::fixture();
+    let opened = crate::workspace::Workspace::open(&root).unwrap().root;
+    for folder in ["site", "a/app", "b/app"] {
+        std::fs::create_dir_all(opened.join(folder)).unwrap();
+    }
+    for (id, title, folder, updated, pinned) in [
+        (2, "Site old", Some("site"), 100, false),
+        (3, "App A", Some("a/app"), 300, false),
+        (4, "Plain", None, 200, false),
+        (5, "Site new", Some("site"), 400, false),
+        (6, "Pinned", Some("a/app"), 50, true),
+        (7, "App B", Some("b/app"), 150, false),
+    ] {
+        let mut chat = Chat::new(id);
+        chat.title = title.into();
+        chat.messages.push(Message::text(Role::User, "hello"));
+        chat.set_workspace(folder.map(|folder| opened.join(folder)));
+        chat.updated_at = updated;
+        chat.pinned = pinned;
+        app.state.chats.push(chat);
+    }
+    app.next_chat = 10;
+    app.state.chats[0].draft.clear();
+    let ids = |app: &JanusApp, by_folder| {
+        crate::ui::layout::sidebar::listed(&app.state.chats, None, by_folder)
+            .iter()
+            .map(|chat| chat.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&app, false), [6, 5, 3, 4, 7, 2]);
+    assert_eq!(ids(&app, true), [6, 5, 2, 3, 4, 7]);
+
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let right_click = |output: &egui::FullOutput, label: &str| {
+        let mut events = click(output, label);
+        for event in &mut events {
+            if let egui::Event::PointerButton { button, .. } = event {
+                *button = egui::PointerButton::Secondary;
+            }
+        }
+        events
+    };
+    let top = |output: &egui::FullOutput, label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => Some(text.pos.y),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label} is not drawn"))
+    };
+    let drawn = |output: &egui::FullOutput, label: &str| {
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == label)
+        })
+    };
+    app.state.settings.preferences.chats_by_folder = true;
+    let output = frame(&mut app, vec![]);
+    let order = [
+        "已置顶",
+        "Pinned",
+        "site",
+        "Site new",
+        "Site old",
+        "a/app",
+        "App A",
+        "没有文件夹",
+        "Plain",
+        "b/app",
+        "App B",
+    ];
+    for pair in order.windows(2) {
+        assert!(top(&output, pair[0]) < top(&output, pair[1]), "{pair:?}");
+    }
+    // A folder's heading starts a chat there.
+    frame(&mut app, right_click(&output, "site"));
+    let output = frame(&mut app, vec![]);
+    assert!(drawn(&output, "按时间分组"));
+    frame(&mut app, click(&output, "在此文件夹新建对话"));
+    let selected = app.state.selected.unwrap();
+    let chat = app
+        .state
+        .chats
+        .iter()
+        .find(|chat| chat.id == selected)
+        .unwrap();
+    assert!(chat.messages.is_empty());
+    assert_eq!(chat.workspace.as_ref(), Some(&opened.join("site")));
+    // Any heading lists them by date again, and back.
+    app.dirty = false;
+    let output = frame(&mut app, vec![]);
+    frame(&mut app, right_click(&output, "没有文件夹"));
+    let output = frame(&mut app, vec![]);
+    assert!(!drawn(&output, "在此文件夹新建对话"));
+    frame(&mut app, click(&output, "按时间分组"));
+    assert!(!app.state.settings.preferences.chats_by_folder);
+    assert!(app.dirty);
+    let output = frame(&mut app, vec![]);
+    assert!(!drawn(&output, "a/app") && drawn(&output, "1970 年"));
+    frame(&mut app, right_click(&output, "1970 年"));
+    let output = frame(&mut app, vec![]);
+    frame(&mut app, click(&output, "按文件夹分组"));
+    assert!(app.state.settings.preferences.chats_by_folder);
+    assert!(app.settings_draft.preferences.chats_by_folder);
     std::fs::remove_dir_all(root).unwrap();
 }
 

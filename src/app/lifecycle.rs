@@ -188,9 +188,13 @@ impl JanusApp {
                 .position(|key| context.input_mut(|i| i.consume_key(Modifiers::COMMAND, *key)))
             {
                 let matches = self.search_matches();
-                let id = crate::ui::layout::sidebar::listed(&self.state.chats, matches.as_deref())
-                    .get(place)
-                    .map(|chat| chat.id);
+                let id = crate::ui::layout::sidebar::listed(
+                    &self.state.chats,
+                    matches.as_deref(),
+                    self.state.settings.preferences.chats_by_folder,
+                )
+                .get(place)
+                .map(|chat| chat.id);
                 if let Some(id) = id {
                     self.select_chat(id);
                 }

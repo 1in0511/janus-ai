@@ -66,6 +66,8 @@ pub(crate) struct Preferences {
     pub check_updates: bool,
     /// The release the user chose not to be told about again: major, minor, patch.
     pub skipped_update: [u64; 3],
+    /// The sidebar lists chats under the folder each works in, rather than by date.
+    pub chats_by_folder: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -86,6 +88,7 @@ impl Default for Preferences {
             read_only: false,
             check_updates: true,
             skipped_update: [0; 3],
+            chats_by_folder: false,
         }
     }
 }
