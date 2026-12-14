@@ -1306,6 +1306,60 @@ fn chat_instructions_are_set_from_the_composer_and_can_be_cleared() {
 }
 
 #[test]
+fn instructions_another_chat_has_can_be_picked_to_start_from() {
+    let mut app = app();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let translator = "You are a translator.\nTranslate everything into French.";
+    for (id, instructions, at) in [
+        (2, translator, 20),
+        (3, "Be brief.", 10),
+        (4, translator, 5),
+    ] {
+        let mut chat = Chat::new(id);
+        chat.begin("Hello".into());
+        chat.instructions = instructions.into();
+        chat.updated_at = at;
+        app.state.chats.push(chat);
+    }
+    app.chat_instructions = Some((1, String::new()));
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    frame(&mut app, click(&output, "用其他对话的指令"));
+    let output = frame(&mut app, vec![]);
+    // Each is listed once, by its first line.
+    let listed = |label: &str| {
+        output
+            .shapes
+            .iter()
+            .filter(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == label)
+            })
+            .count()
+    };
+    assert_eq!(listed("You are a translator."), 1);
+    assert_eq!(listed("Be brief."), 1);
+    frame(&mut app, click(&output, "You are a translator."));
+    assert_eq!(app.chat_instructions, Some((1, translator.to_owned())));
+    let output = frame(&mut app, vec![]);
+    frame(&mut app, click(&output, "保存"));
+    assert_eq!(app.state.chats[0].instructions, translator);
+}
+
+#[test]
 fn long_chat_instructions_keep_save_on_screen_and_the_dialog_closes_with_its_chat() {
     let mut app = app();
     let context = egui::Context::default();
@@ -1977,4 +2031,84 @@ fn models_used_lately_come_first_in_a_long_list() {
         !offered.contains(&"model-z".to_owned()),
         "no longer offered"
     );
+}
+
+#[test]
+fn a_new_chat_can_start_in_the_folder_another_chat_works_in() {
+    let mut app = app();
+    let root = crate::workspace::fixture();
+    let opened = crate::workspace::Workspace::open(&root).unwrap().root;
+    let mut project = Chat::new(2);
+    project.title = "Project chat".into();
+    project.messages.push(Message::text(Role::User, "hello"));
+    project.set_workspace(Some(opened.clone()));
+    app.state.chats.push(project);
+    app.next_chat = 3;
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let right_click = |output: &egui::FullOutput, label: &str| {
+        let mut events = click(output, label);
+        for event in &mut events {
+            if let egui::Event::PointerButton { button, .. } = event {
+                *button = egui::PointerButton::Secondary;
+            }
+        }
+        events
+    };
+    // From the sidebar menu of a chat with a folder.
+    let output = frame(&mut app, vec![]);
+    frame(&mut app, right_click(&output, "Project chat"));
+    let output = frame(&mut app, vec![]);
+    frame(&mut app, click(&output, "在此文件夹新建对话"));
+    let selected = app.state.selected.unwrap();
+    assert_ne!(selected, 2);
+    let chat = app
+        .state
+        .chats
+        .iter()
+        .find(|chat| chat.id == selected)
+        .unwrap();
+    assert!(chat.messages.is_empty());
+    assert_eq!(chat.workspace.as_ref(), Some(&opened));
+    // With the keyboard, from that chat: the same empty chat, not another one.
+    let chats = app.state.chats.len();
+    app.select_chat(2);
+    frame(
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::N,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND | Modifiers::SHIFT,
+        }],
+    );
+    assert_eq!(app.state.selected, Some(selected));
+    assert_eq!(app.state.chats.len(), chats);
+    // A chat with no folder has no such item, and the keys make a plain new chat.
+    let output = frame(&mut app, vec![]);
+    let plain = app.state.chats[0].title.clone();
+    frame(&mut app, right_click(&output, &plain));
+    let output = frame(&mut app, vec![]);
+    let shown = |label: &str| {
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == label)
+        })
+    };
+    assert!(shown("删除对话"), "the menu is open");
+    assert!(!shown("在此文件夹新建对话"));
+    std::fs::remove_dir_all(root).unwrap();
 }

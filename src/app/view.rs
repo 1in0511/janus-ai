@@ -151,6 +151,7 @@ impl JanusApp {
         }
         match action {
             Some(sidebar::Action::NewChat) => self.new_chat(),
+            Some(sidebar::Action::NewChatIn(folder)) => self.open_folder(&folder),
             Some(sidebar::Action::Settings) => self.open_settings(),
             Some(sidebar::Action::Select(id)) => {
                 self.select_chat(id);
@@ -743,7 +744,24 @@ impl JanusApp {
         if self.state.selected != Some(id) {
             return;
         }
-        match instructions_dialog::show(context, id, &mut text) {
+        // What other chats were asked to be, newest first, to start from.
+        let mut chats: Vec<_> = self
+            .state
+            .chats
+            .iter()
+            .filter(|chat| chat.id != id && !chat.instructions.trim().is_empty())
+            .collect();
+        chats.sort_by_key(|chat| std::cmp::Reverse(chat.updated_at));
+        let mut others: Vec<String> = Vec::new();
+        for chat in chats {
+            if others.len() == 10 {
+                break;
+            }
+            if !others.contains(&chat.instructions) {
+                others.push(chat.instructions.clone());
+            }
+        }
+        match instructions_dialog::show(context, id, &mut text, &others) {
             instructions_dialog::Action::Save => {
                 if let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) {
                     let text = text.trim();

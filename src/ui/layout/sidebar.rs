@@ -51,6 +51,8 @@ pub(crate) enum Action {
     CopyMarkdown(u64),
     ExportMarkdown(u64),
     Delete(u64),
+    /// A new chat in this folder, the one a chat works in.
+    NewChatIn(std::path::PathBuf),
 }
 
 /// The chats the sidebar lists, in its order: the search matches while there is a
@@ -282,30 +284,44 @@ pub(crate) fn show(
                             color,
                         );
                     }
-                    match atoms::context_menu(
-                        ui,
-                        &response,
-                        &[
-                            MenuItem::new(t!("重命名", "Rename"), Icon::Edit),
-                            if chat.pinned {
-                                MenuItem::new(t!("取消置顶", "Unpin"), Icon::Pin)
-                            } else {
-                                MenuItem::new(t!("置顶", "Pin"), Icon::Pin)
-                            },
-                            MenuItem::new(t!("复制为 Markdown", "Copy as Markdown"), Icon::Copy),
+                    let mut items = vec![
+                        MenuItem::new(t!("重命名", "Rename"), Icon::Edit),
+                        if chat.pinned {
+                            MenuItem::new(t!("取消置顶", "Unpin"), Icon::Pin)
+                        } else {
+                            MenuItem::new(t!("置顶", "Pin"), Icon::Pin)
+                        },
+                        MenuItem::new(t!("复制为 Markdown", "Copy as Markdown"), Icon::Copy),
+                        MenuItem::new(
+                            t!("导出为 Markdown…", "Export as Markdown…"),
+                            Icon::Document,
+                        ),
+                        MenuItem::new(t!("删除对话", "Delete chat"), Icon::Trash).destructive(),
+                    ];
+                    if chat.workspace.is_some() {
+                        items.insert(
+                            0,
                             MenuItem::new(
-                                t!("导出为 Markdown…", "Export as Markdown…"),
-                                Icon::Document,
+                                t!("在此文件夹新建对话", "New chat in this folder"),
+                                Icon::New,
                             ),
-                            MenuItem::new(t!("删除对话", "Delete chat"), Icon::Trash).destructive(),
-                        ],
-                    ) {
-                        Some(0) => action = Some(Action::Rename(id, title.clone())),
-                        Some(1) => action = Some(Action::Pin(id, !chat.pinned)),
-                        Some(2) => action = Some(Action::CopyMarkdown(id)),
-                        Some(3) => action = Some(Action::ExportMarkdown(id)),
-                        Some(4) => action = Some(Action::Delete(id)),
-                        _ => {}
+                        );
+                    }
+                    // The same items whether or not the first one is there.
+                    let shift = usize::from(chat.workspace.is_some());
+                    match atoms::context_menu(ui, &response, &items) {
+                        Some(0) if shift == 1 => {
+                            action = chat.workspace.clone().map(Action::NewChatIn);
+                        }
+                        Some(index) => match index - shift {
+                            0 => action = Some(Action::Rename(id, title.clone())),
+                            1 => action = Some(Action::Pin(id, !chat.pinned)),
+                            2 => action = Some(Action::CopyMarkdown(id)),
+                            3 => action = Some(Action::ExportMarkdown(id)),
+                            4 => action = Some(Action::Delete(id)),
+                            _ => {}
+                        },
+                        None => {}
                     }
                     // The title, the folder the chat works in, and what is going on, put
                     // together only for the row under the pointer.

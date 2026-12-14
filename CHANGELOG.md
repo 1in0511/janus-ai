@@ -22,6 +22,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A chat opened again goes on with its own model: the one picked in it this session, or else the one that last answered in it, instead of whatever another chat was using.
 - With many models on offer, as a gateway lists, the five that answered in chats most recently come first in the model menu.
 - Code blocks have a Save… button that writes the code to a file named for its language; saving a picture from a reply says when it fails.
+- A new chat can start in the folder another chat works in: from that chat's menu in the sidebar, or with Cmd+Shift+N (Ctrl+Shift+N) while it is open.
+- The chat instructions dialog offers the instructions other chats have, newest first, to start from, so a role written once can be used again.
 - In a workspace, a folder's `CLAUDE.md` is read as its rules where it has no `AGENTS.md`, so a project kept for Claude Code keeps its rules.
 
 - The workspace button's menus offer Show in Finder (Show in File Explorer on Windows, Open in file manager on Linux), opening the chat's folder; a folder that is gone says so.

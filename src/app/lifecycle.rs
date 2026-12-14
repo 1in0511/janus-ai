@@ -152,6 +152,12 @@ impl JanusApp {
         // Shortcuts wait while a dialog is open: switching chats would close it and
         // lose what was typed in it.
         let blocked = question_open || self.dialog_open();
+        // Checked first: Command-N alone also matches with Shift held.
+        if !blocked
+            && context.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::N))
+        {
+            self.new_chat_beside();
+        }
         if !blocked && context.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
             self.new_chat();
         }

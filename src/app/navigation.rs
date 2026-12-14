@@ -35,6 +35,18 @@ impl JanusApp {
         self.dirty = true;
     }
 
+    /// A new chat in the open chat's folder, so work in one project goes on there; a
+    /// plain one where the open chat has no folder.
+    pub(super) fn new_chat_beside(&mut self) {
+        let folder = self
+            .current_index()
+            .and_then(|index| self.state.chats[index].workspace.clone());
+        match folder {
+            Some(folder) => self.open_folder(&folder),
+            None => self.new_chat(),
+        }
+    }
+
     /// Opens a new chat holding the chat `id` up to the reply at `position`, so the
     /// conversation can go another way without losing what came after.
     /// Returns whether the new chat was made.

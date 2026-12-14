@@ -209,6 +209,13 @@ fn shortcuts(ui: &mut egui::Ui) {
             format(Modifiers::COMMAND, Key::N),
         ),
         (
+            t!(
+                "在当前对话的文件夹新建对话",
+                "New chat in this chat's folder"
+            ),
+            format(Modifiers::COMMAND | Modifiers::SHIFT, Key::N),
+        ),
+        (
             t!("搜索对话", "Search chats"),
             format(Modifiers::COMMAND, Key::K),
         ),

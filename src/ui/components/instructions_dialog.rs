@@ -11,7 +11,13 @@ pub(crate) enum Action {
 /// empty text clears them. Modal, so the chat cannot change under it; Esc or Cancel
 /// closes it, and clicking beside it does not, so the text is not lost to a stray click.
 /// The field is the chat's own, so its undo history never holds another chat's text.
-pub(crate) fn show(context: &egui::Context, chat: u64, text: &mut String) -> Action {
+/// `others` are the instructions other chats have, newest first, offered to start from.
+pub(crate) fn show(
+    context: &egui::Context,
+    chat: u64,
+    text: &mut String,
+    others: &[String],
+) -> Action {
     let mut open = true;
     let mut save = false;
     Modal::new(Id::new("instructions-dialog"))
@@ -28,6 +34,23 @@ pub(crate) fn show(context: &egui::Context, chat: u64, text: &mut String) -> Act
                 ))
                 .weak(),
             );
+            if !others.is_empty() {
+                ui.add_space(4.);
+                let labels: Vec<String> = others.iter().map(|other| preview(other)).collect();
+                let picked = crate::ui::atoms::Dropdown::new(("instructions-from", chat))
+                    .compact()
+                    .width(120. ..=width)
+                    .show(
+                        ui,
+                        &t!("用其他对话的指令", "Use another chat's"),
+                        None,
+                        |_| labels.iter().map(String::as_str).collect(),
+                    )
+                    .selected;
+                if let Some(index) = picked {
+                    text.clone_from(&others[index]);
+                }
+            }
             ui.add_space(6.);
             // Long instructions scroll inside the field so Save stays on screen.
             let height = (context.screen_rect().height() - 260.).clamp(120., 480.);
@@ -70,5 +93,18 @@ pub(crate) fn show(context: &egui::Context, chat: u64, text: &mut String) -> Act
         Action::KeepOpen
     } else {
         Action::Close
+    }
+}
+
+/// The start of `instructions`, on one line, to tell them apart in a list.
+fn preview(instructions: &str) -> String {
+    let line = instructions
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    match line.char_indices().nth(40) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line.to_owned(),
     }
 }
