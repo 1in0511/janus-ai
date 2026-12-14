@@ -91,3 +91,90 @@ fn a_long_code_block_streams_in_highlighted_parts_and_finishes_highlighted_whole
     );
     assert_eq!(finished.sections.len(), whole.sections.len());
 }
+
+#[test]
+fn text_already_shown_stays_shown_when_what_holds_it_changes() {
+    let frame = |context: &egui::Context, source: &str, time: f64| {
+        context.run(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 650.),
+                )),
+                ..Default::default()
+            },
+            |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    let _ = streaming_message(ui, source, true, &mut None);
+                });
+            },
+        )
+    };
+    let opacity = |output: &egui::FullOutput, label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    Some(text.opacity_factor)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    // A tight list that becomes loose, and a list that grows a loose item.
+    for (settled, next, shown) in [
+        ("1. first", "1. first\n\n2. second", "first"),
+        ("- alpha\n- beta", "- alpha\n- beta\n\n- gamma", "alpha"),
+    ] {
+        let context = egui::Context::default();
+        let mut time = 1.;
+        for _ in 0..4 {
+            frame(&context, settled, time);
+            time += 0.5;
+        }
+        assert_eq!(opacity(&frame(&context, settled, time), shown), 1.);
+        let after = frame(&context, next, time + 0.016);
+        assert_eq!(opacity(&after, shown), 1., "{settled:?} → {next:?}");
+    }
+}
+
+#[test]
+fn a_list_marker_still_on_its_own_does_not_turn_the_line_above_into_a_heading() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let fonts = |output: &egui::FullOutput, label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => Some(
+                    text.galley
+                        .job
+                        .sections
+                        .iter()
+                        .map(|section| (section.format.font_id.clone(), section.format.color))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    let (settled, _) = streamed_frame(&context, "Steps:", vec![]);
+    for next in ["Steps:\n-", "Steps:\n- ", "Steps:\n=="] {
+        let (output, _) = streamed_frame(&context, next, vec![]);
+        assert_eq!(
+            fonts(&output, "Steps:"),
+            fonts(&settled, "Steps:"),
+            "{next:?}"
+        );
+    }
+    // Once a reply has settled, it is read as written.
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    frame(&context, "Title\n==", vec![]);
+    let (heading, _) = frame(&context, "Title\n==", vec![]);
+    let (plain, _) = frame(&context, "Title", vec![]);
+    assert_ne!(fonts(&heading, "Title"), fonts(&plain, "Title"));
+}

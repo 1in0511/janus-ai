@@ -67,13 +67,43 @@ fn tags(source: &str) -> Vec<TagRange> {
         .into_iter()
         .filter_map(|tag| {
             let whole = tag.get(0).unwrap();
-            (!code.iter().any(|range| range.contains(&whole.start()))).then(|| TagRange {
+            let summary = tag[1].eq_ignore_ascii_case("summary");
+            let closing = whole.as_str().starts_with("</");
+            let line = source[..whole.start()].rfind('\n').map_or(0, |at| at + 1);
+            // A panel starts its line, as models write one; `<details>` named in a
+            // sentence is text, and would otherwise fold away the rest of the reply.
+            let named = !summary && !closing && !starts_line(&source[line..whole.start()]);
+            (!named && !code.iter().any(|range| range.contains(&whole.start()))).then(|| TagRange {
                 range: whole.range(),
-                summary: tag[1].eq_ignore_ascii_case("summary"),
-                closing: whole.as_str().starts_with("</"),
+                summary,
+                closing,
             })
         })
         .collect()
+}
+
+/// Whether `prefix`, what a line holds before a tag, is only indentation, quote marks
+/// and list markers.
+fn starts_line(prefix: &str) -> bool {
+    let mut rest = prefix;
+    loop {
+        let trimmed = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '>');
+        let digits = trimmed.len()
+            - trimmed
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .len();
+        let marker = match trimmed.strip_prefix(['-', '*', '+']) {
+            Some(after) => Some(after),
+            None if digits > 0 => trimmed[digits..].strip_prefix(['.', ')']),
+            None => None,
+        };
+        match marker {
+            Some(after) if after.is_empty() || after.starts_with(char::is_whitespace) => {
+                rest = after;
+            }
+            _ => return trimmed.is_empty(),
+        }
+    }
 }
 
 fn panels(source: &str) -> Vec<Panel> {
@@ -140,7 +170,7 @@ pub(in crate::ui::content::prose) fn latex_delimiters(source: &str) -> String {
     if !source.contains("\\[") && !source.contains("\\(") {
         return source.to_owned();
     }
-    let code = verbatim(source, false);
+    let code = verbatim(source, false, true);
     let in_code = |at: usize| code.iter().any(|range| range.contains(&at));
     let mut out = source.as_bytes().to_vec();
     let mut at = 0;
@@ -193,8 +223,8 @@ pub(in crate::ui::content::prose) fn latex_delimiters(source: &str) -> String {
 }
 
 /// Where `source` holds code or math, and with `html` raw HTML too, whose text Markdown
-/// leaves as written.
-fn verbatim(source: &str, html: bool) -> Vec<Range<usize>> {
+/// leaves as written; with `math` false, math is left out.
+fn verbatim(source: &str, html: bool, math: bool) -> Vec<Range<usize>> {
     let mut code = Vec::new();
     let mut code_start = None;
     for (event, range) in
@@ -213,7 +243,8 @@ fn verbatim(source: &str, html: bool) -> Vec<Range<usize>> {
                     code.push(start..range.end);
                 }
             }
-            Event::Code(_) | Event::InlineMath(_) | Event::DisplayMath(_) => code.push(range),
+            Event::Code(_) => code.push(range),
+            Event::InlineMath(_) | Event::DisplayMath(_) if math => code.push(range),
             Event::Html(_) | Event::InlineHtml(_) if html => code.push(range),
             _ => {}
         }
@@ -233,17 +264,27 @@ const STAND_INS: [char; 4] = ['\u{1}', '\u{80}', '\u{E000}', '\u{F0000}'];
 /// outside it, as in `**注意：**这个` or `这是**“重要”**的`, swapped for a stand-in of the
 /// same length, and where each swap was made. CommonMark lets such a run open or close
 /// only beside a space or punctuation, which Chinese, written without spaces, seldom
-/// has there, so the markers would otherwise show as typed. Code, math and HTML stay as
-/// they are.
+/// has there, so the markers would otherwise show as typed. A `$` right after such a
+/// mark and before a digit, a price as in `**$5** or **$10**`, is swapped too: the
+/// second would otherwise close a formula the first opened, and the Markdown between
+/// them would show as typed. Code, math and HTML stay as they are.
 fn cjk_emphasis(source: &str) -> (String, Vec<(usize, char)>) {
     if !source.contains(['*', '~']) || source.contains(STAND_INS) {
         return (source.to_owned(), Vec::new());
     }
     let bytes = source.as_bytes();
     let mut found = Vec::new();
+    let mut prices = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
         let delimiter = bytes[at];
+        if delimiter == b'$'
+            && at > 0
+            && matches!(bytes[at - 1], b'*' | b'~')
+            && bytes.get(at + 1).is_some_and(u8::is_ascii_digit)
+        {
+            prices.push(at);
+        }
         if delimiter != b'*' && delimiter != b'~' {
             at += 1;
             continue;
@@ -272,11 +313,17 @@ fn cjk_emphasis(source: &str) -> (String, Vec<(usize, char)>) {
             found.push(mark);
         }
     }
-    if found.is_empty() {
+    if found.is_empty() && prices.is_empty() {
         return (source.to_owned(), Vec::new());
     }
-    let skip = verbatim(source, true);
+    let skip = verbatim(source, true, true);
     found.retain(|at| !skip.iter().any(|range| range.contains(at)));
+    // Prices are what Markdown took for math, so only code and HTML keep them.
+    if !prices.is_empty() {
+        let skip = verbatim(source, true, false);
+        prices.retain(|at| !skip.iter().any(|range| range.contains(at)));
+        found.extend(prices);
+    }
     found.sort_unstable();
     found.dedup();
     let mut out = source.as_bytes().to_vec();

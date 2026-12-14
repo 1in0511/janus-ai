@@ -61,7 +61,7 @@ fn tables_share_prose_typography_wrap_cells_and_keep_rows_separate() {
 fn centered_and_right_aligned_table_links_remain_clickable_after_wrapping() {
     let context = egui::Context::default();
     crate::ui::theme::apply(&context);
-    let source = "| Left | Center | Right |\n|:---|:---:|---:|\n| Plain | [Center link that wraps over several lines in the cell](https://example.com/center) | [Right link](https://example.com/right) |";
+    let source = "| Left | Center | Right |\n|:---|:---:|---:|\n| Plain | [Center link that wraps over several lines in the cell, as one far too long for the room the table has in a reply](https://example.com/center) | [Right link](https://example.com/right) |";
     for (prefix, url, align) in [
         (
             "Center link",
@@ -147,4 +147,39 @@ fn line_breaks_comments_and_formatting_tags_in_cells_read_as_text() {
     assert!(size(1).0 < size(0).0 * 0.8, "the superscript is smaller");
     assert_eq!(size(1).1, egui::Align::TOP);
     assert_eq!(size(3).0, size(0).0);
+}
+
+#[test]
+fn columns_are_as_wide_as_their_text_and_long_text_takes_the_rest() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let long = "A description long enough that it has to wrap over several lines in its column. "
+        .repeat(3);
+    let source = format!("| # | Description |\n|---|---|\n| 1 | {long} |");
+    let (output, _) = frame(&context, &source, vec![]);
+    let number = text(&output, "1");
+    let description = text(&output, "A description");
+    // The number's column holds the number, and the description takes the rest.
+    assert!(
+        description.pos.x - number.pos.x < 80.,
+        "{:?}",
+        description.pos
+    );
+    assert!(
+        description.galley.size().x > 600.,
+        "{:?}",
+        description.galley.size()
+    );
+    assert!(description.galley.rows.len() > 1);
+    // A table whose text fits is only as wide as its text.
+    let (output, _) = frame(&context, "| a | b |\n|---|---|\n| 1 | 2 |", vec![]);
+    let header = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.fill == TABLE_HEADER_FILL => Some(rect.rect),
+            _ => None,
+        })
+        .unwrap();
+    assert!(header.width() < 200., "{header:?}");
 }

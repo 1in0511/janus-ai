@@ -263,3 +263,32 @@ fn copying_a_selection_with_inline_formulas_copies_them_as_written() {
     assert!(copied.ends_with("Then $y^2$ last."), "{copied:?}");
     assert!(!copied.contains('\u{a0}'), "{copied:?}");
 }
+
+#[test]
+fn bold_prices_stay_bold_and_are_not_taken_for_a_formula() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    egui_extras::install_image_loaders(&context);
+    for (source, shown, formulas_left) in [
+        ("Basic: **$5**\nPro: **$10**", ["$5", "$10"], 0),
+        (
+            "Basic costs **$5/month** and Pro **$10/month**.",
+            ["$5/month", "$10/month"],
+            0,
+        ),
+        (
+            "Only **$5** where $x^2$ is the area.",
+            ["$5", "is the area"],
+            1,
+        ),
+    ] {
+        render(&context, source, 600.);
+        let output = render(&context, source, 600.);
+        let text = texts(&output);
+        assert!(!text.contains("**"), "{source:?}: {text}");
+        for part in shown {
+            assert!(text.contains(part), "{source:?}: {text}");
+        }
+        assert_eq!(formulas(&output), formulas_left, "{source:?}: {text}");
+    }
+}

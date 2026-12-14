@@ -63,6 +63,10 @@ pub(super) fn show_streamed(
     stream: Option<super::streaming::Stream<'_>>,
     preview: &mut Option<PreviewRequest>,
 ) {
+    let source = match stream {
+        Some(stream) if stream.animate => without_underline(source),
+        _ => source,
+    };
     let nodes = cache::nodes(ui.ctx(), source);
     let document = Document::new(ui.id().with("markdown-document"), &nodes);
     ui.scope(|ui| {
@@ -81,6 +85,24 @@ pub(super) fn show_streamed(
             },
         );
     });
+}
+
+/// `source` without a last line of only `-` or `=`, as a reply streaming in has before
+/// the rest of a list item or rule arrives: Markdown would read it as underlining the
+/// line above, which would show as a heading until the next word came.
+fn without_underline(source: &str) -> &str {
+    let start = source.rfind('\n').map_or(0, |at| at + 1);
+    let line = &source[start..];
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    let marks = line.trim();
+    let underline = indent <= 3
+        && !marks.is_empty()
+        && (marks.bytes().all(|b| b == b'-') || marks.bytes().all(|b| b == b'='));
+    if start > 0 && underline {
+        &source[..start]
+    } else {
+        source
+    }
 }
 
 struct Renderer<'a> {
@@ -120,6 +142,13 @@ impl Renderer<'_> {
             }
             inline(ui, &spans, style);
             spans.clear();
+            // Not even the space between blocks for an HTML block with nothing to show.
+            if node.details.is_none()
+                && matches!(node.event, Event::Start(Tag::HtmlBlock))
+                && inline::html_text(&node.children).is_none()
+            {
+                continue;
+            }
             ui.push_id(node.offset, |ui| self.block(ui, node, style));
         }
         inline(ui, &spans, style);
@@ -135,7 +164,7 @@ impl Renderer<'_> {
             Event::DisplayMath(source) => math::display(ui, source, style),
             Event::Start(Tag::Heading { id, .. }) => self.heading(ui, node, id.as_deref(), style),
             Event::Start(Tag::List(start)) => list::show(ui, self, node, *start, style),
-            Event::Start(Tag::BlockQuote(_)) => self.quote(ui, node, style),
+            Event::Start(Tag::BlockQuote(kind)) => self.quote(ui, node, *kind, style),
             Event::Start(Tag::Table(alignments)) => table::show(ui, node, alignments, style),
             Event::Start(Tag::CodeBlock(kind)) => {
                 let language = match kind {
@@ -169,6 +198,7 @@ impl Renderer<'_> {
             }
             Event::Start(Tag::FootnoteDefinition(label)) => self.footnote(ui, node, label, style),
             Event::Start(Tag::MetadataBlock(_)) => {}
+            Event::Start(Tag::HtmlBlock) => inline::html_block(ui, &node.children, style),
             Event::Rule => self.rule(ui, style),
             _ => self.sequence(ui, &node.children, style),
         }

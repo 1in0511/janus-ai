@@ -177,3 +177,46 @@ fn long_replies_wrap_inside_the_page_during_streaming_and_window_resizing() {
     }
     assert!(overflow.is_empty(), "{}", overflow.join("\n"));
 }
+
+#[test]
+fn a_formula_or_picture_on_a_line_of_its_own_leaves_no_empty_rows_around_it() {
+    for source in [
+        "Result:\n\\[\nx = \\frac{a}{b}\n\\]\nso x is small.",
+        "Result:\n$$\nx = 1\n$$\nso x is small.",
+        "Result:\n![chart](missing-chart.png)\nso x is small.",
+    ] {
+        let context = egui::Context::default();
+        frame(&context, source, vec![]);
+        let (output, _) = frame(&context, source, vec![]);
+        let texts: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|text| text == "Result:"),
+            "{source:?}: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "so x is small."),
+            "{source:?}: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn an_html_block_leaves_no_empty_rows() {
+    let y = |source: &str, label: &str| {
+        let context = egui::Context::default();
+        frame(&context, source, vec![]);
+        position(&frame(&context, source, vec![]).0, label).y
+    };
+    let plain = y("Before\n\nAfter", "After");
+    let commented = y("Before\n\n<!-- note -->\n\nAfter", "After");
+    assert!((commented - plain).abs() < 1., "{commented} {plain}");
+    let centered = y("<center>Centered</center>\n\nAfter", "After");
+    assert!((centered - y("Centered\n\nAfter", "After")).abs() < 1.);
+}

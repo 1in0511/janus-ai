@@ -32,6 +32,11 @@ impl Document {
         }
     }
 
+    /// What a run of text starting at `offset` in the source is known by.
+    pub(super) fn text_at(&self, offset: usize) -> Id {
+        self.id.with(("text-run", offset))
+    }
+
     pub(super) fn number(&self, label: &str) -> String {
         self.footnotes
             .get(label)

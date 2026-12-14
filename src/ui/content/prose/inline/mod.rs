@@ -74,17 +74,70 @@ pub(super) fn inline(ui: &mut egui::Ui, nodes: &[&Node<'_>], style: InlineStyle<
     text(ui, &pending, style);
 }
 
+/// A run of text between blocks. The line breaks at its ends are left out: they stood
+/// between the text and a formula or picture on a line of its own, which is shown
+/// below it as a block anyway, and would draw an empty row on either side of it.
 fn text(ui: &mut egui::Ui, nodes: &[&Node<'_>], style: InlineStyle<'_>) {
+    let line_break = |node: &&Node<'_>| matches!(node.event, Event::SoftBreak | Event::HardBreak);
+    let start = nodes.iter().position(|node| !line_break(node));
+    let end = nodes.iter().rposition(|node| !line_break(node));
+    let (Some(start), Some(end)) = (start, end) else {
+        return;
+    };
+    let nodes = &nodes[start..=end];
     let mut job = LayoutJob::default();
     let mut links = Vec::new();
     let mut formulas = Vec::new();
     append(ui, nodes, style, &mut job, &mut links, &mut formulas);
-    paint(ui, job, links, formulas, style);
+    // Text already shown keeps showing when what holds it changes as a reply streams
+    // in, as a list item that becomes a paragraph does: it is known by where it starts.
+    let key = style
+        .document
+        .map(|document| document.text_at(nodes[0].offset));
+    paint(ui, job, links, formulas, style, key);
+}
+
+/// How wide `nodes` are on one line, as a table cell's text is measured.
+pub(super) fn natural_width(ui: &egui::Ui, nodes: &[&Node<'_>], style: InlineStyle<'_>) -> f32 {
+    let mut job = LayoutJob::default();
+    let (mut links, mut formulas) = (Vec::new(), Vec::new());
+    append(ui, nodes, style, &mut job, &mut links, &mut formulas);
+    job.wrap.max_width = f32::INFINITY;
+    super::text_layout::layout(ui, job).size().x
+}
+
+/// The text of an HTML block, with the tags Janus does not draw left out; none for a
+/// block that holds nothing else, as a comment, which would leave an empty row.
+pub(super) fn html_text(nodes: &[Node<'_>]) -> Option<String> {
+    let source: String = nodes
+        .iter()
+        .filter_map(|node| match &node.event {
+            Event::Html(text) => Some(text.as_ref()),
+            _ => None,
+        })
+        .collect();
+    let text = crate::ui::content::markdown::html(&source);
+    let text = text.trim_end();
+    (!text.trim().is_empty()).then(|| text.to_owned())
+}
+
+pub(super) fn html_block(ui: &mut egui::Ui, nodes: &[Node<'_>], style: InlineStyle<'_>) {
+    let Some(text) = html_text(nodes) else {
+        return;
+    };
+    let mut job = LayoutJob::default();
+    let mut links = Vec::new();
+    append_text(ui, &text, style, &mut job, &mut links);
+    let key = nodes
+        .first()
+        .zip(style.document)
+        .map(|(node, document)| document.text_at(node.offset));
+    paint(ui, job, links, Vec::new(), style, key);
 }
 
 pub(super) fn label(ui: &mut egui::Ui, value: &str, style: InlineStyle<'_>) {
     let mut job = LayoutJob::default();
     let mut links = Vec::new();
     append_text(ui, value, style, &mut job, &mut links);
-    paint(ui, job, links, Vec::new(), style);
+    paint(ui, job, links, Vec::new(), style, None);
 }

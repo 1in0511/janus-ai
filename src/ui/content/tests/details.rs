@@ -62,3 +62,18 @@ fn nested_open_panels_code_examples_and_stream_growth_keep_their_state() {
         }
     }
 }
+
+#[test]
+fn details_named_in_a_sentence_fold_nothing_away() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let source = "HTML5 has <details> and <summary> tags for this.\n\nMore text after.\n\n## Next section\n\n- <details>\n  <summary>In a list</summary>\n\n  Folded\n  </details>";
+    let output = settle(&context, source);
+    let shown = text(&output);
+    assert!(shown.contains("More text after."), "{shown}");
+    assert!(shown.contains("Next section"), "{shown}");
+    assert!(shown.contains(" and "), "{shown}");
+    // A panel that starts its line, in a list here, still folds.
+    assert!(shown.contains("In a list"), "{shown}");
+    assert!(!shown.contains("Folded"), "{shown}");
+}

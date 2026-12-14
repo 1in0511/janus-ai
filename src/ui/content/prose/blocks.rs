@@ -6,6 +6,7 @@ use super::{
 };
 use crate::ui::theme;
 use eframe::egui::{self, Frame, Margin, Stroke};
+use pulldown_cmark::BlockQuoteKind;
 
 impl Renderer<'_> {
     pub(super) fn heading(
@@ -33,7 +34,26 @@ impl Renderer<'_> {
         }
     }
 
-    pub(super) fn quote(&mut self, ui: &mut egui::Ui, node: &Node<'_>, style: InlineStyle<'_>) {
+    /// A quote, or with `kind` a GitHub alert (`> [!WARNING]`), which Markdown leaves
+    /// without its label: it is shown above the text, and the bar takes its colour.
+    pub(super) fn quote(
+        &mut self,
+        ui: &mut egui::Ui,
+        node: &Node<'_>,
+        kind: Option<BlockQuoteKind>,
+        style: InlineStyle<'_>,
+    ) {
+        let visuals = ui.visuals();
+        let (title, bar) = match kind {
+            None => (None, theme::palette(ui.ctx()).border),
+            Some(BlockQuoteKind::Note) => (Some(t!("注意", "Note")), visuals.hyperlink_color),
+            Some(BlockQuoteKind::Tip) => (Some(t!("提示", "Tip")), visuals.hyperlink_color),
+            Some(BlockQuoteKind::Important) => {
+                (Some(t!("重要", "Important")), visuals.hyperlink_color)
+            }
+            Some(BlockQuoteKind::Warning) => (Some(t!("警告", "Warning")), visuals.warn_fg_color),
+            Some(BlockQuoteKind::Caution) => (Some(t!("小心", "Caution")), visuals.error_fg_color),
+        };
         let response = Frame::NONE
             .inner_margin(Margin {
                 left: 18,
@@ -42,6 +62,16 @@ impl Renderer<'_> {
                 bottom: 0,
             })
             .show(ui, |ui| {
+                if let Some(title) = title {
+                    label(
+                        ui,
+                        title,
+                        InlineStyle {
+                            strong: true,
+                            ..style
+                        },
+                    );
+                }
                 self.sequence(
                     ui,
                     &node.children,
@@ -52,11 +82,8 @@ impl Renderer<'_> {
                 );
             });
         let rect = response.response.rect;
-        ui.painter().vline(
-            rect.left() + 1.,
-            rect.y_range(),
-            Stroke::new(2.0_f32, theme::palette(ui.ctx()).border),
-        );
+        ui.painter()
+            .vline(rect.left() + 1., rect.y_range(), Stroke::new(2.0_f32, bar));
     }
 
     pub(super) fn rule(&self, ui: &mut egui::Ui, style: InlineStyle<'_>) {

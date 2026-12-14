@@ -99,3 +99,22 @@ fn a_growing_streamed_quote_keeps_the_bar_outside_wrapped_text_after_resizing() 
         }
     }
 }
+
+#[test]
+fn a_github_alert_keeps_its_label_and_colours_its_bar() {
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let source = "> [!WARNING]\n> Deleting is permanent.\n\n> A plain quote.";
+    render(&context, source, 600., false);
+    let output = render(&context, source, 600., false);
+    let title = text(&output, "警告");
+    let body = text(&output, "Deleting is permanent.");
+    assert!(title.pos.y < body.pos.y);
+    assert!(output.shapes.iter().all(|shape| !matches!(
+        &shape.shape,
+        egui::Shape::Text(text) if text.galley.job.text.contains("[!WARNING]")
+    )));
+    let warning = context.style().visuals.warn_fg_color;
+    assert_eq!(bars(&output, warning).len(), 1);
+    assert_eq!(bars(&output, theme::palette(&context).border).len(), 1);
+}

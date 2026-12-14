@@ -28,6 +28,7 @@ pub(super) fn paint(
     links: Vec<(usize, String)>,
     formulas: Vec<super::super::math::InlineFormula>,
     style: InlineStyle<'_>,
+    key: Option<egui::Id>,
 ) {
     if job.text.is_empty() {
         return;
@@ -38,7 +39,7 @@ pub(super) fn paint(
     let galley = super::super::text_layout::layout(ui, job);
     let marks = crate::ui::content::find::reserve(ui);
     let response = if let Some(stream) = style.stream {
-        stream.label(ui, ui.next_auto_id(), galley.clone())
+        stream.label(ui, key.unwrap_or_else(|| ui.next_auto_id()), galley.clone())
     } else {
         ui.add(egui::Label::new(galley.clone()).selectable(true))
     };
