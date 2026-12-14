@@ -161,7 +161,7 @@ impl egui::load::ImageLoader for Thumbnails {
         std::thread::spawn(move || {
             let image = crate::crash::guarded(
                 || small_copy(&bytes),
-                || Err(t!("无法读取图片", "The picture could not be read").into()),
+                || Err(t!("无法读取图片", "The image could not be read").into()),
             );
             let mut making = making.lock().unwrap_or_else(|e| e.into_inner());
             made.lock()
@@ -261,7 +261,7 @@ impl egui::load::TextureLoader for Fitted {
         };
         let image = if image.size.iter().any(|&length| length > side) {
             Arc::new(fit(&image, side).ok_or_else(|| {
-                egui::load::LoadError::Loading(t!("图片太大", "The picture is too large").into())
+                egui::load::LoadError::Loading(t!("图片太大", "The image is too large").into())
             })?)
         } else {
             image

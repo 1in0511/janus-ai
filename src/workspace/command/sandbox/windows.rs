@@ -227,7 +227,7 @@ impl Wsl {
         if !executable.is_file() {
             return Err(t!(
                 "Windows 终端需要 WSL2 和其中安装的 Bubblewrap（bwrap）：在管理员 PowerShell 中运行 wsl --install，重启后在 WSL 终端里运行 sudo apt install bubblewrap。也可以在“设置 → 工作区与工具”中改为不使用 WSL、直接在 PowerShell 中运行命令（没有沙箱，每条命令都会先询问）",
-                "The Windows terminal needs WSL2 with Bubblewrap (bwrap) installed in it: run wsl --install in an administrator PowerShell, restart, then run sudo apt install bubblewrap in the WSL terminal. Or, under Settings → Workspace and tools, run commands in PowerShell without WSL (no sandbox; each command asks first)"
+                "On Windows, commands need WSL2 with Bubblewrap (bwrap) installed in it: run wsl --install in an administrator PowerShell, restart, then run sudo apt install bubblewrap in the WSL terminal. Or, under Settings → Workspace and tools, run commands in PowerShell without WSL (no sandbox; each command asks first)"
             )
             .into());
         }
@@ -403,7 +403,7 @@ fn windows_path(path: &Path) -> Result<&str, String> {
     } else {
         Err(t!(
             "WSL2 终端需要位于本地 Windows 盘符下的工作区",
-            "The WSL2 terminal needs a workspace on a local Windows drive"
+            "Commands in WSL2 need the workspace on a local Windows drive"
         )
         .into())
     }

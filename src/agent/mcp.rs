@@ -564,7 +564,7 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
                         } else {
                             tf!(
                                 "“{}”的工作目录 {} 不存在",
-                                "The working folder {} of \"{}\" does not exist",
+                                "The working folder {1} of \"{0}\" does not exist",
                                 config.name,
                                 folder.display()
                             )

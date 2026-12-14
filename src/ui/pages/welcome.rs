@@ -58,10 +58,11 @@ pub(crate) fn show(
                 let (line, local, chosen) = match offer {
                     Offer::Local(server, models) => {
                         let name = server.label();
+                        let count = crate::i18n::count(models, "model", "models");
                         (
                             tf!(
                                 "这台电脑上的 {name} 正在运行，有 {models} 个模型可用。",
-                                "{name} is running on this computer with {models} models."
+                                "{name} is running on this computer with {count}."
                             ),
                             tf!("使用本机 {name}", "Use local {name}"),
                             Action::UseLocalServer(server),

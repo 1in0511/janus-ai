@@ -211,7 +211,7 @@ pub(crate) fn from_heif(bytes: &[u8]) -> Option<Result<Vec<u8>, String>> {
     #[cfg(not(target_os = "macos"))]
     Some(Err(t!(
         "这台电脑上无法读取 HEIC 图片，可以先导出为 JPEG",
-        "HEIC pictures cannot be read on this computer; export it as JPEG first"
+        "HEIC pictures cannot be read on this computer; export them as JPEG first"
     )
     .into()))
 }

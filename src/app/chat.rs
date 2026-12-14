@@ -65,7 +65,7 @@ impl JanusApp {
             self.show_toast(
                 t!(
                     "排队的消息没有发出：没有可用的模型服务或模型，消息留在输入框里",
-                    "The waiting message was not sent: no model service or model is available, so it stays in the message field"
+                    "The queued message was not sent: no model service or model is available. It is still in the message box."
                 ),
                 true,
             );

@@ -598,6 +598,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Files keep a UTF-8 byte order mark through `edit_file` and `write_file`, which Windows PowerShell 5 needs to read scripts with Chinese text, and `read_file` no longer shows it as an invisible character on line 1; a GBK or UTF-16 file with CRLF line endings keeps them when rewritten.
 - `glob_files` and `search_files` skip folders a glob cannot reach and never walk into `.git`, so a narrow glob in a large repository is not cut short; `glob_files` looks at up to 100,000 entries and says when it stopped. A glob that repeats `path`, as `src/**/*.ts` with path `src`, finds its files.
 - File tools take the workspace's own absolute paths, and outside Windows read `\` in paths as `/`, instead of refusing them or making a file named `src\util\x.ts`; a new file can be written through a link to another folder of the workspace.
+- English interface text, from a review: counts read "1 file" and "3 files" instead of "1 files"; an MCP error no longer swaps the server's name and its folder; file kinds take their article ("an Excel workbook"); settings paths in messages match the tabs they point to; dialog buttons are shorter; and wording is clearer throughout, with "image", "API base URL" and "message box" used everywhere.
 
 ### Release
 

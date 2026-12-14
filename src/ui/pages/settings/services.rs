@@ -80,7 +80,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
         draft.connection.provider_changed(previous_provider);
     }
     ui.label(
-        RichText::new(t!("选择厂商会填入官方地址并清空旧密钥；地址可改为区域端点或代理。", "Choosing a provider fills in its official URL and clears the old keys. The URL can be changed to a regional endpoint or proxy.")).weak(),
+        RichText::new(t!("选择厂商会填入官方地址并清空旧密钥；地址可改为区域端点或代理。", "Choosing a provider fills in its official URL and clears the current API key. The URL can be changed to a regional endpoint or proxy.")).weak(),
     );
     if !draft.enabled {
         action.edited |= ui
@@ -102,7 +102,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
     };
     action.edited |= atoms::text_input(ui, &mut draft.base_url, hint, false);
     ui.horizontal(|ui| {
-        ui.label("API Key");
+        ui.label(t!("API Key", "API key"));
         // The provider's key page, while the address is still the provider's own.
         let official = draft.base_url.trim().trim_end_matches('/');
         if let Some(page) = draft.provider.key_page()
@@ -219,7 +219,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
         // The file chosen, or else the one a variable names, read as requests will.
         let environment = draft.network.certificates_from_environment(false);
         if let Some((variable, path)) = &environment {
-            ui.label(RichText::new(tf!("留空，因此使用 {variable} 指定的证书文件：{path}", "Empty, so the certificate file {variable} names is used: {path}")).weak());
+            ui.label(RichText::new(tf!("留空，因此使用 {variable} 指定的证书文件：{path}", "Empty, so the certificate file named in {variable} is used: {path}")).weak());
         }
         let checked_file = match &environment {
             Some((_, path)) => Some(crate::domain::settings::NetworkSettings {
@@ -249,12 +249,15 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
             match checked {
                 Ok(count) => ui.colored_label(
                     theme::palette(ui.ctx()).success_text(),
-                    tf!("已读取 {count} 个证书", "{count} certificates read"),
+                    {
+                        let certificates = crate::i18n::count(count, "certificate", "certificates");
+                        tf!("已读取 {count} 个证书", "{certificates} read")
+                    },
                 ),
                 Err(error) => ui.colored_label(theme::palette(ui.ctx()).error_text(), error),
             };
         }
-        ui.label(RichText::new(t!("公司网络会检查 HTTPS 流量，或自建网关使用自己的证书机构时填写。模型请求、网页工具、工作区命令、MCP 服务器和更新检查都会信任这些证书。留空时，模型请求、网页工具、MCP 服务器和更新检查会信任环境变量 NODE_EXTRA_CA_CERTS 或 SSL_CERT_FILE 指定的文件。", "For a company network that inspects HTTPS, or a gateway with its own certificate authority. Model requests, web tools, workspace commands, MCP servers and update checks all trust these certificates. Left empty, model requests, web tools, MCP servers and update checks trust the file the NODE_EXTRA_CA_CERTS or SSL_CERT_FILE variable names.")).weak());
+        ui.label(RichText::new(t!("公司网络会检查 HTTPS 流量，或自建网关使用自己的证书机构时填写。模型请求、网页工具、工作区命令、MCP 服务器和更新检查都会信任这些证书。留空时，模型请求、网页工具、MCP 服务器和更新检查会信任环境变量 NODE_EXTRA_CA_CERTS 或 SSL_CERT_FILE 指定的文件。", "For a company network that inspects HTTPS, or a gateway with its own certificate authority. Model requests, web tools, workspace commands, MCP servers and update checks all trust these certificates. When empty, model requests, web tools, MCP servers and update checks trust the file named in NODE_EXTRA_CA_CERTS or SSL_CERT_FILE.")).weak());
     });
     egui::CollapsingHeader::new(t!("高级连接", "Advanced connection")).show(ui, |ui| {
         action.edited |= ui.checkbox(&mut draft.enabled, t!("启用此服务", "Enable this service")).changed();
@@ -293,7 +296,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
         });
         if let Some((name, context)) = shown {
             let source = match context.source {
-                crate::domain::model::ContextSource::Service => t!("模型服务", "Model services"),
+                crate::domain::model::ContextSource::Service => t!("模型服务", "reported by the service"),
                 crate::domain::model::ContextSource::ModelsDev => "Models.dev",
                 crate::domain::model::ContextSource::ModelsDevAlias => t!("Models.dev（别名估算）", "Models.dev (alias estimate)"),
             };
@@ -319,7 +322,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
             action.edited = true;
         }
         ui.label(
-            RichText::new(t!("0 表示按模型自身的输出上限（取自服务或 Models.dev，不超过窗口的四分之一和 64K，Claude 为 32K）；不知道时用服务默认值，Claude Messages 为 8192。超时不限制工具循环轮数。", "0 asks for the model's own output limit, from the service or Models.dev, within a quarter of the window and 64K, 32K for Claude; where it is not known, the service default, 8192 for Claude Messages. Timeouts do not limit tool-loop rounds."))
+            RichText::new(t!("0 表示按模型自身的输出上限（取自服务或 Models.dev，不超过窗口的四分之一和 64K，Claude 为 32K）；不知道时用服务默认值，Claude Messages 为 8192。超时不限制工具循环轮数。", "0 uses the model's own output limit (from the service or Models.dev), capped at a quarter of the context window and 64K (32K for Claude). If unknown, the service default applies (8192 for Claude Messages). Timeouts do not limit tool-loop rounds."))
                 .weak(),
         );
         ui.add_space(4.);

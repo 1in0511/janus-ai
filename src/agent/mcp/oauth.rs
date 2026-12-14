@@ -367,7 +367,7 @@ pub(super) async fn sign_in(
                 "response_types": ["code"],
                 "token_endpoint_auth_method": "none",
             })),
-        t!("注册客户端", "Registering the client"),
+        t!("注册客户端", "Client registration"),
     )
     .await?;
     let client_id = registered["client_id"]
@@ -430,7 +430,7 @@ pub(super) async fn sign_in(
         poster(network, &endpoints.token)?
             .post(&endpoints.token)
             .form(&form),
-        t!("换取令牌", "Getting the token"),
+        t!("换取令牌", "Token request"),
     )
     .await?;
     tokens(
@@ -462,7 +462,7 @@ async fn refresh(network: &NetworkSettings, url: &str, old: &Tokens) -> Result<T
         poster(network, &old.token_endpoint)?
             .post(&old.token_endpoint)
             .form(&form),
-        t!("刷新令牌", "Refreshing the token"),
+        t!("刷新令牌", "Token refresh"),
     )
     .await?;
     tokens(

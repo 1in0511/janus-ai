@@ -261,11 +261,9 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
                     let mut detail = if turn.calls.is_empty() {
                         t!("模型已完成回复", "Model finished replying").into()
                     } else {
-                        tf!(
-                            "模型决定调用 {} 个工具",
-                            "Model chose to call {} tools",
-                            turn.calls.len()
-                        )
+                        let calls = turn.calls.len();
+                        let tools = crate::i18n::count(calls, "tool", "tools");
+                        tf!("模型决定调用 {calls} 个工具", "Model chose to call {tools}")
                     };
                     if let Some(usage) = turn.usage.summary() {
                         detail.push_str(" · ");

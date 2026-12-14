@@ -110,9 +110,32 @@ macro_rules! tf {
     };
 }
 
+/// `count` with the English word for that many of a thing: "1 file", "3 files".
+pub(crate) fn count(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn english_counts_say_one_thing_and_many_things() {
+        assert_eq!(count(1, "file", "files"), "1 file");
+        assert_eq!(count(0, "file", "files"), "0 files");
+        assert_eq!(count(3, "other file", "other files"), "3 other files");
+        english_on_this_thread(true);
+        let folder = "/tmp/gone";
+        assert_eq!(
+            tf!(
+                "“{}”的工作目录 {} 不存在",
+                "The working folder {1} of \"{0}\" does not exist",
+                "github",
+                folder
+            ),
+            "The working folder /tmp/gone of \"github\" does not exist"
+        );
+    }
 
     #[test]
     fn the_system_language_is_followed_only_when_asked_and_chinese_only_when_first() {

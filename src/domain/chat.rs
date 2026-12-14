@@ -573,7 +573,7 @@ impl Chat {
             self.error = Some(
                 t!(
                     "上次回复因应用关闭而中断（interrupted=closed），任务可能未完成；点“继续”可以接着做",
-                    "The last reply was cut off when the app closed (interrupted=closed), and the task may not be finished; Continue picks it up from here"
+                    "The last reply was cut off when the app closed (interrupted=closed), and the task may not be finished; click Continue to pick up where it left off"
                 )
                 .into(),
             );

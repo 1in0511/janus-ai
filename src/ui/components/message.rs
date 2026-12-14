@@ -83,7 +83,7 @@ impl Spend {
         if let Some(cost) = cost {
             lines.push(tf!(
                 "约 {}，按 models.dev 公布的价格估算，以服务商账单为准",
-                "About {}, estimated from the prices models.dev lists; the provider's bill is what counts",
+                "About {}, estimated from models.dev prices; your provider's bill shows the actual charges",
                 dollars(*cost)
             ));
         }
@@ -130,7 +130,7 @@ impl Written {
         };
         tf!(
             "写于 {} {:02}:{:02}:{:02}，用时 {}",
-            "Written {} {:02}:{:02}:{:02}, in {}",
+            "Written {} at {:02}:{:02}:{:02}, took {}",
             date,
             hour,
             minute,
@@ -367,7 +367,7 @@ pub(crate) fn assistant_actions(
                 )
                 .on_hover_text(t!(
                     "这条消息的几次回复，重新生成时保留",
-                    "This message's replies, kept when it is written again"
+                    "Reply versions for this message, kept when you regenerate"
                 ));
                 ui.add_enabled_ui(!busy && shown.saturating_add(1) < count, |ui| {
                     if atoms::action_button(

@@ -1651,7 +1651,7 @@ pub(super) async fn run(
     }
     Err(tf!(
         "已达到单次请求的 {MAX_ROUNDS} 轮模型调用上限（max_rounds={MAX_ROUNDS}），任务未完成；点“继续”可以接着做",
-        "Reached the limit of {MAX_ROUNDS} model rounds for one request (max_rounds={MAX_ROUNDS}); the task is not finished, and Continue picks it up from here"
+        "Reached the limit of {MAX_ROUNDS} model rounds for one request (max_rounds={MAX_ROUNDS}); the task is not finished. Click Continue to pick up where it left off"
     ))
 }
 

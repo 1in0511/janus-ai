@@ -161,7 +161,9 @@ impl Chat {
         })
         .to_string();
         let chip = if skipped.is_empty() {
-            tf!("还原 {} 个文件", "{} files restored", restored.len())
+            let count = restored.len();
+            let files = crate::i18n::count(count, "file", "files");
+            tf!("还原 {count} 个文件", "{files} restored")
         } else {
             tf!(
                 "还原 {} 个，跳过 {} 个",

@@ -244,14 +244,15 @@ impl JanusApp {
                     .collect();
                 restored.sort_unstable();
                 restored.dedup();
-                let message = if undone.skipped.is_empty() {
-                    tf!("已还原 {} 个文件", "Restored {} files", restored.len())
+                let (count, skipped) = (restored.len(), undone.skipped.len());
+                let files = crate::i18n::count(count, "file", "files");
+                let others = crate::i18n::count(skipped, "other file", "other files");
+                let message = if skipped == 0 {
+                    tf!("已还原 {count} 个文件", "Restored {files}")
                 } else {
                     tf!(
-                        "已还原 {} 个文件；{} 个之后又被修改过或无法还原，已保留原样",
-                        "Restored {} files; {} were changed since or could not be restored and were left as they are",
-                        restored.len(),
-                        undone.skipped.len()
+                        "已还原 {count} 个文件；{skipped} 个之后又被修改过或无法还原，已保留原样",
+                        "Restored {files}; left {others} unchanged, as they were changed since or could not be restored"
                     )
                 };
                 let failed = restored.is_empty();
@@ -300,7 +301,7 @@ impl JanusApp {
             Pending::Restart {
                 later: 0, changed, ..
             } if !changed.is_empty() => {
-                Some(t!("保留改动并重新生成", "Keep the changes and regenerate"))
+                Some(t!("保留改动并重新生成", "Keep changes and regenerate"))
             }
             Pending::Restart { .. } => Some(t!("在新对话中继续", "Continue in a new chat")),
             _ => None,
@@ -335,21 +336,34 @@ impl JanusApp {
                 },
                 match later {
                     0 if !changed.is_empty() => restart_changes_body(files),
-                    0 => tf!(
-                        "这条消息的 {dropped} 条回复都会被删除，无法恢复。也可以在新对话中继续，这里保持原样。",
-                        "All {dropped} replies to this message will be deleted. This can't be undone. You can also continue in a new chat and keep this one as it is."
-                    ),
+                    0 => {
+                        let replies = if *dropped == 1 {
+                            "The reply".to_owned()
+                        } else {
+                            format!("All {dropped} replies")
+                        };
+                        tf!(
+                            "这条消息的 {dropped} 条回复都会被删除，无法恢复。也可以在新对话中继续，这里保持原样。",
+                            "{replies} to this message will be deleted. This can't be undone. You can also continue in a new chat and keep this one as it is."
+                        )
+                    }
                     _ => {
+                        let turns = if *later == 1 {
+                            "the later turn and its tool records".to_owned()
+                        } else {
+                            format!("the {later} later turns and their tool records")
+                        };
                         let mut body = tf!(
                             "这会永久删除此后的 {later} 轮对话及其工具记录，无法恢复。也可以在新对话中继续，这里保持原样。",
-                            "This will permanently delete the {later} later turns and their tool records. This can't be undone. You can also continue in a new chat and keep this one as it is."
+                            "This will permanently delete {turns}. This can't be undone. You can also continue in a new chat and keep this one as it is."
                         );
                         if !changed.is_empty() {
                             body.push_str("\n\n");
+                            let count = files.len();
+                            let files = crate::i18n::count(count, "file", "files");
                             body.push_str(&tf!(
-                                "其中的回复改动过 {} 个文件；删除后这些改动留在文件里，无法再撤销。",
-                                "Replies among them changed {} files; those changes stay in the files and can no longer be undone.",
-                                files.len()
+                                "其中的回复改动过 {count} 个文件；删除后这些改动留在文件里，无法再撤销。",
+                                "Replies among them changed {files}; those changes stay in the files and can no longer be undone."
                             ));
                         }
                         body
@@ -357,7 +371,7 @@ impl JanusApp {
                 },
                 match later {
                     0 if !changed.is_empty() => {
-                        t!("还原文件并重新生成", "Restore the files and regenerate")
+                        t!("还原文件并重新生成", "Restore files and regenerate")
                     }
                     0 => t!("删除这些回复并重新生成", "Delete them and regenerate"),
                     _ => t!("删除后续并继续", "Delete later turns and continue"),
@@ -555,9 +569,13 @@ fn file_list(files: &[String]) -> String {
 /// What redoing a reply that changed files offers: to put them back first.
 fn restart_changes_body(files: &[String]) -> String {
     let count = files.len();
+    let (changed, them) = (
+        crate::i18n::count(count, "file", "files"),
+        if count == 1 { "it" } else { "them" },
+    );
     let mut body = tf!(
         "这条回复改动过 {count} 个文件。可以先把它们还原再重新生成；保留的话，新的回复会从改动后的文件开始，这些改动也无法再撤销。",
-        "This reply changed {count} files. They can go back to what they held before it is written again; kept, the new reply starts from them, and they can no longer be undone."
+        "This reply changed {changed}. You can restore {them} before regenerating. If you keep the changes, the new reply starts from them, and they can no longer be undone."
     );
     body.push('\n');
     body.push_str(&file_list(files));
@@ -568,9 +586,14 @@ fn restart_changes_body(files: &[String]) -> String {
 /// it leaves as it is.
 pub(super) fn undo_body(files: &[String], reach: &crate::domain::UndoReach) -> String {
     let count = files.len();
+    let restored = if count == 1 {
+        "The file it changed goes back to what it held before.".to_owned()
+    } else {
+        format!("The {count} files it changed go back to what they held before.")
+    };
     let mut body = tf!(
         "它改动过的 {count} 个文件会恢复到改动前的内容；之后又被修改过的文件会保留原样。",
-        "The {count} files it changed go back to what they held before. Files changed since are left as they are."
+        "{restored} Files changed since are left as they are."
     );
     body.push('\n');
     body.push_str(&file_list(files));
@@ -578,23 +601,29 @@ pub(super) fn undo_body(files: &[String], reach: &crate::domain::UndoReach) -> S
     if reach.from_command {
         notes.push(t!(
             "其中命令改动的文件按命令前后的差别记录，命令运行期间你或其他程序对它们的修改也会一起还原。Git 忽略的文件（如 .env）只看是否被改动或删除，带自己 .git 的子仓库里的文件不做比较，命令对它们的改动都不会还原。",
-            "Files a command changed were found by comparing before and after it ran, so edits you or other programs made to them meanwhile go back too. Files Git ignores, such as .env, are only checked for being changed or deleted, and files in nested repositories with a .git of their own are not compared; a command's changes to either stay."
+            "Changes made by commands were found by comparing files before and after each command ran, so edits you or other programs made to those files in the meantime are reverted too. Git-ignored files, such as .env, are only checked for changes or deletion, and files in nested repositories are not compared; command changes to them are kept."
         )
         .to_owned());
     }
     if reach.left > 0 {
+        let left = reach.left;
+        let others = crate::i18n::count(left, "other file", "other files");
         notes.push(tf!(
-            "另有 {} 个文件的改动没有记录（新建、二进制、过大或 Git 忽略的文件，或移动、删除的文件夹），会保留现状。",
-            "{} other changed files were not recorded (new, binary, large or Git-ignored files, or moved or deleted folders) and stay as they are.",
-            reach.left
+            "另有 {left} 个文件的改动没有记录（新建、二进制、过大或 Git 忽略的文件，或移动、删除的文件夹），会保留现状。",
+            "Changes to {others} were not recorded (new, binary, large or Git-ignored files, or moved or deleted folders) and stay as they are."
         ));
     }
     if reach.kept > 0 {
+        let kept = reach.kept;
+        let days = crate::workspace::tools::kept::KEPT_FOR.as_secs() / 86_400;
+        let deleted = if kept == 1 {
+            "1 of them was".to_owned()
+        } else {
+            format!("{kept} of them were")
+        };
         notes.push(tf!(
-            "其中被删除或覆盖的 {} 个文件在改动前复制了一份，保留 {} 天：在 设置 → 数据 里点“打开已删除的文件”。",
-            "Copies of {} of them, deleted or written over, were kept for {} days: Settings → Data → Open deleted files.",
-            reach.kept,
-            crate::workspace::tools::kept::KEPT_FOR.as_secs() / 86_400
+            "其中被删除或覆盖的 {kept} 个文件在改动前复制了一份，保留 {days} 天：在 设置 → 数据 里点“打开已删除的文件”。",
+            "{deleted} deleted or overwritten; a copy of each is kept for {days} days: Settings → Data → Open deleted files."
         ));
     }
     if reach.unrecorded {
@@ -624,7 +653,7 @@ pub(super) fn imported_risks(
     if imported.approval < current.approval {
         text.push_str(&tf!(
             "\n\n“执行前确认”会从“{}”降为“{}”。",
-            "\n\nAsk before running goes down from “{}” to “{}”.",
+            "\n\n“Ask before running” would change from “{}” to “{}”.",
             current.approval.label(),
             imported.approval.label()
         ));

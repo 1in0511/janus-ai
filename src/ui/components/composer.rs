@@ -54,7 +54,7 @@ fn picture_note(
     .then(|| {
         tf!(
             "{model} 不接受图片输入，这条消息可能会被服务拒绝；可以换一个支持图片的模型",
-            "{model} does not take image input, so the service may refuse this message; pick a model that does"
+            "{model} doesn't support image input, so the service may refuse this message; pick a model that does"
         )
     })
 }
@@ -366,7 +366,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                                 .small_button(t!("停止", "Stop"))
                                 .on_hover_text(t!(
                                     "不再等待：消息留在输入框里，发送时不带这些网页",
-                                    "Stop waiting: the message stays in the field and goes without the pages when sent"
+                                    "Stop reading links: your message stays in the box and is sent without those pages"
                                 ))
                                 .clicked();
                         }
@@ -552,7 +552,7 @@ fn queue_button(ui: &mut egui::Ui, on: bool) -> egui::Response {
         ui,
         Icon::Clock,
         on,
-        t!("回复后发送", "After reply"),
+        t!("回复后发送", "Send after reply"),
         tooltip,
     )
 }

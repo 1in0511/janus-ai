@@ -94,12 +94,14 @@ impl TokenUsage {
             parts.push(tf!("共 {total} tokens", "Total {total} tokens"));
         }
         if let Some(reasoning) = self.reasoning.filter(|count| *count > 0) {
-            let label = if self.output.is_some() && !self.reasoning_separate {
-                t!("其中推理", "Of which thinking")
+            parts.push(if self.output.is_some() && !self.reasoning_separate {
+                tf!(
+                    "其中推理 {reasoning} tokens",
+                    "incl. {reasoning} thinking tokens"
+                )
             } else {
-                t!("推理", "Thinking")
-            };
-            parts.push(format!("{label} {reasoning} tokens"));
+                tf!("推理 {reasoning} tokens", "Thinking {reasoning} tokens")
+            });
         }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }

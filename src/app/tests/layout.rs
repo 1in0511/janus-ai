@@ -304,7 +304,7 @@ fn every_page_fits_the_narrowest_window_in_chinese_and_english() {
         }
         assert!(
             output.shapes.iter().any(|shape| matches!(&shape.shape,
-                egui::Shape::Text(text) if text.galley.job.text == t!("回复后发送", "After reply"))),
+                egui::Shape::Text(text) if text.galley.job.text == t!("回复后发送", "Send after reply"))),
             "the waiting message is marked"
         );
         problems.extend(

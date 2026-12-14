@@ -158,7 +158,7 @@ fn a_reply_says_when_it_was_written_and_how_long_it_took() {
     crate::i18n::english_on_this_thread(true);
     assert_eq!(
         written.details(offset),
-        "Written 2026-12-14 14:32:05, in 12.3 s"
+        "Written 2026-12-14 at 14:32:05, took 12.3 s"
     );
     crate::i18n::english_on_this_thread(false);
 }

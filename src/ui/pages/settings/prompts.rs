@@ -12,7 +12,7 @@ pub(super) fn show(ui: &mut egui::Ui, prompts: &mut Vec<SavedPrompt>) -> bool {
         t!("快捷指令", "Saved prompts"),
         t!(
             "在输入框中输入 / 加名称即可选用。模板里的 {{input}} 会换成你输入的内容；没有它时，你的内容接在模板之后。",
-            "Type / and a name in the message field to use one. {{input}} in a prompt stands for what you type; without it, what you type follows the prompt."
+            "Type / and a name in the message box to use one. {{input}} in a prompt stands for what you type; without it, what you type follows the prompt."
         ),
     );
     let mut removed = None;

@@ -31,13 +31,17 @@ impl JanusApp {
                     self.data_busy = false;
                     match result {
                         Ok(0) => self.show_toast(t!("对话已导出", "Chats exported"), false),
-                        Ok(left_out) => self.show_toast(
-                            tf!(
-                                "对话已导出；{left_out} 个附件已无法读取或超出导出大小，未包含在内",
-                                "Chats exported; {left_out} attachments could no longer be read or did not fit, and are not included"
-                            ),
-                            false,
-                        ),
+                        Ok(left_out) => {
+                            let attachments =
+                                crate::i18n::count(left_out, "attachment", "attachments");
+                            self.show_toast(
+                                tf!(
+                                    "对话已导出；{left_out} 个附件已无法读取或超出导出大小，未包含在内",
+                                    "Chats exported; {attachments} left out, as they could no longer be read or were too large"
+                                ),
+                                false,
+                            )
+                        }
                         Err(error) => self.show_toast(error, true),
                     }
                 }

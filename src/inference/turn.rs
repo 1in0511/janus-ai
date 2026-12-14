@@ -535,7 +535,7 @@ async fn attempt_turn(
     if !decoder.done {
         return Err(super::recovery::Failure::transient(t!(
             "模型连接提前结束，已保留收到的内容，可点击重试。",
-            "The model connection ended early; the received content is kept, and you can click retry."
+            "The model connection ended early. What arrived is kept; click Retry to try again."
         )));
     }
     let turn = checked(decoder.into_turn(answer))?;

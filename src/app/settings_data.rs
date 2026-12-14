@@ -346,18 +346,20 @@ impl JanusApp {
             )
             .to_owned()
         } else {
-            tf!("已导入 {count} 个对话", "Imported {count} chats")
+            let chats = crate::i18n::count(count, "chat", "chats");
+            tf!("已导入 {count} 个对话", "Imported {chats}")
         };
         if count > 0 && skipped > 0 {
             message.push_str(&tf!(
                 "；{skipped} 个已经在这里，没有再导入",
-                "; {skipped} were here already and were not imported again"
+                "; {skipped} already here, not imported again"
             ));
         }
         if missing > 0 {
+            let attachments = crate::i18n::count(missing, "attachment", "attachments");
             message.push_str(&tf!(
                 "；备份里没有其中 {missing} 个附件",
-                "; {missing} of their attachments are not in the backup"
+                "; {attachments} missing from the backup"
             ));
         }
         self.show_toast(message, false);

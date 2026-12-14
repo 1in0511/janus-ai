@@ -120,7 +120,7 @@ impl Access {
         {
             return Err(t!(
                 "服务器要求登录，但它的地址是不加密的 http：Janus 只在 https（或本机）服务器上登录，以免令牌被人截获；请改用它的 https 地址，或在 headers 里填写 Authorization",
-                "The server asks to be signed in to, but its address is unencrypted http: Janus signs in only over https (or on this computer), so tokens cannot be read on the way. Use its https address, or put Authorization in headers"
+                "The server requires sign-in, but its address uses unencrypted http: Janus signs in only over https (or on this computer), so tokens cannot be read on the way. Use its https address, or put Authorization in headers"
             )
             .into());
         }

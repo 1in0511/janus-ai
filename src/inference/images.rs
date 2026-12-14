@@ -161,14 +161,14 @@ pub(super) fn carry_drawn(messages: &mut [Message]) {
 fn save(mime: &str, data: &str) -> Result<String, &'static str> {
     let unsupported = t!(
         "模型画了一张 Janus 无法显示的图片",
-        "The model drew a picture in a format Janus cannot show"
+        "The model made an image in a format Janus cannot show"
     );
     if !mime.trim().to_ascii_lowercase().starts_with("image/") {
         return Err(unsupported);
     }
     let too_large = t!(
         "模型画的图片超过 20 MiB，未保存",
-        "The model's picture is over 20 MiB and was not kept"
+        "The model's image is over 20 MiB and was not kept"
     );
     if data.len() / 4 * 3 > MAX_IMAGE_BYTES + 3 {
         return Err(too_large);
@@ -183,13 +183,13 @@ fn save(mime: &str, data: &str) -> Result<String, &'static str> {
         .map_err(|_| {
             t!(
                 "模型返回的图片数据已损坏",
-                "The model's picture data is damaged"
+                "The model's image data is damaged"
             )
         })?;
     if bytes.is_empty() {
         return Err(t!(
             "模型返回的图片数据已损坏",
-            "The model's picture data is damaged"
+            "The model's image data is damaged"
         ));
     }
     if bytes.len() > MAX_IMAGE_BYTES {
@@ -206,7 +206,7 @@ fn save(mime: &str, data: &str) -> Result<String, &'static str> {
     let name: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
     let directory = directory();
     let path = directory.join(format!("{name}.{extension}"));
-    let failed = t!("无法保存模型画的图片", "Could not save the model's picture");
+    let failed = t!("无法保存模型画的图片", "Could not save the model's image");
     if !path.is_file() {
         // Written beside it under a name of its own, so the same picture arriving twice
         // at once (a retried request) never leaves a half-written file.

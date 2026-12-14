@@ -52,9 +52,9 @@ pub(crate) fn show(context: &egui::Context, id: egui::Id, form: &mut QuestionFor
         ui.spacing_mut().item_spacing.y = 0.;
         let start = ui.cursor().top();
         let title = if prompt.approval {
-            t!("需要你的确认", "Your go-ahead is needed")
+            t!("需要你的确认", "Approval needed")
         } else {
-            t!("需要你的回答", "Your answer is needed")
+            t!("需要你的回答", "Question for you")
         };
         ui.label(egui::RichText::new(title).strong());
         ui.add_space(16.);

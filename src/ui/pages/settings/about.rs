@@ -193,14 +193,14 @@ fn shortcuts(ui: &mut egui::Ui) {
         (
             t!(
                 "编辑上一条消息（输入框为空时）",
-                "Edit your last message (empty field)"
+                "Edit your last message (when the message box is empty)"
             ),
             format(Modifiers::NONE, Key::ArrowUp),
         ),
         (
             t!(
                 "回复结束后再发送（回复进行中）",
-                "Send when the reply finishes (while one is written)"
+                "Send after the reply finishes (while replying)"
             ),
             format(Modifiers::NONE, Key::Tab),
         ),
@@ -219,7 +219,7 @@ fn shortcuts(ui: &mut egui::Ui) {
         (
             t!(
                 "打开侧边栏中的第 1–9 个对话",
-                "Open the 1st–9th chat in the sidebar"
+                "Open chats 1–9 in the sidebar"
             ),
             format!(
                 "{} … {}",
@@ -246,7 +246,7 @@ fn shortcuts(ui: &mut egui::Ui) {
         (
             t!(
                 "放大 / 缩小 / 恢复界面大小",
-                "Make the interface larger / smaller / its usual size"
+                "Zoom in / zoom out / reset zoom"
             ),
             format!(
                 "{} / {} / {}",
@@ -258,7 +258,7 @@ fn shortcuts(ui: &mut egui::Ui) {
         (
             t!(
                 "关闭弹出内容，或停止回复",
-                "Close what is open, or stop the reply"
+                "Close the open panel, or stop the reply"
             ),
             format(Modifiers::NONE, Key::Escape),
         ),

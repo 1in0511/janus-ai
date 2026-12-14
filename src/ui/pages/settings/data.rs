@@ -28,19 +28,16 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
     if let Some(path) = &info.path {
         ui.add(egui::Label::new(RichText::new(path.display().to_string()).weak()).wrap());
     }
+    let (conversations, data) = (info.conversations, size(info.database_bytes));
+    let chats = crate::i18n::count(conversations, "chat", "chats");
     ui.label(tf!(
-        "{} 个对话 · 数据文件 {}",
-        "{} chats · data file {}",
-        info.conversations,
-        size(info.database_bytes)
+        "{conversations} 个对话 · 数据文件 {data}",
+        "{chats} · data file {data}"
     ));
     if info.backups > 0 {
-        ui.label(tf!(
-            "备份：{} 份，{}",
-            "Backups: {}, {}",
-            info.backups,
-            size(info.backup_bytes)
-        ));
+        let (backups, bytes) = (info.backups, size(info.backup_bytes));
+        let copies = crate::i18n::count(backups, "backup", "backups");
+        ui.label(tf!("备份：{backups} 份，{bytes}", "{copies}, {bytes}"));
     }
     if ui
         .add_enabled(
@@ -56,7 +53,7 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
         ui.label(
             egui::RichText::new(tf!(
                 "工具删除或覆盖、撤销无法恢复的文件（如图片、文档）会先复制一份，保留 {} 天。",
-                "Files the tools deleted or wrote over that undo cannot bring back, such as pictures and documents, are copied first and kept for {} days.",
+                "Before tools delete or overwrite files that Undo can't restore, such as images and documents, a copy is saved and kept for {} days.",
                 crate::workspace::tools::kept::KEPT_FOR.as_secs() / 86_400
             ))
             .weak(),
@@ -138,7 +135,7 @@ fn usage(ui: &mut egui::Ui, months: &[MonthSpend]) {
         t!("用量", "Usage"),
         t!(
             "所有对话的模型调用按月（UTC）统计。费用按 models.dev 的价格估算，以服务商账单为准。",
-            "Model calls in all chats, by month (UTC). Costs are estimated from models.dev prices; the provider's bill is what counts."
+            "Model calls in all chats, by month (UTC). Costs are estimated from models.dev prices; your provider's bill shows the actual charges."
         ),
     );
     if months.is_empty() {
@@ -178,19 +175,18 @@ fn month_line(spend: &MonthSpend) -> String {
     } else {
         format!("{} 年 {} 月", spend.year, spend.month)
     };
+    let (count, tokens) = (spend.calls, compact_tokens(spend.usage.total()));
+    let calls = crate::i18n::count(count, "call", "calls");
     let mut line = tf!(
-        "{} · {} 次调用 · {} tokens",
-        "{} · {} calls · {} tokens",
-        month,
-        spend.calls,
-        compact_tokens(spend.usage.total())
+        "{month} · {count} 次调用 · {tokens} tokens",
+        "{month} · {calls} · {tokens} tokens"
     );
     if spend.models.iter().any(|model| model.cost.is_some()) {
         line += &format!(" · {}", dollars(spend.cost));
         if spend.unpriced {
             line += t!(
                 "（不含价格未知的模型）",
-                " (without models of unknown price)"
+                " (excluding models with unknown prices)"
             );
         }
     }
@@ -218,13 +214,10 @@ fn model_line(model: &ModelSpend) -> String {
         Some(cost) => dollars(cost),
         None => t!("价格未知", "price unknown").into(),
     };
+    let (count, output) = (model.calls, compact_tokens(usage.output));
+    let calls = crate::i18n::count(count, "call", "calls");
     tf!(
-        "{} · {} 次 · {} · 输出 {} · {}",
-        "{} · {} calls · {} · output {} · {}",
-        name,
-        model.calls,
-        input,
-        compact_tokens(usage.output),
-        cost
+        "{name} · {count} 次 · {input} · 输出 {output} · {cost}",
+        "{name} · {calls} · {input} · output {output} · {cost}"
     )
 }

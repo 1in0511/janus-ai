@@ -331,7 +331,7 @@ impl SessionTools {
         }
         let i = interaction.ok_or(t!(
             "这次调用需要你的确认，但当前没有可交互的界面",
-            "This call needs your go-ahead, but there is no interface to ask in"
+            "This call needs your approval, but there is no interface to ask in"
         ))?;
         let display = catalog::behavior(name)
             .unwrap_or_default()

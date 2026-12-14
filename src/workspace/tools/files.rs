@@ -338,37 +338,39 @@ fn read_head(dir: &Dir, path: &Path) -> Vec<u8> {
 }
 
 /// What kind of document `path` is, by its name, if one whose text read_file shows
-/// but which is not itself text.
+/// but which is not itself text; in English with its article, as "an Excel workbook".
 fn document(path: &Path) -> Option<&'static str> {
     let name = path.to_string_lossy();
     let pdf = path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
     match crate::office::kind(&name) {
-        _ if pdf => Some(t!("PDF 文件", "PDF file")),
+        _ if pdf => Some(t!("PDF 文件", "a PDF file")),
         Some(crate::office::Kind::Word | crate::office::Kind::Doc) => {
-            Some(t!("Word 文档", "Word document"))
+            Some(t!("Word 文档", "a Word document"))
         }
         Some(crate::office::Kind::Excel | crate::office::Kind::Xls) => {
-            Some(t!("Excel 工作簿", "Excel workbook"))
+            Some(t!("Excel 工作簿", "an Excel workbook"))
         }
         Some(crate::office::Kind::PowerPoint | crate::office::Kind::Ppt) => {
-            Some(t!("PowerPoint 演示文稿", "PowerPoint presentation"))
+            Some(t!("PowerPoint 演示文稿", "a PowerPoint presentation"))
         }
-        Some(crate::office::Kind::OpenText) => Some(t!("OpenDocument 文本", "OpenDocument text")),
+        Some(crate::office::Kind::OpenText) => {
+            Some(t!("OpenDocument 文本", "an OpenDocument text"))
+        }
         Some(crate::office::Kind::OpenSheet) => {
-            Some(t!("OpenDocument 电子表格", "OpenDocument spreadsheet"))
+            Some(t!("OpenDocument 电子表格", "an OpenDocument spreadsheet"))
         }
         Some(crate::office::Kind::OpenSlides) => {
-            Some(t!("OpenDocument 演示文稿", "OpenDocument presentation"))
+            Some(t!("OpenDocument 演示文稿", "an OpenDocument presentation"))
         }
-        Some(crate::office::Kind::Epub) => Some(t!("EPUB 电子书", "EPUB book")),
-        Some(crate::office::Kind::Rtf) => Some(t!("RTF 文档", "RTF document")),
-        Some(crate::office::Kind::Email) => Some(t!("电子邮件", "Email message")),
-        Some(crate::office::Kind::Outlook) => Some(t!("Outlook 邮件", "Outlook message")),
-        Some(crate::office::Kind::Zip) => Some(t!("ZIP 压缩包", "ZIP archive")),
-        Some(crate::office::Kind::Tar) => Some(t!("tar 归档", "tar archive")),
-        Some(crate::office::Kind::Gzip) => Some(t!("gzip 压缩文件", "gzip file")),
+        Some(crate::office::Kind::Epub) => Some(t!("EPUB 电子书", "an EPUB book")),
+        Some(crate::office::Kind::Rtf) => Some(t!("RTF 文档", "an RTF document")),
+        Some(crate::office::Kind::Email) => Some(t!("电子邮件", "an email message")),
+        Some(crate::office::Kind::Outlook) => Some(t!("Outlook 邮件", "an Outlook message")),
+        Some(crate::office::Kind::Zip) => Some(t!("ZIP 压缩包", "a ZIP archive")),
+        Some(crate::office::Kind::Tar) => Some(t!("tar 归档", "a tar archive")),
+        Some(crate::office::Kind::Gzip) => Some(t!("gzip 压缩文件", "a gzip file")),
         None => None,
     }
 }
@@ -1019,7 +1021,7 @@ pub(super) fn execute(
         }
         if let Some(kind) = document(&path) {
             page["note"] = json!(format!(
-                "This is the text of a {kind}, taken out by Janus: edit_file and write_file cannot change the document itself."
+                "This is the text of {kind}, taken out by Janus: edit_file and write_file cannot change the document itself."
             ));
         }
         if left_out > 0 {
@@ -1062,7 +1064,7 @@ pub(super) fn execute(
                 return Err(match document(&path) {
                     Some(kind) => tf!(
                         "这是{}：read_file 只能取出其中的文字，不能当作文本编辑",
-                        "This is a {}: read_file shows only its text, which cannot be edited as text",
+                        "This is {}: read_file shows only its text, which cannot be edited as text",
                         kind
                     ),
                     None => tf!(
@@ -1102,16 +1104,16 @@ pub(super) fn execute(
         let large = || {
             dir.metadata(&path)
                 .is_ok_and(|metadata| metadata.len() > MAX_FILE_BYTES as u64)
-                .then(|| t!("超过 1 MiB 的文件", "file over 1 MiB"))
+                .then(|| t!("超过 1 MiB 的文件", "a file over 1 MiB"))
         };
         if before.as_ref().is_some_and(Result::is_err)
             && let Some(kind) = document(&path)
-                .or_else(|| head.contains(&0).then(|| t!("二进制文件", "binary file")))
+                .or_else(|| head.contains(&0).then(|| t!("二进制文件", "a binary file")))
                 .or_else(large)
         {
             return Err(tf!(
                 "{} 是{}，write_file 会把它换成纯文本，无法撤销；请写到新文件，确实要替换时先用 delete_file 删除它",
-                "{} is a {}: write_file would replace it with plain text, which cannot be undone; write a new file instead, or delete_file it first if replacing it is really meant",
+                "{} is {}: write_file would replace it with plain text, which cannot be undone; write a new file instead, or delete_file it first if replacing it is really meant",
                 relative,
                 kind
             ));

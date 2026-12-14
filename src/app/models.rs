@@ -50,12 +50,12 @@ impl JanusApp {
                 if region {
                     tf!(
                         "这个 API key 属于服务商的另一个区域（国内站与国际站账号不通），地址已改为 {to}",
-                        "This API key belongs to the provider's other region (accounts in mainland China and elsewhere are separate), so the address is now {to}"
+                        "This API key is for the provider's other region (mainland China and international accounts are separate), so the API base URL is now {to}"
                     )
                 } else {
                     tf!(
                         "服务在 {to} 应答，原来的地址不行，已改用它",
-                        "The service answered at {to}, not at the address given, so it now uses that"
+                        "The service did not answer at the API base URL you entered but did at {to}, so Janus now uses that"
                     )
                 },
                 false,

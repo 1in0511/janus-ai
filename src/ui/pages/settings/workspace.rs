@@ -57,13 +57,13 @@ pub(super) fn show(
         ui.label(
             RichText::new(t!(
                 "在对话中选择工作区后，可在这里编辑项目指令。",
-                "Select a workspace in a chat to edit its project instructions here."
+                "Choose a workspace in a chat to edit its workspace instructions here."
             ))
             .weak(),
         );
     }
     ui.add_space(24.);
-    controls::section(ui, t!("执行展示", "Execution display"), "");
+    controls::section(ui, t!("执行展示", "Activity display"), "");
     changed |= controls::choice(
         ui,
         t!("思考过程", "Thinking"),
@@ -97,7 +97,7 @@ pub(super) fn show(
             &mut draft.preferences.attention,
             t!(
                 "在后台完成或需要确认时提醒我",
-                "Get my attention when a reply finishes or needs me in the background"
+                "Notify me when a reply finishes or needs my input while Janus is in the background"
             ),
         )
         .changed();
@@ -106,7 +106,7 @@ pub(super) fn show(
             &mut draft.preferences.read_links,
             t!(
                 "发送带链接的消息时读取网页（无工作区的对话）",
-                "Read the pages a message links to when sending it (chats without a workspace)"
+                "Read linked web pages when sending (chats without a workspace)"
             ),
         )
         .changed();
@@ -295,13 +295,14 @@ fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
                         .iter()
                         .filter(|(name, _)| server.disabled_tools.contains(name))
                         .count();
+                    let count = crate::i18n::count(*tools, "tool", "tools");
                     let status = if off == 0 {
-                        tf!("已连接 · {tools} 个工具", "Connected · {tools} tools")
+                        tf!("已连接 · {tools} 个工具", "Connected · {count}")
                     } else {
                         let on = tools.saturating_sub(off);
                         tf!(
                             "已连接 · 使用 {on}/{tools} 个工具",
-                            "Connected · using {on} of {tools} tools"
+                            "Connected · using {on} of {count}"
                         )
                     };
                     (status, false)
@@ -522,7 +523,7 @@ fn sign_in(
             ui.spinner();
             ui.weak(t!(
                 "请在浏览器中完成登录",
-                "Finish signing in in your browser"
+                "Finish signing in with your browser"
             ));
             ui.hyperlink_to(t!("重新打开登录页", "Open the page again"), page);
         }

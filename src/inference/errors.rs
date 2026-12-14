@@ -148,7 +148,7 @@ pub(super) async fn web_page_error(response: reqwest::Response) -> String {
         .unwrap_or_default();
     tf!(
         "API 地址返回的是一个网页{title}，不是模型接口的响应。请检查 API 地址：OpenAI 兼容的服务通常以 /v1 结尾；如果网络要先登录或经过代理，请先完成。",
-        "The API address returned a web page{title}, not a response from a model API. Check the API address: OpenAI-compatible services usually end in /v1. If the network needs you to sign in or go through a proxy, do that first."
+        "The API base URL returned a web page{title}, not a response from a model API. Check the API base URL: OpenAI-compatible services usually end in /v1. If the network needs you to sign in or go through a proxy, do that first."
     )
 }
 
@@ -224,7 +224,7 @@ pub(super) fn picture_hint(
     (refused && likely).then(|| {
         tf!(
             "这条请求带有图片，而 {} 可能不支持图片输入：可以换一个支持图片的模型，或移除图片后再发。",
-            "This request carried pictures, and {} may not take image input: pick a model that does, or remove the pictures and send again.",
+            "This request includes images, and {} may not support image input: pick a model that does, or remove the images and send again.",
             settings.model
         )
     })
@@ -241,7 +241,7 @@ fn missing_version(url: &reqwest::Url) -> Option<&'static str> {
     });
     (!versioned).then_some(t!(
         "地址里没有版本路径；OpenAI 兼容的服务通常以 /v1 结尾，例如 https://example.com/v1",
-        "the address has no version in its path; OpenAI-compatible services usually end in /v1, as in https://example.com/v1"
+        "the API base URL has no version in its path; OpenAI-compatible services usually end in /v1, as in https://example.com/v1"
     ))
 }
 
@@ -267,7 +267,7 @@ pub(super) fn other_region_hint(url: &reqwest::Url) -> Option<String> {
     })?;
     Some(tf!(
         "这家服务商国内站和国际站的 key 不通用；如果 key 来自另一个区域，地址应为 {other}，点“测试连接”也会自动识别",
-        "this provider's keys for mainland China and elsewhere are not interchangeable; if the key is from the other region, the address is {other}, which Test connection also finds"
+        "this provider's keys for mainland China and elsewhere are not interchangeable; if the key is from the other region, the API base URL should be {other}, which Test connection also detects"
     ))
 }
 

@@ -170,7 +170,8 @@ pub(crate) fn show(context: &egui::Context, preview: &mut Preview) -> bool {
                 pages: Some(pages), ..
             }) = &preview.content
             {
-                detail.push_str(&tf!(" · {} 页", " · {} pages", pages));
+                let count = crate::i18n::count(*pages, "page", "pages");
+                detail.push_str(&tf!(" · {pages} 页", " · {count}"));
             }
             ui.label(RichText::new(detail).weak());
             ui.add_space(6.);
@@ -225,7 +226,7 @@ pub(crate) fn show(context: &egui::Context, preview: &mut Preview) -> bool {
                         ui.label(
                             RichText::new(tf!(
                                 "这里只显示开头的部分，后面还有 {}。",
-                                "Only the start is shown here; {} more follow.",
+                                "Only the beginning is shown here, not the remaining {}.",
                                 size_text(text.left_out)
                             ))
                             .weak(),
@@ -255,7 +256,7 @@ fn picture(ui: &mut egui::Ui, attachment: &Attachment, room: egui::Vec2) {
             egui::Image::new(uri)
         }
         (None, None) => {
-            ui.label(t!("图片不可用", "The picture is unavailable"));
+            ui.label(t!("图片不可用", "The image is unavailable"));
             return;
         }
     };

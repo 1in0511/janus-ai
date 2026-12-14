@@ -118,10 +118,13 @@ pub(super) fn show(ui: &egui::Ui, id: egui::Id, path: &str, anchor: egui::Rect, 
                     ui.add_space(3.);
                     ui.add(
                         egui::Label::new(
-                            RichText::new(tf!(
-                                "另有 {omitted} 行，点击标签展开完整改动",
-                                "{omitted} more lines. Click the label to see the full change."
-                            ))
+                            RichText::new({
+                                let lines = crate::i18n::count(omitted, "more line", "more lines");
+                                tf!(
+                                    "另有 {omitted} 行，点击标签展开完整改动",
+                                    "{lines}. Click the label to see the full change."
+                                )
+                            })
                             .size(theme::trace_body_font_size(ui.ctx()) - 1.5)
                             .color(colors.muted),
                         )

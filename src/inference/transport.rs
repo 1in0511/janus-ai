@@ -71,7 +71,7 @@ pub(super) fn authenticate(
     let headers = settings.request_headers().map_err(|error| {
         tf!(
             "{}（服务设置 → 高级连接 → 请求头）",
-            "{} (service settings → Advanced connection → Request headers)",
+            "{} (Settings → Model services → Advanced connection → Request headers (JSON))",
             error
         )
     })?;
@@ -82,7 +82,7 @@ pub(super) fn client(settings: &Settings) -> Result<Client> {
     if !settings.service_available(&settings.connection) {
         return Err(t!(
             "提供商已停用或卸载，或连接地址无效",
-            "The provider is disabled or uninstalled, or its connection URL is not valid"
+            "This model service is not enabled, or its API base URL is not valid"
         )
         .into());
     }
@@ -357,7 +357,7 @@ pub(super) async fn send_wire(
     if let Some(parameters) = settings.request_parameters().map_err(|error| {
         tf!(
             "{}（服务设置 → 高级连接 → 请求参数）",
-            "{} (service settings → Advanced connection → Request parameters)",
+            "{} (Settings → Model services → Advanced connection → Request parameters (JSON))",
             error
         )
     })? {

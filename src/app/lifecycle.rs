@@ -253,7 +253,7 @@ impl JanusApp {
                         }
                         set_aside = !kept
                             && ui
-                            .button(t!("备份原数据并新建", "Back up old data and start fresh"))
+                            .button(t!("备份原数据并新建", "Back up and start fresh"))
                             .on_hover_text(
                                 t!(
                                     "把读不出的数据库和附件移到数据目录下的 unreadable-时间 文件夹，然后从当前状态开始重新保存",
@@ -421,7 +421,7 @@ impl JanusApp {
             ui.add(
                 egui::Label::new(tf!(
                     "Janus {version} 已发布，当前版本是 {}。",
-                    "Janus {version} is out; this is {}.",
+                    "Janus {version} is available. You have {}.",
                     env!("CARGO_PKG_VERSION")
                 ))
                 .wrap(),
