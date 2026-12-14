@@ -80,6 +80,8 @@ struct Inner {
     images: std::sync::atomic::AtomicBool,
     /// The request whose calls the user allowed all at once.
     trusted_request: Mutex<Option<u64>>,
+    /// The tools the user allowed for the rest of the chat, by name.
+    trusted_tools: Mutex<std::collections::HashSet<String>>,
     /// Whether a process was started in Windows PowerShell, outside any sandbox; input
     /// to the session's processes then asks even once commands run in WSL again.
     native_process: std::sync::atomic::AtomicBool,
@@ -180,6 +182,7 @@ impl SessionTools {
             approval: Mutex::default(),
             images: Default::default(),
             trusted_request: Mutex::default(),
+            trusted_tools: Mutex::default(),
             native_process: Default::default(),
             closed: watch::channel(false).0,
             git_baseline: std::sync::OnceLock::new(),
@@ -301,11 +304,12 @@ impl SessionTools {
                     )
             }
         };
-        needed && !self.trusted(request)
+        needed && !self.trusted(name, request)
     }
-    /// Whether the user allowed everything for this request.
-    fn trusted(&self, request: Option<u64>) -> bool {
-        request.is_some() && *self.0.trusted_request.locked() == request
+    /// Whether the user allowed everything for this request, or this tool for the chat.
+    fn trusted(&self, name: &str, request: Option<u64>) -> bool {
+        (request.is_some() && *self.0.trusted_request.locked() == request)
+            || self.0.trusted_tools.locked().contains(name)
     }
     /// Whether this call waits for the user's go-ahead, by what it would do as well: a
     /// page on this computer or the local network asks as a command does.
@@ -315,7 +319,7 @@ impl SessionTools {
     }
     fn asks_for(&self, name: &str, args: &Value, request: Option<u64>) -> bool {
         match local_page(name, args) {
-            true => *self.0.approval.locked() != Approval::Never && !self.trusted(request),
+            true => *self.0.approval.locked() != Approval::Never && !self.trusted(name, request),
             false => self.needs_approval(name, request),
         }
     }
@@ -344,12 +348,16 @@ impl SessionTools {
         let detail = approval_detail(args);
         let allow = t!("允许", "Allow");
         let for_request = t!("本次请求中都允许", "Allow for this request");
+        let for_chat = t!(
+            "此对话中都允许此工具",
+            "Always allow this tool in this chat"
+        );
         let decline = t!("拒绝", "Decline");
-        // A call outside any sandbox cannot be allowed for the rest of the request.
+        // A call outside any sandbox cannot be allowed beyond itself.
         let options: Vec<&str> = if self.unsandboxed(name) {
             vec![allow, decline]
         } else {
-            vec![allow, for_request, decline]
+            vec![allow, for_request, for_chat, decline]
         };
         let prompt = QuestionPrompt {
             questions: vec![Question {
@@ -383,6 +391,10 @@ impl SessionTools {
             Some(choice) if choice == allow => Ok(()),
             Some(choice) if choice == for_request && options.contains(&for_request) => {
                 *self.0.trusted_request.locked() = Some(i.request);
+                Ok(())
+            }
+            Some(choice) if choice == for_chat && options.contains(&for_chat) => {
+                self.0.trusted_tools.locked().insert(name.to_owned());
                 Ok(())
             }
             _ => Err(t!("用户拒绝了这次调用", "The user declined this call").into()),

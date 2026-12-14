@@ -172,7 +172,7 @@ fn an_approval_shows_the_call_and_decides_in_one_click() {
         questions: vec![crate::domain::question::Question {
             id: "approval".into(),
             question: "运行命令 · npm test\n\n{\n  \"command\": \"npm test\"\n}".into(),
-            options: ["允许", "本次请求中都允许", "拒绝"]
+            options: ["允许", "本次请求中都允许", "此对话中都允许此工具", "拒绝"]
                 .map(String::from)
                 .into(),
             multiple: false,
@@ -197,4 +197,38 @@ fn an_approval_shows_the_call_and_decides_in_one_click() {
     let allow = text_rect(&output, "允许").center();
     harness.frame(click(allow));
     assert_eq!(harness.form.reply().answers[0].selected, ["允许"]);
+}
+
+#[test]
+fn every_approval_choice_fits_in_the_narrowest_window() {
+    crate::i18n::english_on_this_thread(true);
+    {
+        let options = [
+            "Allow",
+            "Allow for this request",
+            "Always allow this tool in this chat",
+            "Decline",
+        ];
+        let prompt = QuestionPrompt {
+            questions: vec![crate::domain::question::Question {
+                id: "approval".into(),
+                question: "Run command · npm test".into(),
+                options: options.map(String::from).into(),
+                multiple: false,
+            }],
+            approval: true,
+        };
+        let size = crate::storage::window::MIN_SIZE;
+        let mut harness = Harness::new(json!({"questions":[]}), egui::vec2(size[0], size[1]));
+        harness.form = QuestionForm::new(prompt);
+        let output = harness.settle();
+        for option in options {
+            let rect = text_rect(&output, option);
+            assert!(
+                rect.left() >= 0. && rect.right() <= size[0],
+                "{option} at {rect:?}"
+            );
+        }
+    }
+    crate::i18n::english_on_this_thread(false);
 }

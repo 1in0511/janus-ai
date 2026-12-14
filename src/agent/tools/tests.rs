@@ -416,7 +416,7 @@ async fn calls_wait_for_the_users_go_ahead_and_a_decline_runs_nothing() {
 
     // Declined, and then skipped: nothing is written.
     let first = interaction(1);
-    for choice in [Some(2), None] {
+    for choice in [Some(3), None] {
         let arguments = write("a.txt");
         let (result, asked) = tokio::join!(
             fixture
@@ -454,6 +454,19 @@ async fn calls_wait_for_the_users_go_ahead_and_a_decline_runs_nothing() {
         "{refused}"
     );
     assert!(root.join("c.txt").exists());
+    // Allowed for the chat: that tool is not asked about again in any request, the
+    // others still are.
+    let third = interaction(3);
+    let arguments = write("e.txt");
+    let (result, _) = tokio::join!(
+        fixture
+            .session
+            .execute("write_file", &arguments, Some(&third), |_| {}),
+        async { answer(receive.recv().await.unwrap(), Some(2)) },
+    );
+    assert!(result.change.is_some(), "{}", result.output);
+    assert!(!fixture.session.needs_approval("write_file", Some(4)));
+    assert!(fixture.session.needs_approval("delete_file", Some(4)));
     // Asking about commands only leaves file changes alone.
     fixture.session.set_approval(Approval::Commands);
     assert!(!fixture.session.needs_approval("write_file", Some(2)));
