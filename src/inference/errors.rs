@@ -147,7 +147,7 @@ pub(super) async fn web_page_error(response: reqwest::Response) -> String {
         .map(|title| tf!("（“{title}”）", " (“{title}”)"))
         .unwrap_or_default();
     tf!(
-        "API 地址返回的是一个网页{title}，不是模型接口的响应。请检查 API 地址：OpenAI 兼容的服务通常以 /v1 结尾；如果网络要先登录或经过代理，请先完成。",
+        "API 根地址返回的是一个网页{title}，不是模型接口的响应。请检查 API 根地址：OpenAI 兼容的服务通常以 /v1 结尾；如果网络要先登录或经过代理，请先完成。",
         "The API base URL returned a web page{title}, not a response from a model API. Check the API base URL: OpenAI-compatible services usually end in /v1. If the network needs you to sign in or go through a proxy, do that first."
     )
 }
@@ -266,7 +266,7 @@ pub(super) fn other_region_hint(url: &reqwest::Url) -> Option<String> {
         }
     })?;
     Some(tf!(
-        "这家服务商国内站和国际站的 key 不通用；如果 key 来自另一个区域，地址应为 {other}，点“测试连接”也会自动识别",
+        "这家服务商国内站和国际站的 API Key 不通用；如果 API Key 来自另一个区域，地址应为 {other}，点“测试连接”也会自动识别",
         "this provider's keys for mainland China and elsewhere are not interchangeable; if the key is from the other region, the API base URL should be {other}, which Test connection also detects"
     ))
 }

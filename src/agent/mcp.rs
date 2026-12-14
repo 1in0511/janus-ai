@@ -1142,7 +1142,7 @@ async fn request(
     cancel.armed &= answer.is_err();
     match answer {
         Err(_) => Err(tf!(
-            "服务器 {} 秒内没有回应 {method}",
+            "服务器 {} 秒内没有响应 {method}",
             "The server did not answer {method} within {} s",
             timeout.as_secs()
         )),
@@ -1226,7 +1226,7 @@ impl Server {
     fn told(&self, reason: &str) -> String {
         match reason.split_once('\n') {
             Some((first, _)) if self.config.url.is_empty() => tf!(
-                "{first}（它输出的内容见设置 → 工作区与工具 → MCP 服务器）",
+                "{first}（它输出的内容见“设置 → 工作区与工具 → MCP 服务器”）",
                 "{first} (what it printed is under Settings → Workspace and tools → MCP servers)"
             ),
             _ => reason.to_owned(),

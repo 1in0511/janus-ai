@@ -123,7 +123,7 @@ fn gemini_stream_accepts_fragmented_utf8_and_reports_token_usage_and_reasoning_c
     assert_eq!(turn.thinking, "思考");
     assert_eq!(
         turn.usage.summary().unwrap(),
-        "输入 12 tokens · 输出 3 tokens · 推理 4 tokens"
+        "输入 12 tokens · 输出 3 tokens · 思考 4 tokens"
     );
 }
 

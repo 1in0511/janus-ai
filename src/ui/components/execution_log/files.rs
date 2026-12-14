@@ -98,7 +98,7 @@ pub(super) fn show(
                 let label = if all {
                     t!("收起", "Show less").into()
                 } else {
-                    tf!("+{} 更多", "+{} more", files.len() - 3)
+                    tf!("还有 {} 个", "+{} more", files.len() - 3)
                 };
                 if ui
                     .add(

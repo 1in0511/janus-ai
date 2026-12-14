@@ -71,7 +71,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
     let previous_provider = draft.provider;
     action.edited |= controls::choice_with(
         ui,
-        t!("服务厂商", "Provider"),
+        t!("服务商", "Provider"),
         &mut draft.provider,
         &Provider::ALL.map(|provider| (provider, provider.label())),
         |ui, provider, label| atoms::BrandOption::provider(ui.ctx(), label, provider),
@@ -80,7 +80,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
         draft.connection.provider_changed(previous_provider);
     }
     ui.label(
-        RichText::new(t!("选择厂商会填入官方地址并清空旧密钥；地址可改为区域端点或代理。", "Choosing a provider fills in its official URL and clears the current API key. The URL can be changed to a regional endpoint or proxy.")).weak(),
+        RichText::new(t!("选择服务商会填入官方地址并清空旧密钥；地址可改为区域端点或代理。", "Choosing a provider fills in its official URL and clears the current API key. The URL can be changed to a regional endpoint or proxy.")).weak(),
     );
     if !draft.enabled {
         action.edited |= ui
@@ -219,7 +219,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
         // The file chosen, or else the one a variable names, read as requests will.
         let environment = draft.network.certificates_from_environment(false);
         if let Some((variable, path)) = &environment {
-            ui.label(RichText::new(tf!("留空，因此使用 {variable} 指定的证书文件：{path}", "Empty, so the certificate file named in {variable} is used: {path}")).weak());
+            ui.label(RichText::new(tf!("未填写，将使用 {variable} 指定的证书文件：{path}", "Empty, so the certificate file named in {variable} is used: {path}")).weak());
         }
         let checked_file = match &environment {
             Some((_, path)) => Some(crate::domain::settings::NetworkSettings {
@@ -257,7 +257,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
                 Err(error) => ui.colored_label(theme::palette(ui.ctx()).error_text(), error),
             };
         }
-        ui.label(RichText::new(t!("公司网络会检查 HTTPS 流量，或自建网关使用自己的证书机构时填写。模型请求、网页工具、工作区命令、MCP 服务器和更新检查都会信任这些证书。留空时，模型请求、网页工具、MCP 服务器和更新检查会信任环境变量 NODE_EXTRA_CA_CERTS 或 SSL_CERT_FILE 指定的文件。", "For a company network that inspects HTTPS, or a gateway with its own certificate authority. Model requests, web tools, workspace commands, MCP servers and update checks all trust these certificates. When empty, model requests, web tools, MCP servers and update checks trust the file named in NODE_EXTRA_CA_CERTS or SSL_CERT_FILE.")).weak());
+        ui.label(RichText::new(t!("如果公司网络会检查 HTTPS 流量，或自建网关使用自己的证书机构，请在这里填写。模型请求、网页工具、工作区命令、MCP 服务器和更新检查都会信任这些证书。留空时，模型请求、网页工具、MCP 服务器和更新检查会信任环境变量 NODE_EXTRA_CA_CERTS 或 SSL_CERT_FILE 指定的文件。", "For a company network that inspects HTTPS, or a gateway with its own certificate authority. Model requests, web tools, workspace commands, MCP servers and update checks all trust these certificates. When empty, model requests, web tools, MCP servers and update checks trust the file named in NODE_EXTRA_CA_CERTS or SSL_CERT_FILE.")).weak());
     });
     egui::CollapsingHeader::new(t!("高级连接", "Advanced connection")).show(ui, |ui| {
         action.edited |= ui.checkbox(&mut draft.enabled, t!("启用此服务", "Enable this service")).changed();
@@ -296,7 +296,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
         });
         if let Some((name, context)) = shown {
             let source = match context.source {
-                crate::domain::model::ContextSource::Service => t!("模型服务", "reported by the service"),
+                crate::domain::model::ContextSource::Service => t!("模型服务报告", "reported by the service"),
                 crate::domain::model::ContextSource::ModelsDev => "Models.dev",
                 crate::domain::model::ContextSource::ModelsDevAlias => t!("Models.dev（别名估算）", "Models.dev (alias estimate)"),
             };
@@ -309,7 +309,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
             egui::DragValue::new(&mut draft.context_window_tokens).range(4096..=2_097_152),
         );
         ui.label(
-            RichText::new(t!("自动识别优先使用服务提供的限制，再从 Models.dev 补齐；未知模型使用备用窗口。代理有限制时可切换手动设置。", "Detection prefers the limit reported by the service, then fills gaps from Models.dev; unknown models use the fallback window. Switch to manual if a proxy imposes a limit."))
+            RichText::new(t!("自动识别优先使用服务提供的限制，再从 Models.dev 补齐；未知模型使用备用窗口。代理有限制时，可切换为手动设置。", "Detection prefers the limit reported by the service, then fills gaps from Models.dev; unknown models use the fallback window. Switch to manual if a proxy imposes a limit."))
                 .weak(),
         );
         let mut tokens = draft.max_output_tokens.unwrap_or(0);

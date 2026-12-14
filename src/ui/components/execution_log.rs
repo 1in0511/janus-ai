@@ -83,7 +83,7 @@ fn show_step(ui: &mut egui::Ui, step: &Step, preview: &mut Option<content::Previ
         })
         .inner
         .tooltip(tf!(
-            "{}\n{}\n耗时 {:.1} s",
+            "{}\n{}\n耗时 {:.1} 秒",
             "{}\n{}\nTook {:.1} s",
             step.title,
             step.detail,

@@ -86,7 +86,7 @@ pub(super) async fn search_with(
                 .await
                 .unwrap_or_else(|_| {
                     Err(tf!(
-                        "{} 没有及时回应",
+                        "{} 没有及时响应",
                         "{} did not answer in time",
                         engine.name()
                     ))

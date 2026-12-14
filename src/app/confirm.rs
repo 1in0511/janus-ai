@@ -343,7 +343,7 @@ impl JanusApp {
                             format!("All {dropped} replies")
                         };
                         tf!(
-                            "这条消息的 {dropped} 条回复都会被删除，无法恢复。也可以在新对话中继续，这里保持原样。",
+                            "这条消息现有的 {dropped} 条回复将被删除，无法恢复。也可以在新对话中继续，这里保持原样。",
                             "{replies} to this message will be deleted. This can't be undone. You can also continue in a new chat and keep this one as it is."
                         )
                     }
@@ -373,8 +373,8 @@ impl JanusApp {
                     0 if !changed.is_empty() => {
                         t!("还原文件并重新生成", "Restore files and regenerate")
                     }
-                    0 => t!("删除这些回复并重新生成", "Delete them and regenerate"),
-                    _ => t!("删除后续并继续", "Delete later turns and continue"),
+                    0 => t!("删除回复并重新生成", "Delete them and regenerate"),
+                    _ => t!("删除之后的对话并继续", "Delete later turns and continue"),
                 },
             ),
             Pending::Undo { files, reach, .. } => (
@@ -390,7 +390,7 @@ impl JanusApp {
                 t!("退出 Janus？", "Quit Janus?").to_owned(),
                 match (unsaved, self.active.len()) {
                     (Some(error), _) => tf!(
-                        "最近的改动没能保存（{error}），现在退出会丢失它们。可以先取消，在 设置 → 数据 里打开数据目录看看。",
+                        "最近的改动没能保存（{error}），现在退出会丢失它们。可以先取消，在“设置 → 数据”里打开数据目录看看。",
                         "The latest changes could not be saved ({error}), and quitting now loses them. Cancel to look at the data folder from Settings → Data first."
                     ),
                     (None, 1) => t!(
@@ -411,7 +411,7 @@ impl JanusApp {
             Pending::ImportSettings(settings) => (
                 t!("导入设置？", "Import settings?").to_owned(),
                 t!(
-                    "当前的模型服务、MCP 服务器、常用提示词和其他设置都会换成文件里的设置。对话不受影响。",
+                    "当前的模型服务、MCP 服务器、快捷指令和其他设置都会换成文件里的设置。对话不受影响。",
                     "The current model services, MCP servers, saved prompts and other settings are all replaced by those in the file. Chats are left alone."
                 )
                 .to_owned()
@@ -557,11 +557,7 @@ fn file_list(files: &[String]) -> String {
     }
     if files.len() > NAMED {
         list.push('\n');
-        list.push_str(&tf!(
-            "……以及另外 {} 个",
-            "… and {} more",
-            files.len() - NAMED
-        ));
+        list.push_str(&tf!("…还有 {} 个", "… and {} more", files.len() - NAMED));
     }
     list
 }
@@ -622,7 +618,7 @@ pub(super) fn undo_body(files: &[String], reach: &crate::domain::UndoReach) -> S
             format!("{kept} of them were")
         };
         notes.push(tf!(
-            "其中被删除或覆盖的 {kept} 个文件在改动前复制了一份，保留 {days} 天：在 设置 → 数据 里点“打开已删除的文件”。",
+            "其中被删除或覆盖的 {kept} 个文件在改动前复制了一份，保留 {days} 天：在“设置 → 数据”里点“打开已删除的文件”。",
             "{deleted} deleted or overwritten; a copy of each is kept for {days} days: Settings → Data → Open deleted files."
         ));
     }

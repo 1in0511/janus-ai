@@ -24,7 +24,7 @@ pub(super) fn live(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.;
             ui.label(
-                RichText::new(tf!("运行中 · {} s", "Running · {} s", elapsed_ms / 1000))
+                RichText::new(tf!("运行中 · {} 秒", "Running · {} s", elapsed_ms / 1000))
                     .size(theme::trace_body_font_size(ui.ctx()) - 1.)
                     .color(theme::palette(ui.ctx()).neutral(140)),
             );

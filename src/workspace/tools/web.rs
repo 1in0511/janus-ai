@@ -672,7 +672,7 @@ fn describe(error: &reqwest::Error) -> String {
         let text = inner.to_string().to_ascii_lowercase();
         if text.contains("certificate") || text.contains("unknownissuer") {
             return t!(
-                "网站的证书不受信任。如果公司网络或代理会检查 HTTPS 流量，请在 设置 → 模型服务 → 网络代理 → 额外信任的根证书 中选择它的根证书",
+                "网站的证书不受信任。如果公司网络或代理会检查 HTTPS 流量，请在“设置 → 模型服务 → 网络代理 → 额外信任的根证书”中选择它的根证书",
                 "The site's certificate is not trusted. If a company network or proxy inspects HTTPS traffic, choose its root certificate under Settings → Model services → Network proxy → Extra trusted root certificates"
             )
             .into();

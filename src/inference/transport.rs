@@ -28,13 +28,13 @@ pub(crate) fn endpoint(base: &str, path: &str) -> Result<Url> {
         || url.fragment().is_some()
     {
         return Err(t!(
-            "API 地址需为 HTTP(S) 地址，不包含账号、查询参数或片段",
+            "API 根地址需为 HTTP(S) 地址，不包含账号、查询参数或片段",
             "The API URL must be an HTTP(S) URL without credentials, query or fragment"
         )
         .into());
     }
     Url::parse(&format!("{}/{}", base_address(base), path))
-        .map_err(|_| t!("API 地址不正确", "The API URL is not valid").into())
+        .map_err(|_| t!("API 根地址不正确", "The API URL is not valid").into())
 }
 
 pub(super) fn authenticate(
@@ -70,7 +70,7 @@ pub(super) fn authenticate(
     }
     let headers = settings.request_headers().map_err(|error| {
         tf!(
-            "{}（服务设置 → 高级连接 → 请求头）",
+            "{}（见“设置 → 模型服务 → 高级连接 → 请求头（JSON）”）",
             "{} (Settings → Model services → Advanced connection → Request headers (JSON))",
             error
         )
@@ -81,7 +81,7 @@ pub(super) fn authenticate(
 pub(super) fn client(settings: &Settings) -> Result<Client> {
     if !settings.service_available(&settings.connection) {
         return Err(t!(
-            "提供商已停用或卸载，或连接地址无效",
+            "这个模型服务未启用，或 API 根地址无效",
             "This model service is not enabled, or its API base URL is not valid"
         )
         .into());
@@ -262,20 +262,20 @@ impl Unreachable {
             )
             .into(),
             Self::Refused => tf!(
-                "连接 {host} 被拒绝。请检查 API 地址和端口、服务是否在运行，以及代理设置。",
+                "连接 {host} 被拒绝。请检查 API 根地址和端口、服务是否在运行，以及代理设置。",
                 "The connection to {host} was refused. Check the API URL and port, that the service is running, and the proxy."
             ),
             Self::UnknownHost => tf!(
-                "找不到 {host}。请检查 API 地址、网络和代理。",
+                "找不到 {host}。请检查 API 根地址、网络和代理。",
                 "Could not find {host}. Check the API URL, the network and the proxy."
             ),
             Self::Certificate(detail) => tf!(
-                "{host} 的证书未通过验证（{detail}）。请检查 API 地址；如果公司网络或代理会解密 HTTPS 流量，可以在 设置 → 模型服务 → 网络代理 → 额外信任的根证书 中选择它的根证书文件。",
+                "{host} 的证书未通过验证（{detail}）。请检查 API 根地址；如果公司网络或代理会解密 HTTPS 流量，可以在“设置 → 模型服务 → 网络代理 → 额外信任的根证书”中选择它的根证书文件。",
                 "The certificate of {host} was not accepted ({detail}). Check the API URL; if a company network or proxy inspects HTTPS traffic, choose its root certificate under Settings → Model services → Network proxy → Extra trusted root certificates."
             ),
             Self::Other(detail) => {
                 let mut message: String = t!(
-                    "无法连接模型服务，请检查 API 地址、网络和代理。",
+                    "无法连接模型服务，请检查 API 根地址、网络和代理。",
                     "Could not connect to the model service; check the API URL, network and proxy."
                 )
                 .into();
@@ -356,7 +356,7 @@ pub(super) async fn send_wire(
     let url = super::codec::endpoint(settings, &wire.path)?;
     if let Some(parameters) = settings.request_parameters().map_err(|error| {
         tf!(
-            "{}（服务设置 → 高级连接 → 请求参数）",
+            "{}（见“设置 → 模型服务 → 高级连接 → 请求参数（JSON）”）",
             "{} (Settings → Model services → Advanced connection → Request parameters (JSON))",
             error
         )

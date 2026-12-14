@@ -102,7 +102,7 @@ fn provider_token_usage_reaches_the_log_for_streaming_and_json_apis() {
         assert_eq!(
             final_step.detail,
             format!(
-                "模型已完成回复 · 输入 10 tokens · 输出 17 tokens · 其中推理 11 tokens{suffix}"
+                "模型已完成回复 · 输入 10 tokens · 输出 17 tokens · 其中思考 11 tokens{suffix}"
             ),
             "{model}"
         );
@@ -135,7 +135,7 @@ fn absent_usage_keeps_progress_without_inventing_a_token_count() {
         |step| step.record(&mut steps),
     ))
     .unwrap();
-    assert!(steps.iter().any(|step| step.detail == "模型正在推理"));
+    assert!(steps.iter().any(|step| step.detail == "模型正在思考"));
     assert!(
         steps
             .iter()

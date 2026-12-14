@@ -173,7 +173,7 @@ pub(crate) fn show(
             }
             let ui = &mut content;
             ui.spacing_mut().item_spacing.y = BUTTON_GAP;
-            if atoms::nav_button(ui, Icon::New, t!("新对话", "New chat"), false).clicked() {
+            if atoms::nav_button(ui, Icon::New, t!("新建对话", "New chat"), false).clicked() {
                 action = Some(Action::NewChat);
             }
             if atoms::nav_button(

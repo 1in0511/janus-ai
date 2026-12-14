@@ -111,7 +111,7 @@ pub(crate) fn show(
             } else {
                 ui.label(
                     RichText::new(t!(
-                        "开始前先添加一个模型服务：填写 API 地址和密钥，或连接本机的 Ollama。",
+                        "开始前先添加一个模型服务：填写 API 根地址和密钥，或连接本机的 Ollama。",
                         "Add a model service to start: enter its API URL and key, or connect a local Ollama."
                     ))
                     .weak(),

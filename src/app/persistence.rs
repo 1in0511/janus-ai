@@ -164,7 +164,7 @@ impl JanusApp {
                 self.dirty = false;
                 self.unsaved_changes = true;
                 return Err(t!(
-                    "本地存储不可用，本次修改仅在当前会话生效",
+                    "本地存储不可用，本次修改只在 Janus 关闭前有效",
                     "Local storage is unavailable. This change applies only to the current session."
                 )
                 .into());
@@ -203,7 +203,7 @@ pub(super) fn unsaved_at_quit(folder: &Path) -> Vec<PathBuf> {
 pub(super) fn unsaved_notice(files: &[PathBuf]) -> Option<String> {
     let newest = files.last()?;
     Some(tf!(
-        "上次退出时有改动没能保存，那时的全部对话已存到 {}。可以在 设置 → 数据 用“导入对话”读回，已有的对话不会被覆盖。",
+        "上次退出时有改动没能保存，那时的全部对话已存到 {}。可以在“设置 → 数据”中用“导入对话”读回，已有的对话不会被覆盖。",
         "Some changes could not be saved when Janus last quit; all chats as they were then are in {}. Read them back with Import chats in Settings → Data; chats already here are not overwritten.",
         newest.display()
     ))

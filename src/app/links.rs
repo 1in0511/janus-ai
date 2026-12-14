@@ -228,11 +228,11 @@ impl JanusApp {
             let failed = failed.join("; ");
             notes.push(match sending {
                 true => tf!(
-                    "有内容没能读取，消息照常发送。{failed}",
+                    "部分链接没能读取，消息照常发送，不附带这些网页。{failed}",
                     "Some links could not be read; the message is sent without them. {failed}"
                 ),
                 false => tf!(
-                    "有内容没能读取。{failed}",
+                    "部分链接没能读取。{failed}",
                     "Some links could not be read. {failed}"
                 ),
             });

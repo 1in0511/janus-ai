@@ -96,11 +96,11 @@ impl TokenUsage {
         if let Some(reasoning) = self.reasoning.filter(|count| *count > 0) {
             parts.push(if self.output.is_some() && !self.reasoning_separate {
                 tf!(
-                    "其中推理 {reasoning} tokens",
+                    "其中思考 {reasoning} tokens",
                     "incl. {reasoning} thinking tokens"
                 )
             } else {
-                tf!("推理 {reasoning} tokens", "Thinking {reasoning} tokens")
+                tf!("思考 {reasoning} tokens", "Thinking {reasoning} tokens")
             });
         }
         (!parts.is_empty()).then(|| parts.join(" · "))

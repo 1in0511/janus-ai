@@ -56,14 +56,14 @@ pub(super) fn show(
     } else {
         ui.label(
             RichText::new(t!(
-                "在对话中选择工作区后，可在这里编辑项目指令。",
+                "在对话中选择工作区后，可在这里编辑工作区指令。",
                 "Choose a workspace in a chat to edit its workspace instructions here."
             ))
             .weak(),
         );
     }
     ui.add_space(24.);
-    controls::section(ui, t!("执行展示", "Activity display"), "");
+    controls::section(ui, t!("执行过程", "Activity display"), "");
     changed |= controls::choice(
         ui,
         t!("思考过程", "Thinking"),
@@ -96,7 +96,7 @@ pub(super) fn show(
         .checkbox(
             &mut draft.preferences.attention,
             t!(
-                "在后台完成或需要确认时提醒我",
+                "Janus 在后台时，回复完成或需要我确认就提醒我",
                 "Notify me when a reply finishes or needs my input while Janus is in the background"
             ),
         )

@@ -13,7 +13,7 @@ pub(crate) fn answer(args: impl IntoIterator<Item = OsString>) -> Option<String>
                     "{version}\n\n{}\n\n  janus [folder]\n\n{}",
                     t!("用法：", "Usage:"),
                     t!(
-                        "  folder          以这个文件夹（或这个文件所在的文件夹）开一个工作区对话；Janus 已在运行时，在运行中的窗口里打开\n  -h, --help      显示本帮助\n  -V, --version   显示版本",
+                        "  folder          以这个文件夹（或这个文件所在的文件夹）为工作区新建对话；如果 Janus 已在运行，就在它的窗口中打开\n  -h, --help      显示本帮助\n  -V, --version   显示版本",
                         "  folder          open a workspace chat in this folder (or the folder containing\n                  this file), in the running Janus if there is one\n  -h, --help      show this help\n  -V, --version   show the version"
                     )
                 ));

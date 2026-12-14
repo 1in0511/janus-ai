@@ -76,7 +76,7 @@ pub(super) fn image(ui: &mut egui::Ui, node: &Node<'_>, style: InlineStyle<'_>) 
         if let Some(path) = saved_file(&source_uri) {
             let response = response.interact(egui::Sense::click());
             let items = [MenuItem::new(
-                t!("存储图片…", "Save image…"),
+                t!("保存图片…", "Save image…"),
                 Icon::ImageFile,
             )];
             if context_menu(ui, &response, &items) == Some(0) {
@@ -123,7 +123,7 @@ fn save_copy(path: &Path) {
         .map_or("image.png".into(), |name| name.to_string_lossy());
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("png");
     if let Ok(Some(target)) = crate::platform::dialogs::choose_save(
-        t!("存储图片", "Save image"),
+        t!("保存图片", "Save image"),
         &name,
         (t!("图片", "Image"), extension),
     ) {

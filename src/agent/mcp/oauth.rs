@@ -547,7 +547,7 @@ async fn send(request: reqwest::RequestBuilder, step: &str) -> Result<Value, Str
     }
     if !body.is_object() {
         return Err(tf!(
-            "{step}失败：服务器的回应不是 JSON",
+            "{step}失败：服务器的响应不是 JSON",
             "{step} failed: the server's answer is not JSON"
         ));
     }
@@ -722,7 +722,7 @@ async fn discover(
     }
     Err(mismatch.unwrap_or_else(|| {
         t!(
-            "找不到这个服务器的登录信息",
+            "找不到这个服务器的登录方式",
             "Could not find how to sign in to this server"
         )
         .into()
@@ -848,7 +848,7 @@ async fn come_back(
         None
     } else if from_elsewhere {
         Some(Err(t!(
-            "登录回应不是来自这个服务器的授权服务器，已拒绝",
+            "登录响应不是来自这个服务器的授权服务器，已拒绝",
             "The sign-in came back from another authorization server than this server's, so it was turned away"
         )
         .to_owned()))

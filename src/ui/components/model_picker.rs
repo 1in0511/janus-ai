@@ -42,7 +42,7 @@ pub(crate) fn show(
     };
     // What to do about a service that lists none, shown on pointing at the message.
     let error = list.error.or((!list.loading).then_some(t!(
-        "服务没有列出模型：本地服务要先下载并加载一个模型（Ollama 运行 ollama pull qwen3），或在 设置 → 模型服务 → 高级连接 → 自定义模型 里填写模型名。",
+        "服务没有列出模型：本地服务要先下载并加载一个模型（Ollama 运行 ollama pull qwen3），或在“设置 → 模型服务 → 高级连接 → 自定义模型”里填写模型名。",
         "The service lists no models: a local one needs a model downloaded and loaded first (for Ollama, ollama pull qwen3), or name one under Settings → Model services → Advanced connection → Custom models."
     )));
     let profile = ReasoningProfile::for_service(settings);

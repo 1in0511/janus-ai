@@ -612,7 +612,7 @@ fn an_earlier_edit_can_go_to_a_new_chat_and_leave_the_original_whole() {
     };
     let alternative = button("在新对话中继续");
     assert!(
-        alternative.x > button("删除后续并继续").x,
+        alternative.x > button("删除之后的对话并继续").x,
         "the way that loses nothing comes first"
     );
     let click = |pressed| egui::Event::PointerButton {
@@ -776,7 +776,7 @@ fn the_undo_question_names_the_files_that_go_back() {
     assert!(body.starts_with("它改动过的 8 个文件"), "{body}");
     assert!(body.contains("\n• src/file1.rs\n• src/file2.rs"));
     assert!(body.contains("src/file6.rs") && !body.contains("src/file7.rs"));
-    assert!(body.ends_with("以及另外 2 个"), "{body}");
+    assert!(body.ends_with("…还有 2 个"), "{body}");
     assert!(!crate::app::confirm::undo_body(&files[..2], &all).contains("另外"));
 
     // What undo leaves is said after the files.

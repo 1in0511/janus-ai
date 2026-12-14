@@ -31,9 +31,9 @@ fn file_chips_merge_real_versions_and_more_reveals_only_actual_files() {
     assert!(!diff.source.contains("New"));
     let context = egui::Context::default();
     let initial = advance(&context, &trace, 24);
-    assert!(contains(&initial, "+1 更多"));
+    assert!(contains(&initial, "还有 1 个"));
     assert!(!contains(&initial, "extra2.rs"));
-    frame(&context, &trace, click_tag(&initial, "+1 更多"));
+    frame(&context, &trace, click_tag(&initial, "还有 1 个"));
     let all = advance(&context, &trace, 24);
     assert!(contains(&all, "extra2.rs"));
     assert!(contains(&all, "收起"));
@@ -71,7 +71,7 @@ fn expanded_file_chips_wrap_without_overlapping_or_covering_following_content() 
     };
     render(320., vec![]);
     let collapsed = render(320., vec![]);
-    render(320., click_tag(&collapsed, "+5 更多"));
+    render(320., click_tag(&collapsed, "还有 5 个"));
     for width in [320., 220., 480.] {
         let output = render(width, vec![]);
         let chips: Vec<_> = output

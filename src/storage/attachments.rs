@@ -45,7 +45,7 @@ impl Repository {
             .is_file()
         {
             return Err(t!(
-                "请选择文件，不能添加目录",
+                "请选择文件，不能添加文件夹",
                 "Choose a file; folders can't be added"
             )
             .into());

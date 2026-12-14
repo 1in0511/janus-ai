@@ -246,17 +246,17 @@ impl JanusApp {
                                     super::persistence::backup_day(backup)
                                 ))
                                 .on_hover_text(t!(
-                                    "把读不出的数据库移到数据目录下的 unreadable-时间 文件夹，换上每天自动保存的这份副本，然后请重新打开 Janus。这一天之后的对话不在其中。",
+                                    "把读不出的数据库移到数据目录下的 unreadable-<时间> 文件夹，换上每天自动保存的这份副本，然后请重新打开 Janus。这一天之后的对话不在其中。",
                                     "Moves the unreadable database to an unreadable-<time> folder in the data folder and puts this daily copy in its place; then reopen Janus. Chats after that day are not in it."
                                 ))
                                 .clicked();
                         }
                         set_aside = !kept
                             && ui
-                            .button(t!("备份原数据并新建", "Back up and start fresh"))
+                            .button(t!("备份原数据并重新开始", "Back up and start fresh"))
                             .on_hover_text(
                                 t!(
-                                    "把读不出的数据库和附件移到数据目录下的 unreadable-时间 文件夹，然后从当前状态开始重新保存",
+                                    "把读不出的数据库和附件移到数据目录下的 unreadable-<时间> 文件夹，然后从当前状态开始重新保存",
                                     "Moves the unreadable database and attachments to an unreadable-<time> folder in the data folder, then starts saving again from the current state."
                                 ),
                             )

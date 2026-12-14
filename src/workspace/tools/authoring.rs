@@ -38,7 +38,7 @@ pub(super) fn skill(
     super::transfer::rename_exclusive(&dir, &staged, target).map_err(|error| {
         let _ = dir.remove_file(&staged);
         tf!(
-            "无法新建 Skill {name}：{error}",
+            "无法新建技能 {name}：{error}",
             "Cannot create the skill {name}: {error}"
         )
     })?;

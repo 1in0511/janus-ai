@@ -153,7 +153,7 @@ impl JanusApp {
             self.open_service_settings();
             self.show_toast(
                 t!(
-                    "先添加一个模型服务，填好 API 地址和密钥后就能开始对话。",
+                    "先添加一个模型服务，填好 API 根地址和密钥后就能开始对话。",
                     "Add a model service with its API URL and key, then you can start chatting."
                 ),
                 false,

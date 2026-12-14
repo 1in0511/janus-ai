@@ -455,7 +455,7 @@ impl SessionTools {
             .collect::<Vec<_>>()
             .join(", ");
         if names.len() > SHOWN {
-            listed += &tf!(" 等另外 {} 个", " and {} more", names.len() - SHOWN);
+            listed += &tf!("（另有 {} 个）", " and {} more", names.len() - SHOWN);
         }
         message += &match names.is_empty() {
             true => t!("这个对话不提供工具。", " This chat offers no tools.").to_owned(),
@@ -800,7 +800,7 @@ impl SessionTools {
         let args = if name == "create_skill" {
             let name = args["name"]
                 .as_str()
-                .ok_or(t!("缺少 Skill 名称", "Missing skill name"))?;
+                .ok_or(t!("缺少技能名称", "Missing skill name"))?;
             crate::workspace::knowledge::Skill::validate_metadata(
                 name,
                 args["description"].as_str().unwrap_or(""),
@@ -1010,7 +1010,7 @@ fn unavailable(backend: &str, detail: &str, windows: bool) -> String {
     // The reason for a missing WSL names the setting already.
     if windows && !detail.contains(t!("工作区与工具", "Workspace and tools")) {
         reason.push_str(t!(
-            "没有 WSL 时，可以在 设置 → 工作区与工具 中勾选“不使用 WSL，直接在 PowerShell 中运行命令”：命令不经沙箱运行，每条都会先询问。请告诉用户这一点。",
+            "没有 WSL 时，可以在“设置 → 工作区与工具”中勾选“不使用 WSL，直接在 PowerShell 中运行命令”：命令不经沙箱运行，每条都会先询问。请告诉用户这一点。",
             " Without WSL, Settings → Workspace and tools → “Run commands in PowerShell, without WSL” runs them with no sandbox, each asking first; tell the user so."
         ));
     }

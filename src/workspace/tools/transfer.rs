@@ -105,7 +105,7 @@ pub(super) fn execute(
     }
     if metadata.len() > 64 * MAX_FILE_BYTES as u64 {
         return Err(t!(
-            "复制文件超过 64 MiB，请使用命令工具",
+            "要复制的文件超过 64 MiB，请使用命令工具",
             "The file to copy exceeds 64 MiB; use the command tool"
         )
         .into());

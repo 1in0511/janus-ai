@@ -153,7 +153,7 @@ impl Access {
             oauth::asked(&self.url, challenge);
         }
         Err(t!(
-            "需要登录：在设置 → 工作区与工具 → MCP 服务器里点“登录”",
+            "需要登录：在“设置 → 工作区与工具 → MCP 服务器”里点“登录”",
             "Sign-in needed: click Sign in under Settings → Workspace and tools → MCP servers"
         )
         .into())
@@ -401,7 +401,7 @@ impl Endpoint {
                 body.extend_from_slice(&chunk);
             }
             let body: Value = serde_json::from_slice(&body)
-                .map_err(|_| t!("服务器的回应不是 JSON", "The server's answer is not JSON"))?;
+                .map_err(|_| t!("服务器的响应不是 JSON", "The server's answer is not JSON"))?;
             let messages = match body {
                 Value::Array(messages) => messages,
                 message => vec![message],
@@ -410,7 +410,7 @@ impl Endpoint {
                 .into_iter()
                 .find_map(|message| self.receive(message, id))
                 .unwrap_or_else(|| {
-                    Err(t!("服务器的回应缺少结果", "The server's answer has no result").into())
+                    Err(t!("服务器的响应缺少结果", "The server's answer has no result").into())
                 });
         }
         let mut buffer: Vec<u8> = Vec::new();
@@ -447,7 +447,7 @@ impl Endpoint {
         }
         self.event(&data, id).unwrap_or_else(|| {
             Err(t!(
-                "服务器的事件流在回应之前结束了",
+                "服务器的事件流在响应之前结束了",
                 "The server's event stream ended before its answer"
             )
             .into())
@@ -517,7 +517,7 @@ fn within_site() -> reqwest::redirect::Policy {
         if downgrade {
             let place = format!("{}{}", next.origin().ascii_serialization(), next.path());
             let error = tf!(
-                "服务器把请求转到了不加密的地址（{place}），Janus 没有跟过去，因为 headers 和登录信息会以明文传输；请让服务器在 https 下直接回应这个地址",
+                "服务器把请求转到了不加密的地址（{place}），Janus 没有跟过去，因为 headers 和登录信息会以明文传输；请让服务器在 https 下直接响应这个地址",
                 "The server sent the request on to an unencrypted address ({place}); Janus did not follow, as headers and sign-ins would go in the clear there. Have the server answer this address over https itself"
             );
             attempt.error(error)

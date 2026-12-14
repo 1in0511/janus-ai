@@ -52,7 +52,7 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
         ui.add_space(8.);
         ui.label(
             egui::RichText::new(tf!(
-                "工具删除或覆盖、撤销无法恢复的文件（如图片、文档）会先复制一份，保留 {} 天。",
+                "工具删除或覆盖“撤销”无法恢复的文件（如图片、文档）之前，会先复制一份，保留 {} 天。",
                 "Before tools delete or overwrite files that Undo can't restore, such as images and documents, a copy is saved and kept for {} days.",
                 crate::workspace::tools::kept::KEPT_FOR.as_secs() / 86_400
             ))
@@ -72,16 +72,19 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
         ui,
         t!("对话迁移", "Chat transfer"),
         t!(
-            "导出包含对话、执行记录和计划，不导出模型服务配置。导入会新增会话，不覆盖现有记录；也可以导入 ChatGPT 或 Claude 导出的数据（.zip 文件或其中的 conversations.json）。",
+            "导出包含对话、执行记录和计划，不导出模型服务配置。导入会新增对话，不覆盖现有记录；也可以导入 ChatGPT 或 Claude 导出的数据（.zip 文件或其中的 conversations.json）。",
             "Export includes chats, execution records and plans, but not model service settings. Import adds chats and does not overwrite existing ones; it also takes a ChatGPT or Claude data export (the .zip file or its conversations.json)."
         ),
     );
     ui.add_enabled_ui(!info.busy, |ui| {
         ui.horizontal(|ui| {
-            if ui.button(t!("导出所有对话", "Export all chats")).clicked() {
+            if ui
+                .button(t!("导出所有对话…", "Export all chats…"))
+                .clicked()
+            {
                 action = Some(DataAction::Export);
             }
-            if ui.button(t!("导入对话", "Import chats")).clicked() {
+            if ui.button(t!("导入对话…", "Import chats…")).clicked() {
                 action = Some(DataAction::Import);
             }
         });
@@ -97,7 +100,7 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
         ui,
         t!("设置迁移", "Settings transfer"),
         t!(
-            "导出模型服务（含 API 密钥和请求头）、MCP 服务器、常用提示词和其他设置，用来在另一台电脑上设置 Janus；文件请妥善保管。导入会替换当前的全部设置，不影响对话。",
+            "导出模型服务（含 API 密钥和请求头）、MCP 服务器、快捷指令和其他设置，用来在另一台电脑上设置 Janus；文件请妥善保管。导入会替换当前的全部设置，不影响对话。",
             "Export model services (with their API keys and request headers), MCP servers, saved prompts and other settings, to set up Janus on another computer; keep the file safe. Import replaces all current settings and leaves chats alone."
         ),
     );

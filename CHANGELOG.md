@@ -599,6 +599,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - `glob_files` and `search_files` skip folders a glob cannot reach and never walk into `.git`, so a narrow glob in a large repository is not cut short; `glob_files` looks at up to 100,000 entries and says when it stopped. A glob that repeats `path`, as `src/**/*.ts` with path `src`, finds its files.
 - File tools take the workspace's own absolute paths, and outside Windows read `\` in paths as `/`, instead of refusing them or making a file named `src\util\x.ts`; a new file can be written through a link to another folder of the workspace.
 - English interface text, from a review: counts read "1 file" and "3 files" instead of "1 files"; an MCP error no longer swaps the server's name and its folder; file kinds take their article ("an Excel workbook"); settings paths in messages match the tabs they point to; dialog buttons are shorter; and wording is clearer throughout, with "image", "API base URL" and "message box" used everywhere.
+- Chinese interface text, from a review: two request-header and request-parameter hints named a settings page that does not exist; messages about unread links, unreachable services and deleted files now say what the English says; one word is used for each thing (思考, 快捷指令, 技能, 服务商, API 根地址, 响应, 侧栏); settings paths are quoted the same way everywhere; durations say 秒; and buttons that open a file dialog end in "…".
 
 ### Release
 

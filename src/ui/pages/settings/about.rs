@@ -61,7 +61,7 @@ pub(super) fn show(
     });
     ui.add_space(8.);
     ui.label(t!(
-        "工作区桌面 Agent。",
+        "面向工作区的桌面 Agent。",
         "A desktop agent for your workspace."
     ));
     ui.add_space(12.);
@@ -126,7 +126,7 @@ pub(super) fn show(
             t!("启动时检查更新", "Check for updates when Janus starts"),
         )
         .on_hover_text(t!(
-            "启动时向 GitHub 查询一次最新发行版，有新版本时在窗口底部提示；不发送任何聊天内容或个人数据",
+            "启动时向 GitHub 查询一次最新发行版，有新版本时在窗口底部提示；不发送任何对话内容或个人数据",
             "Asks GitHub for the latest release once at startup and points out a newer one at the bottom of the window. No chats or personal data are sent."
         ))
         .changed();
@@ -217,10 +217,7 @@ fn shortcuts(ui: &mut egui::Ui) {
             format(Modifiers::COMMAND, Key::Backslash),
         ),
         (
-            t!(
-                "打开侧边栏中的第 1–9 个对话",
-                "Open chats 1–9 in the sidebar"
-            ),
+            t!("打开侧栏中的第 1–9 个对话", "Open chats 1–9 in the sidebar"),
             format!(
                 "{} … {}",
                 format(Modifiers::COMMAND, Key::Num1),

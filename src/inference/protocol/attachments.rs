@@ -272,19 +272,19 @@ fn pdf_as_text(file: &Attachment, limit: usize) -> Result<Attachment, String> {
     match text {
         Ok(text) => Ok(text_attachment(file, text)),
         Err(problem) => Err(match problem {
-            Problem::NotPdf => tf!("「{}」不是有效的 PDF", "{} is not a valid PDF", file.name),
+            Problem::NotPdf => tf!("“{}”不是有效的 PDF", "{} is not a valid PDF", file.name),
             Problem::Encrypted => tf!(
-                "「{}」需要密码才能打开（或用了 Janus 不支持的保护方式），当前模型服务不能直接读取 PDF，Janus 也无法取出其中的文字；可以输入密码打开后打印为新的 PDF 再添加",
+                "“{}”需要密码才能打开（或用了 Janus 不支持的保护方式），当前模型服务不能直接读取 PDF，Janus 也无法取出其中的文字；可以输入密码打开后打印为新的 PDF 再添加",
                 "{} needs a password to open (or is protected in a way Janus does not support): the current model service cannot read PDFs, and Janus cannot take the text out of it; open it with its password, print it to a new PDF and add that",
                 file.name
             ),
             Problem::NoText => tf!(
-                "「{}」没有可提取的文字（可能是扫描件），当前模型服务也不能直接读取 PDF；可以换用能读取 PDF 或图片的模型",
+                "“{}”没有可提取的文字（可能是扫描件），当前模型服务也不能直接读取 PDF；可以换用能读取 PDF 或图片的模型",
                 "{} has no text to take out (it may be a scan), and the current model service cannot read PDFs; try a model that reads PDFs or images",
                 file.name
             ),
             Problem::Unmapped => tf!(
-                "「{}」里的文字用的字体没有说明每个字是什么，Janus 无法取出，当前模型服务也不能直接读取 PDF；可以换用能读取 PDF 或图片的模型",
+                "“{}”里的文字用的字体没有说明每个字是什么，Janus 无法取出，当前模型服务也不能直接读取 PDF；可以换用能读取 PDF 或图片的模型",
                 "{} draws its text with fonts that do not say which characters they are, so Janus cannot take it out, and the current model service cannot read PDFs; try a model that reads PDFs or images",
                 file.name
             ),

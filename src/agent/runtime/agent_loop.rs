@@ -1352,7 +1352,7 @@ pub(super) async fn run(
     if !tool_specs.is_empty() && tools_tokens + FRAME_TOKENS_MIN > input_limit(settings) {
         let (model, window) = (&settings.model, settings.context_window());
         return Err(tf!(
-            "{model} 的上下文窗口（{window} token）放不下工作区对话：工具说明就要约 {tools_tokens} token。请用更长的上下文长度加载模型（至少 16K），或在“设置 → 模型服务 → 高级连接 → 上下文窗口”里改正，或在“设置 → 工作区与工具”里关掉用不到的工具；不选工作区可以直接对话。",
+            "{model} 的上下文窗口（{window} tokens）放不下工作区对话：仅工具说明就约占 {tools_tokens} tokens。请用更长的上下文长度加载模型（至少 16K），或在“设置 → 模型服务 → 高级连接 → 上下文窗口”里改正，或在“设置 → 工作区与工具”里关掉用不到的工具；不选工作区可以直接对话。",
             "{model}'s context window ({window} tokens) is too small for a workspace chat: the tools alone take about {tools_tokens}. Load the model with a longer context (16K or more), correct it under Settings → Model services → Advanced connection → Context window, or switch off tools you do not need under Settings → Workspace and tools; without a workspace it can chat as it is."
         ));
     }

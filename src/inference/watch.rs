@@ -71,13 +71,13 @@ impl StreamWatch {
         }
         super::recovery::Failure::transient(if self.generated == 0 {
             tf!(
-                "模型服务已连接，但连续 {} 秒未返回正文、推理或工具参数，可能只在发送心跳；请检查模型服务状态。",
+                "模型服务已连接，但连续 {} 秒未返回正文、思考或工具参数，可能只在发送心跳；请检查模型服务状态。",
                 "The model service is connected but returned no text, thinking or tool arguments for {} seconds, and may only be sending heartbeats; check the model service.",
                 self.limits.generation_idle.as_secs()
             )
         } else {
             tf!(
-                "模型生成中断：连续 {} 秒没有新的正文、推理或工具参数，请检查模型服务状态后重试。",
+                "模型生成中断：连续 {} 秒没有新的正文、思考或工具参数，请检查模型服务状态后重试。",
                 "Model generation stalled: no new text, thinking or tool arguments for {} seconds; check the model service and retry.",
                 self.limits.generation_idle.as_secs()
             )

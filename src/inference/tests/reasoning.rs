@@ -36,7 +36,7 @@ fn deepseek_reasoning_is_preserved_for_tool_continuations_and_later_user_turns()
     ))
     .unwrap();
     assert_eq!(text, "No files yet.");
-    assert!(steps.iter().any(|s| s.detail.contains("模型正在推理")));
+    assert!(steps.iter().any(|s| s.detail.contains("模型正在思考")));
     for step in steps {
         chat.update_step(1, step);
     }
@@ -145,7 +145,7 @@ fn heartbeat_only_stream_times_out_but_active_reasoning_can_keep_generating() {
                     .any(|p| matches!(p, TurnProgress::Reasoning(_)))
             );
         } else {
-            assert!(result.err().unwrap().contains("正文、推理或工具参数"));
+            assert!(result.err().unwrap().contains("正文、思考或工具参数"));
             assert!(
                 progress
                     .iter()

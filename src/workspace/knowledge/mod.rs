@@ -108,7 +108,7 @@ impl Knowledge {
                 .is_some_and(|root| !path.canonicalize().is_ok_and(|path| path.starts_with(root)))
             {
                 self.warn(tf!(
-                    "{}: 技能路径越过允许范围",
+                    "{}：技能路径超出允许范围",
                     "{}: The skill path is outside the allowed scope",
                     path.display()
                 ));

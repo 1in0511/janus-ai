@@ -79,7 +79,7 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
                 {
                     step.title = title;
                     if step.thinking_active() {
-                        step.detail = t!("模型正在推理", "Model is thinking").into();
+                        step.detail = t!("模型正在思考", "Model is thinking").into();
                     }
                     (self.emit)(step.clone().into());
                 }
@@ -362,7 +362,7 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
 
 /// The detail shown while the model thinks, as saved in either language.
 fn is_thinking_detail(detail: &str) -> bool {
-    detail == "模型正在推理" || detail == "Model is thinking"
+    detail == "模型正在思考" || detail == "Model is thinking"
 }
 
 fn tool_title(call: &ToolCall) -> String {

@@ -49,12 +49,12 @@ impl JanusApp {
             self.show_toast(
                 if region {
                     tf!(
-                        "这个 API key 属于服务商的另一个区域（国内站与国际站账号不通），地址已改为 {to}",
+                        "这个 API Key 属于服务商的另一个区域（国内站与国际站账号不通），地址已改为 {to}",
                         "This API key is for the provider's other region (mainland China and international accounts are separate), so the API base URL is now {to}"
                     )
                 } else {
                     tf!(
-                        "服务在 {to} 应答，原来的地址不行，已改用它",
+                        "你填写的 API 根地址没有响应，{to} 有响应，已改用后者",
                         "The service did not answer at the API base URL you entered but did at {to}, so Janus now uses that"
                     )
                 },
