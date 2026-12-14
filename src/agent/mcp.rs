@@ -217,6 +217,12 @@ impl RemoteTool {
     pub(crate) fn name(&self) -> &str {
         self.definition["name"].as_str().unwrap_or_default()
     }
+    /// The tool as its server knows it: its server's name and its own, which stay the
+    /// same when the name it is offered under changes, as it does once another tool
+    /// that read the same is switched off.
+    pub(crate) fn identity(&self) -> String {
+        format!("{}\n{}", self.live().config.name, self.tool)
+    }
     fn live(&self) -> Arc<Server> {
         self.server.locked().clone()
     }

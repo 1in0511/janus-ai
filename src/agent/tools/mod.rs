@@ -314,7 +314,25 @@ impl SessionTools {
     }
     /// Whether the user allowed everything for this request, or this tool for the chat.
     fn trusted(&self, name: &str, request: Option<u64>) -> bool {
-        self.trusted_request(request) || self.0.trusted_tools.locked().contains(name)
+        if self.trusted_request(request) {
+            return true;
+        }
+        let key = self.trust_key(name);
+        self.0.trusted_tools.locked().contains(&key)
+    }
+    /// What a tool allowed for the chat is kept under: its name, or for an MCP tool its
+    /// server's name and its own, so another server's tool offered under the same name
+    /// later is asked about.
+    fn trust_key(&self, name: &str) -> String {
+        self.0
+            .remote
+            .locked()
+            .iter()
+            .find(|tool| tool.name() == name)
+            .map_or_else(
+                || name.to_owned(),
+                |tool| format!("mcp\n{}", tool.identity()),
+            )
     }
     fn trusted_request(&self, request: Option<u64>) -> bool {
         request.is_some() && *self.0.trusted_request.locked() == request
@@ -404,7 +422,8 @@ impl SessionTools {
                 Ok(())
             }
             Some(choice) if choice == for_chat && options.contains(&for_chat) => {
-                self.0.trusted_tools.locked().insert(name.to_owned());
+                let key = self.trust_key(name);
+                self.0.trusted_tools.locked().insert(key);
                 Ok(())
             }
             _ => Err(t!("用户拒绝了这次调用", "The user declined this call").into()),

@@ -1138,3 +1138,43 @@ fn without_a_sandbox_on_windows_the_user_hears_of_running_commands_in_powershell
     let reason = unavailable("Bubblewrap", "bwrap: No permissions", false);
     assert!(!reason.contains("PowerShell"), "{reason}");
 }
+
+#[tokio::test]
+async fn a_server_tool_allowed_for_the_chat_is_no_word_on_another_offered_under_its_name() {
+    use crate::{agent::mcp::tests::fake, domain::settings::Approval};
+    let root = crate::workspace::fixture().canonicalize().unwrap();
+    let session = SessionTools::new(crate::workspace::Workspace::open(&root).unwrap());
+    session.set_approval(Approval::Commands);
+    // Two servers whose names read the same once cut down: the later one's tools are
+    // offered under marked names.
+    session.set_mcp(&[fake("a b"), fake("a_b")]);
+    session.prepare().await.unwrap();
+    let names: Vec<String> = session
+        .definitions()
+        .iter()
+        .filter_map(|d| d["name"].as_str().map(str::to_owned))
+        .filter(|name| name.contains("__echo"))
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.contains(&"mcp__a_b__echo".to_owned()), "{names:?}");
+    let marked = names.iter().find(|name| *name != "mcp__a_b__echo").unwrap();
+    // The first server's tool is allowed for the chat, as its approval would.
+    let key = session.trust_key("mcp__a_b__echo");
+    session.0.trusted_tools.locked().insert(key);
+    assert!(!session.needs_approval("mcp__a_b__echo", None));
+    assert!(session.needs_approval(marked, None));
+    // With the first server gone, the second's tool takes the plain name, and is
+    // still asked about.
+    session.set_mcp(&[fake("a_b")]);
+    session.prepare().await.unwrap();
+    assert!(
+        session
+            .definitions()
+            .iter()
+            .any(|d| d["name"] == "mcp__a_b__echo")
+    );
+    assert!(session.needs_approval("mcp__a_b__echo", None));
+    session.shutdown();
+    crate::agent::mcp::stop_root(&root);
+    let _ = std::fs::remove_dir_all(&root);
+}
