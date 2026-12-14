@@ -13,6 +13,9 @@ pub(super) struct Codec {
     state: Value,
     pub framing: Framing,
     pub opaque: Option<Value>,
+    /// The digest of the conversation the last request sent to Claude, which its reply's
+    /// thinking is bound to.
+    pub prefix: Option<String>,
     connection: ModelService,
     api: Api,
     retried: bool,
@@ -58,6 +61,7 @@ impl Codec {
             state: Value::Null,
             framing: Framing::Sse,
             opaque: None,
+            prefix: None,
             complete_done: None,
             opaque_bytes: 0,
             session_key,
@@ -114,6 +118,12 @@ impl Codec {
         {
             body.remove("stream_options");
         }
+        if self.refused.bound {
+            native::binding::unbind_all(&mut request.body);
+        }
+        self.prefix = (self.api == Api::Anthropic && native::binding::binds(&self.connection))
+            .then(|| native::binding::prefixes(&request.body).pop())
+            .flatten();
         let messages = request
             .body
             .get_mut("messages")
@@ -201,6 +211,7 @@ impl Codec {
                 || self.sent.usage && refuses_field(&detail, "stream_options"),
             thinking: self.refused.thinking
                 || self.sent.thinking && refuses_field(&detail, "reasoning_content"),
+            bound: self.refused.bound || detail.contains("bound to a different conversation"),
             // A limit the service will not take, one that with the request exceeds the
             // model's window, a rate limit counting it or a balance that cannot cover
             // it, is left to the service's own default.
@@ -385,6 +396,8 @@ struct Refused {
     usage: bool,
     /// The thinking handed back with earlier replies.
     thinking: bool,
+    /// Claude's thinking sent back, refused as written in another conversation.
+    bound: bool,
 }
 
 /// The optional fields a request carried.

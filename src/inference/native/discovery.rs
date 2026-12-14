@@ -33,16 +33,21 @@ pub(crate) fn path(service: &ModelService, api: Api, cursor: Option<&str>) -> St
     wire::path(service, api, &suffix)
 }
 pub(crate) fn response(service: &ModelService, api: Api, value: Value) -> Result<Value, String> {
-    let list = value[if matches!(api, Api::Gemini | Api::Ollama) {
-        "models"
-    } else {
-        "data"
-    }]
-    .as_array()
-    .ok_or(t!(
-        "服务未返回有效的模型列表",
-        "The service returned no valid model list"
-    ))?;
+    // Together lists its models as a bare array.
+    let list = value
+        .as_array()
+        .or_else(|| {
+            value[if matches!(api, Api::Gemini | Api::Ollama) {
+                "models"
+            } else {
+                "data"
+            }]
+            .as_array()
+        })
+        .ok_or(t!(
+            "服务未返回有效的模型列表",
+            "The service returned no valid model list"
+        ))?;
     let mut models = Vec::new();
     for item in list {
         if api == Api::Gemini

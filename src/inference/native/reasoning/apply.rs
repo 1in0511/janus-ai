@@ -119,6 +119,16 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
                 body["thinking"] = json!({"type":"disabled"});
             } else if profile.kind == AnthropicAdaptive {
                 body["thinking"] = json!({"type":"adaptive"});
+                // From Claude Opus 4.7 on, thinking streams empty unless a summary of it
+                // is asked for: nothing would show for minutes, and the stream would look
+                // stalled.
+                let model = settings.model.to_ascii_lowercase();
+                if model.contains("claude-")
+                    && !model.contains("opus-4-6")
+                    && !model.contains("sonnet-4-6")
+                {
+                    body["thinking"]["display"] = json!("summarized");
+                }
                 if effort != ReasoningEffort::On {
                     body["output_config"] = json!({"effort":effort.value()});
                 }

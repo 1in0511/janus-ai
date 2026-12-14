@@ -28,6 +28,27 @@ fn groq_stream_usage_is_read_from_its_vendor_extension() {
 }
 
 #[test]
+fn kimi_stream_usage_is_read_from_its_last_choice() {
+    // Kimi reports usage inside the choice; another service sends an empty reason
+    // beside its usage, or an empty event to keep the connection open.
+    let source = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"length\"}],\"usage\":null}\n\n",
+        "data: \n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"\",\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":7,\"total_tokens\":17}}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let mut decoder = Decoder::default();
+    let text = decoder.feed(source.as_bytes()).unwrap().concat();
+    let turn = decoder.into_turn(text);
+    assert_eq!(turn.text, "done");
+    assert_eq!(turn.finish_reason.as_deref(), Some("length"));
+    assert_eq!(
+        turn.usage.summary().as_deref(),
+        Some("输入 10 tokens · 输出 7 tokens")
+    );
+}
+
+#[test]
 fn provider_token_usage_reaches_the_log_for_streaming_and_json_apis() {
     let cases = [
         (

@@ -34,9 +34,11 @@ impl Decoder {
             );
             return Ok(vec![]);
         }
+        // A later event may carry an empty reason beside the usage, which is no reason.
         if let Some(reason) = value
             .pointer("/choices/0/finish_reason")
             .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty())
         {
             self.finish_reason = Some(reason.into());
         }

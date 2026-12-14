@@ -482,6 +482,25 @@ fn adaptive_claude_thinking_has_room_beside_the_reply() {
 }
 
 #[test]
+fn newer_claude_is_asked_for_a_summary_of_its_thinking() {
+    // From Opus 4.7 on, thinking streams empty unless a summary is asked for: nothing
+    // would show for minutes and the stream would be taken for stalled.
+    for model in ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"] {
+        let settings = configured(Provider::Anthropic, model, Effort::High);
+        let body = request_body(&settings, &[], Api::Anthropic);
+        assert_eq!(body["thinking"]["display"], "summarized", "{model}");
+    }
+    // Opus 4.6 shows its summary unasked, and another model in Claude's format is not
+    // sent a field it may not know.
+    for model in ["claude-opus-4-6", "minimax-m3.1"] {
+        let settings = configured(Provider::Anthropic, model, Effort::High);
+        let body = request_body(&settings, &[], Api::Anthropic);
+        assert_eq!(body["thinking"]["type"], "adaptive", "{model}");
+        assert!(body["thinking"].get("display").is_none(), "{model}");
+    }
+}
+
+#[test]
 fn a_reply_may_be_as_long_as_the_model_writes_where_the_service_would_stop_it_short() {
     use crate::domain::model::{ContextSource, ModelContext};
     let listed = |provider: Provider, model: &str, effort: Effort, window: u64, output: u32| {

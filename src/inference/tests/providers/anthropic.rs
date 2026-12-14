@@ -235,3 +235,104 @@ fn a_recorded_call_whose_arguments_never_parsed_does_not_stop_the_chat_on_anothe
         assert!(!sent.contains("b.txt"), "{api:?}: {sent}");
     }
 }
+
+#[test]
+fn claude_s_thinking_is_left_out_from_where_the_conversation_it_was_written_in_changed() {
+    use crate::domain::transcript::{RecordedCall, RecordedTurn, Replay};
+    let mut settings = crate::inference::tests::support::codec_settings(Api::Anthropic);
+    settings.connection.provider = Provider::Anthropic;
+    settings.connection.model = "claude-opus-5-5".into();
+    // Each round answers the request sent, and records the conversation it was in.
+    let answer = |messages: &[Message]| {
+        let body = crate::inference::protocol::request_body(&settings, messages);
+        let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+        codec.request(&settings, &body).unwrap();
+        let mut decoder = crate::inference::decoder::Decoder::with_codec(codec);
+        let text: String = decoder.feed(tool_stream(true).as_bytes()).unwrap().concat();
+        let turn = decoder.into_turn(text);
+        let calls = turn
+            .calls
+            .iter()
+            .map(|call| RecordedCall {
+                index: call.index,
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+            })
+            .collect();
+        Message {
+            replay: Some(Replay {
+                turn: RecordedTurn {
+                    origin: Some(crate::inference::protocol::origin(&settings)),
+                    text: turn.text,
+                    calls,
+                    output: turn.output,
+                    reasoning: None,
+                },
+                results: vec!["written".into()],
+            }),
+            ..Message::text(Role::Assistant, "")
+        }
+    };
+    let mut messages = vec![
+        Message::text(Role::System, "Be brief."),
+        Message::text(Role::User, "Write two files."),
+    ];
+    let first = answer(&messages);
+    messages.push(first);
+    let second = answer(&messages);
+    messages.push(second);
+    let thought = |messages: &[Message]| {
+        let body = request_body(&settings, messages, Api::Anthropic);
+        assert!(!body.to_string().contains("_janus_prefix"));
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "assistant")
+            .map(|message| message["content"][0]["type"] == "thinking")
+            .collect::<Vec<_>>()
+    };
+    // Sent back as it was, each round keeps its thinking.
+    assert_eq!(thought(&messages), [true, true]);
+    // A result of the first round changed later, as when an older picture is left out,
+    // changes the conversation the second round was written in, not the first's.
+    let mut changed = messages.clone();
+    changed[2].replay.as_mut().unwrap().results[0] = "written [picture left out]".into();
+    assert_eq!(thought(&changed), [true, false]);
+    // A note added before both, as when older rounds fold, changes both.
+    let mut folded = messages.clone();
+    folded[1].content.push_str(" [earlier rounds folded]");
+    assert_eq!(thought(&folded), [false, false]);
+    // Refused for a change no digest showed, the request goes again without thinking.
+    let body = crate::inference::protocol::request_body(&settings, &messages);
+    let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+    codec.request(&settings, &body).unwrap();
+    let refusal = "messages.1.content.0: Invalid `signature` in `thinking` block. The block is \
+                   bound to a different conversation. Remove the block, or set \
+                   `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\".";
+    let resent = codec
+        .retry(&settings, &body, 400, refusal)
+        .unwrap()
+        .unwrap();
+    let kinds = |body: &Value| {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+            .map(|block| block["type"].as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(!kinds(&resent.body).contains(&"thinking".to_owned()));
+    assert!(kinds(&resent.body).contains(&"tool_use".to_owned()));
+    // Blank text Claude wrote before a call is not sent back, which it would refuse.
+    let mut blank = messages.clone();
+    let output = &mut blank[2].replay.as_mut().unwrap().turn.output[0]["janus_provider_output"];
+    output["5"] = json!({"type":"text","text":"\n\n"});
+    let body = request_body(&settings, &blank, Api::Anthropic);
+    assert_eq!(
+        kinds(&body)[..4],
+        ["text", "thinking", "tool_use", "tool_result"].map(String::from)
+    );
+}

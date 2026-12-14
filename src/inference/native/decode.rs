@@ -70,9 +70,12 @@ fn usage(api: Api, value: &Value) -> Value {
             let u = &value["usage"];
             json!({"prompt_tokens":u["input_tokens"],"completion_tokens":u["output_tokens"],"total_tokens":u["total_tokens"],"prompt_tokens_details":u["input_tokens_details"],"completion_tokens_details":u["output_tokens_details"]})
         }
+        // Groq reports it in an extension of its own, and Kimi in the last choice.
         Api::Chat => value
             .get("usage")
+            .filter(|usage| !usage.is_null())
             .or_else(|| value.pointer("/x_groq/usage"))
+            .or_else(|| value.pointer("/choices/0/usage"))
             .cloned()
             .unwrap_or(Value::Null),
     }
@@ -840,10 +843,13 @@ pub(crate) fn http_error(args: &Value) -> Value {
     .map(str::to_owned)
     .or_else(|| validation_errors(&body["detail"]))
     .unwrap_or_default();
-    let code = body
-        .pointer("/error/code")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    // Zhipu gives its codes as text, and some gateways as numbers.
+    let code = match body.pointer("/error/code") {
+        Some(Value::String(code)) => code.clone(),
+        Some(Value::Number(code)) => code.to_string(),
+        _ => String::new(),
+    };
+    let code = code.as_str();
     // Out of credit, or a day's quota used up: no retry soon will go through.
     let kind = body
         .pointer("/error/type")
@@ -855,10 +861,15 @@ pub(crate) fn http_error(args: &Value) -> Value {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
+    // Kimi's for an account out of credit, and Zhipu's 1113 for a balance used up.
     let quota = [code, kind].iter().any(|word| {
         matches!(
             *word,
-            "insufficient_quota" | "billing_hard_limit_reached" | "billing_not_active"
+            "insufficient_quota"
+                | "billing_hard_limit_reached"
+                | "billing_not_active"
+                | "exceeded_current_quota_error"
+                | "1113"
         )
     }) || details.iter().any(|detail| {
         detail["violations"].as_array().is_some_and(|violations| {

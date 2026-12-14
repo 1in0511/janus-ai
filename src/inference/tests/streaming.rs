@@ -327,6 +327,19 @@ fn quota_used_up_is_final_and_a_wait_gemini_asks_for_is_kept() {
         &json!({"status":429,"body":{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota","code":"insufficient_quota"}}}),
     );
     assert_eq!(openai["quota"], true);
+    // Kimi's account out of credit, and Zhipu's balance used up, with its code as text
+    // or as a number.
+    for body in [
+        json!({"error":{"message":"Your account is suspended, please check your plan and billing details","type":"exceeded_current_quota_error"}}),
+        json!({"error":{"code":"1113","message":"余额不足或无可用资源包,请充值。"}}),
+        json!({"error":{"code":1113,"message":"余额不足或无可用资源包,请充值。"}}),
+    ] {
+        assert_eq!(
+            http_error(&json!({"status":429,"body":body}))["quota"],
+            true,
+            "{body}"
+        );
+    }
     let gemini = |quota_id: &str| {
         http_error(
             &json!({"status":429,"body":{"error":{"code":429,"message":"You exceeded your current quota.","status":"RESOURCE_EXHAUSTED","details":[

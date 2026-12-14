@@ -576,3 +576,39 @@ fn lm_studio_models_are_described_by_its_own_api() {
         requests[2]
     );
 }
+
+#[test]
+fn together_s_bare_list_and_ollama_at_the_address_for_openai_s_format_are_read() {
+    // Together lists its models as a bare array.
+    let (mut settings, server) = scripted_service(vec![(
+        "200 OK",
+        "application/json",
+        r#"[{"id":"m-b","context_length":131072},{"id":"m-a"}]"#,
+    )]);
+    set_protocol(&mut settings, Api::Chat);
+    let found = run_request(crate::inference::fetch_models(&settings))
+        .unwrap()
+        .0;
+    assert_eq!(found.models, ["m-a", "m-b"]);
+    assert!(server.join().unwrap()[0].starts_with("GET /v1/models HTTP/1.1"));
+    // Ollama's own API sits beside `…:11434/v1`, the address tools for OpenAI's format
+    // give it.
+    let show = r#"{"capabilities":["completion","tools"],"model_info":{"general.architecture":"qwen3","qwen3.context_length":40960}}"#;
+    let (mut settings, server) = scripted_service(vec![
+        (
+            "200 OK",
+            "application/json",
+            r#"{"models":[{"name":"local:a"}]}"#,
+        ),
+        ("200 OK", "application/json", show),
+    ]);
+    set_protocol(&mut settings, Api::Ollama);
+    assert!(settings.base_url.ends_with("/v1"));
+    let found = run_request(crate::inference::fetch_models(&settings))
+        .unwrap()
+        .0;
+    assert_eq!(found.models, ["local:a"]);
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("GET /api/tags HTTP/1.1"));
+    assert!(requests[1].starts_with("POST /api/show HTTP/1.1"));
+}

@@ -1,4 +1,5 @@
 use crate::inference::native::{
+    binding,
     model::{Api, ModelService, Provider},
     reasoning,
 };
@@ -35,9 +36,13 @@ pub(crate) fn auth(service: &ModelService, api: Api) -> Auth {
     }
 }
 pub(crate) fn path(service: &ModelService, api: Api, suffix: &str) -> String {
-    let root = reqwest::Url::parse(&service.base_url)
-        .ok()
-        .is_some_and(|u| u.path() == "/");
+    let url = reqwest::Url::parse(&service.base_url).ok();
+    let root = url.as_ref().is_some_and(|u| u.path() == "/");
+    // Ollama's address as tools for OpenAI's format give it, `…:11434/v1`, holds its own
+    // API beside it.
+    if api == Api::Ollama && url.is_some_and(|u| u.path().trim_end_matches('/').ends_with("/v1")) {
+        return format!("../api/{suffix}");
+    }
     let prefix = if root {
         match api {
             Api::Anthropic => "v1/",
@@ -143,6 +148,7 @@ pub(crate) fn request(
     let mut output = Vec::new();
     let mut system = Vec::new();
     let mut turn = 0;
+    let binds = api == Api::Anthropic && binding::binds(service);
     let mut names = std::collections::BTreeMap::new();
     for message in messages {
         let role = &message["role"];
@@ -154,12 +160,13 @@ pub(crate) fn request(
             continue;
         }
         let calls = message["tool_calls"].as_array();
-        let mut opaque = if calls.is_some() {
+        let (mut opaque, prefix) = if calls.is_some() {
             let o = native(&history, turn);
+            let prefix = binding::recorded(&history, turn).filter(|_| binds);
             turn += 1;
-            o
+            (o, prefix)
         } else {
-            vec![]
+            (vec![], None)
         };
         match api {
             Api::Chat => {
@@ -254,6 +261,12 @@ pub(crate) fn request(
                     let mut blocks = if opaque.is_empty() {
                         parts(content, role, api)?
                     } else {
+                        // Claude may answer with blank text before a call, and refuses
+                        // blank text sent back.
+                        opaque.retain(|block| {
+                            block["type"] != "text"
+                                || block["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+                        });
                         opaque
                     };
                     if let Some(calls) = calls {
@@ -286,7 +299,11 @@ pub(crate) fn request(
                 {
                     previous["content"].as_array_mut().unwrap().extend(blocks);
                 } else {
-                    output.push(json!({"role":role,"content":blocks}));
+                    let mut message = json!({"role":role,"content":blocks});
+                    if let Some(prefix) = prefix {
+                        message[binding::MARK] = json!(prefix);
+                    }
+                    output.push(message);
                 }
             }
             Api::Gemini => {
@@ -529,6 +546,11 @@ pub(crate) fn request(
         }
     }
     let policy = service.policy();
+    // Before the thinking settings, which turn thinking off for a round of Claude with a
+    // budget whose own thinking is not sent back.
+    if binds {
+        binding::unbind(&mut body);
+    }
     reasoning::apply::validate(&policy)?;
     reasoning::apply::apply(&policy, api, &mut body);
     let suffix = match api {

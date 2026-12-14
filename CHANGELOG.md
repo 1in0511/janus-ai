@@ -155,6 +155,16 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Model services, from a review of how each is spoken to:
+  - Claude Opus 4.7 and later, Sonnet 5 and later, Haiku 5.5 and Fable streamed their thinking empty, so nothing showed for minutes and a long think could be taken for a stalled stream; they are now asked for a summary of it, which shows as it comes.
+  - With Claude Fable 5.2, and at times Opus 5.5, Sonnet 5.5, Haiku 5.5 and Fable 5.1, a long workspace task failed with "The block is bound to a different conversation" once older rounds folded or older pictures were left out, as these models refuse thinking sent back after anything before it changed. Each reply now records the conversation it was written in, and the thinking of rounds whose conversation changed is left out, as the service itself would; a refusal for any other change sends the request once more without thinking.
+  - Blank text Claude wrote before a tool call was sent back with the round, which Claude refuses.
+  - Together's model list, a bare array, was read as no list.
+  - Kimi's token usage, which it reports inside the last choice, was not counted, and an empty finish reason a later event carried replaced the real one, so a reply cut off at its limit was not marked so.
+  - An empty event some gateways send to keep a stream open ended the reply as unreadable; a line that is not JSON is now shown in the error.
+  - The Ollama preset with the address tools for OpenAI's format give, `http://localhost:11434/v1`, answered every request 404; Ollama's own API is found beside it.
+  - Kimi's account out of credit and Zhipu's empty balance (code 1113) were tried again as rate limits, instead of said at once or handed to another service that serves the model.
+
 - Replies on screen, from a review of how they are drawn and copied:
   - Chinese bold, italic or struck-through text with punctuation just inside its markers, as in `**注意：**这个` or `这是**“重要”**的`, showed the `**` as typed, since CommonMark asks for a space or punctuation beside them; such text is now emphasised. Code, math and English read as before.
   - A web address written straight before Chinese text, as in `访问https://example.com了解更多`, took the sentence into the link; it now ends where the Chinese starts, unless that follows a `/`, `=` or another part of the address.

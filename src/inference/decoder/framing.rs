@@ -78,10 +78,16 @@ impl Framer {
                 if event.trim() == "[DONE]" {
                     return Ok(Some(Frame::Done));
                 }
+                // An empty event, as some gateways send to keep the connection open.
+                if event.trim().is_empty() {
+                    continue;
+                }
                 let value = serde_json::from_str(&event).map_err(|_| {
-                    t!(
-                        "无法解析模型流事件",
-                        "Could not parse the model stream event"
+                    let shown: String = event.trim().chars().take(200).collect();
+                    tf!(
+                        "无法解析模型流事件：{}",
+                        "Could not parse the model stream event: {}",
+                        shown
                     )
                 })?;
                 return Ok(Some(Frame::Value(value)));

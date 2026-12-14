@@ -104,6 +104,9 @@ impl Decoder {
         let mut output = Vec::new();
         if let Some(opaque) = self.codec.opaque {
             output.push(serde_json::json!({"janus_provider_output":opaque}));
+            if let Some(prefix) = self.codec.prefix {
+                output.push(serde_json::json!({ super::native::binding::PREFIX: prefix }));
+            }
         }
         let inline = self.inline_thinking.trim();
         if !inline.is_empty() {
