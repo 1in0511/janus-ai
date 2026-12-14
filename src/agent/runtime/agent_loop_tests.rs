@@ -1429,3 +1429,27 @@ fn a_call_garbled_twice_is_told_so_and_the_request_goes_on() {
     );
     assert!(results[1].contains("kept"), "{results:?}");
 }
+
+#[test]
+fn a_call_cut_off_by_the_output_limit_is_told_to_write_in_parts_without_asking_again() {
+    let cut = json!({"choices":[{"message":{"content":"Writing it now.","tool_calls":[
+        {"id":"c1","type":"function","function":{"name":"read_file","arguments":json!({"path":"b.txt"}).to_string()}},
+        {"id":"c2","type":"function","function":{"name":"write_file","arguments":"{\"path\": \"big.py\", \"content\": \"def one():\\n    return 1\\n"}}
+    ]},"finish_reason":"length"}]})
+    .to_string();
+    let (result, sent) = drive(
+        vec![cut, answer("wrote it in parts")],
+        vec![Message::text(Role::User, "write big.py")],
+        &[("b.txt", "kept\n")],
+    );
+    assert_eq!(result.unwrap(), "wrote it in parts");
+    // Not asked for again: the second request already carries the results.
+    assert_eq!(sent.len(), 2);
+    let results = tool_results(&sent[1]);
+    assert!(results[0].contains("kept"), "{results:?}");
+    assert!(
+        results[1].contains("append")
+            && (results[1].contains("输出上限") || results[1].contains("output limit")),
+        "{results:?}"
+    );
+}

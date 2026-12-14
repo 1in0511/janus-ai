@@ -5,10 +5,18 @@ mod patch_text;
 /// when asked for again: such a call does not run, and says why.
 const UNREADABLE: &str = "janus_unreadable_arguments";
 
-/// Arguments that are not JSON, kept as JSON that marks them, with their start.
-pub(crate) fn unreadable(source: &str) -> String {
+/// The key that marks arguments the model's output limit cut off.
+const CUT: &str = "cut_at_output_limit";
+
+/// Arguments that are not JSON, kept as JSON that marks them, with their start, and
+/// whether the reply's output limit cut them off.
+pub(crate) fn unreadable(source: &str, cut: bool) -> String {
     let start: String = source.chars().take(2000).collect();
-    json!({ UNREADABLE: start }).to_string()
+    if cut {
+        json!({ UNREADABLE: start, CUT: true }).to_string()
+    } else {
+        json!({ UNREADABLE: start }).to_string()
+    }
 }
 
 /// A tool call's arguments that are not JSON as JSON, where what was meant is plain (see
@@ -607,7 +615,20 @@ impl SessionTools {
         if !self.offered(name) {
             return ToolResult::new(Err(self.not_offered(name)), Vec::new());
         }
-        if serde_json::from_str::<Value>(source).is_ok_and(|args| args.get(UNREADABLE).is_some()) {
+        let marked = serde_json::from_str::<Value>(source)
+            .ok()
+            .filter(|args| args.get(UNREADABLE).is_some());
+        if marked.as_ref().is_some_and(|args| args[CUT] == true) {
+            return ToolResult::new(
+                Err(t!(
+                    "模型的回复在写这次调用的参数时达到了输出上限，调用被截断，没有执行。请把长内容分几次写：先用 write_file 写入前几百行，之后每一部分都用 write_file 并把 append 设为 true；大的修改请拆成几次较小的 edit_file",
+                    "The model's reply reached its output limit while writing this call's arguments, so the call was cut off and did not run. Write long content in parts: write_file with the first few hundred lines, then write_file with append set to true for each further part; split a large change into several smaller edit_file calls"
+                )
+                .into()),
+                Vec::new(),
+            );
+        }
+        if marked.is_some() {
             return ToolResult::new(
                 Err(t!(
                     "这次调用的参数不是有效的 JSON，即使重新请求一次也是如此，所以没有执行。请把参数重新写成一个 JSON 对象，注意转义字符串中的引号和换行；很长的文件请分几次用 write_file 写入，之后的部分把 append 设为 true",

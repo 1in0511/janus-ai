@@ -567,22 +567,33 @@ fn checked(mut turn: Turn) -> super::recovery::Result<Turn> {
             && serde_json::from_str::<serde_json::Value>(arguments).is_err()
     };
     let garbled = turn.calls.iter().any(|call| unreadable(&call.arguments));
+    // Arguments the output limit cut off, as a long file being written: asked for again,
+    // they would be cut at the same place, so the model is told at once.
+    let cut = turn.finish_reason.as_deref() == Some("length");
     // Asked for once more; if they come back garbled again, the calls run with their
     // arguments marked, so each says what went wrong and the rest of the round runs.
     if garbled && !busy {
         for call in &mut turn.calls {
             if unreadable(&call.arguments) {
-                call.arguments = crate::agent::tools::unreadable(&call.arguments);
+                call.arguments = crate::agent::tools::unreadable(&call.arguments, cut);
             }
+        }
+        if cut {
+            turn.finish_reason = Some("tool_calls".into());
         }
         let message = t!(
             "模型返回的工具调用不完整或超过限制，未执行本轮工具",
             "The model's tool calls were incomplete or over the limit, so no tools were run this turn"
         );
+        let failure = if cut {
+            super::recovery::Failure::from(message)
+        } else {
+            super::recovery::Failure::unusable(message)
+        };
         return Err(match turn.validate() {
             Ok(marked) => super::recovery::Failure {
                 fallback: Some(super::recovery::Fallback(Box::new(marked))),
-                ..super::recovery::Failure::unusable(message)
+                ..failure
             },
             Err(error) => super::recovery::Failure::unusable(error),
         });
