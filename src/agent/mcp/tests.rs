@@ -545,6 +545,10 @@ fn fake_http() -> (String, Seen, Arc<AtomicBool>) {
         let mut sessions = 0;
         let mut known = String::new();
         let mut refusal = "404 Not Found";
+        // How often the tools were listed, and whether the server has since said, on the
+        // stream it keeps open, that they changed.
+        let mut lists = 0;
+        let mut announced = false;
         while !finished.load(Ordering::Relaxed) {
             let mut stream = match listener.accept() {
                 Ok((stream, _)) => stream,
@@ -612,6 +616,28 @@ fn fake_http() -> (String, Seen, Arc<AtomicBool>) {
                     };
                     (refusal, "text/plain", "", said.to_owned())
                 }
+                ("GET", _) if announced => {
+                    ("405 Method Not Allowed", "text/plain", "", String::new())
+                }
+                ("GET", _) if lists == 0 => (
+                    "200 OK",
+                    "text/event-stream",
+                    "",
+                    ": nothing yet\n\n".to_owned(),
+                ),
+                ("GET", _) => {
+                    announced = true;
+                    (
+                        "200 OK",
+                        "text/event-stream",
+                        "",
+                        format!(
+                            "data: {}\n\ndata: {}\n\n",
+                            json!({"jsonrpc":"2.0","id":"srv-get","method":"ping"}),
+                            json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}),
+                        ),
+                    )
+                }
                 (_, Some("initialize")) => {
                     sessions += 1;
                     known = format!("s-{sessions}");
@@ -625,16 +651,23 @@ fn fake_http() -> (String, Seen, Arc<AtomicBool>) {
                         ),
                     )
                 }
-                (_, Some("tools/list")) => (
-                    "200 OK",
-                    "text/event-stream",
-                    "",
-                    format!(
-                        "event: message\r\ndata: {}\r\n\r\n: keep-alive\n\ndata: {}\n\n",
-                        json!({"jsonrpc":"2.0","id":"srv-1","method":"ping"}),
-                        result(json!({"tools":[{"name":"whoami"},{"name":"expire"}]}))
-                    ),
-                ),
+                (_, Some("tools/list")) => {
+                    lists += 1;
+                    let mut tools = vec![json!({"name":"whoami"}), json!({"name":"expire"})];
+                    if announced {
+                        tools.push(json!({"name":"added"}));
+                    }
+                    (
+                        "200 OK",
+                        "text/event-stream",
+                        "",
+                        format!(
+                            "event: message\r\ndata: {}\r\n\r\n: keep-alive\n\ndata: {}\n\n",
+                            json!({"jsonrpc":"2.0","id":"srv-1","method":"ping"}),
+                            result(json!({ "tools": tools }))
+                        ),
+                    )
+                }
                 (_, Some("tools/call")) if message["params"]["name"] == "whoami" => (
                     "200 OK",
                     "application/json",
@@ -717,6 +750,39 @@ fn a_remote_server_answers_over_http_with_json_or_events_and_keeps_its_session()
             "the server heard Janus was ready before being asked for its tools"
         );
     }
+    // What the server sends on the stream it keeps open, outside any answer, is heard:
+    // word that its tools changed brings the new list to the next chat.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let names: Vec<String> = connect_once()
+            .iter()
+            .map(|tool| tool.name().to_owned())
+            .collect();
+        if names.len() == 3 {
+            assert_eq!(names[2], "mcp__remote__added");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no new tool was listed: {names:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    {
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().any(|(verb, _, headers)| {
+            let header = |name: &str| headers.get(name).map(String::as_str);
+            verb == "GET"
+                && header("mcp-session-id") == Some("s-1")
+                && header("mcp-protocol-version") == Some(PROTOCOL_VERSION)
+                && header("accept").is_some_and(|accept| accept.contains("text/event-stream"))
+        }));
+        assert!(
+            seen.iter()
+                .any(|(_, message, _)| message["id"] == "srv-get" && message["result"].is_object()),
+            "the server's ping on its own stream was answered"
+        );
+    }
     // A session the server forgot, after a restart, is opened again and the call sent
     // once more; servers that answer it with 400 instead of 404 are understood too.
     for (status, session) in [(404, "s-2"), (400, "s-3")] {
@@ -732,6 +798,17 @@ fn a_remote_server_answers_over_http_with_json_or_events_and_keeps_its_session()
         message["method"] == "notifications/initialized"
             && headers.get("mcp-session-id").map(String::as_str) == Some("s-3")
     }));
+    // The new session is listened to as well.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !seen.lock().unwrap().iter().any(|(verb, _, headers)| {
+        verb == "GET" && headers.get("mcp-session-id").map(String::as_str) == Some("s-3")
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "the new session was not listened to"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let again = connect_once();
     assert!(Arc::ptr_eq(&again[0].live(), &tools[0].live()));
     drop((tools, again));

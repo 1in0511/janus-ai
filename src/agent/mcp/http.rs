@@ -201,6 +201,7 @@ pub(super) async fn serve(
                     }
                     Outgoing::Notification { method, params } => {
                         let message = json!({"jsonrpc": "2.0", "method": method, "params": params});
+                        let listener = endpoint.clone();
                         let post = async move {
                             let _ = tokio::time::timeout(QUIET_WAIT, endpoint.post(&message)).await;
                         };
@@ -210,6 +211,7 @@ pub(super) async fn serve(
                         // chat's next call.
                         if method == "notifications/initialized" {
                             post.await;
+                            tokio::spawn(listener.listen());
                         } else {
                             tokio::spawn(post);
                         }
@@ -299,10 +301,15 @@ impl Endpoint {
                 json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}});
             self.post(&ready).await.map(drop)
         };
-        reopened.await.inspect_err(|error| {
-            // The next request starts the server again.
-            self.shared.fail(error.clone());
-        })
+        reopened
+            .await
+            .inspect(|()| {
+                tokio::spawn(self.clone().listen());
+            })
+            .inspect_err(|error| {
+                // The next request starts the server again.
+                self.shared.fail(error.clone());
+            })
     }
 
     async fn post(&self, message: &Value) -> Result<reqwest::Response, String> {
@@ -381,18 +388,64 @@ impl Endpoint {
         })
     }
 
+    /// Listens on the stream a server may keep open for what it sends outside an answer:
+    /// word that its tools changed, or a request of its own. A server that keeps none
+    /// says so, usually with 405; a stream that ends is opened again, less often each
+    /// time it ends soon. Each session is listened to on its own, until it is replaced.
+    async fn listen(self: Arc<Self>) {
+        let session = self.session.locked().clone();
+        let mut quick_ends = 0;
+        while quick_ends < 5 && *self.session.locked() == session {
+            let version = self.version.locked().clone();
+            let opened = tokio::time::Instant::now();
+            let response = self
+                .access
+                .send(|headers| {
+                    let mut request = self
+                        .access
+                        .client
+                        .get(&self.access.url)
+                        .headers(headers)
+                        .header(ACCEPT, "text/event-stream");
+                    if let Some(session) = &session {
+                        request = request.header(SESSION, session);
+                    }
+                    if let Some(version) = &version {
+                        request = request.header(VERSION, version);
+                    }
+                    request
+                })
+                .await;
+            let Ok(response) = response else {
+                return;
+            };
+            if !response.status().is_success() || !is_events(&response) {
+                return;
+            }
+            let _ = events(response, |data| {
+                if let Ok(message) = serde_json::from_str(&data) {
+                    // Nothing is awaited on this stream: only what the server sends of
+                    // its own is taken.
+                    let _ = self.receive(message, &Value::Null);
+                }
+                None::<()>
+            })
+            .await;
+            quick_ends = match opened.elapsed() < Duration::from_secs(60) {
+                true => quick_ends + 1,
+                false => 0,
+            };
+            tokio::time::sleep(LISTEN_AGAIN * (1 << quick_ends)).await;
+        }
+    }
+
     /// The answer to the request with `id`, from a JSON body or an event stream.
     async fn read(
         self: &Arc<Self>,
         mut response: reqwest::Response,
         id: &Value,
     ) -> Result<Value, String> {
-        let events = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|kind| kind.to_ascii_lowercase().starts_with("text/event-stream"));
-        if !events {
+        if !is_events(&response) {
             let mut body: Vec<u8> = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(|error| describe(&error))? {
                 if body.len() + chunk.len() > super::MAX_MESSAGE {
@@ -413,45 +466,15 @@ impl Endpoint {
                     Err(t!("服务器的响应缺少结果", "The server's answer has no result").into())
                 });
         }
-        let mut buffer: Vec<u8> = Vec::new();
-        // How much of `buffer` holds no line end, so a long line is not searched again
-        // with every piece of it that comes.
-        let mut searched = 0;
-        let mut data = String::new();
-        while let Some(chunk) = response.chunk().await.map_err(|error| describe(&error))? {
-            if buffer.len() + data.len() + chunk.len() > super::MAX_MESSAGE {
-                return Err(super::too_large());
-            }
-            buffer.extend_from_slice(&chunk);
-            while let Some(end) = buffer[searched..]
-                .iter()
-                .position(|&byte| byte == b'\n')
-                .map(|at| at + searched)
-            {
-                searched = 0;
-                let line: Vec<u8> = buffer.drain(..=end).collect();
-                let line = String::from_utf8_lossy(&line);
-                let line = line.trim_end_matches(['\n', '\r']);
-                if line.is_empty() {
-                    if let Some(result) = self.event(&std::mem::take(&mut data), id) {
-                        return result;
-                    }
-                } else if let Some(rest) = line.strip_prefix("data:") {
-                    if !data.is_empty() {
-                        data.push('\n');
-                    }
-                    data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
-                }
-            }
-            searched = buffer.len();
-        }
-        self.event(&data, id).unwrap_or_else(|| {
-            Err(t!(
-                "服务器的事件流在响应之前结束了",
-                "The server's event stream ended before its answer"
-            )
-            .into())
-        })
+        events(response, |data| self.event(&data, id))
+            .await?
+            .unwrap_or_else(|| {
+                Err(t!(
+                    "服务器的事件流在响应之前结束了",
+                    "The server's event stream ended before its answer"
+                )
+                .into())
+            })
     }
 
     fn event(self: &Arc<Self>, data: &str, id: &Value) -> Option<Result<Value, String>> {
@@ -498,6 +521,63 @@ impl Endpoint {
             .send();
         let _ = tokio::time::timeout(Duration::from_secs(2), request).await;
     }
+}
+
+/// How soon a stream the server ended is opened again, at first.
+const LISTEN_AGAIN: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(2)
+};
+
+/// Whether `response` is an event stream.
+fn is_events(response: &reqwest::Response) -> bool {
+    response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|kind| kind.to_ascii_lowercase().starts_with("text/event-stream"))
+}
+
+/// Reads an event stream, giving `each` the data of every event in turn until it
+/// returns something.
+async fn events<T>(
+    mut response: reqwest::Response,
+    mut each: impl FnMut(String) -> Option<T>,
+) -> Result<Option<T>, String> {
+    let mut buffer: Vec<u8> = Vec::new();
+    // How much of `buffer` holds no line end, so a long line is not searched again with
+    // every piece of it that comes.
+    let mut searched = 0;
+    let mut data = String::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| describe(&error))? {
+        if buffer.len() + data.len() + chunk.len() > super::MAX_MESSAGE {
+            return Err(super::too_large());
+        }
+        buffer.extend_from_slice(&chunk);
+        while let Some(end) = buffer[searched..]
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map(|at| at + searched)
+        {
+            searched = 0;
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            let line = String::from_utf8_lossy(&line);
+            let line = line.trim_end_matches(['\n', '\r']);
+            if line.is_empty() {
+                if let Some(found) = each(std::mem::take(&mut data)) {
+                    return Ok(Some(found));
+                }
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                if !data.is_empty() {
+                    data.push('\n');
+                }
+                data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+            }
+        }
+        searched = buffer.len();
+    }
+    Ok(each(data))
 }
 
 pub(super) fn client(network: &NetworkSettings, url: &str) -> Result<reqwest::Client, String> {
