@@ -317,3 +317,28 @@ fn a_code_block_out_of_view_is_highlighted_only_once_it_is_shown() {
         });
     });
 }
+
+#[test]
+fn a_file_change_is_compared_once_and_not_again_when_it_comes_back_into_view() {
+    let context = egui::Context::default();
+    let before: String = (0..3000).map(|line| format!("line {line}\n")).collect();
+    let after = before.replace("line 1", "row 1");
+    let compare = |context: &egui::Context, show: bool| {
+        let mut diff = None;
+        let _ = context.run(egui::RawInput::default(), |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                if show {
+                    diff = Some(super::text_diff(ui, &before, &after));
+                }
+            });
+        });
+        diff
+    };
+    let first = compare(&context, true).unwrap();
+    assert!(first.added > 0 && first.removed > 0);
+    // Out of view for a few frames, as when its reply is scrolled away.
+    compare(&context, false);
+    compare(&context, false);
+    let again = compare(&context, true).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+}

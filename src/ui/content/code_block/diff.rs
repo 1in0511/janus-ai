@@ -10,13 +10,63 @@ pub(in crate::ui::content) use crate::ui::theme::{
     DIFF_ADDED_BACKGROUND as ADDED_BACKGROUND, DIFF_ADDED_TEXT as ADDED_TEXT,
     DIFF_REMOVED_BACKGROUND as REMOVED_BACKGROUND, DIFF_REMOVED_TEXT as REMOVED_TEXT,
 };
-#[derive(Default)]
-pub(super) struct DiffComputer;
+/// How much of the files' text worked out diffs are kept for.
+const KEPT_BYTES: usize = 32 * 1024 * 1024;
 
-impl egui::cache::ComputerMut<(&str, &str), Arc<Diff>> for DiffComputer {
-    fn compute(&mut self, (before, after): (&str, &str)) -> Arc<Diff> {
-        Arc::new(Diff::between(before, after))
+#[derive(Default)]
+struct Kept {
+    diffs: std::collections::HashMap<u64, (Arc<Diff>, usize, u64)>,
+    bytes: usize,
+    clock: u64,
+}
+
+/// The lines `after` added to and removed from `before`, kept from frame to frame:
+/// egui's frame cache forgets a diff the first frame its reply is out of view, and a
+/// long file written anew took tens of milliseconds to compare again, for each file a
+/// reply changed, each time the reply came back into view.
+pub(super) fn kept(ui: &egui::Ui, before: &str, after: &str) -> Arc<Diff> {
+    use std::hash::{Hash, Hasher};
+    use std::sync::Mutex;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (before, after).hash(&mut hasher);
+    let key = hasher.finish();
+    let store = ui.ctx().data_mut(|data| {
+        data.get_temp_mut_or_default::<Arc<Mutex<Kept>>>(egui::Id::new("kept-diffs"))
+            .clone()
+    });
+    let lock = || store.lock().unwrap_or_else(|error| error.into_inner());
+    {
+        let mut kept = lock();
+        kept.clock += 1;
+        let clock = kept.clock;
+        if let Some((diff, _, used)) = kept.diffs.get_mut(&key) {
+            *used = clock;
+            return diff.clone();
+        }
     }
+    let diff = Arc::new(Diff::between(before, after));
+    let bytes = diff.source.len()
+        + diff.lines.len() * std::mem::size_of::<crate::domain::changes::DiffLine>();
+    if bytes <= KEPT_BYTES {
+        let mut kept = lock();
+        while kept.bytes + bytes > KEPT_BYTES {
+            let Some(oldest) = kept
+                .diffs
+                .iter()
+                .min_by_key(|(_, (.., used))| *used)
+                .map(|(key, _)| *key)
+            else {
+                break;
+            };
+            if let Some((_, size, _)) = kept.diffs.remove(&oldest) {
+                kept.bytes -= size;
+            }
+        }
+        kept.bytes += bytes;
+        let clock = kept.clock;
+        kept.diffs.insert(key, (diff.clone(), bytes, clock));
+    }
+    diff
 }
 
 pub(super) fn diff_layout(ui: &egui::Ui, diff: &Diff) -> egui::text::LayoutJob {

@@ -163,6 +163,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - Settings → Data counted monthly usage again on every frame while a reply was being written.
   - A photo attached to a message was decoded at full size each time its card was shown, holding up the window for about 60 ms per 12-megapixel photo, and kept at full size, about 100 MB per card. Cards now show a small copy, made away from the window.
   - Typing on in the sidebar search, or in the find bar, read every message again at each key; only the chats or messages that held the shorter text are read again.
+  - The files a reply changed were compared again each time the reply came back into view, tens of milliseconds for a long file written anew; the comparison is now kept.
 - Screen readers such as VoiceOver and Narrator named nothing for a link in a reply or a file attached to a message; a link is now read by its words, and a file by its name.
 - Data that could be lost, from an audit of saving, restoring and undo:
   - A history file gone from the data folder while its daily copies were still there was read as a first start: the old chats' attachments were deleted on the next start, and their copies pushed out of `backups/` a few days later. Janus now offers to restore the newest copy, as it does for an emptied file.

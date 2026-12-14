@@ -11,7 +11,7 @@ use crate::{
         theme::{self, code_font_size},
     },
 };
-use diff::{DiffComputer, diff_layout};
+use diff::diff_layout;
 use eframe::egui::{self, Frame, Margin, RichText};
 use std::sync::Arc;
 
@@ -194,12 +194,7 @@ pub(crate) fn file_change(
 }
 
 pub(crate) fn text_diff(ui: &egui::Ui, before: &str, after: &str) -> Arc<Diff> {
-    ui.ctx().memory_mut(|memory| {
-        memory
-            .caches
-            .cache::<egui::cache::FrameCache<Arc<Diff>, DiffComputer>>()
-            .get((before, after))
-    })
+    diff::kept(ui, before, after)
 }
 
 fn code_block(
