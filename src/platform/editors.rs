@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Editor {
     pub name: &'static str,
     program: PathBuf,
-    /// Opens a file in the window of the folder named before it.
+    /// Opens a file in the window of the folder named before it, and goes to a line
+    /// only after `--goto`, as VS Code does.
     takes_folder: bool,
 }
 
@@ -118,19 +119,51 @@ fn find(applications: &[PathBuf], path: &[PathBuf]) -> Vec<Editor> {
         .collect()
 }
 
-/// What `editor` is started with to open `folder`, or `file` in it.
-fn arguments(editor: &Editor, folder: &Path, file: Option<&Path>) -> Vec<PathBuf> {
+/// A file to open, and the line and column to show where they are known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Place<'a> {
+    pub file: &'a Path,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+}
+
+impl<'a> Place<'a> {
+    pub(crate) fn file(file: &'a Path) -> Self {
+        Self {
+            file,
+            line: None,
+            column: None,
+        }
+    }
+}
+
+/// What `editor` is started with to open `folder`, or a place in a file in it. Each
+/// editor takes a line after the file's name, as `main.rs:42:7`; VS Code and the
+/// editors made from it only after `--goto`.
+fn arguments(editor: &Editor, folder: &Path, place: Option<Place<'_>>) -> Vec<PathBuf> {
     let mut arguments = Vec::new();
-    if file.is_none() || editor.takes_folder {
+    if place.is_none() || editor.takes_folder {
         arguments.push(janus::paths::plain(folder));
     }
-    arguments.extend(file.map(janus::paths::plain));
+    if let Some(place) = place {
+        let mut file = janus::paths::plain(place.file).into_os_string();
+        if let Some(line) = place.line {
+            file.push(format!(":{line}"));
+            if let Some(column) = place.column {
+                file.push(format!(":{column}"));
+            }
+            if editor.takes_folder {
+                arguments.push(PathBuf::from("--goto"));
+            }
+        }
+        arguments.push(PathBuf::from(file));
+    }
     arguments
 }
 
-/// Opens `folder` in `editor`, or `file` from it.
-pub(crate) fn open(editor: &Editor, folder: &Path, file: Option<&Path>) -> Result<(), String> {
-    let arguments = arguments(editor, folder, file);
+/// Opens `folder` in `editor`, or a place in a file from it.
+pub(crate) fn open(editor: &Editor, folder: &Path, place: Option<Place<'_>>) -> Result<(), String> {
+    let arguments = arguments(editor, folder, place);
     #[cfg(test)]
     {
         OPENED.with(|opened| opened.borrow_mut().push((editor.name, arguments)));
@@ -233,8 +266,29 @@ mod tests {
             program: PathBuf::from("e"),
             takes_folder,
         };
-        assert_eq!(arguments(&editor(true), folder, Some(file)), [folder, file]);
-        assert_eq!(arguments(&editor(false), folder, Some(file)), [file]);
+        let place = Some(Place::file(file));
+        assert_eq!(arguments(&editor(true), folder, place), [folder, file]);
+        assert_eq!(arguments(&editor(false), folder, place), [file]);
         assert_eq!(arguments(&editor(false), folder, None), [folder]);
+        // At a line, and a column.
+        let at = |line, column| {
+            Some(Place {
+                file,
+                line: Some(line),
+                column,
+            })
+        };
+        assert_eq!(
+            arguments(&editor(true), folder, at(42, Some(7))),
+            [
+                folder,
+                Path::new("--goto"),
+                Path::new("/work/site/a.rs:42:7")
+            ]
+        );
+        assert_eq!(
+            arguments(&editor(false), folder, at(42, None)),
+            [Path::new("/work/site/a.rs:42")]
+        );
     }
 }

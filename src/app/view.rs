@@ -842,6 +842,9 @@ impl JanusApp {
         if let Some(asked) = crate::ui::components::execution_log::take_file_ask(context) {
             self.file_asked(context, asked);
         }
+        if let Some(named) = crate::ui::content::file_links::take_opened(context) {
+            self.file_named(&named);
+        }
         if let Some(posted) = toast::take_posted(context) {
             self.toast = Some(posted);
         }

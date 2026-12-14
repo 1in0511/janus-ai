@@ -185,3 +185,68 @@ fn a_screen_reader_names_each_link_by_its_words() {
     links.sort();
     assert_eq!(links, ["https://example.com/raw", "the guide"]);
 }
+
+#[test]
+fn file_names_in_a_reply_open_the_files_in_the_chats_folder() {
+    let root = crate::workspace::fixture();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let source = "Fixed in `src/main.rs:12`; `src/gone.rs`, `src` and `cargo test` are no files, \
+        nor is [`src/main.rs`](https://example.com/main).";
+    let render = |folder: Option<&std::path::Path>, events| {
+        content_frame(&context, events, |ui, preview| {
+            crate::ui::content::file_links::set_folder(ui.ctx(), folder);
+            message(ui, source, preview);
+            crate::ui::content::file_links::set_folder(ui.ctx(), None);
+        })
+        .0
+    };
+    // Without a folder, nothing is a file.
+    render(None, vec![]);
+    let output = render(None, vec![]);
+    assert!(link_points(&output, "src/main.rs:12").is_empty());
+    render(Some(&root), vec![]);
+    let output = render(Some(&root), vec![]);
+    for other in ["src/gone.rs", "src", "cargo test"] {
+        assert!(link_points(&output, other).is_empty(), "{other}");
+    }
+    let points = link_points(&output, "src/main.rs:12");
+    assert_eq!(points.len(), 1);
+    assert_eq!(
+        render(Some(&root), vec![egui::Event::PointerMoved(points[0])])
+            .platform_output
+            .cursor_icon,
+        egui::CursorIcon::PointingHand
+    );
+    let clicked = render(Some(&root), click(points[0]));
+    assert!(
+        clicked
+            .platform_output
+            .commands
+            .iter()
+            .all(|command| !matches!(command, egui::OutputCommand::OpenUrl(_))),
+        "nothing goes to the system"
+    );
+    assert_eq!(
+        crate::ui::content::file_links::take_opened(&context).as_deref(),
+        Some("src/main.rs:12")
+    );
+    assert_eq!(crate::ui::content::file_links::take_opened(&context), None);
+    // A link the reply wrote keeps its own address.
+    let point = link_points(&output, "src/main.rs")[0];
+    let clicked = render(Some(&root), click(point));
+    assert!(
+        clicked
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(
+                command,
+                egui::OutputCommand::OpenUrl(url) if url.url == "https://example.com/main"
+            ))
+    );
+    assert_eq!(crate::ui::content::file_links::take_opened(&context), None);
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -160,6 +160,8 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
     let mut submit_edit = false;
     let mut cancel_edit = false;
     let mut stop_process = None;
+    // File names in replies link to the files in the chat's folder.
+    crate::ui::content::file_links::set_folder(ui.ctx(), chat.workspace.as_deref());
     let scrolled = scroll::show(
         ui,
         ("messages", id),
@@ -337,6 +339,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                 });
         },
     );
+    crate::ui::content::file_links::set_folder(ui.ctx(), None);
     newest_button(ui, id, &scrolled);
 
     if retry && !busy {

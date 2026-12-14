@@ -7,6 +7,8 @@ pub(in crate::ui::content::prose) fn follow(ui: &egui::Ui, url: &str, style: Inl
         if let Some(document) = style.document {
             document.follow(ui, target);
         }
+    } else if crate::ui::content::file_links::open(ui.ctx(), url) {
+        // The app opens the file.
     } else if opens_externally(url) {
         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
     }
@@ -80,7 +82,7 @@ pub(super) fn paint(
                         egui::Sense::click(),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .tooltip(&url);
+                    .tooltip(crate::ui::content::file_links::shown(&url));
                 // A screen reader names the link by its words, as egui's own links are.
                 link.widget_info(|| {
                     let words = galley

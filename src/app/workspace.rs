@@ -140,11 +140,55 @@ impl JanusApp {
                     .and_then(|index| self.state.chats[index].workspace.clone());
                 let editor = crate::platform::editors::installed().get(editor);
                 if let (Some(folder), Some(editor)) = (folder, editor)
-                    && let Err(error) = crate::platform::editors::open(editor, &folder, Some(&file))
+                    && let Err(error) = crate::platform::editors::open(
+                        editor,
+                        &folder,
+                        Some(crate::platform::editors::Place::file(&file)),
+                    )
                 {
                     self.show_toast(&error, true);
                 }
             }
+        }
+    }
+
+    /// Opens a file a reply named, as in `src/main.rs:42`, in the first code editor
+    /// found, at its line; with no editor, shows it in the file manager.
+    pub(super) fn file_named(&mut self, named: &str) {
+        let (path, line, column) = crate::ui::content::file_links::split_line(named);
+        let Some(file) = self.changed_file(path) else {
+            self.show_toast(
+                t!(
+                    "这个文件不在对话的文件夹中",
+                    "The file is not in the chat's folder"
+                ),
+                true,
+            );
+            return;
+        };
+        if !file.is_file() {
+            self.show_toast(
+                t!("这个文件已经不在了", "The file is no longer there"),
+                true,
+            );
+            return;
+        }
+        let folder = self
+            .current_index()
+            .and_then(|index| self.state.chats[index].workspace.clone());
+        let result = match (crate::platform::editors::installed().first(), folder) {
+            (Some(editor), Some(folder)) => {
+                let place = crate::platform::editors::Place {
+                    file: &file,
+                    line,
+                    column,
+                };
+                crate::platform::editors::open(editor, &folder, Some(place))
+            }
+            _ => super::settings_data::show_file(&file).map_err(String::from),
+        };
+        if let Err(error) = result {
+            self.show_toast(&error, true);
         }
     }
 

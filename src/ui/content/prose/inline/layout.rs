@@ -82,11 +82,18 @@ fn append_node(
             return;
         }
         Event::Code(text) => {
+            // A file in the chat's folder, as in `src/main.rs:42`, opens from here.
+            let file = style
+                .link
+                .is_none()
+                .then(|| crate::ui::content::file_links::link(ui.ctx(), text))
+                .flatten();
             append_text(
                 ui,
                 text,
                 InlineStyle {
                     code: true,
+                    link: file.as_deref().or(style.link),
                     ..style
                 },
                 job,

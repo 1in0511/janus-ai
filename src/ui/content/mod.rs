@@ -1,4 +1,5 @@
 mod code_block;
+pub(crate) mod file_links;
 pub(crate) mod find;
 mod html;
 mod language;

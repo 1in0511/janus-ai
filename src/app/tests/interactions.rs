@@ -2468,6 +2468,105 @@ fn a_changed_file_is_shown_or_its_path_copied_only_inside_the_chats_folder() {
 }
 
 #[test]
+fn a_file_a_reply_names_opens_in_an_editor_at_its_line_or_else_in_the_file_manager() {
+    let mut app = app();
+    let root = crate::workspace::fixture();
+    let project = root.join("project");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(root.join("outside.txt"), "secret\n").unwrap();
+    let opened = crate::workspace::Workspace::open(&project).unwrap().root;
+    app.state.chats[0].set_workspace(Some(opened.clone()));
+    let file = opened.join("src/main.rs");
+    // No editor here: the file is shown in the file manager.
+    app.file_named("src/main.rs:3");
+    assert_eq!(
+        crate::app::settings_data::SHOWN.with(|shown| shown.take()),
+        std::slice::from_ref(&file)
+    );
+    assert!(app.toast.take().is_none());
+    // The first editor found opens it at the line and column.
+    crate::platform::editors::pretend_installed();
+    app.file_named("src/main.rs:3:5");
+    let mut at = janus::paths::plain(&file).into_os_string();
+    at.push(":3:5");
+    assert_eq!(
+        crate::platform::editors::OPENED.with(|opened| opened.take()),
+        [(
+            "VS Code",
+            vec![
+                janus::paths::plain(&opened),
+                std::path::PathBuf::from("--goto"),
+                std::path::PathBuf::from(at)
+            ]
+        )]
+    );
+    // From a reply in the chat, with a click.
+    app.state.chats[0].draft.clear();
+    app.state.chats[0]
+        .messages
+        .push(Message::text(Role::User, "Where is it?"));
+    app.state.chats[0]
+        .messages
+        .push(Message::text(Role::Assistant, "In `src/main.rs:1`."));
+    let context = egui::Context::default();
+    theme::apply(&context);
+    chat_frame(&mut app, &context, vec![]);
+    let output = chat_frame(&mut app, &context, vec![]);
+    let point = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => {
+                let job = &text.galley.job;
+                let index = job.sections.iter().position(|section| {
+                    &job.text[section.byte_range.clone()] == "src/main.rs:1"
+                        && section.format.underline.width > 0.
+                })?;
+                let glyph = text.galley.rows.iter().find_map(|row| {
+                    row.glyphs
+                        .iter()
+                        .find(|glyph| glyph.section_index as usize == index)
+                })?;
+                Some(text.pos + glyph.logical_rect().center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("the file name is a link");
+    let press = |pressed| egui::Event::PointerButton {
+        pos: point,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    chat_frame(&mut app, &context, vec![egui::Event::PointerMoved(point)]);
+    chat_frame(&mut app, &context, vec![press(true), press(false)]);
+    // `chat_frame` draws the page alone; the app takes the click where a whole frame
+    // does, after the page.
+    let _ = context.run(egui::RawInput::default(), |context| app.toast(context, 1.));
+    let opened_files = crate::platform::editors::OPENED.with(|opened| opened.take());
+    assert_eq!(opened_files.len(), 1);
+    assert!(
+        opened_files[0].1[2]
+            .to_string_lossy()
+            .ends_with("main.rs:1"),
+        "{opened_files:?}"
+    );
+    // Outside the folder, or gone: nothing opens, and the user is told.
+    for named in ["../outside.txt", "src/gone.rs:1"] {
+        app.file_named(named);
+        assert!(app.toast.take().is_some(), "{named}");
+        assert!(
+            crate::platform::editors::OPENED
+                .with(|opened| opened.take())
+                .is_empty(),
+            "{named}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn picked_chats_have_a_bar_to_delete_or_let_them_go() {
     let mut app = app();
     for (id, title, updated) in [(2, "Alpha", 300), (3, "Beta", 200), (4, "Gamma", 100)] {
