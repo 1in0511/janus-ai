@@ -595,7 +595,14 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
         let network = network.clone();
         Box::new(move |receiver, sender, shared| {
             Box::pin(async move {
-                http::serve(&config, &network, &root, receiver, sender, shared).await
+                match http::serve(&config, &network, &root, receiver, sender, shared.clone()).await
+                {
+                    http::Served::Ended(reason) => reason,
+                    http::Served::Older(receiver, sender) => {
+                        let connect = move || sse::connect(&config, &network);
+                        serve(connect, root, receiver, sender, &shared).await
+                    }
+                }
             })
         })
     };

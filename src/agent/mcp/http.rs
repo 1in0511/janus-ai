@@ -12,7 +12,10 @@ use reqwest::{
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::mpsc;
@@ -32,6 +35,9 @@ struct Endpoint {
     reopening: tokio::sync::Mutex<()>,
     /// Answers to the server's own requests that may be on their way at once.
     replies: Arc<tokio::sync::Semaphore>,
+    /// Whether the server turned the introduction away as one on the older transport
+    /// does: it has no POST at its address, only a GET.
+    older: AtomicBool,
 }
 
 /// How many answers to a server's own requests may be on their way at once, each for
@@ -43,6 +49,17 @@ struct Refused {
     error: String,
     /// The session it carried, when the server no longer knows it.
     gone: Option<String>,
+    /// The status the server answered with, if it answered.
+    status: Option<StatusCode>,
+}
+
+/// How `serve` ended: for good, or handing the server on to the older transport.
+pub(super) enum Served {
+    Ended(String),
+    Older(
+        mpsc::UnboundedReceiver<Outgoing>,
+        mpsc::UnboundedSender<Outgoing>,
+    ),
 }
 
 /// What requests to a remote server carry: the configured headers and, unless they bring
@@ -167,13 +184,16 @@ pub(super) async fn serve(
     mut receiver: mpsc::UnboundedReceiver<Outgoing>,
     handshake: mpsc::UnboundedSender<Outgoing>,
     shared: Arc<Shared>,
-) -> String {
+) -> Served {
     let endpoint = match Endpoint::new(config, network, root, shared.clone()) {
         Ok(endpoint) => Arc::new(endpoint),
-        Err(error) => return error,
+        Err(error) => return Served::Ended(error),
     };
+    // Kept weakly, so the server still stops once no chat holds it.
+    let spare = handshake.downgrade();
     let transport = {
         let endpoint = endpoint.clone();
+        let receiver = &mut receiver;
         async move {
             while let Some(outgoing) = receiver.recv().await {
                 let endpoint = endpoint.clone();
@@ -222,8 +242,19 @@ pub(super) async fn serve(
         }
     };
     let reason = super::connected(handshake, transport, &shared).await;
+    // A server set up without saying which transport it speaks, at an address that does
+    // not end in /sse, may still speak the older one; it is tried there when its address
+    // offers an event stream, and otherwise the first answer stands.
+    if endpoint.older.load(Ordering::Relaxed)
+        && !*shared.closed.borrow()
+        && let Some(handshake) = spare.upgrade()
+        && super::sse::offered(&endpoint.access).await
+    {
+        crate::trace::event(|| json!({"event":"mcp_older_transport","server":config.name}));
+        return Served::Older(receiver, handshake);
+    }
     endpoint.close().await;
-    reason
+    Served::Ended(reason)
 }
 
 impl Endpoint {
@@ -242,6 +273,7 @@ impl Endpoint {
             introduction: Mutex::default(),
             reopening: tokio::sync::Mutex::new(()),
             replies: Arc::new(tokio::sync::Semaphore::new(REPLIES)),
+            older: AtomicBool::new(false),
         })
     }
 
@@ -264,7 +296,25 @@ impl Endpoint {
                     .await
                     .map_err(|refused| refused.error)?
             }
-            Err(refused) => return Err(refused.error),
+            Err(refused) => {
+                // As a server whose address takes only a GET answers; one that wants
+                // signing in, or more patience, is no such sign.
+                let older = refused.status.is_some_and(|status| {
+                    status.is_client_error()
+                        && !matches!(
+                            status,
+                            StatusCode::UNAUTHORIZED
+                                | StatusCode::FORBIDDEN
+                                | StatusCode::PROXY_AUTHENTICATION_REQUIRED
+                                | StatusCode::REQUEST_TIMEOUT
+                                | StatusCode::TOO_MANY_REQUESTS
+                        )
+                });
+                if initialize && older {
+                    self.older.store(true, Ordering::Relaxed);
+                }
+                return Err(refused.error);
+            }
         };
         self.read(response, &message["id"])
             .await
@@ -347,7 +397,11 @@ impl Endpoint {
                 request
             })
             .await
-            .map_err(|error| Refused { error, gone: None })?;
+            .map_err(|error| Refused {
+                error,
+                gone: None,
+                status: None,
+            })?;
         self.answer(response, session).await
     }
 
@@ -385,6 +439,7 @@ impl Endpoint {
         Err(Refused {
             error,
             gone: session.filter(|_| forgotten),
+            status: Some(status),
         })
     }
 

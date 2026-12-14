@@ -58,6 +58,8 @@ struct Fake {
     posted: Mutex<Vec<(Value, HashMap<String, String>)>>,
     stream: Mutex<Option<std::net::TcpStream>>,
     done: AtomicBool,
+    /// How many messages were posted to the stream's own address.
+    refused: std::sync::atomic::AtomicUsize,
 }
 
 impl Fake {
@@ -149,6 +151,17 @@ fn answer(mut stream: std::net::TcpStream, fake: &Fake, endpoint: &str, close: b
         return;
     }
     let message: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    if head.starts_with("POST /sse ") {
+        // As Express answers a path that takes only a GET.
+        fake.refused.fetch_add(1, Ordering::Relaxed);
+        let said = "Cannot POST /sse";
+        let _ = write!(
+            stream,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}",
+            said.len()
+        );
+        return;
+    }
     let (status, said) = match message["params"]["name"].as_str() {
         Some("broken") => ("500 Internal Server Error", ""),
         Some("forget") => ("404 Not Found", "Could not find session"),
@@ -319,6 +332,69 @@ fn a_stream_that_ends_or_points_elsewhere_says_why() {
         true,
         &["closed the event stream", "关闭了事件流"],
     );
+    stop(|r, _| r == root);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_server_on_the_older_transport_is_found_without_being_named() {
+    let root = crate::workspace::fixture().canonicalize().unwrap();
+    let (url, fake) = fake_sse("/messages?session=abc", false);
+    // Set up with no "type", at an address that could be either transport's.
+    let config = McpServer {
+        name: "unnamed".into(),
+        url,
+        headers: [("Authorization".to_owned(), "Bearer secret".to_owned())].into(),
+        ..Default::default()
+    };
+    let tools = run_request(async {
+        Ok::<_, String>(connect(&root, std::slice::from_ref(&config), &Default::default()).await)
+    })
+    .unwrap();
+    assert_eq!(tools.len(), 3, "{:?}", states());
+    assert_eq!(fake.refused.load(Ordering::Relaxed), 1);
+    let who = run_request(tools[0].run(json!({}))).unwrap();
+    assert_eq!(who["result"], "Bearer secret");
+    drop(tools);
+    stop(|r, _| r == root);
+    fake.done.store(true, Ordering::Relaxed);
+
+    // An address that offers neither keeps the first answer, which says what is wrong.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buffer = [0; 4096];
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let count = stream.read(&mut buffer).unwrap_or(0);
+            let answer: &[u8] = match buffer[..count].starts_with(b"GET ") {
+                true => b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 6\r\nConnection: close\r\n\r\nno GET",
+                false => b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot here!",
+            };
+            let _ = stream.write_all(answer);
+        }
+    });
+    let wrong = McpServer {
+        name: "wrong".into(),
+        url: format!("http://{address}/mcp"),
+        ..Default::default()
+    };
+    let none = run_request(async {
+        Ok::<_, String>(connect(&root, std::slice::from_ref(&wrong), &Default::default()).await)
+    })
+    .unwrap();
+    assert!(none.is_empty());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !matches!(&states()["wrong"], State::Failed(reason) if reason.contains("HTTP 404: not here!"))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            states()["wrong"]
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     stop(|r, _| r == root);
     let _ = std::fs::remove_dir_all(&root);
 }

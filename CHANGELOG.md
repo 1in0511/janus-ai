@@ -186,6 +186,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - A server that took longer than a request waits to start the first time never had its tools listed again when it said they changed.
   - VS Code's `mcp.json`, with its servers under `servers` beside the `inputs` it asks for, can be pasted in as it is.
   - A server that writes a request's number back as text or with a decimal point, as some do, is no longer waited on for an answer it already gave.
+  - A remote server on the older HTTP+SSE transport at an address not ending in `/sse`, set up without `"type": "sse"`, failed with the 404 or 405 its address gives a POST; such a server is now tried on the older transport when its address offers an event stream, and the first answer is shown when it does not.
   - A remote server on Streamable HTTP that says its tools changed, or asks something of its own, on the stream it keeps open between requests was never heard there; Janus now listens on it, opening it again with longer waits each time it ends soon, and not at all for a server that keeps none.
 - Slow frames with long chats and long histories, from a performance review:
   - A reply that ran hundreds of commands was laid out again in full on every frame, even far out of view and long finished, so scrolling or typing in its chat stuttered: 17 ms a frame with tool details shown, now under 1 ms. Only the part of a reply being written that is in view is laid out again.

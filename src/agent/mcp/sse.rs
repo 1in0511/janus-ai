@@ -210,6 +210,22 @@ impl Events {
 }
 
 /// The event stream.
+/// Whether the address offers the older transport's event stream; asked of a server set
+/// up without saying which transport it speaks, once the newer one was turned away.
+pub(super) async fn offered(access: &Access) -> bool {
+    let opened = tokio::time::timeout(Duration::from_secs(10), open(access)).await;
+    // Dropped unread: the connection that follows opens a stream of its own.
+    opened.is_ok_and(|opened| {
+        opened.is_ok_and(|response| {
+            response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|kind| kind.to_ascii_lowercase().starts_with("text/event-stream"))
+        })
+    })
+}
+
 async fn open(access: &Access) -> Result<reqwest::Response, String> {
     let response = access
         .send(|headers| {
