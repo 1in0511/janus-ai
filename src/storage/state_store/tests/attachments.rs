@@ -77,8 +77,17 @@ fn an_unreadable_database_is_set_aside_with_its_attachments_and_saving_starts_ov
     // A journal left by an interrupted write travels with its database.
     let journal = store.path.with_file_name("state.sqlite3-journal");
     fs::write(&journal, b"stale journal").unwrap();
+    // So do the daily copies, which the copies of the new database would push out.
+    let copies = store.path.with_file_name("backups");
+    fs::create_dir(&copies).unwrap();
+    fs::write(copies.join("state-2026-12-01.sqlite3"), b"good day").unwrap();
 
     let backup = store.set_aside().unwrap();
+    fs::remove_file(copies.join("state-2026-12-01.sqlite3")).unwrap();
+    assert_eq!(
+        fs::read(backup.join("backups/state-2026-12-01.sqlite3")).unwrap(),
+        b"good day"
+    );
     assert!(!store.path.exists() && !journal.exists());
     assert!(backup.join("state.sqlite3").exists());
     assert_eq!(

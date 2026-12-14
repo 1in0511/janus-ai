@@ -5,7 +5,11 @@ impl JanusApp {
     pub(super) fn autosave_state(&mut self, context: &eframe::egui::Context) {
         if let Some(store) = &self.store {
             match store.poll() {
-                Ok(true) => self.save_failures = 0,
+                Ok(true) => {
+                    self.save_failures = 0;
+                    // A window left open for days still makes each day's copy.
+                    store.back_up_on_a_new_day();
+                }
                 Ok(false) => {}
                 Err(error) => {
                     self.dirty = true;

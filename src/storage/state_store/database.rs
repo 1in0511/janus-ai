@@ -66,7 +66,20 @@ fn json<T: serde::Serialize>(value: &T) -> io::Result<String> {
     serde_json::to_string(value).map_err(error)
 }
 fn decode<T: serde::de::DeserializeOwned>(value: &str) -> io::Result<T> {
-    serde_json::from_str(value).map_err(error)
+    serde_json::from_str(value).map_err(|e| {
+        // A provider, tool icon or other kind a newer Janus added, in a file of the same
+        // version: the file is fine, and setting it aside would only hide it.
+        if e.to_string().starts_with("unknown variant") {
+            return io::Error::new(
+                io::ErrorKind::Unsupported,
+                tf!(
+                    "数据由更新版本的 Janus 写入，这个版本读不了（{e}），请升级 Janus 后再打开",
+                    "The data was written by a newer version of Janus, which this one cannot read ({e}). Upgrade Janus to open it."
+                ),
+            );
+        }
+        error(e)
+    })
 }
 
 fn open(path: &Path, create: bool) -> io::Result<Connection> {

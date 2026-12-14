@@ -88,13 +88,18 @@ impl Chat {
     }
 
     /// The files put back by undoing the reply at `position`, once it has been undone.
+    /// An undo that put none back, as when an editor held every file locked, does not
+    /// count: it can be tried again.
     pub(crate) fn undone_files(&self, position: usize) -> Option<Vec<&str>> {
         let step = self
             .traces
             .iter()
             .filter(|trace| trace.message == position)
             .flat_map(|trace| &trace.steps)
-            .find(|step| step.id.starts_with(UNDO_STEP))?;
+            .find(|step| {
+                step.id.starts_with(UNDO_STEP)
+                    && (step.change.is_some() || !step.changes.is_empty())
+            })?;
         let mut files: Vec<&str> = Vec::new();
         for change in step.change.iter().chain(&step.changes) {
             if !files.contains(&change.path.as_str()) {

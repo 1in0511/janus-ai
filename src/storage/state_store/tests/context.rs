@@ -75,3 +75,23 @@ fn a_database_of_another_schema_version_is_refused_not_rewritten() {
     drop(db);
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn a_kind_a_newer_version_added_asks_for_an_upgrade_rather_than_reading_as_damage() {
+    let store = store();
+    store.save(&fixture()).unwrap();
+    let db = Connection::open(&store.path).unwrap();
+    let settings: String = db
+        .query_row("SELECT settings FROM app", [], |row| row.get(0))
+        .unwrap();
+    let start = settings.find("\"provider\":\"").unwrap() + "\"provider\":\"".len();
+    let end = start + settings[start..].find('"').unwrap();
+    let newer = format!("{}FutureCloud{}", &settings[..start], &settings[end..]);
+    db.execute("UPDATE app SET settings = ?1", [&newer])
+        .unwrap();
+    drop(db);
+    let error = store.load().err().unwrap();
+    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported, "{error}");
+    assert!(error.to_string().contains("请升级 Janus"), "{error}");
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}

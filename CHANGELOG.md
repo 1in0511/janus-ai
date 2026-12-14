@@ -155,6 +155,13 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- History and undo, from a review of how they are kept:
+  - Setting an unreadable history aside to start over let the daily copies of the new one push the last copies of the old history out of `backups/` within three days. They now go along with it, as links, to the `unreadable-…` folder.
+  - A history written by a newer Janus with a provider, tool or other kind this one does not know read as damaged, and was offered to be set aside; it now asks for an upgrade, as a newer data version does.
+  - An undo that put no file back, as when an editor held them locked, could not be tried again; now it can.
+  - The daily copy was made only at start, so a window left open for weeks made none; it is now made after the first save of each day.
+  - A copy put back in place of an unreadable history is on disk before it takes the history's name, so a power cut just after cannot leave an empty file.
+
 - Workspace tools, from a review of them:
   - Text appended to a file whose last line had no line break was glued onto that line, `return 1def b():`; it now starts a line of its own, in the file's line endings.
   - An `AGENTS.md` that could not be read stopped every request without saying which file it was; the message now names it. The user's own `~/.janus/AGENTS.md` may be a link to anywhere, as to the rules another agent reads, and one saved as UTF-16 or GBK by Windows tools is read.

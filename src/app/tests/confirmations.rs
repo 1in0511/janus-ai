@@ -797,6 +797,42 @@ fn what_undo_cannot_reach_is_read_from_the_reply_s_steps() {
 }
 
 #[test]
+fn an_undo_that_put_nothing_back_can_be_tried_again() {
+    use crate::domain::{
+        changes::FileChange,
+        execution::{Step, StepKind, StepStatus},
+    };
+    let mut chat = crate::domain::Chat::new(1);
+    chat.begin("Write it".into());
+    chat.start_trace(4);
+    let change = FileChange {
+        path: "out.txt".into(),
+        before: Some("old\n".into()),
+        after: "new\n".into(),
+    };
+    let mut write = Step::new("tool:1:0".into(), StepKind::Tool, "写入文件".into());
+    write.output = r#"{"path":"out.txt"}"#.into();
+    write.change = Some(change);
+    write.finish(StepStatus::Completed, "完成");
+    chat.update_step(4, write);
+    chat.messages.last_mut().unwrap().content = "Written.".into();
+    let reply = chat.messages.len() - 1;
+    assert!(chat.can_undo(reply));
+    // An editor held the file: nothing went back, and undo is offered again.
+    chat.record_undo(reply, Vec::new(), vec![("out.txt".into(), "locked".into())]);
+    assert!(chat.can_undo(reply));
+    assert_eq!(chat.undone_files(reply), None);
+    let restored = FileChange {
+        path: "out.txt".into(),
+        before: Some("new\n".into()),
+        after: "old\n".into(),
+    };
+    chat.record_undo(reply, vec![restored], Vec::new());
+    assert!(!chat.can_undo(reply));
+    assert_eq!(chat.undone_files(reply), Some(vec!["out.txt"]));
+}
+
+#[test]
 fn closing_the_window_with_changes_that_cannot_be_saved_asks_first() {
     let mut app = app();
     let directory = attach_store(&mut app);

@@ -25,6 +25,9 @@ pub(crate) struct Store {
     pub path: PathBuf,
     revisions: RefCell<HashMap<u64, u64>>,
     pending: RefCell<Option<JoinHandle<io::Result<()>>>>,
+    /// The day a daily copy was last started or found made, so a window left open
+    /// for weeks still makes one each day it saves something.
+    copied_on: RefCell<String>,
 }
 
 pub(super) struct Batch {
@@ -43,6 +46,7 @@ impl Store {
             path,
             revisions: RefCell::default(),
             pending: RefCell::default(),
+            copied_on: RefCell::default(),
         }
     }
 
@@ -136,6 +140,18 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
+        // The daily copies of this history go along too, as links: the copies made of
+        // the new database would push the last of them out of `backups/` in a few days.
+        // A file system without links keeps them only there.
+        if let Ok(entries) = fs::read_dir(self.path.with_file_name("backups")) {
+            let target = backup.join("backups");
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                    let _ = fs::create_dir_all(&target);
+                    let _ = fs::hard_link(entry.path(), target.join(entry.file_name()));
+                }
+            }
+        }
         // A rollback journal belongs to its database: it moves first, so a new database
         // never starts beside a stale one, and comes back if the database cannot move.
         let name = self
@@ -198,6 +214,13 @@ impl Store {
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(&trial, fs::Permissions::from_mode(0o600))?;
             }
+            // On disk before it takes the history's name: a power cut soon after could
+            // otherwise leave an empty file there, which reads as no history at all.
+            // Windows flushes only through a handle that may write.
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&trial)
+                .and_then(|file| file.sync_all())?;
             database::load(&trial).map(|_| ())
         });
         if let Err(error) = placed {
@@ -219,6 +242,10 @@ impl Store {
             discard();
             return Err(error);
         }
+        #[cfg(unix)]
+        if let Some(folder) = self.path.parent() {
+            let _ = fs::File::open(folder).and_then(|folder| folder.sync_all());
+        }
         Ok(aside)
     }
 
@@ -231,6 +258,7 @@ impl Store {
         if self.pending.borrow().is_some() {
             return;
         }
+        *self.copied_on.borrow_mut() = crate::domain::date::today();
         let Some(target) = self.backup_target() else {
             return;
         };
@@ -241,6 +269,14 @@ impl Store {
             }
             Ok(())
         }));
+    }
+
+    /// [`Self::back_up`] once the day has changed since it last ran, as after a save
+    /// of a window left open overnight.
+    pub(crate) fn back_up_on_a_new_day(&self) {
+        if *self.copied_on.borrow() != crate::domain::date::today() {
+            self.back_up();
+        }
     }
 
     fn backup_target(&self) -> Option<PathBuf> {

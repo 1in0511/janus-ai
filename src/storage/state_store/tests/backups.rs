@@ -175,3 +175,25 @@ fn an_empty_or_misdated_copy_is_never_the_one_offered() {
     assert!(!empty.exists() && today.exists() && ahead.exists());
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn a_window_left_open_makes_the_next_day_s_copy_once_it_saves() {
+    let store = store();
+    let state = fixture();
+    store.save(&state).unwrap();
+    store.back_up();
+    store.load().unwrap();
+    let copy = backups(&store).join(format!("state-{}.sqlite3", crate::domain::date::today()));
+    assert!(copy.exists());
+    fs::remove_file(&copy).unwrap();
+    // The same day: none again.
+    store.back_up_on_a_new_day();
+    store.load().unwrap();
+    assert!(!copy.exists());
+    // The next day, as the clock reads it after midnight.
+    *store.copied_on.borrow_mut() = "2000-01-01".into();
+    store.back_up_on_a_new_day();
+    store.load().unwrap();
+    assert!(copy.exists());
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}
