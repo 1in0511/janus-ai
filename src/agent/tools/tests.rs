@@ -1104,6 +1104,43 @@ async fn a_patch_given_as_text_replaces_whole_lines_only() {
     let out = patch("--- b/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-one\n+two\n").await;
     assert!(out.get("error").is_none(), "{out}");
     assert_eq!(text("b/x.txt"), "two\n");
+    // Nor at the end of one that only ends the same, a hunk's indent aside.
+    fs::write(root.join("m.py"), "max = 1\n    x = 1\n").unwrap();
+    let out = patch("--- a/m.py\n+++ b/m.py\n@@ -2 +2 @@\n-x = 1\n+x = 2\n").await;
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(text("m.py"), "max = 1\n    x = 2\n");
+    fs::write(root.join("m.py"), "max = 1\n").unwrap();
+    let out = patch("--- a/m.py\n+++ b/m.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n").await;
+    assert!(out["error"].is_string(), "{out}");
+    assert_eq!(text("m.py"), "max = 1\n");
+    // Lines of a hunk that read like a diff's headers are its lines.
+    fs::write(
+        root.join("f.py"),
+        "def f():\n    x = 1\nindex = 0\n    return x\n",
+    )
+    .unwrap();
+    let out = patch(
+        "diff --git a/f.py b/f.py\nindex 1..2 100644\n--- a/f.py\n+++ b/f.py\n@@ -1,4 +1,4 @@\n def f():\n-    x = 1\n+    x = 2  # same file mode as before\nindex = 0\n     return x\n",
+    )
+    .await;
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(
+        text("f.py"),
+        "def f():\n    x = 2  # same file mode as before\nindex = 0\n    return x\n"
+    );
+    // Without it, the hunk would be one place among two.
+    fs::write(root.join("h.txt"), "a\nindex = 0\nb\nc\nb\n").unwrap();
+    let out = patch("--- a/h.txt\n+++ b/h.txt\n@@ -1,3 +1,3 @@\n a\nindex = 0\n-b\n+B\n").await;
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(text("h.txt"), "a\nindex = 0\nB\nc\nb\n");
+    // A blank line after the last hunk, or between files, is not a line of the file.
+    fs::write(root.join("g.py"), "def g():\n    y = 1\n    return y\n").unwrap();
+    let out = patch(
+        "--- a/g.py\n+++ b/g.py\n@@ -1,3 +1,3 @@\n def g():\n-    y = 1\n+    y = 2\n     return y\n\n\n",
+    )
+    .await;
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(text("g.py"), "def g():\n    y = 2\n    return y\n");
     // A rename is for move_path.
     let out = patch(
         "diff --git a/c.txt b/d.txt\nsimilarity index 100%\nrename from c.txt\nrename to d.txt\n",

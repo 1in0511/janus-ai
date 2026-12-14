@@ -714,11 +714,13 @@ impl SessionTools {
             }
             Err(error) => return ToolResult::new(Err(error), Vec::new()),
         };
-        if name == "apply_patch"
-            && let Err(error) = patch_text::adopt(&mut args)
-        {
-            return ToolResult::new(Err(error), Vec::new());
-        }
+        let from_text = match name {
+            "apply_patch" => match patch_text::adopt(&mut args) {
+                Ok(adopted) => adopted,
+                Err(error) => return ToolResult::new(Err(error), Vec::new()),
+            },
+            _ => false,
+        };
         // A command as a list of arguments, joined as a POSIX shell reads it: commands
         // run in one everywhere but in PowerShell on Windows.
         if matches!(name, "run_command" | "start_process")
@@ -796,6 +798,11 @@ impl SessionTools {
             Err(error) => return ToolResult::new(Err(error), Vec::new()),
             Ok(Some(report)) => return ToolResult::new(Ok(report), Vec::new()),
             Ok(None) => {}
+        }
+        if from_text && let Some(edits) = args["edits"].as_array_mut() {
+            for edit in edits {
+                edit[crate::workspace::tools::WHOLE_LINES] = true.into();
+            }
         }
         let foreground = (name == "run_command").then(|| {
             self.0.commands.fetch_add(1, Ordering::AcqRel);

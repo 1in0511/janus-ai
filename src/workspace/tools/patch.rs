@@ -79,17 +79,32 @@ pub(super) fn execute(
     Ok(json!({"patched_files":patched,"edits":edits.len()}))
 }
 
-/// Whether `a` and `b` are one file: the same path, or, on a file system that ignores
-/// case, paths that differ only in case and lead to one file.
+/// Whether `a` and `b` are one file: the same path, or paths that lead to one file, as
+/// two that differ only in case do on a file system that ignores it, and the two
+/// Unicode spellings of a name such as `café` do on macOS.
 fn same_file(dir: &cap_std::fs::Dir, a: &std::path::Path, b: &std::path::Path) -> bool {
     if a == b {
         return true;
     }
-    if a.to_string_lossy().to_lowercase() != b.to_string_lossy().to_lowercase() {
-        return false;
-    }
+    let alike = a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase();
     match (dir.metadata(a), dir.metadata(b)) {
-        (Ok(a), Ok(b)) => super::transfer::same_entry(&a, &b),
+        // A file with more than one name of its own, a hard link, is written apart under
+        // each, as before.
+        (Ok(a), Ok(b)) => super::transfer::same_entry(&a, &b) && (alike || one_name(&a)),
         _ => false,
     }
+}
+
+/// Whether a file has only one name: then another path that leads to it is another
+/// spelling of that name.
+#[cfg(unix)]
+fn one_name(metadata: &cap_std::fs::Metadata) -> bool {
+    use cap_std::fs::MetadataExt;
+    metadata.nlink() == 1
+}
+
+/// Windows names apart only by case here, which `same_entry` takes on trust.
+#[cfg(not(unix))]
+fn one_name(_: &cap_std::fs::Metadata) -> bool {
+    false
 }

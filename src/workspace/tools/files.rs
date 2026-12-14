@@ -392,7 +392,14 @@ pub(super) fn edited_by(before: &str, args: &Value, by_number: bool) -> Result<S
         )
         .into());
     }
-    let after = edit_text(before, old, new, flag(args, "replace_all"), by_number)?;
+    let after = edit_text(
+        before,
+        old,
+        new,
+        flag(args, "replace_all"),
+        by_number,
+        flag(args, super::WHOLE_LINES),
+    )?;
     if after.len() > MAX_FILE_BYTES {
         return Err(t!("修改后的文件超过 1 MiB", "The modified file exceeds 1 MiB").into());
     }
@@ -414,13 +421,15 @@ pub(super) fn with_mark(
 /// `before` with `old` replaced by `new`: as written; else in the file's CRLF line
 /// endings, which `read_file` does not show; else whole lines with the spaces at their
 /// ends left out; else, when `old` was copied with `read_file`'s line numbers, the lines
-/// those numbers name.
+/// those numbers name. With `whole`, as for a patch's hunks, the text is whole lines
+/// and matches only where a line starts, its indent aside.
 fn edit_text(
     before: &str,
     old: &str,
     new: &str,
     all: bool,
     by_number: bool,
+    whole: bool,
 ) -> Result<String, String> {
     // In a CRLF file the CRLF spelling goes first: old text that begins or ends with a
     // line break matches the `\n` of a `\r\n` as written, and would leave its `\r`.
@@ -432,10 +441,32 @@ fn edit_text(
             (to_crlf(old), to_crlf(new)),
         ]
     };
-    for (old, new) in tries {
-        if let Some(after) = exact_edit(before, &old, &new, all)? {
-            return Ok(after);
+    for (old_text, new_text) in tries {
+        let Some((after, at)) = exact_edit(before, &old_text, &new_text, all, whole)? else {
+            continue;
+        };
+        // Lines found partway through another line, as `x = 1\n` at the end of
+        // `max = 1`, while the line meant has spaces at its end that read_file does not
+        // show: which one is meant is asked rather than guessed.
+        if !all && !whole && old_text.contains('\n') && !starts_line(before, at) {
+            let line = line_of(before, at);
+            let lines = line_spans(before);
+            let (wanted, _) = wanted_lines(old);
+            let elsewhere = matching_lines(before, &lines, &wanted, |line, want| {
+                line.trim_end() == want.trim_end()
+            });
+            if let Some(other) = elsewhere.into_iter().find(|&other| other + 1 != line)
+                && !wanted.iter().all(|line| line.trim().is_empty())
+            {
+                return Err(tf!(
+                    "old_text 匹配 2 处：第 {} 行的中间，以及忽略行尾空白后的第 {} 行；请补充唯一上下文",
+                    "old_text matches 2 places: partway through line {}, and at line {} when spaces at line ends are ignored; add context to make it unique",
+                    line,
+                    other + 1
+                ));
+            }
         }
+        return Ok(after);
     }
     let old = old.replace("\r\n", "\n");
     let new = new.replace("\r\n", "\n");
@@ -481,33 +512,68 @@ fn edit_text(
     Err(missing(before, &plain_old))
 }
 
-/// `old` replaced where it is in `before` exactly; `None` when it is not there.
-fn exact_edit(before: &str, old: &str, new: &str, all: bool) -> Result<Option<String>, String> {
-    match occurrences(before, old) {
+/// `old` replaced where it is in `before` exactly, with where the first match starts;
+/// `None` when it is not there. With `whole`, only where a line starts.
+fn exact_edit(
+    before: &str,
+    old: &str,
+    new: &str,
+    all: bool,
+    whole: bool,
+) -> Result<Option<(String, usize)>, String> {
+    let found: Vec<usize> = occurrences(before, old)
+        .into_iter()
+        .filter(|&at| !whole || starts_line(before, at))
+        .collect();
+    match found.len() {
         0 => Ok(None),
         count if count > 1 && !all => Err(tf!(
             "old_text 匹配 {count} 处，请补充唯一上下文或设置 replace_all",
             "old_text matches {count} places; add context to make it unique or set replace_all"
         )),
-        _ if all => Ok(Some(before.replace(old, new))),
-        _ => Ok(Some(before.replacen(old, new, 1))),
+        _ => {
+            let mut after = String::with_capacity(before.len() + new.len());
+            let mut copied = 0;
+            // A match that overlaps an earlier one is left for it.
+            for &at in &found {
+                if at < copied {
+                    continue;
+                }
+                after.push_str(&before[copied..at]);
+                after.push_str(new);
+                copied = at + old.len();
+            }
+            after.push_str(&before[copied..]);
+            Ok(Some((after, found[0])))
+        }
     }
 }
 
-/// How many places `pattern` is found in `text`, overlapping ones too: `}\n}\n` is in
+/// Where `pattern` is found in `text`, overlapping places too: `}\n}\n` is in
 /// `}\n}\n}\n` twice, which counting only whole matches takes for once, so the edit
 /// would land on the first without a word.
-fn occurrences(text: &str, pattern: &str) -> usize {
+fn occurrences(text: &str, pattern: &str) -> Vec<usize> {
     let Some(step) = pattern.chars().next().map(char::len_utf8) else {
-        return 0;
+        return Vec::new();
     };
-    let mut count = 0;
+    let mut found = Vec::new();
     let mut start = 0;
-    while let Some(found) = text[start..].find(pattern) {
-        count += 1;
-        start += found + step;
+    while let Some(at) = text[start..].find(pattern) {
+        found.push(start + at);
+        start += at + step;
     }
-    count
+    found
+}
+
+/// Whether `at` in `text` is where a line starts, or after only its indent.
+fn starts_line(text: &str, at: usize) -> bool {
+    let line = text[..at].rsplit('\n').next().unwrap_or_default();
+    line.chars().all(|c| c == ' ' || c == '\t')
+}
+
+/// The number of the line `at` in `text` is on, from 1.
+fn line_of(text: &str, at: usize) -> usize {
+    text[..at].matches('\n').count() + 1
 }
 
 /// `text` without the `N: ` that `read_file` puts before each line, when every line
@@ -1057,6 +1123,8 @@ pub(super) fn execute(
         .as_ref()
         .and_then(|before| before.as_ref().ok())
         .map(String::as_str);
+    // The encoding a file written over was in, when it was not UTF-8.
+    let mut was = None;
     let after = if name == "edit_file" {
         let text = match &before {
             Some(Ok(text)) => text,
@@ -1099,6 +1167,27 @@ pub(super) fn execute(
             Some(Err(_)) => read_head(&dir, &path),
             _ => Vec::new(),
         };
+        // The encoding the file was in, which read_file decoded: what replaces it is
+        // UTF-8, as the result says.
+        was = match head.starts_with(&[0xff, 0xfe]) || head.starts_with(&[0xfe, 0xff]) {
+            true => Some("UTF-16"),
+            false => crate::platform::encoding::decode(&head).map(|(_, name)| name),
+        }
+        .filter(|name| *name != "UTF-8");
+        // A document read_file shows as its text, such as RTF or an email, which is text
+        // itself: written over with what was shown, it would lose all but its words.
+        if let Some(text) = known
+            && let Some(kind) = crate::office::kind(&path.to_string_lossy())
+            && kind.holds(text.as_bytes())
+            && let Some(kind) = document(&path)
+        {
+            return Err(tf!(
+                "{} 是{}，read_file 显示的是从中取出的文字，write_file 会把它换成这些纯文本；请写到新文件，确实要替换时先用 delete_file 删除它",
+                "{} is {}, which read_file shows as the text taken out of it: write_file would replace it with that plain text; write a new file instead, or delete_file it first if replacing it is really meant",
+                relative,
+                kind
+            ));
+        }
         // Over 1 MiB, read_file shows it only in part and edit_file does not take it:
         // rewritten from what the model remembers, it could not be put back.
         let large = || {
@@ -1108,7 +1197,9 @@ pub(super) fn execute(
         };
         if before.as_ref().is_some_and(Result::is_err)
             && let Some(kind) = document(&path)
-                .or_else(|| head.contains(&0).then(|| t!("二进制文件", "a binary file")))
+                .or_else(|| {
+                    (head.contains(&0) && was.is_none()).then(|| t!("二进制文件", "a binary file"))
+                })
                 .or_else(large)
         {
             return Err(tf!(
@@ -1195,6 +1286,9 @@ pub(super) fn execute(
         None => written["not_undoable"] = json!(1),
     }
     kept_note(&mut written, &keeper);
+    if let Some(was) = was {
+        written["encoding"] = json!(format!("UTF-8, was {was}"));
+    }
     if uses_crlf(&after) {
         written["line_endings"] = json!("crlf");
     }

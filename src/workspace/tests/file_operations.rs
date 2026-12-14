@@ -694,6 +694,31 @@ fn edits_forgive_spaces_at_line_ends_and_show_lines_indented_differently() {
         fs::read_to_string(root.join("win.txt")).unwrap(),
         "c\r\nd\r\nc\r\nd\r\n"
     );
+    // Lines found only at the end of a longer line, while the line meant has spaces at
+    // its end, are not taken for it: which is meant is asked.
+    fs::write(root.join("v.py"), "x = 1   \nmax = 1\n").unwrap();
+    let shown = error(json!({"path":"v.py","old_text":"x = 1\n","new_text":"x = 2\n"}));
+    assert!(
+        shown.contains("第 2 行的中间") && shown.contains("第 1 行"),
+        "{shown}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("v.py")).unwrap(),
+        "x = 1   \nmax = 1\n"
+    );
+    // The end of a line is still changed where nothing else could be meant.
+    ok(
+        &workspace,
+        "edit_file",
+        json!({"path":"v.py","old_text":"= 1\n","new_text":"= 2\n","replace_all":true}),
+    );
+    fs::write(root.join("w.py"), "max = 1\n").unwrap();
+    ok(
+        &workspace,
+        "edit_file",
+        json!({"path":"w.py","old_text":"= 1\n","new_text":"= 2\n"}),
+    );
+    assert_eq!(fs::read_to_string(root.join("w.py")).unwrap(), "max = 2\n");
 }
 
 #[test]
@@ -879,6 +904,80 @@ fn a_rename_may_change_only_the_case() {
 }
 
 #[test]
+fn a_destination_ending_in_a_slash_is_a_folder_to_put_the_source_in() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    fs::write(root.join("utils.py"), "x = 1\n").unwrap();
+    // A folder that is not there is not made the file's new name.
+    for name in ["move_path", "copy_file"] {
+        let result = workspace.execute(
+            name,
+            &json!({"source":"utils.py","destination":"helpers/"}).to_string(),
+        );
+        assert!(
+            result.output.contains("没有文件夹 helpers/"),
+            "{}",
+            result.output
+        );
+    }
+    assert!(!root.join("helpers").exists());
+    fs::create_dir(root.join("helpers")).unwrap();
+    let copied = ok(
+        &workspace,
+        "copy_file",
+        json!({"source":"utils.py","destination":"helpers/"}),
+    );
+    assert!(
+        copied
+            .output
+            .contains("\"destination\":\"helpers/utils.py\""),
+        "{}",
+        copied.output
+    );
+    fs::create_dir(root.join("lib")).unwrap();
+    let moved = ok(
+        &workspace,
+        "move_path",
+        json!({"source":"utils.py","destination":"lib/"}),
+    );
+    assert!(
+        moved
+            .change
+            .iter()
+            .chain(&moved.additional_changes)
+            .any(|change| change.path == "lib/utils.py"),
+        "{}",
+        moved.output
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("lib/utils.py")).unwrap(),
+        "x = 1\n"
+    );
+    assert!(root.join("helpers/utils.py").is_file() && !root.join("utils.py").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// macOS takes the two Unicode spellings of a name for one file.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_patch_naming_one_file_in_two_unicode_spellings_makes_both_edits() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let (composed, decomposed) = ("caf\u{e9}.md", "cafe\u{301}.md");
+    fs::write(root.join(composed), "a\nb\n").unwrap();
+    ok(
+        &workspace,
+        "apply_patch",
+        json!({"edits":[
+            {"path":composed,"old_text":"a\n","new_text":"A\n"},
+            {"path":decomposed,"old_text":"b\n","new_text":"B\n"},
+        ]}),
+    );
+    assert_eq!(fs::read_to_string(root.join(composed)).unwrap(), "A\nB\n");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_patch_batch_never_reaches_lines_its_own_edits_moved() {
     let root = fixture();
     let workspace = Workspace::open(&root).unwrap();
@@ -1041,6 +1140,60 @@ fn documents_and_binaries_are_not_overwritten_with_text_and_marks_and_line_endin
     assert_eq!(
         fs::read_to_string(root.join("run.bat")).unwrap(),
         "echo 中文\r\npause\r\n"
+    );
+    // The result says the file is now in UTF-8; one in UTF-16 is text, not binary.
+    fs::write(root.join("again.bat"), b"echo \xd6\xd0\xce\xc4\r\n").unwrap();
+    let written = ok(
+        &workspace,
+        "write_file",
+        json!({"path":"again.bat","content":"echo 中文\n"}),
+    );
+    assert!(
+        written
+            .output
+            .contains("\"encoding\":\"UTF-8, was GB18030\""),
+        "{}",
+        written.output
+    );
+    let mut utf16 = vec![0xff, 0xfe];
+    utf16.extend("名称\r\n".encode_utf16().flat_map(u16::to_le_bytes));
+    fs::write(root.join("names.csv"), &utf16).unwrap();
+    let written = ok(
+        &workspace,
+        "write_file",
+        json!({"path":"names.csv","content":"名字\n"}),
+    );
+    assert!(
+        written.output.contains("UTF-8, was UTF-16"),
+        "{}",
+        written.output
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("names.csv")).unwrap(),
+        "名字\r\n"
+    );
+    // Documents that are text themselves, which read_file shows as their words, are
+    // not written over with those words either.
+    for (name, content) in [
+        ("letter.rtf", "{\\rtf1\\ansi {\\b Dear} Sam\\par}"),
+        ("note.eml", "From: a@example.com\nSubject: Hi\n\nHello\n"),
+    ] {
+        fs::write(root.join(name), content).unwrap();
+        for append in [false, true] {
+            let write = workspace.execute(
+                "write_file",
+                &json!({"path":name,"content":"Dear Sam","append":append}).to_string(),
+            );
+            assert!(write.output.contains("delete_file"), "{}", write.output);
+        }
+        assert_eq!(fs::read_to_string(root.join(name)).unwrap(), content);
+    }
+    // A text file that only shares a document's name, as a ROS message does, is not one.
+    fs::write(root.join("Point.msg"), "float64 x\n").unwrap();
+    ok(
+        &workspace,
+        "write_file",
+        json!({"path":"Point.msg","content":"float64 x\nfloat64 y\n"}),
     );
 }
 

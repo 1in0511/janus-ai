@@ -23,7 +23,25 @@ pub(super) fn execute(
     let destination = string(args, "destination")?;
     let dir = workspace.dir()?;
     let from = workspace.locate_entry(&dir, source, false)?;
-    let to = workspace.locate_entry(&dir, destination, true)?;
+    let mut to = workspace.locate_entry(&dir, destination, true)?;
+    // A destination that ends in a separator is a folder to put the source in, as `mv`
+    // and `cp` take it; one that is not there is not made the source's new name.
+    let destination = match destination.ends_with(['/', '\\']) {
+        true => {
+            if !dir.is_dir(here(&to)) {
+                return Err(tf!(
+                    "没有文件夹 {}：请先用 create_directory 创建，或写出不带末尾斜杠的新路径",
+                    "There is no folder {}: create it with create_directory first, or give the new path without the trailing slash",
+                    destination
+                ));
+            }
+            let name = from.file_name().unwrap_or_default().to_string_lossy();
+            to.push(&*name);
+            format!("{destination}{name}")
+        }
+        false => destination.to_owned(),
+    };
+    let destination = destination.as_str();
     writable(&to)?;
     if name == "move_path" {
         writable(&from)?;

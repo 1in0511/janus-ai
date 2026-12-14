@@ -165,6 +165,10 @@ pub(super) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, String>
         .ok_or_else(|| tf!("缺少字符串参数 {key}", "Missing string argument {key}"))
 }
 
+/// Marks an edit made from a patch given as text, after its arguments were checked: its
+/// text is whole lines, which match only where a line starts.
+pub(crate) const WHOLE_LINES: &str = "janus_whole_lines";
+
 pub(super) fn flag(value: &Value, key: &str) -> bool {
     value.get(key).and_then(boolean).unwrap_or(false)
 }

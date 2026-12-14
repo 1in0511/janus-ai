@@ -16,7 +16,8 @@ pub(super) fn looks_like(text: &str) -> bool {
 
 /// The arguments of an `apply_patch` call that gave a patch as text in place of edits:
 /// the whole arguments, `edits` or the one text argument there is, under any name.
-pub(super) fn adopt(args: &mut Value) -> Result<(), String> {
+/// Whether they were.
+pub(super) fn adopt(args: &mut Value) -> Result<bool, String> {
     let text = match args.get("edits") {
         Some(Value::String(text)) => Some(text.clone()),
         Some(_) => None,
@@ -33,10 +34,11 @@ pub(super) fn adopt(args: &mut Value) -> Result<(), String> {
             }
         }
     };
-    if let Some(text) = text.filter(|text| looks_like(text)) {
-        *args = json!({ "edits": edits(&text)? });
-    }
-    Ok(())
+    let Some(text) = text.filter(|text| looks_like(text)) else {
+        return Ok(false);
+    };
+    *args = json!({ "edits": edits(&text)? });
+    Ok(true)
 }
 
 fn edits(text: &str) -> Result<Vec<Value>, String> {
@@ -50,6 +52,9 @@ fn edits(text: &str) -> Result<Vec<Value>, String> {
     let mut edits = Vec::new();
     let mut hunk = Hunk::default();
     let mut path: Option<String> = None;
+    // Whether a hunk of the file has begun: its lines, which may read as anything, are
+    // then taken as lines, and only a new file's header or hunk ends them.
+    let mut in_hunk = false;
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
         if codex {
@@ -72,19 +77,33 @@ fn edits(text: &str) -> Result<Vec<Value>, String> {
                 continue;
             }
         } else {
-            for (mark, tool) in [("rename from ", "move_path"), ("copy from ", "copy_file")] {
-                if let Some(name) = line.strip_prefix(mark) {
-                    return Err(other_tool(tool, name.trim()));
-                }
-            }
-            if line.starts_with("diff --git")
-                || line.starts_with("index ")
-                || line.starts_with("similarity index")
-                || line.starts_with("rename ")
-                || line.contains(" file mode ")
-            {
+            if line.starts_with("diff --git") {
                 hunk.close(path.as_deref(), &mut edits)?;
+                in_hunk = false;
                 continue;
+            }
+            if !in_hunk {
+                for (mark, tool) in [("rename from ", "move_path"), ("copy from ", "copy_file")] {
+                    if let Some(name) = line.strip_prefix(mark) {
+                        return Err(other_tool(tool, name.trim()));
+                    }
+                }
+                if [
+                    "index ",
+                    "similarity index",
+                    "dissimilarity index",
+                    "rename ",
+                    "new file mode",
+                    "deleted file mode",
+                    "old mode",
+                    "new mode",
+                ]
+                .iter()
+                .any(|header| line.starts_with(header))
+                {
+                    hunk.close(path.as_deref(), &mut edits)?;
+                    continue;
+                }
             }
             // A header pair; a removed line that starts with `--` has no `+++` after it.
             if let Some(from) = line.strip_prefix("--- ")
@@ -105,6 +124,7 @@ fn edits(text: &str) -> Result<Vec<Value>, String> {
                     false => (from, to),
                 };
                 lines.next();
+                in_hunk = false;
                 match (from, to) {
                     (None, Some(to)) => return Err(other_tool("write_file", &to)),
                     (Some(from), None) => return Err(other_tool("delete_file", &from)),
@@ -118,6 +138,7 @@ fn edits(text: &str) -> Result<Vec<Value>, String> {
         }
         if line.starts_with("@@") {
             hunk.close(path.as_deref(), &mut edits)?;
+            in_hunk = true;
             continue;
         }
         match line.chars().next() {
@@ -125,6 +146,7 @@ fn edits(text: &str) -> Result<Vec<Value>, String> {
             Some('-') => hunk.push(&line[1..], Side::Old),
             // `\ No newline at end of file`: the line before ends the file.
             Some('\\') => hunk.unterminated(),
+            None => hunk.blank(),
             // A context line, as written or with its leading space left out.
             _ => hunk.push(line.strip_prefix(' ').unwrap_or(line), Side::Both),
         }
@@ -158,6 +180,9 @@ struct Hunk {
     old: String,
     new: String,
     last: Side,
+    /// How many lines at the end were empty, without the space a context line starts
+    /// with: the blank line after a hunk, or between files, rather than one of it.
+    blank: usize,
 }
 
 impl Hunk {
@@ -169,8 +194,15 @@ impl Hunk {
             }
         }
         self.last = side;
+        self.blank = 0;
+    }
+    fn blank(&mut self) {
+        let blank = self.blank;
+        self.push("", Side::Both);
+        self.blank = blank + 1;
     }
     fn unterminated(&mut self) {
+        self.blank = 0;
         for (text, on) in [(&mut self.old, Side::Old), (&mut self.new, Side::New)] {
             if (self.last == on || self.last == Side::Both) && text.ends_with('\n') {
                 text.pop();
@@ -178,6 +210,10 @@ impl Hunk {
         }
     }
     fn close(&mut self, path: Option<&str>, edits: &mut Vec<Value>) -> Result<(), String> {
+        let blank = std::mem::take(&mut self.blank);
+        for text in [&mut self.old, &mut self.new] {
+            text.truncate(text.len().saturating_sub(blank));
+        }
         let (old, new) = (std::mem::take(&mut self.old), std::mem::take(&mut self.new));
         if old == new {
             return Ok(());
