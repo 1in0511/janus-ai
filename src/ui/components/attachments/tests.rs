@@ -91,6 +91,22 @@ fn mixed_file_cards_stay_aligned_while_images_load_and_long_names_keep_remove_co
         })
         .collect();
     assert_eq!(controls.len(), 4);
+    let named = |name: &str| {
+        initial
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some(name)
+            })
+    };
+    assert!(
+        named("LICENSE"),
+        "a screen reader names each card by its file"
+    );
     controls.sort_by(|a, b| a.x0.total_cmp(&b.x0));
     for (card, control) in original.iter().zip(&controls) {
         assert!(

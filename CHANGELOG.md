@@ -155,6 +155,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Screen readers such as VoiceOver and Narrator named nothing for a link in a reply or a file attached to a message; a link is now read by its words, and a file by its name.
 - Data that could be lost, from an audit of saving, restoring and undo:
   - A history file gone from the data folder while its daily copies were still there was read as a first start: the old chats' attachments were deleted on the next start, and their copies pushed out of `backups/` a few days later. Janus now offers to restore the newest copy, as it does for an emptied file.
   - Editing a message whose reply had been written again several times dropped every kept reply without asking; it now asks first, with Continue in a new chat as the other choice.

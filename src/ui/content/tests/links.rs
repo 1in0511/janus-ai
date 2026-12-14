@@ -164,3 +164,24 @@ fn only_web_and_mail_links_open_and_other_schemes_stay_inert() {
         assert_eq!(opened, Vec::from_iter(expected), "{label}");
     }
 }
+
+#[test]
+fn a_screen_reader_names_each_link_by_its_words() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let source = "Read [the guide](https://example.com/guide) or https://example.com/raw";
+    frame(&context, source, vec![]);
+    let (output, _) = frame(&context, source, vec![]);
+    let mut links: Vec<String> = output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .expect("accessibility tree")
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::accesskit::Role::Link)
+        .filter_map(|(_, node)| node.label().map(str::to_owned))
+        .collect();
+    links.sort();
+    assert_eq!(links, ["https://example.com/raw", "the guide"]);
+}

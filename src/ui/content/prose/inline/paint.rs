@@ -81,6 +81,17 @@ pub(super) fn paint(
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .tooltip(&url);
+                // A screen reader names the link by its words, as egui's own links are.
+                link.widget_info(|| {
+                    let words = galley
+                        .job
+                        .sections
+                        .get(section)
+                        .and_then(|part| galley.job.text.get(part.byte_range.clone()))
+                        .filter(|words| !words.trim().is_empty())
+                        .unwrap_or(&url);
+                    egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), words)
+                });
                 if link.clicked() {
                     follow(ui, &url, style);
                 }

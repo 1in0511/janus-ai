@@ -27,6 +27,9 @@ pub(super) fn show(
         crate::ui::components::attachment_preview::request(ui.ctx(), attachment);
     }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &attachment.name)
+    });
     ui.painter().rect(
         rect,
         8,
