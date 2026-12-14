@@ -467,6 +467,15 @@ async fn calls_wait_for_the_users_go_ahead_and_a_decline_runs_nothing() {
     assert!(result.change.is_some(), "{}", result.output);
     assert!(!fixture.session.needs_approval("write_file", Some(4)));
     assert!(fixture.session.needs_approval("delete_file", Some(4)));
+    // Set again as it was, the tools keep it; turned off and back on, as read-only
+    // mode does, they ask again.
+    fixture.session.set_disabled(&Default::default());
+    assert!(!fixture.session.needs_approval("write_file", Some(4)));
+    fixture
+        .session
+        .set_disabled(&["file-editor".to_owned()].into());
+    fixture.session.set_disabled(&Default::default());
+    assert!(fixture.session.needs_approval("write_file", Some(4)));
     // Asking about commands only leaves file changes alone.
     fixture.session.set_approval(Approval::Commands);
     assert!(!fixture.session.needs_approval("write_file", Some(2)));

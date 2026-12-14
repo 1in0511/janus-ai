@@ -219,12 +219,18 @@ impl SessionTools {
         }
     }
     pub(crate) fn set_disabled(&self, disabled: &std::collections::BTreeSet<String>) {
-        let cut_off = {
+        let (cut_off, narrowed) = {
             let mut current = self.0.disabled.locked();
             let cut_off = disabled.contains("terminal") && !current.contains("terminal");
+            let narrowed = !disabled.is_subset(&current);
             *current = disabled.clone();
-            cut_off
+            (cut_off, narrowed)
         };
+        // Tools turned off, as read-only mode does, are asked about again once they are
+        // back: what was allowed before was allowed for the chat as it was then.
+        if narrowed {
+            self.0.trusted_tools.locked().clear();
+        }
         if cut_off {
             self.stop_processes();
         }
