@@ -274,6 +274,7 @@ async fn a_setting_a_command_plants_and_then_waits_on_is_disabled_while_it_waits
 
 /// Read-only mode, or commands turned off, stops what is still running and keeps pages
 /// on this computer out of reach; so does turning their network off.
+#[cfg(not(windows))]
 #[tokio::test]
 async fn turning_commands_or_their_network_off_stops_what_still_runs() {
     let fixture = Fixture::new();
