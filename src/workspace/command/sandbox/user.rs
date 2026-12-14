@@ -395,6 +395,154 @@ pub(super) fn certificate_variables(file: &Path) -> Vec<(OsString, OsString)> {
     .collect()
 }
 
+/// Variables that point package managers and downloaders at a mirror, as many users in
+/// mainland China set in their shell profile.
+pub(in crate::workspace) const MIRROR_VARIABLES: &[&str] = &[
+    "GOPROXY",
+    "GOSUMDB",
+    "GOPRIVATE",
+    "GONOPROXY",
+    "GONOSUMDB",
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "PIP_TRUSTED_HOST",
+    "UV_INDEX_URL",
+    "UV_DEFAULT_INDEX",
+    "UV_EXTRA_INDEX_URL",
+    "UV_PYTHON_INSTALL_MIRROR",
+    "PYTHON_BUILD_MIRROR_URL",
+    "RUSTUP_DIST_SERVER",
+    "RUSTUP_UPDATE_ROOT",
+    "HF_ENDPOINT",
+    "NPM_CONFIG_REGISTRY",
+    "npm_config_registry",
+    "YARN_NPM_REGISTRY_SERVER",
+    "BUN_CONFIG_REGISTRY",
+    "NVM_NODEJS_ORG_MIRROR",
+    "ELECTRON_MIRROR",
+    "SASS_BINARY_SITE",
+    "PUPPETEER_DOWNLOAD_BASE_URL",
+    "PLAYWRIGHT_DOWNLOAD_HOST",
+];
+
+/// A variable as the login shell sets it, else as Janus was started with it.
+pub(super) fn login_variable(name: &str) -> Option<String> {
+    crate::platform::login::environment()
+        .get(name)
+        .cloned()
+        .or_else(|| std::env::var(name).ok())
+}
+
+/// Whether `value` holds an address with a user name or password in it.
+fn has_credentials(value: &str) -> bool {
+    value.split([' ', ',', '|', '\n']).any(|part| {
+        part.split_once("://")
+            .is_some_and(|(_, rest)| rest.split('/').next().unwrap_or_default().contains('@'))
+    })
+}
+
+/// The package mirrors the user set, as variables for commands: those of
+/// `MIRROR_VARIABLES` in `environment`, then pip's index from its configuration file
+/// and npm's registry from `~/.npmrc` under `home`. Nothing with a password in it.
+pub(super) fn mirrors(
+    environment: &dyn Fn(&str) -> Option<String>,
+    home: Option<&Path>,
+) -> Vec<(OsString, OsString)> {
+    let mut found: Vec<(String, String)> = MIRROR_VARIABLES
+        .iter()
+        .filter_map(|name| Some((name.to_string(), environment(name)?)))
+        .filter(|(_, value)| !value.is_empty() && !has_credentials(value))
+        .collect();
+    let mut add = |name: &str, value: &str| {
+        let value = value.trim().trim_matches(['"', '\'']);
+        if !value.is_empty()
+            && !has_credentials(value)
+            && !found.iter().any(|(set, _)| set.eq_ignore_ascii_case(name))
+        {
+            found.push((name.to_owned(), value.to_owned()));
+        }
+    };
+    if let Some(home) = home {
+        for file in [
+            "Library/Application Support/pip/pip.conf",
+            ".config/pip/pip.conf",
+            ".pip/pip.conf",
+        ] {
+            let Some(text) = small(&home.join(file)) else {
+                continue;
+            };
+            let mut global = false;
+            for line in text.lines().map(str::trim) {
+                if line.starts_with('[') {
+                    global = line.eq_ignore_ascii_case("[global]")
+                        || line.eq_ignore_ascii_case("[install]");
+                    continue;
+                }
+                let Some((key, value)) = line.split_once('=') else {
+                    continue;
+                };
+                // Continuation lines of a list are not read; the first entry is enough.
+                match (global, key.trim()) {
+                    (true, "index-url") => add("PIP_INDEX_URL", value),
+                    (true, "extra-index-url") => add("PIP_EXTRA_INDEX_URL", value),
+                    (true, "trusted-host") => add("PIP_TRUSTED_HOST", value),
+                    _ => {}
+                }
+            }
+            break;
+        }
+        if let Some(text) = small(&home.join(".npmrc")) {
+            for line in text.lines().map(str::trim) {
+                if let Some((key, value)) = line.split_once('=')
+                    && key.trim() == "registry"
+                {
+                    add("npm_config_registry", value);
+                }
+            }
+        }
+    }
+    found
+        .into_iter()
+        .map(|(name, value)| (name.into(), value.into()))
+        .collect()
+}
+
+/// The `[source.…]` tables of the user's Cargo configuration, which replace crates.io
+/// with a mirror, for the private home's own when it has none. Credentials are kept in
+/// another file, and `[http]` and `[registries]` tables are left out.
+pub(super) fn furnish_cargo(home: &Path, user: Option<&Path>) {
+    let Some(user) = user else {
+        return;
+    };
+    let config = home.join(".cargo/config.toml");
+    if fs::symlink_metadata(&config).is_ok()
+        || fs::symlink_metadata(home.join(".cargo/config")).is_ok()
+    {
+        return;
+    }
+    let Some(text) = [".cargo/config.toml", ".cargo/config"]
+        .iter()
+        .find_map(|file| small(&user.join(file)))
+    else {
+        return;
+    };
+    let mut sources = String::new();
+    let mut keep = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            keep = trimmed.starts_with("[source.") || trimmed.starts_with("[source]");
+        }
+        if keep && !has_credentials(trimmed) {
+            sources.push_str(line);
+            sources.push('\n');
+        }
+    }
+    if !sources.is_empty() && fs::create_dir_all(home.join(".cargo")).is_ok() {
+        replace(&config, &sources);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +555,68 @@ mod tests {
             .keep()
             .canonicalize()
             .unwrap()
+    }
+
+    #[test]
+    fn package_mirrors_reach_commands_without_passwords() {
+        let user = folder();
+        fs::create_dir_all(user.join(".config/pip")).unwrap();
+        fs::write(
+            user.join(".config/pip/pip.conf"),
+            "[global]\nindex-url = https://mirrors.aliyun.com/pypi/simple/\ntrusted-host = mirrors.aliyun.com\n[freeze]\nindex-url = https://ignored.example/\n",
+        )
+        .unwrap();
+        fs::write(
+            user.join(".npmrc"),
+            "registry=https://registry.npmmirror.com\n//registry.npmmirror.com/:_authToken=secret\n",
+        )
+        .unwrap();
+        let environment = |name: &str| match name {
+            "GOPROXY" => Some("https://goproxy.cn,direct".to_owned()),
+            "HF_ENDPOINT" => Some("https://user:token@hf-mirror.com".to_owned()),
+            "OPENAI_API_KEY" => Some("secret".to_owned()),
+            _ => None,
+        };
+        let found: Vec<(String, String)> = mirrors(&environment, Some(&user))
+            .into_iter()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("GOPROXY", "https://goproxy.cn,direct"),
+                ("PIP_INDEX_URL", "https://mirrors.aliyun.com/pypi/simple/"),
+                ("PIP_TRUSTED_HOST", "mirrors.aliyun.com"),
+                ("npm_config_registry", "https://registry.npmmirror.com"),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        );
+        // Cargo's mirror, without its other tables, into a home that has none yet.
+        fs::create_dir_all(user.join(".cargo")).unwrap();
+        fs::write(
+            user.join(".cargo/config.toml"),
+            "[http]\nproxy = \"http://u:p@proxy:1\"\n[source.crates-io]\nreplace-with = 'rsproxy'\n[source.rsproxy]\nregistry = \"sparse+https://rsproxy.cn/index/\"\n[net]\ngit-fetch-with-cli = true\n",
+        )
+        .unwrap();
+        let home = folder();
+        furnish_cargo(&home, Some(&user));
+        assert_eq!(
+            fs::read_to_string(home.join(".cargo/config.toml")).unwrap(),
+            "[source.crates-io]\nreplace-with = 'rsproxy'\n[source.rsproxy]\nregistry = \"sparse+https://rsproxy.cn/index/\"\n"
+        );
+        fs::write(home.join(".cargo/config.toml"), "# the command's own\n").unwrap();
+        furnish_cargo(&home, Some(&user));
+        assert_eq!(
+            fs::read_to_string(home.join(".cargo/config.toml")).unwrap(),
+            "# the command's own\n"
+        );
+        fs::remove_dir_all(user).unwrap();
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

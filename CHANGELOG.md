@@ -162,6 +162,17 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - A selection running through a code block left the code out and copied its language label instead; it now copies the code, and the header's labels are not selected.
   - Pasting a picture with Command (Ctrl) let go before V did nothing; it is attached as when the keys come up the other way round.
 
+- Commands, from a review of the sandboxes on each system:
+  - On macOS and in WSL, commands ran in UTC, so `date`, logs and commits were hours off; they now have the computer's time zone.
+  - On macOS, a Unix socket in the workspace or the temporary folder could not be made or reached, and the temporary folder's path was too long for one, so Python's `multiprocessing.Manager`, test servers and language servers on sockets failed; so could a local PostgreSQL or MySQL on its default socket. They now work.
+  - On macOS, Swift and Objective-C with modules could not build, as Clang's module cache was out of reach; `swift build` is told to run with `--disable-sandbox` when it tries to start a sandbox of its own.
+  - On Linux, commands saw the workspace at `/workspace`, so a virtual environment made outside Janus failed inside it ("bad interpreter") and one made inside failed outside; they now see it where it is.
+  - On Linux, certificates on Arch and openSUSE, and Java's configuration on Debian, Ubuntu and Fedora, linked to folders commands could not read, so HTTPS and `java` failed.
+  - In WSL, commands found neither the tools they had installed in their own home nor rustup's, had no user name, and could not reach a proxy on `127.0.0.1`, which is the Linux machine there; a proxy on localhost is now reached at the Windows host's address unless WSL mirrors Windows' network.
+  - Package mirrors set in the shell profile, `pip.conf`, `.npmrc` or Cargo's configuration did not reach commands, so installs that work in a terminal timed out in Janus; they now do, without any that holds a password.
+  - On Windows, the system proxy, as Clash sets it, was not used for commands, and in PowerShell mode an "offline" setting left from WSL took commands' proxy away while showing them online.
+  - The home folder, or a folder holding it, could be chosen as a workspace, which opened `.ssh` and the shell's startup files to commands; it is now refused.
+
 - Tool calls and MCP servers, from a review of the agent loop:
   - A tool result holding JSON, as many MCP servers return, or build output in colour, could reach the model as only an "omitted" marker: the quotes, line breaks and escape codes it is written with counted against the room of the result itself. Each field now weighs as it is written and keeps its share.
   - The same call twice in one round, as a model repeating itself makes it, ran twice: an issue filed or a message sent twice. It now runs once, and the copy is told so.

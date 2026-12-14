@@ -27,34 +27,36 @@ impl Runtime {
             .into());
         }
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let base = std::env::temp_dir()
-            .canonicalize()
-            .map_err(|_| t!("临时目录不可用", "The temporary directory is unavailable"))?;
-        let directory = base.join(format!(
-            "janus-command-{}-{}",
+        let name = format!(
+            "janus-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        #[cfg(unix)]
-        {
+        );
+        let create = |base: &Path| {
             use std::os::unix::fs::DirBuilderExt;
+            let directory = base.join(&name);
+            // Made new and private, so nothing another user put there first is used.
             fs::DirBuilder::new()
                 .mode(0o700)
                 .create(&directory)
-                .map_err(|_| {
+                .map(|()| directory)
+        };
+        // A short TMPDIR keeps Unix socket paths, as Python's multiprocessing makes them,
+        // under macOS's 104-byte limit; the per-user temporary folder alone takes 50.
+        let directory = match create(Path::new("/private/tmp")) {
+            Ok(directory) => directory,
+            Err(_) => {
+                let base = std::env::temp_dir()
+                    .canonicalize()
+                    .map_err(|_| t!("临时目录不可用", "The temporary directory is unavailable"))?;
+                create(&base).map_err(|_| {
                     t!(
                         "无法创建私有命令目录",
                         "Could not create the private command directory"
                     )
-                })?;
-        }
-        #[cfg(not(unix))]
-        fs::create_dir(&directory).map_err(|_| {
-            t!(
-                "无法创建私有命令目录",
-                "Could not create the private command directory"
-            )
-        })?;
+                })?
+            }
+        };
         let kept = super::kept_directories(workspace)?;
         let [home, cache] = kept
             .clone()
@@ -88,6 +90,8 @@ impl Runtime {
             PathBuf::from("/Applications/Xcode.app/Contents/Developer"),
             PathBuf::from("/private/etc"),
             PathBuf::from("/private/var/db/dyld"),
+            // `/etc/localtime` links here; without it commands run in UTC.
+            PathBuf::from("/private/var/db/timezone"),
             PathBuf::from("/private/var/db/xcode_select_link"),
             PathBuf::from("/opt/homebrew"),
             PathBuf::from("/Library/Java"),
@@ -142,6 +146,11 @@ impl Runtime {
         read.extend(tools.read);
         runtime.variables = tools.variables;
         super::user::furnish(&runtime.home, user.as_deref());
+        super::user::furnish_cargo(&runtime.home, user.as_deref());
+        runtime.variables.extend(super::user::mirrors(
+            &super::user::login_variable,
+            user.as_deref(),
+        ));
         if let Some(file) = super::user::certificates(&workspace.network, &runtime.directory) {
             runtime
                 .variables
@@ -182,6 +191,12 @@ impl Runtime {
         runtime
             .profile
             .push_str(" (allow network-bind network-inbound (local ip \"localhost:*\"))");
+        // Unix sockets the command makes itself, as test servers, language servers and
+        // Python's multiprocessing do, and those of a database running here.
+        runtime.profile.push_str(&format!(
+            " (allow network-bind network-outbound {}) (allow network-outbound (regex #\"^/private/tmp/(\\.s\\.PGSQL\\.[0-9]+|mysqlx?\\.sock)$\"))",
+            subpaths(&[workspace.root.clone(), runtime.directory.clone()])
+        ));
         if workspace.network.offline_commands {
             // Servers the command starts itself stay reachable; nothing else is. A proxy
             // running here is reachable too: Seatbelt does not reliably deny single
@@ -249,6 +264,12 @@ impl Runtime {
             (
                 "CARGO_HOME".into(),
                 self.home.join(".cargo").into_os_string(),
+            ),
+            // Clang's own default is in a per-user cache commands cannot write, so
+            // Swift and Objective-C with modules would not build.
+            (
+                "CLANG_MODULE_CACHE_PATH".into(),
+                self.cache.join("clang/ModuleCache").into_os_string(),
             ),
         ];
         if let Some(rustup) = &self.rustup {

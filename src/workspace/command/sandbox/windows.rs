@@ -330,6 +330,7 @@ impl Wsl {
             "set -- {BUBBLEWRAP_OPTIONS}{}\ndisable_userns={DISABLE_USERNS}\n",
             if self.offline { " --unshare-net" } else { "" }
         ));
+        runner.push_str(include_str!("wsl_proxy.sh"));
         for (key, value) in env {
             let key = key.to_str().ok_or(t!(
                 "环境变量名不是 UTF-8",
@@ -339,11 +340,17 @@ impl Wsl {
                 "环境变量值不是 UTF-8",
                 "An environment variable value is not UTF-8"
             ))?;
-            runner.push_str(&format!(
-                "set -- \"$@\" --setenv {} {}\n",
-                quote(key),
-                quote(value)
-            ));
+            let proxy = key.to_ascii_lowercase().ends_with("_proxy")
+                && !key.eq_ignore_ascii_case("no_proxy");
+            runner.push_str(&if proxy {
+                format!(
+                    "set -- \"$@\" --setenv {} \"$(proxy_for_wsl {})\"\n",
+                    quote(key),
+                    quote(value)
+                )
+            } else {
+                format!("set -- \"$@\" --setenv {} {}\n", quote(key), quote(value))
+            });
         }
         runner.push_str(include_str!("wsl.sh"));
         fs::write(directory.join("runner.sh"), runner)

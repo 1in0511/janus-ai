@@ -46,7 +46,10 @@ pub(super) fn prepare(
     }
     let sandbox = sandbox::Runtime::new(workspace)?;
     // Offline commands still reach this computer, where a proxy would take them out.
-    let environment: sandbox::Environment = match workspace.network.offline_commands {
+    // Commands in Windows PowerShell cannot be kept offline, and the setting is not
+    // shown for them, so one left from WSL does not take their proxy away.
+    let offline = workspace.network.offline_commands && !workspace.network.native_commands();
+    let environment: sandbox::Environment = match offline {
         true => ["NO_PROXY", "no_proxy"]
             .into_iter()
             .map(|name| (name.into(), "*".into()))

@@ -4,6 +4,8 @@ mod guard;
 mod marked;
 mod process;
 mod sandbox;
+#[cfg(all(test, unix))]
+pub(in crate::workspace) use sandbox::MIRROR_VARIABLES;
 
 mod sessions;
 
@@ -179,6 +181,11 @@ pub(super) async fn run(
     if !status.success() && (refused(&out.text()) || refused(&err.text())) {
         notes.push(SANDBOX_REFUSED);
     }
+    if !status.success()
+        && (out.text().contains("sandbox_apply") || err.text().contains("sandbox_apply"))
+    {
+        notes.push(NESTED_SANDBOX);
+    }
     if !notes.is_empty() {
         result["note"] = json!(notes.join(" "));
     }
@@ -188,6 +195,10 @@ pub(super) async fn run(
 /// Told when a command was refused something the way the sandbox refuses it, so the
 /// model does not spend rounds on `sudo`, `chmod` or the same command again.
 const SANDBOX_REFUSED: &str = "If a path was refused (\"Operation not permitted\" or \"Read-only file system\"), that is the sandbox: commands write only in the workspace, $HOME, $TMPDIR and $XDG_CACHE_HOME, read only system folders and the user's tools, and .git/config and .git/hooks stay read-only (use git -c name=value). sudo, chmod or trying again will not get past it; work inside the workspace, or tell the user what needs doing outside it.";
+
+/// Told when a tool could not start a sandbox of its own inside this one, as SwiftPM
+/// does for its manifests and plugins.
+const NESTED_SANDBOX: &str = "A tool that sandboxes what it runs cannot start its sandbox inside this one: turn its own off, as with swift build --disable-sandbox (also swift test and swift run).";
 
 /// Whether output reads like the sandbox refused a file: Seatbelt answers EPERM, and
 /// Bubblewrap's read-only mounts EROFS.

@@ -16,16 +16,31 @@ fi
 
 base=$PWD
 workspace=$(wslpath -a "$workspace_windows")
-for path in /usr /bin /sbin /lib /lib64 /etc/alternatives /etc/ld.so.cache /etc/resolv.conf /etc/hosts /etc/nsswitch.conf /etc/ssl/certs /etc/pki /etc/os-release; do
+for path in /usr /bin /sbin /lib /lib64 /etc/alternatives /etc/ld.so.cache /etc/resolv.conf /etc/hosts /etc/nsswitch.conf /etc/ssl/certs /etc/pki /etc/ca-certificates /var/lib/ca-certificates /etc/os-release /etc/localtime; do
   if [ -e "$path" ]; then
     set -- "$@" --ro-bind "$path" "$path"
   fi
 done
+# What the command installs comes first, then rustup's tools from the distribution's
+# home, read-only, then the system's.
+path=/janus-tmp/home/.cargo/bin:/janus-tmp/home/.local/bin
+if [ -d "${HOME:-}/.rustup" ] && [ -d "$HOME/.cargo/bin" ]; then
+  set -- "$@" --ro-bind "$HOME/.rustup" "$HOME/.rustup" \
+    --ro-bind "$HOME/.cargo/bin" "$HOME/.cargo/bin" --setenv RUSTUP_HOME "$HOME/.rustup"
+  path=$path:$HOME/.cargo/bin
+fi
+# The user by name, as whoami, Python's getpass and ssh look them up, without every
+# account on the machine.
+user=$(id -un 2>/dev/null || echo user)
+printf '%s:x:%s:%s::/janus-tmp/home:/bin/sh\n' "$user" "$(id -u)" "$(id -g)" > "$base/passwd"
+printf '%s:x:%s:\n' "$user" "$(id -g)" > "$base/group"
 set -- "$@" --bind "$workspace" /workspace --bind "$base/guest" /janus-tmp \
   --ro-bind "$base/command.sh" /janus-command --chdir "$workdir" \
+  --ro-bind "$base/passwd" /etc/passwd --ro-bind "$base/group" /etc/group \
+  --setenv USER "$user" --setenv LOGNAME "$user" \
   --setenv HOME /janus-tmp/home --setenv TMPDIR /janus-tmp/tmp \
   --setenv XDG_CACHE_HOME /janus-tmp/cache --setenv CARGO_HOME /janus-tmp/home/.cargo \
-  --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv LANG C.UTF-8 \
+  --setenv PATH "$path:/usr/local/bin:/usr/bin:/bin" --setenv LANG C.UTF-8 \
   --setenv TERM dumb --setenv PYTHONUNBUFFERED 1 --setenv GIT_TERMINAL_PROMPT 0
 # The workspace's own home and cache, kept from one command to the next.
 if [ -n "$home_windows" ]; then

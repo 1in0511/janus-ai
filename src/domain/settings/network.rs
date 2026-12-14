@@ -377,7 +377,127 @@ fn proxies_in(lookup: &dyn Fn(&str) -> Option<String>) -> Proxies {
 
 /// The HTTP and HTTPS proxies set in the system's network settings, as variables.
 fn system_proxy() -> Proxies {
-    system_proxy_from(&scutil_proxy())
+    let found = system_proxy_from(&scutil_proxy());
+    if found.0.is_empty() {
+        return windows_proxy();
+    }
+    found
+}
+
+/// The proxy set in Windows' settings, as tools such as Clash set it with "system proxy".
+#[cfg(windows)]
+fn windows_proxy() -> Proxies {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+    };
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
+    let string = |name: &str| {
+        let name = wide(name);
+        let mut buffer = vec![0u16; 4096];
+        let mut size = (buffer.len() * 2) as u32;
+        // SAFETY: both names end in NUL, and `size` is the buffer's length in bytes.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status != 0 {
+            return String::new();
+        }
+        let written = (size as usize / 2).min(buffer.len());
+        let end = buffer[..written]
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(written);
+        std::ffi::OsString::from_wide(&buffer[..end])
+            .to_string_lossy()
+            .into_owned()
+    };
+    let name = wide("ProxyEnable");
+    let mut enabled = 0u32;
+    let mut size = 4u32;
+    // SAFETY: both names end in NUL, and `size` is the DWORD's size in bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut enabled as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    internet_settings_proxy(
+        status == 0 && enabled != 0,
+        &string("ProxyServer"),
+        &string("ProxyOverride"),
+    )
+}
+
+#[cfg(not(windows))]
+fn windows_proxy() -> Proxies {
+    (Vec::new(), String::new())
+}
+
+/// The variables Windows' proxy settings describe: `ProxyServer` is one `host:port` for
+/// every protocol or a list such as `http=host:port;https=host:port`, and
+/// `ProxyOverride` a list such as `localhost;127.*;<local>`. SOCKS is left out, as on
+/// macOS.
+#[cfg(any(windows, test))]
+pub(super) fn internet_settings_proxy(enabled: bool, server: &str, overrides: &str) -> Proxies {
+    if !enabled {
+        return (Vec::new(), String::new());
+    }
+    let address = |value: &str| {
+        let value = value.trim();
+        match value {
+            "" => None,
+            _ if value.contains("://") => Some(value.to_owned()),
+            _ => Some(format!("http://{value}")),
+        }
+    };
+    let (mut http, mut https) = (None, None);
+    if server.contains('=') {
+        for part in server.split(';') {
+            match part.split_once('=') {
+                Some((kind, value)) if kind.trim().eq_ignore_ascii_case("http") => {
+                    http = address(value);
+                }
+                Some((kind, value)) if kind.trim().eq_ignore_ascii_case("https") => {
+                    https = address(value);
+                }
+                _ => {}
+            }
+        }
+    } else {
+        http = address(server);
+        https = http.clone();
+    }
+    let mut proxies = Vec::new();
+    for (url, names) in [
+        (http, ["HTTP_PROXY", "http_proxy"]),
+        (https, ["HTTPS_PROXY", "https_proxy"]),
+    ] {
+        if let Some(url) = url {
+            proxies.extend(names.map(|name| (name.to_owned(), url.clone())));
+        }
+    }
+    let bypass = overrides
+        .split(';')
+        .filter(|entry| !entry.trim().eq_ignore_ascii_case("<local>"))
+        .filter_map(bypass_entry)
+        .collect::<Vec<_>>()
+        .join(",");
+    (proxies, bypass)
 }
 
 /// What `scutil --proxy` prints, asked again at most every few seconds and given up on

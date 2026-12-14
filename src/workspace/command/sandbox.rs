@@ -24,6 +24,8 @@ pub(super) use windows::Runtime;
 
 #[cfg(unix)]
 mod user;
+#[cfg(all(test, unix))]
+pub(in crate::workspace) use user::MIRROR_VARIABLES;
 
 pub(super) type Environment = BTreeMap<OsString, OsString>;
 

@@ -55,6 +55,18 @@ impl Workspace {
             )
             .into());
         }
+        // Commands may write anywhere in the workspace, so one holding the home folder
+        // would open `.ssh`, cloud keys and the shell's startup files to them.
+        if janus::paths::home_directory()
+            .and_then(|home| home.canonicalize().ok())
+            .is_some_and(|home| home.starts_with(&root))
+        {
+            return Err(t!(
+                "不能把主文件夹或包含它的文件夹作为工作区：命令可以改动工作区里的一切，包括 .ssh 和 shell 的启动文件。请选择其中的一个项目文件夹。",
+                "The home folder, or a folder that holds it, cannot be a workspace: commands can change anything in a workspace, .ssh and the shell's startup files included. Choose a project folder inside it."
+            )
+            .into());
+        }
         // A name in another encoding, as folders unpacked from an archive made on
         // Chinese Windows can have on Linux, cannot be saved with the chat or shown.
         if root.to_str().is_none() {
@@ -77,13 +89,13 @@ impl Workspace {
     /// and nothing more: tool availability travels in the request's own tool list, and
     /// the loop appends how to use `recall` and when a reply ends the request.
     ///
-    /// The shell clause stays: the sandbox really does see a different path than tool
+    /// The shell clause stays on Windows, where WSL really does see a different path than tool
     /// arguments use, so a command built without it would be wrong. So does the network
     /// clause: without it the model keeps retrying installs and downloads that cannot work.
     pub(crate) fn instructions(&self) -> String {
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        #[cfg(target_os = "windows")]
         let shell = " The shell sees the workspace at /workspace: shell commands use POSIX paths, while tool arguments stay workspace-relative.";
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "windows"))]
         let shell = "";
         let shell = if self.network.native_commands() {
             " Commands run in Windows PowerShell on the user's computer, not in a POSIX shell: use PowerShell syntax and Windows paths."

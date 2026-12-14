@@ -21,6 +21,9 @@ const SYSTEM: &[&str] = &[
     "/etc/nsswitch.conf",
     "/etc/ssl/certs",
     "/etc/pki",
+    // Where Arch's and openSUSE's certificate links in /etc/ssl point.
+    "/etc/ca-certificates",
+    "/var/lib/ca-certificates",
     "/etc/os-release",
     "/etc/localtime",
 ];
@@ -138,7 +141,7 @@ impl Runtime {
         }
         let mut writable = vec![workspace.root.clone(), directory.path().to_path_buf()];
         writable.extend(kept.iter().flatten().cloned());
-        let tools = super::user::tools(
+        let mut tools = super::user::tools(
             home.as_deref(),
             &crate::platform::login::path_entries(),
             &covered,
@@ -149,6 +152,11 @@ impl Runtime {
             None => guest.join("home"),
         };
         super::user::furnish(&private_home, home.as_deref());
+        super::user::furnish_cargo(&private_home, home.as_deref());
+        tools.variables.extend(super::user::mirrors(
+            &super::user::login_variable,
+            home.as_deref(),
+        ));
         let certificates = super::user::certificates(&workspace.network, &guest).is_some();
         // The user by name, as `whoami`, Python's `getpass`, Node's `os.userInfo()`, ssh
         // and git look them up; the real files would show every account on the machine.
@@ -205,13 +213,13 @@ impl Runtime {
             command.arg("--unshare-net");
         }
         let guest = Path::new("/janus-tmp");
-        let guest_cwd =
-            Path::new("/workspace").join(cwd.strip_prefix(&self.workspace).map_err(|_| {
-                t!(
-                    "命令目录不在工作区内",
-                    "The command directory is outside the workspace"
-                )
-            })?);
+        if !cwd.starts_with(&self.workspace) {
+            return Err(t!(
+                "命令目录不在工作区内",
+                "The command directory is outside the workspace"
+            )
+            .into());
+        }
         // What the command installs comes first, then the user's own tools.
         let mut path = vec![guest.join("home/.cargo/bin"), guest.join("home/.local/bin")];
         path.extend(self.tools.path.iter().cloned());
@@ -228,6 +236,12 @@ impl Runtime {
             let system = Path::new(system);
             if system.exists() {
                 command.arg("--ro-bind").arg(system).arg(system);
+            }
+        }
+        // A JDK's `jvm.cfg` and `conf` link into /etc/java-21-openjdk and the like.
+        for entry in fs::read_dir("/etc").into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with("java") && entry.path().is_dir() {
+                command.arg("--ro-bind").arg(entry.path()).arg(entry.path());
             }
         }
         for file in ["passwd", "group"] {
@@ -284,14 +298,16 @@ impl Runtime {
         for (key, value) in variables {
             command.arg("--setenv").arg(key).arg(value);
         }
-        // The root is otherwise empty, including /home, /run and /mnt.
+        // The root is otherwise empty, including /home, /run and /mnt. The workspace is
+        // where it is on disk, so a virtual environment's scripts, which name their
+        // interpreter by its full path, and build caches work both here and outside.
         command
             .arg("--bind")
             .arg(self.directory().join("guest"))
             .arg(guest)
             .arg("--bind")
             .arg(&self.workspace)
-            .arg("/workspace");
+            .arg(&self.workspace);
         if let Some([home, cache]) = &self.kept {
             command
                 .arg("--bind")
@@ -307,11 +323,11 @@ impl Runtime {
             command
                 .arg(mount)
                 .arg(self.workspace.join(&path))
-                .arg(Path::new("/workspace").join(path));
+                .arg(self.workspace.join(path));
         }
         command
             .arg("--chdir")
-            .arg(guest_cwd)
+            .arg(cwd)
             .args(["--", "/bin/sh", "-c", source]);
         Ok(command)
     }

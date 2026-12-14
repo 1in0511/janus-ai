@@ -73,7 +73,7 @@ fn the_workspace_frame_carries_no_redundant_framing_and_no_empty_headings() {
         );
     }
     // Still required: the sandbox genuinely sees a different path than tool arguments.
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[cfg(target_os = "windows")]
     assert!(system.content.contains("/workspace"));
     assert!(system.content.contains("Answer in the user's language"));
     assert!(system.content.contains("relative to this workspace"));

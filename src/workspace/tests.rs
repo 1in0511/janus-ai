@@ -180,3 +180,16 @@ fn tools_depend_on_the_saved_workspace() {
             .is_none()
     );
 }
+
+#[test]
+fn the_home_folder_and_folders_holding_it_are_not_workspaces() {
+    let home = janus::paths::home_directory().unwrap();
+    let top = home.ancestors().last().unwrap().to_owned();
+    for folder in [home.clone(), home.parent().unwrap().to_owned(), top] {
+        let error = Workspace::open(&folder).err().unwrap_or_default();
+        assert!(error.contains("主文件夹"), "{}: {error}", folder.display());
+    }
+    let root = fixture();
+    assert!(Workspace::open(&root).is_ok());
+    fs::remove_dir_all(root).unwrap();
+}

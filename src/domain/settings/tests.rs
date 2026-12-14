@@ -544,3 +544,37 @@ fn a_server_on_a_port_many_programs_use_is_taken_for_it_only_where_its_list_name
     }
     assert!(!Vllm.serves(Some("sglang")));
 }
+
+#[test]
+fn windows_proxy_settings_become_proxy_variables() {
+    use super::network::internet_settings_proxy as read;
+    let (proxies, bypass) = read(
+        true,
+        "127.0.0.1:7890",
+        "localhost;127.*;10.*;*.corp;<local>",
+    );
+    assert_eq!(
+        proxies,
+        [
+            ("HTTP_PROXY", "http://127.0.0.1:7890"),
+            ("http_proxy", "http://127.0.0.1:7890"),
+            ("HTTPS_PROXY", "http://127.0.0.1:7890"),
+            ("https_proxy", "http://127.0.0.1:7890"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+    assert_eq!(bypass, "localhost,127.0.0.0/8,10.0.0.0/8,.corp");
+    let (proxies, _) = read(true, "http=proxy:80;https=secure:443;socks=s:1080", "");
+    assert_eq!(
+        proxies,
+        [
+            ("HTTP_PROXY", "http://proxy:80"),
+            ("http_proxy", "http://proxy:80"),
+            ("HTTPS_PROXY", "http://secure:443"),
+            ("https_proxy", "http://secure:443"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+    assert!(read(false, "127.0.0.1:7890", "").0.is_empty());
+    assert!(read(true, "socks=s:1080", "").0.is_empty());
+}

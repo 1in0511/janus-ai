@@ -126,6 +126,87 @@ fn commands_can_stop_their_own_children_and_use_shared_memory() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS command sandbox")]
+fn commands_keep_local_time_unix_sockets_and_a_module_cache() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let here = std::process::Command::new("/bin/date")
+        .arg("+%z")
+        .output()
+        .unwrap();
+    let result = command(&workspace, json!({"command":"/bin/date +%z"}));
+    assert_eq!(
+        result["stdout"].as_str().unwrap().trim(),
+        String::from_utf8_lossy(&here.stdout).trim(),
+        "{result}"
+    );
+    // A socket in the workspace and one in TMPDIR, as multiprocessing makes them.
+    let result = command(
+        &workspace,
+        json!({"command":"command -v python3 >/dev/null || { echo sockets; exit 0; }; python3 -c 'import socket, multiprocessing as m\ns = socket.socket(socket.AF_UNIX); s.bind(\"here.sock\"); s.listen()\nc = socket.socket(socket.AF_UNIX); c.connect(\"here.sock\")\nwith m.Manager() as manager: manager.list([1])\nprint(\"sockets\")'","timeout_ms":60000}),
+    );
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert_eq!(
+        result["stdout"].as_str().unwrap().trim(),
+        "sockets",
+        "{result}"
+    );
+    // Objective-C with modules, as Swift builds too, writes Clang's module cache.
+    let result = command(
+        &workspace,
+        json!({"command":"xcrun --find clang >/dev/null 2>&1 || { echo built; exit 0; }; printf '@import Darwin;\\nint main(void) { return 0; }\\n' > m.m && clang -fmodules m.m -o m && ./m && echo built","timeout_ms":120000}),
+    );
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert!(
+        result["stdout"].as_str().unwrap().contains("built"),
+        "{result}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn a_tool_refused_its_own_sandbox_is_told_how_to_turn_it_off() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let result = command(
+        &workspace,
+        json!({"command":"echo 'sandbox-exec: sandbox_apply: Operation not permitted' >&2; exit 71"}),
+    );
+    let note = result["note"].as_str().unwrap_or_default();
+    assert!(note.contains("--disable-sandbox"), "{result}");
+    let result = command(&workspace, json!({"command":"echo sandbox_apply"}));
+    assert!(result.get("note").is_none(), "{result}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn commands_run_where_the_workspace_is_so_its_full_paths_work() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    // A virtual environment's scripts name their interpreter by its full path.
+    let bin = workspace.root.join(".venv/bin");
+    fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", bin.join("python")).unwrap();
+    let tool = bin.join("tool");
+    fs::write(
+        &tool,
+        format!("#!{}\necho from-venv\n", bin.join("python").display()),
+    )
+    .unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    let result = command(&workspace, json!({"command":"pwd; .venv/bin/tool"}));
+    assert_eq!(
+        result["stdout"],
+        format!("{}\nfrom-venv\n", workspace.root.display()),
+        "{result}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn sandbox_denies_outside_reads_writes_and_symlink_escapes() {
     let root = fixture();
     let outside = fixture();
@@ -182,6 +263,11 @@ fn sandbox_denies_outside_reads_writes_and_symlink_escapes() {
         "private environment was not removed"
     );
     for key in lines {
+        // Package mirrors the user set, which this computer may have.
+        #[cfg(unix)]
+        if crate::workspace::command::MIRROR_VARIABLES.contains(&key) {
+            continue;
+        }
         assert!(
             [
                 "PATH",
@@ -197,6 +283,7 @@ fn sandbox_denies_outside_reads_writes_and_symlink_escapes() {
                 "RUSTUP_HOME",
                 "DEVELOPER_DIR",
                 "xcrun_db",
+                "CLANG_MODULE_CACHE_PATH",
                 "HTTP_PROXY",
                 "http_proxy",
                 "HTTPS_PROXY",
@@ -576,5 +663,46 @@ fn offline_commands_reach_only_this_computer() {
     // host's loopback is out of reach.
     #[cfg(target_os = "linux")]
     assert_ne!(offline["exit_code"], 0, "{offline}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn a_proxy_on_localhost_is_reached_at_the_windows_host_from_wsl() {
+    let root = fixture();
+    let routes = root.join("route");
+    fs::write(
+        &routes,
+        "Iface\tDestination\tGateway\tFlags\nloop\t0000FEA9\t00000000\t0001\neth0\t00000000\t0110A8C0\t0003\n",
+    )
+    .unwrap();
+    let rewrite = |value: &str| {
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "{}\nproxy_for_wsl \"$1\"",
+                include_str!("../command/sandbox/wsl_proxy.sh")
+            ))
+            .arg("sh")
+            .arg(value)
+            .env("janus_routes", &routes)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(rewrite("http://127.0.0.1:7890"), "http://192.168.16.1:7890");
+    assert_eq!(
+        rewrite("socks5://user:secret@localhost:1080/"),
+        "socks5://user:secret@192.168.16.1:1080/"
+    );
+    for kept in [
+        "http://proxy.example:8080",
+        "http://127.0.0.10:1",
+        "http://localhost.corp:3128",
+    ] {
+        assert_eq!(rewrite(kept), kept);
+    }
+    fs::write(&routes, "Iface\tDestination\tGateway\n").unwrap();
+    assert_eq!(rewrite("http://127.0.0.1:7890"), "http://127.0.0.1:7890");
     fs::remove_dir_all(root).unwrap();
 }
