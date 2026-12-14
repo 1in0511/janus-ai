@@ -273,3 +273,81 @@ fn escape(text: &str) -> String {
     }
     out
 }
+
+/// A chat as a page of its own, to read in a browser, print or send: the title, the
+/// chat's instructions, then each message under who wrote it, as `Chat::markdown` has
+/// them. Messages are written as Janus shows them: the user's as typed, replies as
+/// formatted Markdown, each on its own, so a fence one leaves open runs into no other.
+pub(crate) fn page(chat: &crate::domain::Chat) -> String {
+    use crate::domain::Role;
+    let title = escape(chat.title.trim());
+    let mut body = format!("<h1>{title}</h1>\n");
+    let instructions = chat.instructions.trim();
+    if !instructions.is_empty() {
+        body.push_str(&format!(
+            "<blockquote class=\"instructions\"><p><strong>{}</strong></p>\n<p>{}</p></blockquote>\n",
+            t!("对话指令", "Chat instructions"),
+            typed(instructions)
+        ));
+    }
+    for message in &chat.messages {
+        let (author, class) = match message.role {
+            Role::User => (t!("你", "You"), "user"),
+            Role::Assistant => ("Janus", "assistant"),
+            Role::System => continue,
+        };
+        body.push_str(&format!("<section class=\"{class}\">\n<h2>{author}</h2>\n"));
+        let text = message.content.trim();
+        if !text.is_empty() {
+            match message.role {
+                Role::User => body.push_str(&format!("<p>{}</p>\n", typed(text))),
+                _ => body.push_str(
+                    &html(text)
+                        .unwrap_or_else(|| format!("<pre><code>{}</code></pre>\n", escape(text))),
+                ),
+            }
+        }
+        if !message.attachments.is_empty() {
+            body.push_str("<ul class=\"attachments\">\n");
+            for attachment in &message.attachments {
+                body.push_str(&format!(
+                    "<li>{}{}</li>\n",
+                    t!("附件：", "Attachment: "),
+                    escape(&attachment.name)
+                ));
+            }
+            body.push_str("</ul>\n");
+        }
+        body.push_str("</section>\n");
+    }
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <title>{title}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n{body}</body>\n</html>\n",
+        t!("zh-CN", "en"),
+    )
+}
+
+/// Text as it was typed: escaped, with its line breaks kept.
+fn typed(text: &str) -> String {
+    escape(text).replace('\n', "<br>\n")
+}
+
+/// A plain, readable page that follows the system's light or dark look and prints well.
+const STYLE: &str = "
+:root { color-scheme: light dark; }
+body { max-width: 46rem; margin: 2.5rem auto; padding: 0 1.25rem;
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+  'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; }
+h1 { font-size: 1.6rem; margin-bottom: 1.5rem; }
+section { border-top: 1px solid #8884; padding: 0.5rem 0 1rem; }
+section h2 { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em;
+  opacity: 0.6; margin: 0.75rem 0 0.25rem; }
+pre { padding: 0.75rem 1rem; overflow-x: auto; border-radius: 6px; background: #8881; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; }
+blockquote { margin: 0.75rem 0; padding: 0 1rem; border-left: 3px solid #8886; }
+table { border-collapse: collapse; }
+th, td { border: 1px solid #8886; padding: 0.3rem 0.6rem; }
+ul.attachments { opacity: 0.7; font-size: 0.9rem; }
+@media print { body { margin: 0; max-width: none; } pre { white-space: pre-wrap; } }
+";

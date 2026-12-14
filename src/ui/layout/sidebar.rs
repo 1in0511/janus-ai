@@ -53,6 +53,8 @@ pub(crate) enum Action {
     Pin(u64, bool),
     CopyMarkdown(u64),
     ExportMarkdown(u64),
+    /// Save the chat as a page to read in a browser, print or send.
+    ExportPage(u64),
     Delete(u64),
     /// Delete the chats picked together.
     DeleteMany(Vec<u64>),
@@ -371,6 +373,7 @@ pub(crate) fn show(
                             t!("导出为 Markdown…", "Export as Markdown…"),
                             Icon::Document,
                         ),
+                        MenuItem::new(t!("导出为网页…", "Export as web page…"), Icon::Document),
                         MenuItem::new(t!("删除对话", "Delete chat"), Icon::Trash).destructive(),
                     ];
                     if chat.workspace.is_some() {
@@ -400,7 +403,8 @@ pub(crate) fn show(
                                 1 => action = Some(Action::Pin(id, !chat.pinned)),
                                 2 => action = Some(Action::CopyMarkdown(id)),
                                 3 => action = Some(Action::ExportMarkdown(id)),
-                                4 => action = Some(Action::Delete(id)),
+                                4 => action = Some(Action::ExportPage(id)),
+                                5 => action = Some(Action::Delete(id)),
                                 _ => {}
                             },
                             None => {}

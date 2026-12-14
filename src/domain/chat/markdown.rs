@@ -47,6 +47,11 @@ impl Chat {
 
     /// A file name for the exported chat: its title without characters file systems refuse.
     pub(crate) fn markdown_file_name(&self) -> String {
+        self.file_name("md")
+    }
+
+    /// The exported chat's file name, ending in `extension`.
+    pub(crate) fn file_name(&self, extension: &str) -> String {
         let name: String = self
             .title
             .trim()
@@ -62,9 +67,9 @@ impl Chat {
             .collect();
         let name = name.trim_matches(|c: char| c == '.' || c.is_whitespace());
         if name.is_empty() {
-            "Janus.md".into()
+            format!("Janus.{extension}")
         } else {
-            format!("{name}.md")
+            format!("{name}.{extension}")
         }
     }
 }

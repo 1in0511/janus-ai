@@ -96,3 +96,66 @@ fn line_breaks_badges_formulas_and_mail_addresses_copy_as_they_read() {
         "<p>Write to <a href=\"mailto:help@example.com\">help@example.com</a>.</p>\n"
     );
 }
+
+#[test]
+fn a_chat_saves_as_a_page_that_reads_like_janus_shows_it_and_runs_nothing() {
+    use crate::domain::{Chat, Message, Role};
+    let mut chat = Chat::new(1);
+    chat.title = " <b>Plan</b> & co ".into();
+    chat.instructions = "Be brief.\nNo <tables>.".into();
+    chat.messages.push(Message::text(Role::System, "hidden"));
+    let mut question = Message::text(
+        Role::User,
+        "Line one\n<script>alert(1)</script> **as typed**",
+    );
+    question
+        .attachments
+        .push(crate::domain::attachment::Attachment {
+            id: "a".into(),
+            name: "road<map>.pdf".into(),
+            media_type: "application/pdf".into(),
+            byte_len: 3,
+            path: None,
+            data: None,
+        });
+    chat.messages.push(question);
+    chat.messages.push(Message::text(
+        Role::Assistant,
+        "Use **bold**.\n\n```\nleft open",
+    ));
+    chat.messages.push(Message::text(Role::User, "next"));
+    chat.messages
+        .push(Message::text(Role::Assistant, "{\"a\": \"<1>\"}"));
+    let page = super::page(&chat);
+    assert!(
+        page.starts_with(
+            "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">"
+        ),
+        "{page}"
+    );
+    for part in [
+        "<title>&lt;b&gt;Plan&lt;/b&gt; &amp; co</title>",
+        "<h1>&lt;b&gt;Plan&lt;/b&gt; &amp; co</h1>",
+        "<p><strong>对话指令</strong></p>\n<p>Be brief.<br>\nNo &lt;tables&gt;.</p>",
+        "<section class=\"user\">\n<h2>你</h2>\n<p>Line one<br>\n&lt;script&gt;alert(1)&lt;/script&gt; **as typed**</p>\n\
+         <ul class=\"attachments\">\n<li>附件：road&lt;map&gt;.pdf</li>\n</ul>\n</section>",
+        "<section class=\"assistant\">\n<h2>Janus</h2>\n<p>Use <strong>bold</strong>.</p>\n\
+         <pre><code>left open</code></pre>\n</section>\n<section class=\"user\">\n<h2>你</h2>\n<p>next</p>",
+        "<pre><code>{&quot;a&quot;: &quot;&lt;1&gt;&quot;}</code></pre>\n</section>\n</body>\n</html>\n",
+    ] {
+        assert!(page.contains(part), "{part:?} missing from {page}");
+    }
+    assert!(!page.contains("hidden"), "{page}");
+    assert!(!page.contains("<script"), "{page}");
+    assert_eq!(page.matches("<section").count(), 4, "{page}");
+
+    crate::i18n::english_on_this_thread(true);
+    let page = super::page(&chat);
+    crate::i18n::english_on_this_thread(false);
+    assert!(page.contains("<html lang=\"en\">"), "{page}");
+    assert!(
+        page.contains("<h2>You</h2>") && page.contains("Attachment: road"),
+        "{page}"
+    );
+    assert_eq!(chat.file_name("html"), "-b-Plan--b- & co.html");
+}

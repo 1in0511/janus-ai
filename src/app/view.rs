@@ -192,7 +192,8 @@ impl JanusApp {
                     self.show_toast(t!("已复制为 Markdown", "Copied as Markdown"), false);
                 }
             }
-            Some(sidebar::Action::ExportMarkdown(id)) => self.export_markdown(id),
+            Some(sidebar::Action::ExportMarkdown(id)) => self.export(id, false),
+            Some(sidebar::Action::ExportPage(id)) => self.export(id, true),
             Some(sidebar::Action::Delete(id)) => self.request_delete(id),
             Some(sidebar::Action::DeleteMany(ids)) => self.request_delete_many(ids),
             None => {}
@@ -200,16 +201,27 @@ impl JanusApp {
     }
 
     /// Saves a chat as Markdown where the user chooses.
-    fn export_markdown(&mut self, id: u64) {
+    /// Saves a chat as Markdown, or as a web page, where the user chooses.
+    fn export(&mut self, id: u64, page: bool) {
         let Some(chat) = self.state.chats.iter().find(|chat| chat.id == id) else {
             return;
         };
-        let (document, name) = (chat.markdown(), chat.markdown_file_name());
-        let path = match crate::platform::dialogs::choose_save(
-            t!("导出为 Markdown", "Export as Markdown"),
-            &name,
-            ("Markdown", "md"),
-        ) {
+        let (document, name, title, kind) = if page {
+            (
+                crate::ui::content::page(chat),
+                chat.file_name("html"),
+                t!("导出为网页", "Export as web page"),
+                (t!("网页", "Web page"), "html"),
+            )
+        } else {
+            (
+                chat.markdown(),
+                chat.markdown_file_name(),
+                t!("导出为 Markdown", "Export as Markdown"),
+                ("Markdown", "md"),
+            )
+        };
+        let path = match crate::platform::dialogs::choose_save(title, &name, kind) {
             Ok(Some(path)) => path,
             Ok(None) => return,
             Err(error) => return self.show_toast(error, true),
