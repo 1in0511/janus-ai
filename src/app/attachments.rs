@@ -19,41 +19,6 @@ pub(super) enum Input {
     Pasteboard,
 }
 
-/// Pasted text as a file keeps: without terminal colour codes and other control
-/// characters, which a copied log often has and a text file may not.
-fn plain(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{1b}' => match chars.next_if(char::is_ascii_graphic) {
-                // CSI: parameters, then one final character from @ to ~.
-                Some('[') => {
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                // OSC, as a terminal title or link: up to BEL or ESC \.
-                Some(']') => {
-                    while let Some(c) = chars.next() {
-                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
-                            break;
-                        }
-                    }
-                }
-                // Any other escape is the one character after it.
-                _ => {}
-            },
-            '\n' | '\r' | '\t' | '\u{c}' => out.push(c),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 /// The picture on the pasteboard, if there is one.
 fn pasted_picture() -> Option<arboard::ImageData<'static>> {
     arboard::Clipboard::new()
@@ -215,7 +180,7 @@ impl JanusApp {
                             Input::Bytes(name, bytes) => repository.add_bytes(&name, &bytes)?,
                             Input::Pasted(text) => repository.add_bytes(
                                 t!("粘贴的文本.txt", "Pasted text.txt"),
-                                plain(&text).as_bytes(),
+                                attachments::plain(&text).as_bytes(),
                             )?,
                             // Read above.
                             Input::Pasteboard => continue,

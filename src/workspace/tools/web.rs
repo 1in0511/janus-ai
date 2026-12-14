@@ -447,8 +447,10 @@ impl std::fmt::Display for LocalRedirect {
 impl std::error::Error for LocalRedirect {}
 
 /// Whether `url` names a host on the internet, not this computer or the local network:
-/// localhost, `.local` names, private, shared (CGNAT, as Tailscale uses), link-local and
-/// unique-local addresses, IPv4 ones written as IPv6, and names without a dot are not.
+/// localhost, `.local`, `.lan`, `.internal` and other home or office names, private,
+/// shared (CGNAT, as Tailscale uses), link-local, site-local and unique-local addresses,
+/// IPv4 ones written as IPv6, names that spell a local address (as `10.0.0.1.nip.io`
+/// does), and names without a dot are not.
 pub(crate) fn public(url: &Url) -> bool {
     use std::net::{IpAddr, Ipv4Addr};
     let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
@@ -459,10 +461,30 @@ pub(crate) fn public(url: &Url) -> bool {
         .trim_matches(['[', ']'])
         .trim_end_matches('.')
         .to_ascii_lowercase();
+    // Suffixes no one registers, which home routers and offices name their machines
+    // under, and names whose every subdomain is this computer.
+    const LOCAL: [&str; 13] = [
+        "localhost",
+        "local",
+        "lan",
+        "home",
+        "home.arpa",
+        "internal",
+        "intranet",
+        "corp",
+        "localdomain",
+        "private",
+        "localtest.me",
+        "lvh.me",
+        "vcap.me",
+    ];
     if host.is_empty()
-        || host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
+        || LOCAL.iter().any(|suffix| {
+            host == *suffix
+                || host
+                    .strip_suffix(suffix)
+                    .is_some_and(|name| name.ends_with('.'))
+        })
     {
         return false;
     }
@@ -478,17 +500,42 @@ pub(crate) fn public(url: &Url) -> bool {
     };
     match host.parse::<IpAddr>() {
         Ok(IpAddr::V4(ip)) => public_v4(ip),
-        Ok(IpAddr::V6(ip)) => match ip.to_ipv4_mapped() {
-            Some(ip) => public_v4(ip),
-            None => {
-                let first = ip.segments()[0];
-                !(ip.is_loopback()
-                    || ip.is_unspecified()
-                    || first & 0xfe00 == 0xfc00
-                    || first & 0xffc0 == 0xfe80)
+        Ok(IpAddr::V6(ip)) => {
+            let segments = ip.segments();
+            let first = segments[0];
+            // Mapped (::ffff:a.b.c.d), compatible (::a.b.c.d) and NAT64 (64:ff9b::a.b.c.d)
+            // addresses reach the IPv4 one in them.
+            let nat64 = segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0];
+            let [.., high, low] = segments;
+            match ip
+                .to_ipv4()
+                .filter(|_| !ip.is_loopback() && !ip.is_unspecified())
+            {
+                Some(ip) => public_v4(ip),
+                None if nat64 => {
+                    public_v4(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)))
+                }
+                None => {
+                    !(ip.is_loopback()
+                        || ip.is_unspecified()
+                        || first & 0xfe00 == 0xfc00
+                        || first & 0xffc0 == 0xfe80
+                        || first & 0xffc0 == 0xfec0)
+                }
             }
-        },
-        Err(_) => host.contains('.'),
+        }
+        Err(_) => {
+            // Services such as nip.io and sslip.io answer a name with the address in it,
+            // as `10.0.0.1.nip.io` or `10-0-0-1.sslip.io`.
+            let labels: Vec<&str> = host.split('.').collect();
+            let spelled = labels
+                .windows(4)
+                .map(|four| four.join("."))
+                .chain(labels.iter().map(|label| label.replace('-', ".")))
+                .filter_map(|text| text.parse::<Ipv4Addr>().ok())
+                .any(|ip| !public_v4(ip));
+            host.contains('.') && !spelled
+        }
     }
 }
 
@@ -613,6 +660,21 @@ pub(crate) fn html_text(html: &str) -> String {
     convert(html, &Url::parse("file:///").expect("valid URL"))
 }
 
+/// The text from `start` on as a Markdown link to `href`, where it is one line.
+fn close_link(out: &mut String, start: usize, href: &str) {
+    // A block inside the link may have taken back spaces before it.
+    let mut start = start.min(out.len());
+    while !out.is_char_boundary(start) {
+        start -= 1;
+    }
+    let text = out[start..].trim();
+    if !text.is_empty() && !text.contains('\n') && text != href {
+        let text = text.to_owned();
+        out.truncate(start);
+        out.push_str(&format!("[{text}]({href})"));
+    }
+}
+
 /// The page title and its readable text; the `main` element, or else the longest
 /// `article`, alone when it holds enough text to be the page's content.
 pub(super) fn readable(html: &str, base: &Url) -> (String, String) {
@@ -689,7 +751,9 @@ fn convert(html: &str, base: &Url) -> String {
     let mut skipping: Option<String> = None;
     let mut preformatted = 0_usize;
     // Where each open link's text starts in `out`, and where it points.
-    let mut links: Vec<(usize, Option<String>)> = Vec::new();
+    // Where the open link's text starts, and where it goes. Links do not nest: one
+    // starting inside another closes it first, as a browser reads them.
+    let mut link: Option<(usize, Option<String>)> = None;
     while !rest.is_empty() {
         if let Some(comment) = rest.strip_prefix("<!--") {
             rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
@@ -751,26 +815,19 @@ fn convert(html: &str, base: &Url) -> String {
                 }
                 ("td" | "th", true) => out.push_str(" | "),
                 ("a", false) => {
+                    if let Some((start, Some(href))) = link.take() {
+                        close_link(&mut out, start, &href);
+                    }
                     let href = tag
                         .attribute("href")
                         .and_then(|href| base.join(&decode(href)).ok())
                         .filter(|url| matches!(url.scheme(), "http" | "https"))
                         .map(String::from);
-                    links.push((out.len(), href));
+                    link = Some((out.len(), href));
                 }
                 ("a", true) => {
-                    if let Some((start, Some(href))) = links.pop() {
-                        // A block inside the link may have taken back spaces before it.
-                        let mut start = start.min(out.len());
-                        while !out.is_char_boundary(start) {
-                            start -= 1;
-                        }
-                        let text = out[start..].trim();
-                        if !text.is_empty() && !text.contains('\n') && text != href {
-                            let text = text.to_owned();
-                            out.truncate(start);
-                            out.push_str(&format!("[{text}]({href})"));
-                        }
+                    if let Some((start, Some(href))) = link.take() {
+                        close_link(&mut out, start, &href);
                     }
                 }
                 (heading, false) if is_heading(heading) => {

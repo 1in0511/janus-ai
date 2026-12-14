@@ -2,14 +2,18 @@
 //! the model after the round, as the user would attach it, so every API can carry it.
 use super::super::{Workspace, paths::denied};
 use crate::domain::attachment::Attachment;
-use image::{DynamicImage, ImageFormat, ImageReader, imageops::FilterType};
+use image::{
+    DynamicImage, ImageDecoder, ImageFormat, ImageReader, imageops::FilterType,
+    metadata::Orientation,
+};
 use serde_json::{Value, json};
 use std::{io::Read, path::Path, sync::Arc};
 
 /// Files larger than this are not read.
 const MAX_FILE: u64 = 20 << 20;
-/// Pictures with more pixels than this are not decoded.
-const MAX_PIXELS: u64 = 40_000_000;
+/// Pictures with more pixels than this are not decoded: 100 megapixels, as a medium
+/// format camera takes, at most 400 MB while it is made smaller.
+const MAX_PIXELS: u64 = 100_000_000;
 /// The longer side is scaled down to this: about what models look at anyway.
 const MAX_SIDE: u32 = 1568;
 /// A picture within the side limit is sent as it is up to this size, and none is sent
@@ -71,6 +75,21 @@ pub(crate) fn picture(bytes: Vec<u8>, name: String) -> Result<(Attachment, Value
 /// Claude takes no picture over a few megabytes or 8000 pixels a side. Others are kept
 /// as they are, at full detail.
 pub(crate) fn sendable(bytes: &[u8]) -> Result<Option<(Vec<u8>, &'static str)>, String> {
+    let upright = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .is_none_or(|reader| orientation(reader) == Orientation::NoTransforms);
+    if upright && !refused(bytes) {
+        return Ok(None);
+    }
+    let (sent, media_type, ..) = prepare(bytes.to_vec())?;
+    Ok(Some((sent, media_type)))
+}
+
+/// Whether a service would refuse `bytes` as a picture as they are: other than PNG,
+/// JPEG or WebP, over a few megabytes, or 8000 pixels a side or more. Only the header
+/// is read.
+pub(crate) fn refused(bytes: &[u8]) -> bool {
     let reader = ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok();
@@ -87,11 +106,46 @@ pub(crate) fn sendable(bytes: &[u8]) -> Result<Option<(Vec<u8>, &'static str)>, 
     let side = reader
         .and_then(|reader| reader.into_dimensions().ok())
         .map_or(0, |(width, height)| width.max(height));
-    if taken && bytes.len() <= MAX_SENT && side < 8000 {
+    !(taken && bytes.len() <= MAX_SENT && side < 8000)
+}
+
+/// A picture too large to keep as it is, of `limit` bytes or more pixels than a
+/// service takes, made smaller as it would be to send it; `None` for any other bytes.
+pub(crate) fn kept_smaller(
+    bytes: &[u8],
+    limit: usize,
+) -> Result<Option<(Vec<u8>, &'static str)>, String> {
+    let Ok(format) = image::guess_format(bytes) else {
+        return Ok(None);
+    };
+    if !matches!(
+        format,
+        ImageFormat::Png
+            | ImageFormat::Jpeg
+            | ImageFormat::WebP
+            | ImageFormat::Bmp
+            | ImageFormat::Tiff
+    ) {
         return Ok(None);
     }
-    let (sent, media_type, ..) = prepare(bytes.to_vec())?;
-    Ok(Some((sent, media_type)))
+    let pixels = ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .map_or(0, |(width, height)| u64::from(width) * u64::from(height));
+    if bytes.len() <= limit && pixels <= 40_000_000 {
+        return Ok(None);
+    }
+    prepare(bytes.to_vec()).map(|(sent, media_type, ..)| Some((sent, media_type)))
+}
+
+/// How a picture's pixels are to be turned to stand as it was taken: a phone stores a
+/// photo taken upright as a landscape one with a note to turn it, which a copy written
+/// again would lose.
+fn orientation<R: std::io::BufRead + std::io::Seek>(reader: ImageReader<R>) -> Orientation {
+    reader
+        .into_decoder()
+        .ok()
+        .and_then(|mut decoder| decoder.orientation().ok())
+        .unwrap_or(Orientation::NoTransforms)
 }
 
 /// Whether bytes are a HEIF picture, as iPhones take photos (HEIC), by the brand of
@@ -200,19 +254,27 @@ fn prepare(bytes: Vec<u8>) -> Result<Prepared, String> {
     let (width, height) = reader()
         .into_dimensions()
         .map_err(|_| t!("图片文件损坏", "The image file is corrupted"))?;
+    let turn = orientation(reader());
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PIXELS {
         return Err(t!(
-            "图片尺寸过大，最多 4000 万像素",
-            "The image is too large (40 megapixels at most)"
+            "图片尺寸过大，最多 1 亿像素",
+            "The image is too large (100 megapixels at most)"
         )
         .into());
     }
-    if !media_type.is_empty() && width.max(height) <= MAX_SIDE && bytes.len() <= MAX_SENT {
+    if !media_type.is_empty()
+        && turn == Orientation::NoTransforms
+        && width.max(height) <= MAX_SIDE
+        && bytes.len() <= MAX_SENT
+    {
         return Ok((bytes, media_type, width, height, None));
     }
     let mut picture = reader()
         .decode()
         .map_err(|_| t!("图片文件损坏", "The image file is corrupted"))?;
+    // Turned as it was taken, so neither the model nor the preview sees it on its side.
+    picture.apply_orientation(turn);
+    let (width, height) = (picture.width(), picture.height());
     if width.max(height) > MAX_SIDE {
         picture = picture.resize(MAX_SIDE, MAX_SIDE, FilterType::Triangle);
     }

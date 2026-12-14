@@ -184,3 +184,36 @@ fn only_images_inside_the_workspace_are_viewed() {
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(outside).unwrap();
 }
+
+#[test]
+fn a_photo_taken_upright_is_sent_upright() {
+    // A phone stores a portrait photo as landscape pixels with a note to turn them a
+    // quarter clockwise: here white on the left, which ends up at the top.
+    let picture = image::RgbImage::from_fn(60, 20, |x, _| {
+        if x < 20 {
+            image::Rgb([255, 255, 255])
+        } else {
+            image::Rgb([0, 0, 0])
+        }
+    });
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(picture)
+        .write_to(&mut jpeg, ImageFormat::Jpeg)
+        .unwrap();
+    let jpeg = jpeg.into_inner();
+    // An Exif segment right after the start of the image: one entry, Orientation = 6.
+    let mut exif = b"\xFF\xE1\x00\x22Exif\x00\x00MM\x00\x2A\x00\x00\x00\x08".to_vec();
+    exif.extend_from_slice(b"\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00");
+    exif.extend_from_slice(b"\x00\x00\x00\x00");
+    let tagged = [&jpeg[..2], &exif, &jpeg[2..]].concat();
+    let (sent, media_type) = sendable(&tagged)
+        .unwrap()
+        .expect("turned, so written again");
+    assert_eq!(media_type, "image/jpeg");
+    let upright = image::load_from_memory(&sent).unwrap().to_luma8();
+    assert_eq!(upright.dimensions(), (20, 60));
+    assert!(upright.get_pixel(10, 5)[0] > 200, "white at the top");
+    assert!(upright.get_pixel(10, 55)[0] < 50, "black at the bottom");
+    // Untagged, the same small photo goes as it is.
+    assert!(sendable(&jpeg).unwrap().is_none());
+}

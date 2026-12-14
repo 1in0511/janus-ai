@@ -155,6 +155,15 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Attachments, saved history and web pages, from a review of them:
+  - A photo a phone took sideways, as phones tag one in the file rather than turn it, went to the model and was kept on its side; it is turned upright.
+  - A picture over 10 MB or 40 megapixels, as a camera or a long screenshot makes, was refused; it is kept smaller, as it would be sent anyway, up to 50 MB and 100 megapixels.
+  - A picture an older Janus kept as it was attached, over a few megabytes or 8000 pixels a side, was sent as it is, so Claude refused it and the chat could not go on; it is sent smaller.
+  - A log with terminal colour codes, or a text file with a stray control character such as the end-of-file mark old Windows editors wrote, could not be attached; it is kept without them, as pasted text already was.
+  - A history file put back in place while Janus ran, as an older copy a sync tool or a restore brings back, took only the chats changed since and silently lost the rest; Janus now notices the file is not the one it last wrote and writes everything again.
+  - A page with many links left open, one inside another, took `fetch_url` seconds to minutes to read; a link starting inside another closes it, as a browser reads them.
+  - A page on the internet could send a read of it on to the local network under a name: `.lan`, `.home.arpa`, `.internal` and other home or office names, names that spell a local address such as `10.0.0.1.nip.io`, and IPv6 forms of local addresses are now taken as local.
+
 - Model services, from a review of how each is spoken to:
   - Claude Opus 4.7 and later, Sonnet 5 and later, Haiku 5.5 and Fable streamed their thinking empty, so nothing showed for minutes and a long think could be taken for a stalled stream; they are now asked for a summary of it, which shows as it comes. A gateway that refuses the request for it is asked again without.
   - With Claude Fable 5.2, and at times Opus 5.5, Sonnet 5.5, Haiku 5.5 and Fable 5.1, a long workspace task failed with "The block is bound to a different conversation" once older rounds folded or older pictures were left out, as these models refuse thinking sent back after anything before it changed. Each reply now records the conversation it was written in, and the thinking of rounds whose conversation changed is left out, as the service itself would; a refusal for any other change sends the request once more without thinking.

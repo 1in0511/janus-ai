@@ -160,6 +160,8 @@ fn selection_writes_no_history_and_edits_update_only_changed_message_rows() {
     store.save(&state).unwrap();
     let connection = Connection::open(&store.path).unwrap();
     connection.execute_batch("CREATE TABLE audit(kind TEXT); CREATE TRIGGER changed_message AFTER UPDATE ON messages BEGIN INSERT INTO audit VALUES('message'); END; CREATE TRIGGER changed_step AFTER UPDATE ON steps BEGIN INSERT INTO audit VALUES('step'); END;").unwrap();
+    // Changed here to watch the saves, as Janus would not take another program's change.
+    database::note_stamp(&store.path, &store.stamp);
     state.selected = None;
     state.sidebar_open = false;
     assert!(store.batch(&state).chats.is_empty());

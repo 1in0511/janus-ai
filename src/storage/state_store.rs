@@ -24,6 +24,10 @@ const ROOM_AFTER_BACKUP: u64 = 128 << 20;
 pub(crate) struct Store {
     pub path: PathBuf,
     revisions: RefCell<HashMap<u64, u64>>,
+    /// The database file's change counter as this store last left it, or
+    /// [`database::UNKNOWN`]: a file another program put in its place (an older copy a
+    /// sync tool brought back) is not the one the saved revisions describe.
+    stamp: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pending: RefCell<Option<JoinHandle<io::Result<()>>>>,
     /// The day a daily copy was last started or found made, so a window left open
     /// for weeks still makes one each day it saves something.
@@ -38,6 +42,7 @@ pub(super) struct Batch {
     chats: Vec<ChatUpdate>,
     /// Every chat is written whole, as into a new file: none was saved before.
     full: bool,
+    stamp: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Store {
@@ -45,6 +50,7 @@ impl Store {
         Self {
             path,
             revisions: RefCell::default(),
+            stamp: std::sync::Arc::new(database::UNKNOWN.into()),
             pending: RefCell::default(),
             copied_on: RefCell::default(),
         }
@@ -109,6 +115,7 @@ impl Store {
         if let Err(error) = database::sweep_attachments(&self.path) {
             eprintln!("Janus attachments: {error}");
         }
+        database::note_stamp(&self.path, &self.stamp);
         *self.revisions.borrow_mut() = state
             .chats
             .iter()
@@ -354,6 +361,13 @@ impl Store {
 
     fn batch(&self, state: &SavedState) -> Batch {
         let mut revisions = self.revisions.borrow_mut();
+        // Another file put in this one's place, as an older copy a sync tool or a
+        // restore brought back, or one changed by another program, does not hold the
+        // rows the saved revisions describe: everything is written again.
+        let kept = self.stamp.load(std::sync::atomic::Ordering::SeqCst);
+        if kept != database::UNKNOWN && database::stamp(&self.path) != kept {
+            revisions.clear();
+        }
         let ids: std::collections::HashSet<_> = state.chats.iter().map(|chat| chat.id).collect();
         revisions.retain(|id, _| ids.contains(id));
         let full = revisions.is_empty();
@@ -373,6 +387,7 @@ impl Store {
             ids: state.chats.iter().map(|c| c.id).collect(),
             chats,
             full,
+            stamp: self.stamp.clone(),
         }
     }
 

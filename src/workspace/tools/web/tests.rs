@@ -406,6 +406,21 @@ fn pages_read_for_a_message_do_not_follow_redirects_to_the_local_network() {
         ("http://0.1.2.3/", false),
         ("http://255.255.255.255/", false),
         ("https://[2606:4700::1111]/", true),
+        ("http://router.lan/", false),
+        ("http://nas.home.arpa/", false),
+        ("http://metadata.google.internal/", false),
+        ("http://app.localtest.me/", false),
+        ("http://10.0.0.1.nip.io/", false),
+        ("http://app.192-168-1-1.sslip.io/", false),
+        ("http://8.8.8.8.nip.io/", true),
+        ("http://[::127.0.0.1]/", false),
+        ("http://[64:ff9b::a00:1]/", false),
+        ("http://[64:ff9b::808:808]/", true),
+        ("http://[fec0::1]/", false),
+        ("http://2130706433/", false),
+        ("https://www.lan-party.com/", true),
+        ("https://home.example.com/", true),
+        ("https://release-1-2-3-4.example.com/", true),
     ] {
         assert_eq!(public(&Url::parse(url).unwrap()), expected, "{url}");
     }
@@ -421,6 +436,33 @@ fn scripts_and_styles_never_hide_the_page_however_their_code_reads() {
     assert_eq!(
         text,
         "Visible one\n\nVisible two\n\nVisible three\n\ndon't stop here"
+    );
+}
+
+#[test]
+fn a_link_starting_inside_another_closes_it_as_a_browser_reads_them() {
+    let (_, text) = readable("<p><a href='/1'>one<a href='/2'>two</a></p>", &base());
+    assert_eq!(
+        text,
+        "[one](https://docs.example.com/1)[two](https://docs.example.com/2)"
+    );
+    // Many never closed take no longer than as many closed.
+    let started = std::time::Instant::now();
+    let html = format!(
+        "<p>{}{}</p>",
+        "<a href='/x'>word ".repeat(40_000),
+        "</a>".repeat(40_000)
+    );
+    let (_, text) = readable(&html, &base());
+    assert!(
+        text.starts_with("[word](https://docs.example.com/x)"),
+        "{}",
+        &text[..80]
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
     );
 }
 

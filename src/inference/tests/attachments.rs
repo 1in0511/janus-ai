@@ -186,6 +186,49 @@ fn services_that_cannot_read_pdfs_get_their_text() {
 }
 
 #[test]
+fn a_picture_an_older_janus_kept_whole_is_sent_smaller() {
+    // A wide screenshot, as 1.0.2 kept it: over 8000 pixels a side, which Claude refuses.
+    let picture = image::RgbImage::from_fn(9000, 40, |x, y| {
+        image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8])
+    });
+    let mut wide = std::io::Cursor::new(Vec::new());
+    picture
+        .write_to(&mut wide, image::ImageFormat::Png)
+        .unwrap();
+    let mut kept = attachment("wide.png", "image/png", wide.get_ref());
+    kept.id = "kept-by-an-older-janus".into();
+    let mut messages = vec![Message {
+        replay: None,
+        role: Role::User,
+        content: "look".into(),
+        reasoning_content: None,
+        attachments: vec![kept],
+    }];
+    let settings = Settings::default();
+    for _ in 0..2 {
+        let mut messages = messages.clone();
+        crate::inference::prepare_attachments(&settings, &mut messages).unwrap();
+        let sent = &messages[0].attachments[0];
+        let data = sent.data.as_deref().unwrap();
+        assert_eq!(sent.byte_len, data.len() as u64);
+        let (width, height) = image::load_from_memory(data)
+            .unwrap()
+            .into_rgb8()
+            .dimensions();
+        assert!(width.max(height) < 8000, "{width}x{height}");
+    }
+    // One within what services take goes as it is.
+    let small =
+        crate::workspace::tools::image::tests::encoded(40, 30, false, image::ImageFormat::Png);
+    messages[0].attachments = vec![attachment("small.png", "image/png", &small)];
+    crate::inference::prepare_attachments(&settings, &mut messages).unwrap();
+    assert_eq!(
+        messages[0].attachments[0].data.as_deref(),
+        Some(small.as_slice())
+    );
+}
+
+#[test]
 fn an_attachment_gone_from_an_earlier_message_goes_as_a_note() {
     let gone = Attachment {
         name: "photo.png".into(),

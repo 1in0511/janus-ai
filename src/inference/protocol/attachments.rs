@@ -50,6 +50,9 @@ fn prepare_groups<'a>(
                 }
                 Err(error) => return Err(error),
             }
+            if file.is_image() {
+                as_sent(file);
+            }
             let as_file = file.is_pdf() && reads_pdf && fits_as_pdf(file, settings);
             // Claude refuses encrypted PDFs, even ones that open without a password, so
             // those go as their text where they have any.
@@ -88,6 +91,52 @@ fn prepare_groups<'a>(
         }
     }
     codec.validate_attachments(has_pdf)
+}
+
+/// A picture an older Janus kept as it was attached, made smaller as one attached now
+/// is kept where a service would refuse it (over a few megabytes or 8000 pixels a
+/// side), so the chat it is in can go on. Each is made smaller once while Janus runs.
+fn as_sent(file: &mut Attachment) {
+    type Sent = (String, u64, Arc<[u8]>, &'static str);
+    static SENT: Mutex<Vec<Sent>> = Mutex::new(Vec::new());
+    let Some(data) = file
+        .data
+        .clone()
+        .filter(|data| crate::workspace::tools::image::refused(data))
+    else {
+        return;
+    };
+    let key = (file.id.clone(), file.byte_len);
+    let found = SENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(id, len, ..)| !id.is_empty() && (id, len) == (&key.0, &key.1))
+        .map(|(.., bytes, media_type)| (bytes.clone(), *media_type));
+    let (bytes, media_type) = match found {
+        Some(found) => found,
+        None => match crate::workspace::tools::image::sendable(&data) {
+            Ok(Some((smaller, media_type))) => {
+                let smaller: Arc<[u8]> = smaller.into();
+                if !key.0.is_empty() {
+                    let mut sent = SENT
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    // A few megabytes each.
+                    if sent.len() >= 8 {
+                        sent.remove(0);
+                    }
+                    sent.push((key.0, key.1, smaller.clone(), media_type));
+                }
+                (smaller, media_type)
+            }
+            // As it is: the service says what it makes of it.
+            _ => return,
+        },
+    };
+    file.byte_len = bytes.len() as u64;
+    file.media_type = media_type.into();
+    file.data = Some(bytes);
 }
 
 /// About the most tokens text takes: a third of a token a byte, as code and logs take,

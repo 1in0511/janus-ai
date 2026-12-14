@@ -369,7 +369,30 @@ pub(super) fn save(path: &Path, batch: &Batch) -> io::Result<()> {
             )
             .map_err(error)?;
     }
-    transaction.commit().map_err(error)
+    transaction.commit().map_err(error)?;
+    note_stamp(path, &batch.stamp);
+    Ok(())
+}
+
+/// A stamp no file has.
+pub(super) const UNKNOWN: u64 = u64::MAX;
+
+/// The change counter SQLite keeps in the file's header, which each write that
+/// changes it moves on, or [`UNKNOWN`].
+pub(super) fn stamp(path: &Path) -> u64 {
+    use std::io::{Read, Seek};
+    let mut counter = [0; 4];
+    fs::File::open(path)
+        .and_then(|mut file| {
+            file.seek(io::SeekFrom::Start(24))?;
+            file.read_exact(&mut counter)
+        })
+        .map_or(UNKNOWN, |()| u64::from(u32::from_be_bytes(counter)))
+}
+
+/// Keep the stamp of the file at `path`, as this store has just left it.
+pub(super) fn note_stamp(path: &Path, kept: &std::sync::atomic::AtomicU64) {
+    kept.store(stamp(path), std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Remove attachment files that no saved chat refers to any more.

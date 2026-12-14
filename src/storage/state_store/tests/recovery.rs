@@ -1,6 +1,6 @@
 //! History that must still open, import and save: pictures from an older Janus in a
 //! backup, attachments naming no file, a database another program holds, and a data
-//! file that went away while Janus ran.
+//! file that went away, or was replaced by an older copy, while Janus ran.
 use super::*;
 use crate::storage::attachments::Repository;
 
@@ -92,8 +92,7 @@ fn a_data_file_gone_while_janus_runs_is_written_again_whole() {
 
     fs::remove_file(&store.path).unwrap();
     state.chats[1].begin("又问了一句".into());
-    // Only the changed chat would go into a new file: refused, and tried again whole.
-    assert!(store.save(&state).is_err());
+    // Not only the changed chat goes into a new file: everything does.
     store.save(&state).unwrap();
     let loaded = store.load().unwrap();
     assert_eq!(loaded.chats.len(), 2);
@@ -106,5 +105,40 @@ fn a_data_file_gone_while_janus_runs_is_written_again_whole() {
         state.chats[1].messages.len()
     );
     assert_eq!(loaded.chats[1].messages[2].content, "又问了一句");
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_data_file_replaced_by_an_older_copy_while_janus_runs_is_written_again_whole() {
+    let store = store();
+    let mut state = fixture();
+    store.save(&state).unwrap();
+    let older = store.path.with_extension("older");
+    fs::copy(&store.path, &older).unwrap();
+
+    let mut second = Chat::new(8);
+    second.begin("第二个对话".into());
+    state.chats.push(second);
+    state.chats[0].begin("后来又问的".into());
+    store.save(&state).unwrap();
+    // A sync tool brings back the copy from before.
+    fs::copy(&older, &store.path).unwrap();
+    state.chats[1].begin("又问了一句".into());
+    // Not only the changed chat goes into the older file: everything does.
+    store.save(&state).unwrap();
+    let loaded = Store::new(store.path.clone()).load().unwrap();
+    assert_eq!(loaded.chats.len(), 2);
+    for (loaded, kept) in loaded.chats.iter().zip(&state.chats) {
+        assert_eq!(loaded.messages.len(), kept.messages.len());
+    }
+    assert!(
+        loaded.chats[0]
+            .messages
+            .iter()
+            .any(|message| message.content == "后来又问的")
+    );
+    // Saves of the file as Janus left it stay small.
+    state.chats[1].begin("再问一句".into());
+    store.save(&state).unwrap();
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }

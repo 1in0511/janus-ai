@@ -233,6 +233,32 @@ fn text_in_gbk_or_utf16_is_kept_as_utf8() {
 }
 
 #[test]
+fn a_log_with_colour_codes_or_a_stray_control_character_is_kept_as_its_text() {
+    let store = store();
+    let repository = Repository::new(&store.path);
+    let mut file = repository
+        .add_bytes(
+            "build.log",
+            b"\x1b[32mPASS\x1b[0m tests\n\x1b]0;title\x07done\n",
+        )
+        .unwrap();
+    hydrate(&mut file).unwrap();
+    assert_eq!(file.media_type, "text/plain");
+    assert_eq!(file.text(), Some("PASS tests\ndone\n"));
+    // The end-of-file mark old editors on Windows wrote.
+    let mut file = repository.add_bytes("notes.txt", b"hello\r\n\x1a").unwrap();
+    hydrate(&mut file).unwrap();
+    assert_eq!(file.text(), Some("hello\r\n"));
+    // A binary file is still one.
+    assert!(
+        repository
+            .add_bytes("data.bin", b"\x01\x02\x03abc")
+            .is_err()
+    );
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn an_office_file_over_ten_megabytes_is_read_whole_from_disk() {
     let store = store();
     let repository = Repository::new(&store.path);
@@ -263,4 +289,31 @@ fn an_office_file_over_ten_megabytes_is_read_whole_from_disk() {
         .unwrap_err();
     assert!(error.contains("50 MB"), "{error}");
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_picture_over_ten_megabytes_is_kept_smaller_instead_of_refused() {
+    let store = store();
+    let repository = Repository::new(&store.path);
+    // Noise, as photo content in a screenshot, makes a PNG far larger than 10 MB.
+    let mut seed = 7u32;
+    let noise = image::RgbImage::from_fn(2400, 2000, |_, _| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [a, b, c, _] = seed.to_le_bytes();
+        image::Rgb([a, b, c])
+    });
+    let path = store.path.with_file_name("Screenshot.png");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image::DynamicImage::ImageRgb8(noise).save(&path).unwrap();
+    assert!(fs::metadata(&path).unwrap().len() > MAX_FILE_BYTES as u64);
+    let kept = repository.add_file(&path).unwrap();
+    assert_eq!(kept.media_type, "image/jpeg");
+    assert!(kept.byte_len <= 3 << 20);
+    let stored = fs::read(kept.path.as_ref().unwrap().as_ref()).unwrap();
+    let (width, height) = image::load_from_memory(&stored)
+        .unwrap()
+        .into_rgb8()
+        .dimensions();
+    assert_eq!(width.max(height), 1568);
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
