@@ -156,7 +156,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 ### Fixed
 
 - Model services, from a review of how each is spoken to:
-  - Claude Opus 4.7 and later, Sonnet 5 and later, Haiku 5.5 and Fable streamed their thinking empty, so nothing showed for minutes and a long think could be taken for a stalled stream; they are now asked for a summary of it, which shows as it comes.
+  - Claude Opus 4.7 and later, Sonnet 5 and later, Haiku 5.5 and Fable streamed their thinking empty, so nothing showed for minutes and a long think could be taken for a stalled stream; they are now asked for a summary of it, which shows as it comes. A gateway that refuses the request for it is asked again without.
   - With Claude Fable 5.2, and at times Opus 5.5, Sonnet 5.5, Haiku 5.5 and Fable 5.1, a long workspace task failed with "The block is bound to a different conversation" once older rounds folded or older pictures were left out, as these models refuse thinking sent back after anything before it changed. Each reply now records the conversation it was written in, and the thinking of rounds whose conversation changed is left out, as the service itself would; a refusal for any other change sends the request once more without thinking.
   - Blank text Claude wrote before a tool call was sent back with the round, which Claude refuses.
   - Together's model list, a bare array, was read as no list.

@@ -121,6 +121,14 @@ impl Codec {
         if self.refused.bound {
             native::binding::unbind_all(&mut request.body);
         }
+        if self.refused.display
+            && let Some(thinking) = request
+                .body
+                .get_mut("thinking")
+                .and_then(Value::as_object_mut)
+        {
+            thinking.remove("display");
+        }
         self.prefix = (self.api == Api::Anthropic && native::binding::binds(&self.connection))
             .then(|| native::binding::prefixes(&request.body).pop())
             .flatten();
@@ -142,6 +150,7 @@ impl Codec {
         self.sent = Sent {
             usage: request.body.get("stream_options").is_some(),
             thinking,
+            display: request.body.pointer("/thinking/display").is_some(),
         };
         self.state = json!({"api":self.api,"retried":self.retried});
         self.framing = request.framing;
@@ -212,6 +221,8 @@ impl Codec {
             thinking: self.refused.thinking
                 || self.sent.thinking && refuses_field(&detail, "reasoning_content"),
             bound: self.refused.bound || detail.contains("bound to a different conversation"),
+            // A gateway that does not know the summary of Claude's thinking asked for.
+            display: self.refused.display || self.sent.display && refuses_field(&detail, "display"),
             // A limit the service will not take, one that with the request exceeds the
             // model's window, a rate limit counting it or a balance that cannot cover
             // it, is left to the service's own default.
@@ -398,6 +409,8 @@ struct Refused {
     thinking: bool,
     /// Claude's thinking sent back, refused as written in another conversation.
     bound: bool,
+    /// The summary of Claude's thinking asked for.
+    display: bool,
 }
 
 /// The optional fields a request carried.
@@ -405,6 +418,7 @@ struct Refused {
 struct Sent {
     usage: bool,
     thinking: bool,
+    display: bool,
 }
 
 /// Whether an error refuses `field` as one the service does not know, in the part of

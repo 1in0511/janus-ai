@@ -498,6 +498,18 @@ fn newer_claude_is_asked_for_a_summary_of_its_thinking() {
         assert_eq!(body["thinking"]["type"], "adaptive", "{model}");
         assert!(body["thinking"].get("display").is_none(), "{model}");
     }
+    // A gateway that does not know the field is asked again without it.
+    let settings = configured(Provider::Anthropic, "claude-opus-5-5", Effort::High);
+    let body = crate::inference::protocol::request_body(&settings, &[]);
+    let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+    codec.request(&settings, &body).unwrap();
+    let refusal = "thinking.display: Extra inputs are not permitted";
+    let resent = codec
+        .retry(&settings, &body, 400, refusal)
+        .unwrap()
+        .unwrap();
+    assert_eq!(resent.body["thinking"]["type"], "adaptive");
+    assert!(resent.body["thinking"].get("display").is_none());
 }
 
 #[test]
