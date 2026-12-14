@@ -180,7 +180,15 @@ fn copy_is_below_the_last_action_and_copies_all_prose_once() {
             },
         ],
     );
-    assert_eq!(output.platform_output.commands.iter().filter(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == &chat.messages[1].content)).count(), 1);
+    let (_, text) = crate::platform::copied::take_rich().expect("the reply is copied");
+    assert_eq!(text, chat.messages[1].content);
+    assert!(
+        !output
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::OutputCommand::CopyText(_)))
+    );
 }
 
 #[test]

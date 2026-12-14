@@ -384,7 +384,7 @@ pub(crate) fn assistant_actions(
             }
             let written = !text.trim().is_empty();
             if written {
-                ui.push_id("copy", |ui| atoms::copy_action(ui, text));
+                ui.push_id("copy", |ui| atoms::copy_action(ui, text, content::html));
             }
             ui.add_enabled_ui(!busy, |ui| {
                 if atoms::action_button(ui, Icon::Retry, t!("重新生成", "Regenerate")).clicked()

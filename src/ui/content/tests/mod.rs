@@ -10,6 +10,7 @@ use eframe::egui;
 mod code_blocks;
 mod components;
 mod details;
+mod html;
 mod layout;
 mod links;
 mod math;

@@ -105,7 +105,7 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 - **模型服务**：首次启动时如果本机正在运行 Ollama、LM Studio、llama.cpp 的服务器、vLLM 或 SGLang，点一下就能接入。服务的“高级连接”里可以填写请求参数（JSON 对象，如 `{"temperature": 0.7}`），会加进发往这个服务的每个请求；也可以填写请求头，随每个请求发送，供 Cloudflare AI Gateway、Portkey、Helicone 等需要自己请求头的网关使用。服务没有列出的模型（如 Azure OpenAI 的部署名、网关的别名）可以写在同一处的“自定义模型”里；Azure OpenAI 选 OpenAI 预设，填资源的密钥、地址 `https://<资源名>.openai.azure.com/openai/v1`，再把部署名写进自定义模型即可。
 - **模型画的图**：能画图的模型（如 Gemini）画出的图片会显示在回复里，并保存在数据目录的 `images/` 下；右键图片可以另存一份。下一条消息会把这些图片带回给模型，所以可以接着让它改图。
 - **附件**：消息可以附带图片、PDF、文本文件，Word、Excel、PowerPoint 文件（包括旧版 `.doc`、`.xls`、`.ppt`），LibreOffice 的 OpenDocument 文件、EPUB 电子书、RTF 文件以及邮件（`.eml` 和 Outlook 的 `.msg`，连同附件里的文字）、ZIP、tar、gzip 压缩包（文件列表以及其中能读取的文件的文字）和 Jupyter 笔记本（不含图片数据）（转成文字保存，任何模型都能读；工作区对话也能用 `read_file` 读取）；服务不能直接读取 PDF 时（如 DeepSeek、Ollama、LM Studio 等 Chat Completions 服务），或 PDF 太长（超过 100 页，或按页计算会占去模型上下文窗口的四分之三以上），Janus 会按页取出 PDF 里的文字代为发送，只限制了复制或打印的加密 PDF 也可以。在输入框里粘贴很长的文字（比如日志）时，会作为文本文件附带，输入框不会因此变卡；点击附件可以查看它，或查看模型收到的文字。GBK、Big5、Shift-JIS、EUC-KR 编码的文本文件（如中日韩版 Excel 保存的 CSV）会按各自的编码读取。
-- **回复显示**：回复支持 Markdown 表格、脚注和任务列表；用 `$…$`、`$$…$$`、`\(…\)` 或 `\[…\]` 写的公式会排版成数学公式；代码有语法高亮，HTML 和 SVG 可以就地预览或在浏览器中打开，Mermaid 图可以在浏览器中画出来。
+- **回复显示**：回复支持 Markdown 表格、脚注和任务列表；用 `$…$`、`$$…$$`、`\(…\)` 或 `\[…\]` 写的公式会排版成数学公式；代码有语法高亮，HTML 和 SVG 可以就地预览或在浏览器中打开，Mermaid 图可以在浏览器中画出来。复制的回复粘贴到文档、邮件和聊天软件里时保留格式，粘贴到编辑器、终端这类只收纯文字的地方时是它的 Markdown 原文。
 
 ## 工作区命令
 

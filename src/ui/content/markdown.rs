@@ -62,13 +62,18 @@ pub(super) fn has_code(markdown: &str) -> bool {
 /// The text a reply shows, as the find bar looks for it: without Markdown's marks, link
 /// addresses or fences, one line per block, so what it counts is what it marks.
 pub(crate) fn shown_text(text: &str) -> std::borrow::Cow<'_, str> {
-    if serde_json::from_str::<serde_json::Value>(text)
-        .is_ok_and(|value| value.is_object() || value.is_array())
-        || markup_language(text).is_some_and(|_| !has_code(text))
-    {
+    if shown_as_code(text) {
         return text.into();
     }
     super::prose::shown_text(text).into()
+}
+
+/// Whether a reply is shown as one block of code, as a JSON document or a page of
+/// markup is, rather than read as Markdown.
+pub(super) fn shown_as_code(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .is_ok_and(|value| value.is_object() || value.is_array())
+        || markup_language(text).is_some_and(|_| !has_code(text))
 }
 
 pub(crate) fn message(ui: &mut egui::Ui, text: &str, preview: &mut Option<PreviewRequest>) {

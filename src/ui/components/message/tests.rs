@@ -212,7 +212,17 @@ fn historical_replies_are_crisp_while_another_request_runs() {
         body(&busy).galley.rows[0].visuals.mesh
     );
     let (copied, _) = h.click(0, false, true);
-    assert!(copied.platform_output.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == &h.message.content)));
+    let (html, text) = crate::platform::copied::take_rich().expect("the reply is copied");
+    assert_eq!(text, h.message.content);
+    assert_eq!(html, "<p>A <strong>bold</strong> answer.</p>\n");
+    assert!(
+        !copied
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::OutputCommand::CopyText(_))),
+        "plain text copied over the formatted copy"
+    );
     assert_eq!(h.click(1, false, true).1, Action::None);
 }
 

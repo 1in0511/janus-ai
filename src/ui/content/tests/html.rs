@@ -1,0 +1,74 @@
+//! A reply as HTML for the clipboard: formatted where Markdown formats it, with nothing
+//! of its own that would run, load or link somewhere unsafe once pasted.
+
+use super::html;
+
+#[test]
+fn a_reply_copies_as_the_formatted_text_it_shows() {
+    let reply = "# Plan\n\nSome **bold**, *slanted*, ~~gone~~ and `code`.\n\n\
+        3. third\n4. fourth\n\n- [x] done\n- [ ] open\n\n\
+        > [!WARNING]\n> Careful\n\n\
+        | Name | Size |\n|:-----|-----:|\n| a<br>b | 2 |\n\n\
+        ```rust\nif a < b && c > d {}\n```\n\n---\n";
+    let copied = html(reply).expect("prose copies as HTML");
+    for part in [
+        "<h1>Plan</h1>",
+        "Some <strong>bold</strong>, <em>slanted</em>, <del>gone</del> and <code>code</code>.",
+        "<ol start=\"3\">\n<li>third</li>\n<li>fourth</li>\n</ol>",
+        "<ul>\n<li>☑ done</li>\n<li>☐ open</li>\n</ul>",
+        "<blockquote>\n<p><strong>警告</strong></p>\n<p>Careful</p>\n</blockquote>",
+        "<thead><tr><th style=\"text-align: left\">Name</th><th style=\"text-align: right\">Size</th></tr></thead>",
+        "<tr><td style=\"text-align: left\">a<br>b</td><td style=\"text-align: right\">2</td></tr>",
+        "<pre><code>if a &lt; b &amp;&amp; c &gt; d {}\n</code></pre>",
+        "<hr>",
+    ] {
+        assert!(copied.contains(part), "{part:?} missing from {copied}");
+    }
+}
+
+#[test]
+fn nothing_copied_as_html_runs_loads_or_links_somewhere_unsafe() {
+    let reply = "Look:\n\n<script>alert(1)</script>\n\n\
+        Text <img src=x onerror=alert(1)> and <b>bold</b>.\n\n\
+        [site](https://example.com/?a=1&b=\"2\") [run](javascript:alert(1)) [file](file:///etc/passwd)\n\n\
+        ![chart](https://example.com/c.png?d=secret) ![](https://example.com/x.png)\n";
+    let copied = html(reply).expect("prose copies as HTML");
+    assert!(!copied.contains("<script"), "{copied}");
+    assert!(!copied.contains("<img"), "{copied}");
+    assert!(
+        copied.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "{copied}"
+    );
+    assert!(
+        copied.contains("Text &lt;img src=x onerror=alert(1)&gt; and bold."),
+        "{copied}"
+    );
+    assert!(
+        copied.contains("<a href=\"https://example.com/?a=1&amp;b=&quot;2&quot;\">site</a>"),
+        "{copied}"
+    );
+    assert!(!copied.contains("javascript:"), "{copied}");
+    assert!(!copied.contains("file:"), "{copied}");
+    assert!(copied.contains(" run file"), "{copied}");
+    assert!(
+        copied.contains("<a href=\"https://example.com/c.png?d=secret\">chart</a>"),
+        "{copied}"
+    );
+    assert!(
+        copied.contains("<a href=\"https://example.com/x.png\">https://example.com/x.png</a>"),
+        "{copied}"
+    );
+}
+
+#[test]
+fn a_folded_section_copies_its_title_and_body_without_its_frame() {
+    let copied = html("<details>\n<summary>Steps</summary>\n\nRun **it**.\n\n</details>\n")
+        .expect("prose copies as HTML");
+    assert_eq!(copied, "<p>Steps</p>\n<p>Run <strong>it</strong>.</p>\n");
+}
+
+#[test]
+fn a_reply_shown_as_code_copies_as_its_text_alone() {
+    assert_eq!(html("{\"a\": [1, 2]}"), None);
+    assert_eq!(html("<html><body><p>Page</p></body></html>"), None);
+}
