@@ -13,6 +13,23 @@ fn text<'a>(output: &'a egui::FullOutput, prefix: &str) -> &'a egui::epaint::Tex
 }
 
 #[test]
+fn tasks_in_a_numbered_list_keep_their_numbers() {
+    // The box took the number's place, so the steps of a plan lost their order.
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let (output, _) = content_frame(&context, vec![], |ui, preview| {
+        message(ui, "1. [ ] First step\n2. [x] Second step", preview);
+    });
+    let number = text(&output, "1.");
+    let step = text(&output, "First step");
+    assert!(
+        step.pos.x > number.pos.x + number.galley.size().x + 12.,
+        "the box sits between the number and the step"
+    );
+    text(&output, "2.");
+}
+
+#[test]
 fn footnotes_and_tasks_share_body_typography_and_muted_rules() {
     for size in [FONT_SIZE, TRACE_BODY_FONT_SIZE] {
         let context = egui::Context::default();

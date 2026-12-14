@@ -169,6 +169,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - A service asking to wait far too long before trying again, as in `"retryDelay": "1e300s"`, left the model list loading and a connection test testing until Janus was restarted. Any background request that trips over a bug now ends with an error, and so does reading an attachment to preview it.
   - A Word heading style numbered past any real level was read without a crash.
 - Replies as drawn, from a review of the Markdown renderer:
+  - A task in a numbered list, as in `1. [ ] First step`, lost its number to the box; it keeps both.
+  - A line inside a `$$` formula starting with `+ `, `- ` or `#`, as a long equation goes on, began a list or a heading and cut the formula in two; it stays one formula.
   - A formula or picture on a line of its own inside a paragraph, as models often write display math, had an empty row above and below it; so did an HTML comment or block.
   - Text already shown faded out and in again as a reply streamed in, whenever what held it changed shape, as a list does when an item is followed by a blank line.
   - A line holding only `-` or `=` while a reply streamed in, the start of a list item or a rule, made the line above a heading for a moment.

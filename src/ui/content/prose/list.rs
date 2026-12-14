@@ -49,32 +49,10 @@ pub(super) fn show(
                     egui::vec2(marker_width, line_height(ui)),
                     egui::Sense::hover(),
                 );
-                if let Some(checked) = task(item) {
-                    let box_rect =
-                        egui::Rect::from_center_size(rect.center(), egui::vec2(13., 13.));
-                    let colors = crate::ui::theme::palette(ui.ctx());
-                    let color = if colors.customized {
-                        colors.muted
-                    } else {
-                        ui.visuals().weak_text_color()
-                    };
-                    ui.painter().rect_stroke(
-                        box_rect,
-                        3,
-                        Stroke::new(1.0_f32, color),
-                        egui::StrokeKind::Inside,
-                    );
-                    if checked {
-                        ui.painter().add(egui::Shape::line(
-                            vec![
-                                box_rect.min + egui::vec2(3., 6.5),
-                                box_rect.min + egui::vec2(5.5, 9.),
-                                box_rect.min + egui::vec2(10., 4.),
-                            ],
-                            Stroke::new(1.4_f32, color),
-                        ));
-                    }
-                } else {
+                let checked = task(item);
+                // A task in a numbered list keeps its number, with the box after it; in
+                // a bulleted one the box takes the bullet's place.
+                if start.is_some() || checked.is_none() {
                     let marker = start
                         .map(|start| format!("{}.", start + index as u64))
                         .unwrap_or_else(|| "•".into());
@@ -94,8 +72,47 @@ pub(super) fn show(
                         color,
                     );
                 }
+                if let Some(checked) = checked {
+                    let rect = if start.is_some() {
+                        ui.allocate_exact_size(
+                            egui::vec2(18., line_height(ui)),
+                            egui::Sense::hover(),
+                        )
+                        .0
+                    } else {
+                        rect
+                    };
+                    checkbox(ui, rect, checked);
+                }
                 ui.vertical(|ui| renderer.sequence(ui, &item.children, style));
             });
         });
+    }
+}
+
+/// The box of a task, ticked when it is done, centred in `rect`.
+fn checkbox(ui: &egui::Ui, rect: egui::Rect, checked: bool) {
+    let box_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(13., 13.));
+    let colors = crate::ui::theme::palette(ui.ctx());
+    let color = if colors.customized {
+        colors.muted
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    ui.painter().rect_stroke(
+        box_rect,
+        3,
+        Stroke::new(1.0_f32, color),
+        egui::StrokeKind::Inside,
+    );
+    if checked {
+        ui.painter().add(egui::Shape::line(
+            vec![
+                box_rect.min + egui::vec2(3., 6.5),
+                box_rect.min + egui::vec2(5.5, 9.),
+                box_rect.min + egui::vec2(10., 4.),
+            ],
+            Stroke::new(1.4_f32, color),
+        ));
     }
 }

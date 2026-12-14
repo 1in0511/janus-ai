@@ -305,3 +305,27 @@ fn a_display_formula_in_a_table_cell_or_heading_is_drawn() {
     assert_eq!(formulas(&output), 2, "{text}");
     assert!(!text.contains("x^2") && !text.contains("a^2"), "{text}");
 }
+
+#[test]
+fn a_formula_whose_lines_start_with_a_sign_stays_one_formula() {
+    // A line starting `+ ` or `- ` inside `$$` began a list, which cut the formula in
+    // two and showed its pieces as text.
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    egui_extras::install_image_loaders(&context);
+    let source = "The sum is\n\n$$\nf(x) = a\n+ b\n- c\n* d\n# e\n1. g\n$$\n\nand more text.";
+    render(&context, source, 600.);
+    let output = render(&context, source, 600.);
+    let text = texts(&output);
+    assert_eq!(formulas(&output), 1, "{text}");
+    assert!(!text.contains('•') && !text.contains("$$"), "{text}");
+    assert!(text.contains("and more text."), "{text}");
+
+    // Code with `$$` in it, and lists after a formula, stay as they are.
+    let source =
+        "```text\n$$\n- not math\n```\n\n$$x$$\n\n- a real item\n\n$$\ny\n$$\n\n- another item";
+    render(&context, source, 600.);
+    let text = texts(&render(&context, source, 600.));
+    assert!(text.contains("- not math"), "{text}");
+    assert_eq!(text.matches('•').count(), 2, "{text}");
+}

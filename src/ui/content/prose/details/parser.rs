@@ -226,6 +226,72 @@ pub(in crate::ui::content::prose) fn latex_delimiters(source: &str) -> String {
 
 /// Where `source` holds code or math, and with `html` raw HTML too, whose text Markdown
 /// leaves as written; with `math` false, math is left out.
+/// `source` with each line inside a `$$` formula that would start a list or a heading,
+/// as `+ b` or `- c` going on with an equation does, turned so it does not: the mark
+/// and the space after it change places, and TeX ignores the space. A list there cut
+/// the formula in two and showed its pieces as text. Code is left as it is, and every
+/// other byte keeps its place.
+fn math_lines(source: String) -> String {
+    if !source.contains("$$") {
+        return source;
+    }
+    let code = verbatim(&source, false, false);
+    let mut swaps = Vec::new();
+    let mut inside = false;
+    let mut at = 0;
+    for line in source.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        if code.iter().any(|range| range.contains(&start)) {
+            continue;
+        }
+        let rest = line.trim_start_matches(' ');
+        let indent = line.len() - rest.len();
+        if inside {
+            if indent <= 3
+                && let Some(space) = list_or_heading_mark(rest)
+            {
+                swaps.push(start + indent..start + indent + space + 1);
+            }
+            inside = !line.contains("$$");
+        } else {
+            inside = indent <= 3
+                && rest
+                    .strip_prefix("$$")
+                    .is_some_and(|after| !after.contains("$$"));
+        }
+    }
+    if swaps.is_empty() {
+        return source;
+    }
+    let mut bytes = source.into_bytes();
+    for swap in swaps {
+        bytes[swap].rotate_right(1);
+    }
+    String::from_utf8(bytes).expect("only ASCII bytes moved")
+}
+
+/// Where the space ending a list or heading mark that starts `line` is, if one does:
+/// `-`, `+` or `*`, one to six `#`, or a number with `.` or `)`.
+fn list_or_heading_mark(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let space = |at: usize| matches!(bytes.get(at), Some(b' ' | b'\t'));
+    let run = |of: fn(&u8) -> bool| bytes.iter().take_while(|byte| of(byte)).count();
+    match bytes.first()? {
+        b'-' | b'+' | b'*' => space(1).then_some(1),
+        b'#' => {
+            let marks = run(|byte| *byte == b'#');
+            (marks <= 6 && space(marks)).then_some(marks)
+        }
+        b'0'..=b'9' => {
+            let digits = run(u8::is_ascii_digit);
+            (digits <= 9 && matches!(bytes.get(digits), Some(b'.' | b')')) && space(digits + 1))
+                .then_some(digits + 1)
+        }
+        _ => None,
+    }
+}
+
 fn verbatim(source: &str, html: bool, math: bool) -> Vec<Range<usize>> {
     let mut code = Vec::new();
     let mut code_start = None;
@@ -397,7 +463,7 @@ pub(in crate::ui::content::prose) fn parse(
         masked[panel.range.start + 8] = b'\n';
         masked[panel.range.end - 1] = b'\n';
     }
-    let masked = latex_delimiters(&String::from_utf8(masked).unwrap());
+    let masked = math_lines(latex_delimiters(&String::from_utf8(masked).unwrap()));
     let (masked, swaps) = cjk_emphasis(&masked);
     let events: Vec<_> = pulldown_cmark::TextMergeWithOffset::new(
         Parser::new_ext(&masked, crate::ui::content::markdown::options()).into_offset_iter(),
