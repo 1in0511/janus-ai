@@ -138,10 +138,15 @@ impl JanusApp {
         files.sort();
         files.dedup();
         if later == 0 && changed.is_empty() {
+            // A message held to go after the reply being restarted waits for the new
+            // one, as it does after the dialog.
+            let chat = chat.id;
+            let queued = self.send_after.contains(&chat);
             if let Some(model) = model {
                 self.choose_model(model);
             }
             self.restart_message(position, &content);
+            self.send_held(chat, queued);
         } else {
             self.confirm = Some(Pending::Restart {
                 chat: chat.id,

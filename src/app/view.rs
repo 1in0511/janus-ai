@@ -70,33 +70,39 @@ impl JanusApp {
     }
 
     /// The chats whose title, workspace folder or messages hold the search text; none
-    /// while it is empty.
+    /// while it is empty. Only a chat changed since the last search is searched again,
+    /// so a search left in the box costs nothing while a reply streams into one chat.
     pub(super) fn search_matches(&mut self) -> Option<std::rc::Rc<[u64]>> {
         use std::hash::{Hash, Hasher};
         let query = self.search.trim();
         if query.is_empty() {
             return None;
         }
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        query.hash(&mut hasher);
+        let cache = self.search_cache.get_or_insert_with(Default::default);
+        if cache.query != query {
+            cache.query = query.to_owned();
+            cache.chats.clear();
+        }
+        let mut chats = std::collections::HashMap::with_capacity(self.state.chats.len());
+        let mut matches = Vec::new();
         for chat in &self.state.chats {
-            (chat.id, chat.revision(), &chat.title).hash(&mut hasher);
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (chat.revision(), &chat.title).hash(&mut hasher);
+            let version = hasher.finish();
+            let found = match cache.chats.get(&chat.id) {
+                Some(&(searched, found)) if searched == version => found,
+                _ => chat.matches(query),
+            };
+            chats.insert(chat.id, (version, found));
+            if found {
+                matches.push(chat.id);
+            }
         }
-        let signature = hasher.finish();
-        if let Some((cached, matches)) = &self.search_cache
-            && *cached == signature
-        {
-            return Some(matches.clone());
+        cache.chats = chats;
+        if *cache.matches != *matches {
+            cache.matches = matches.into();
         }
-        let matches: std::rc::Rc<[u64]> = self
-            .state
-            .chats
-            .iter()
-            .filter(|chat| chat.matches(query))
-            .map(|chat| chat.id)
-            .collect();
-        self.search_cache = Some((signature, matches.clone()));
-        Some(matches)
+        Some(cache.matches.clone())
     }
 
     pub(super) fn sidebar(&mut self, context: &egui::Context, openness: f32) {
@@ -664,7 +670,7 @@ impl JanusApp {
         let Some((id, mut title)) = self.rename.take() else {
             return;
         };
-        match rename_dialog::show(context, &mut title) {
+        match rename_dialog::show(context, id, &mut title) {
             rename_dialog::Action::Save => {
                 if let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) {
                     chat.title = title.trim().into();
@@ -687,7 +693,7 @@ impl JanusApp {
         if self.state.selected != Some(id) {
             return;
         }
-        match instructions_dialog::show(context, &mut text) {
+        match instructions_dialog::show(context, id, &mut text) {
             instructions_dialog::Action::Save => {
                 if let Some(chat) = self.state.chats.iter_mut().find(|chat| chat.id == id) {
                     let text = text.trim();
@@ -748,6 +754,15 @@ impl JanusApp {
             self.undo_delete();
         }
     }
+}
+
+/// The sidebar's search text, whether each chat held it as it was when searched, and
+/// the chats that do.
+#[derive(Default)]
+pub(super) struct SearchCache {
+    query: String,
+    chats: std::collections::HashMap<u64, (u64, bool)>,
+    matches: std::rc::Rc<[u64]>,
 }
 
 /// The files of a workspace that `@` offers in the message field.

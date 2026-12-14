@@ -358,7 +358,10 @@ impl JanusApp {
             scrollbars.sync(context, unobstructed);
         }
         self.dispatch_background_requests();
-        if self.page != previous_page || self.model_menu_requested {
+        // The model menu opens with the message field, which only the chat page shows.
+        if self.page != previous_page
+            || self.model_menu_requested && self.page == crate::ui::pages::Page::Chat
+        {
             context.request_repaint();
         }
         self.autosave_state(context);

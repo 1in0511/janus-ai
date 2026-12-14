@@ -45,6 +45,18 @@ pub(super) fn reveal(ui: &egui::Ui, chat: &Chat, position: usize) {
     });
 }
 
+/// What tells a message's text apart from what it was when its height was measured:
+/// its length, beginning and end. Every row of the page is checked every frame, and
+/// reading whole texts made a long chat shown from far back slow on each frame; a row
+/// on screen is laid out again whatever this says, so a change it misses only leaves an
+/// off-screen row's space a little off until it is shown.
+fn sample(text: &str, hash: &mut impl Hasher) {
+    let bytes = text.as_bytes();
+    bytes.len().hash(hash);
+    bytes[..bytes.len().min(64)].hash(hash);
+    bytes[bytes.len().saturating_sub(64)..].hash(hash);
+}
+
 #[derive(Clone, Copy)]
 struct Height {
     signature: u64,
@@ -70,9 +82,12 @@ impl Row {
         preferences.tool_details_expanded.hash(&mut hash);
         let message = &chat.messages[position];
         (position + 1 == chat.messages.len()).hash(&mut hash);
-        message.content.hash(&mut hash);
+        sample(&message.content, &mut hash);
         message.attachments.hash(&mut hash);
-        message.reasoning_content.hash(&mut hash);
+        sample(
+            message.reasoning_content.as_deref().unwrap_or_default(),
+            &mut hash,
+        );
         for trace in traces {
             trace.request.hash(&mut hash);
             trace.steps.len().hash(&mut hash);

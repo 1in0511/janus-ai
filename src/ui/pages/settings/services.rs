@@ -25,6 +25,7 @@ pub(super) fn show(
         ),
     );
     let mut selected = draft.id;
+    let generation_id = egui::Id::new("service-fields-generation");
     ui.horizontal(|ui| {
         if let Some(service) = selector::show(ui, draft, "settings-service", 160.) {
             selected = service;
@@ -59,6 +60,11 @@ pub(super) fn show(
                 ui.data_mut(|data| data.remove::<f64>(armed_id));
                 action.edited |= draft.remove_service();
                 selected = draft.id;
+                // A service added next may take the removed one's id.
+                ui.data_mut(|data| {
+                    let generation = data.get_temp_mut_or_default::<u64>(generation_id);
+                    *generation += 1;
+                });
             } else {
                 ui.data_mut(|data| data.insert_temp(armed_id, now));
             }
@@ -68,9 +74,11 @@ pub(super) fn show(
         action.edited |= draft.switch_service(selected);
     }
     // Each service's fields keep their own state, undo history included, so Cmd+Z in
-    // one never brings back what was typed in another's.
+    // one never brings back what was typed in another's, nor in a service added in the
+    // place of a removed one.
     let service = draft.id;
-    ui.push_id(("service-fields", service), |ui| {
+    let generation = ui.data(|data| data.get_temp::<u64>(generation_id).unwrap_or(0));
+    ui.push_id(("service-fields", service, generation), |ui| {
         fields(ui, draft, status, action)
     });
 }

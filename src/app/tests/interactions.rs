@@ -149,6 +149,35 @@ fn question_validation_rejects_missing_answers() {
 }
 
 #[test]
+fn a_search_left_in_the_sidebar_reads_again_only_the_chats_that_changed() {
+    let mut app = app();
+    let mut streaming = Chat::new(2);
+    streaming
+        .messages
+        .push(Message::text(Role::User, "Explain"));
+    streaming
+        .messages
+        .push(Message::text(Role::Assistant, "Working"));
+    let mut found = Chat::new(3);
+    found
+        .messages
+        .push(Message::text(Role::User, "the kyoto trip"));
+    app.state.chats.extend([streaming, found]);
+    app.search = "kyoto".into();
+    assert_eq!(*app.search_matches().unwrap(), [3]);
+    // Chat 3's text changes behind its revision, standing in for a count of the chats
+    // read: a reply streaming into chat 2 has only chat 2 read again.
+    app.state.chats[2].messages[0].content = "a trip".into();
+    app.state.chats[1].append_answer(" on Kyoto");
+    assert_eq!(*app.search_matches().unwrap(), [2, 3]);
+    // A new search reads them all.
+    app.search = "trip".into();
+    assert_eq!(*app.search_matches().unwrap(), [3]);
+    app.search = "kyoto".into();
+    assert_eq!(*app.search_matches().unwrap(), [2]);
+}
+
+#[test]
 fn the_sidebar_search_finds_chats_by_title_or_message_and_escape_clears_it() {
     let mut app = app();
     let mut code = Chat::new(2);

@@ -135,7 +135,7 @@ pub(crate) struct JanusApp {
     rename: Option<(u64, String)>,
     /// What the sidebar searches the chats for, and the chats that last matched it.
     search: String,
-    search_cache: Option<(u64, std::rc::Rc<[u64]>)>,
+    search_cache: Option<view::SearchCache>,
     /// Usage month by month for Settings → Data, and what it was worked out from.
     usage_cache: Option<(u64, Vec<crate::domain::execution::MonthSpend>)>,
     /// The files of a workspace that `@` offers in the message field, and when they were listed.

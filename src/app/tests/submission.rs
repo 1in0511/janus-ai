@@ -333,6 +333,29 @@ fn a_waiting_message_sent_in_the_chat_in_view_leaves_the_cursor_where_it_is() {
 }
 
 #[test]
+fn a_waiting_message_with_no_model_to_go_to_is_only_reported_while_settings_are_open() {
+    let mut app = app();
+    running(&mut app);
+    app.state.chats[0].draft = "Next instruction".into();
+    app.send_after.insert(1);
+    // The service's models were wiped by a change in Settings, which is open.
+    app.state.settings.model.clear();
+    app.state.settings.chat_model.clear();
+    app.page = Page::Settings;
+    (app.emit)(Event::Finished {
+        chat: 1,
+        request: 9,
+        error: None,
+    });
+    app.events();
+    // No model menu is asked for behind Settings, which redrew the window at full
+    // speed for as long as they stayed open.
+    assert!(!app.model_menu_requested);
+    assert!(app.toast.as_ref().is_some_and(|toast| toast.error));
+    assert_eq!(app.state.chats[0].draft, "Next instruction");
+}
+
+#[test]
 fn a_waiting_message_goes_once_the_attachments_added_meanwhile_are_in() {
     let (settings, server) = service(
         "200 OK",

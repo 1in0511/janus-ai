@@ -194,6 +194,24 @@ fn a_message_held_for_the_reply_goes_after_the_reply_a_restart_starts() {
     );
     assert_eq!(app.state.chats[0].draft, "and then?");
     app.stop(1);
+    // So it does when the question being answered is edited, which asks nothing.
+    let mut app = self::app();
+    app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
+    exchanges(&mut app, 2);
+    let (cancel, _cancelled) = tokio::sync::oneshot::channel();
+    app.active.insert(1, Active::reply(1, cancel));
+    app.state.chats[0].draft = "and then?".into();
+    app.send_after.insert(1);
+    app.request_restart(2, "edited".into(), true, None);
+    assert!(app.confirm.is_none());
+    assert_eq!(app.state.chats[0].messages[2].content, "edited");
+    assert!(app.active.contains_key(&1), "the restart started a reply");
+    assert!(
+        app.send_after.contains(&1),
+        "the message waits for that reply"
+    );
+    assert_eq!(app.state.chats[0].draft, "and then?");
+    app.stop(1);
 }
 
 #[test]

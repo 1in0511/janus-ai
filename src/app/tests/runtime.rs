@@ -375,3 +375,22 @@ fn saving_settings_keeps_a_read_only_chat_s_tools_off_and_the_button_turns_them_
     app.refresh_tool_groups();
     assert!(offers(&app, "write_file"));
 }
+
+#[test]
+fn asking_before_commands_reaches_a_reply_already_running() {
+    use crate::domain::settings::Approval;
+    let mut app = app();
+    let root = crate::workspace::fixture();
+    app.state.chats[0].set_workspace(Some(root.clone()));
+    let id = app.state.chats[0].id;
+    let tools = crate::agent::SessionTools::new(crate::workspace::Workspace::open(&root).unwrap());
+    tools.set_approval(Approval::Never);
+    app.tool_sessions.insert(id, tools.clone());
+    assert!(!tools.needs_approval("run_command", None));
+    // Set while the agent is running commands, it holds for its next one.
+    app.settings_draft = app.state.settings.clone();
+    app.settings_draft.approval = Approval::Commands;
+    app.settings_changed_at = Some(std::time::Instant::now());
+    app.save_settings();
+    assert!(tools.needs_approval("run_command", None));
+}

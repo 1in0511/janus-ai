@@ -233,7 +233,12 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - Quitting while the history could not be read, so that nothing was being saved, closed the window without a word and lost the session's chats; it now asks first, as it does when a save fails.
   - A pinned chat with nothing in it was taken for the next new chat, or for the chat `janus <folder>` opens; it now stays as it is.
   - Files still being read for a chat that was deleted and brought back no longer end the wait for files dropped in it since, which let a message go without them.
-  - A message held for the reply being written (Tab) is no longer dropped when a restart from an earlier message, once confirmed, stops that reply; it goes after the reply the restart starts, as the dialog says.
+  - A message held for the reply being written (Tab) is no longer dropped when a restart from an earlier message, once confirmed, stops that reply; it goes after the reply the restart starts, as the dialog says. The same holds when the question being answered is edited, which asks nothing.
+  - Asking before commands, set while a reply was running them, now holds for its next command, not only from the next request.
+  - A search left in the sidebar read every chat again for each word a reply streamed, which slowed the window as the history grew; only the chat that changed is read again.
+  - A chat shown from far back, as after Find goes to an early message, read the whole text of every message shown on each frame, which kept it slow for the rest of the session; each frame now looks at little of each.
+  - A held message whose model was gone, going while Settings were open, opened no menu but kept the window redrawing at full speed until Settings closed; it is now only reported, and stays in the message field.
+  - Cmd+Z (Ctrl+Z) in a chat's rename or instructions dialog could bring back another chat's title or instructions, and in a saved prompt or a newly added service what was typed in one removed before it, such as its key; each field now keeps its own undo history.
 
 - MCP servers, from a review of the client:
   - A local server that writes a lot before it reads, as a Node server does when a large answer and a large call cross, no longer holds up every call to it for good: what Janus sends it is written apart from what it reads.

@@ -16,8 +16,12 @@ pub(super) fn show(ui: &mut egui::Ui, prompts: &mut Vec<SavedPrompt>) -> bool {
         ),
     );
     let mut removed = None;
+    // Fields go by place in the list; after a removal they take new ids, so the undo
+    // history of the prompt removed does not pass to the one that moves up.
+    let generation_id = egui::Id::new("saved-prompt-generation");
+    let generation = ui.data(|data| data.get_temp::<u64>(generation_id).unwrap_or(0));
     for (index, prompt) in prompts.iter_mut().enumerate() {
-        ui.push_id(("saved-prompt", index), |ui| {
+        ui.push_id(("saved-prompt", generation, index), |ui| {
             ui.horizontal(|ui| {
                 let remove = t!("删除", "Remove");
                 let width = ui.available_width() - 72.;
@@ -48,6 +52,7 @@ pub(super) fn show(ui: &mut egui::Ui, prompts: &mut Vec<SavedPrompt>) -> bool {
     }
     if let Some(index) = removed {
         prompts.remove(index);
+        ui.data_mut(|data| data.insert_temp(generation_id, generation + 1));
         changed = true;
     }
     if ui.button(t!("添加快捷指令", "Add a prompt")).clicked() {

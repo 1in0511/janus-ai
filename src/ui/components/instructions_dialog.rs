@@ -10,7 +10,8 @@ pub(crate) enum Action {
 /// Edits what one chat asks of the model on top of the default instructions. Saving
 /// empty text clears them. Modal, so the chat cannot change under it; Esc or Cancel
 /// closes it, and clicking beside it does not, so the text is not lost to a stray click.
-pub(crate) fn show(context: &egui::Context, text: &mut String) -> Action {
+/// The field is the chat's own, so its undo history never holds another chat's text.
+pub(crate) fn show(context: &egui::Context, chat: u64, text: &mut String) -> Action {
     let mut open = true;
     let mut save = false;
     Modal::new(Id::new("instructions-dialog"))
@@ -31,6 +32,7 @@ pub(crate) fn show(context: &egui::Context, text: &mut String) -> Action {
             // Long instructions scroll inside the field so Save stays on screen.
             let height = (context.screen_rect().height() - 260.).clamp(120., 480.);
             let response = egui::ScrollArea::vertical()
+                .id_salt(chat)
                 .max_height(height)
                 .show(ui, |ui| {
                     ui.add(

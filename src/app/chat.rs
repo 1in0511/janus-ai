@@ -51,10 +51,11 @@ impl JanusApp {
         else {
             return;
         };
-        // In a chat out of view, a missing service or model is only reported: the
-        // settings or the model menu would open over another chat.
+        // In a chat out of view, or with Settings open, a missing service or model is
+        // only reported: the settings or the model menu would open over another chat,
+        // or wait behind Settings.
         let settings = &self.state.settings;
-        if self.state.selected != Some(id)
+        if (self.state.selected != Some(id) || self.page != crate::ui::pages::Page::Chat)
             && (!settings
                 .services()
                 .any(|service| settings.service_available(service))
