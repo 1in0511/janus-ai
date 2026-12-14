@@ -25,6 +25,8 @@ impl JanusApp {
             self.focus_current_input();
         } else if context.memory(|memory| memory.any_popup_open()) {
             context.memory_mut(|memory| memory.close_popup());
+        } else if !self.marked.is_empty() {
+            self.marked.clear();
         } else if self.page == Page::Chat
             && context.data(|data| {
                 data.get_temp::<bool>(crate::ui::components::composer::suggestions_id())

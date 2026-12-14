@@ -25,6 +25,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A new chat can start in the folder another chat works in: from that chat's menu in the sidebar, or with Cmd+Shift+N (Ctrl+Shift+N) while it is open.
 - The chat instructions dialog offers the instructions other chats have, newest first, to start from, so a role written once can be used again.
 - In a workspace, a folder's `CLAUDE.md` is read as its rules where it has no `AGENTS.md`, so a project kept for Claude Code keeps its rules.
+- Several chats can be deleted at once: pick them in the sidebar with Cmd-click (Ctrl-click) or a run of them with Shift-click, and choose Delete from the menu of one of them; after confirming, Undo brings them all back, each in its place, for a few seconds. Esc lets the picked chats go.
 - Copy reply puts the reply on the clipboard formatted as well as in Markdown: pasted into Word, Pages, Google Docs, mail or a chat app it keeps its headings, lists, tables and code, and editors and terminals still get the Markdown. Links keep web and mail addresses only, and pictures go as links, so pasting loads nothing.
 
 - The workspace button's menus offer Show in Finder (Show in File Explorer on Windows, Open in file manager on Linux), opening the chat's folder; a folder that is gone says so.

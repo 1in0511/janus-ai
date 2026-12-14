@@ -2,10 +2,10 @@ use super::JanusApp;
 use crate::domain::Chat;
 use std::time::{Duration, Instant};
 
-/// A chat just deleted, which the notice saying so can put back until `until`.
+/// Chats just deleted, which the notice saying so can put back until `until`: each
+/// with its place in the list when it was taken out, in the order they were.
 pub(super) struct Deleted {
-    pub chat: Chat,
-    pub index: usize,
+    pub chats: Vec<(usize, Chat)>,
     pub until: Instant,
 }
 
@@ -122,9 +122,34 @@ impl JanusApp {
     }
 
     pub(super) fn delete_chat(&mut self, id: u64) {
-        let Some(index) = self.state.chats.iter().position(|chat| chat.id == id) else {
+        self.delete_chats(&[id]);
+    }
+
+    pub(super) fn delete_chats(&mut self, ids: &[u64]) {
+        let mut deleted = Vec::new();
+        for &id in ids {
+            if let Some(chat) = self.take_chat(id) {
+                deleted.push(chat);
+            }
+        }
+        if deleted.is_empty() {
             return;
-        };
+        }
+        self.marked.retain(|id| !ids.contains(id));
+        self.deleted = Some(Deleted {
+            chats: deleted,
+            until: Instant::now() + Duration::from_secs(8),
+        });
+        if self.state.selected.is_some_and(|id| ids.contains(&id)) {
+            self.state.selected = None;
+            self.new_chat();
+        }
+        self.dirty = true;
+    }
+
+    /// Takes a chat out of the list, ending what it had going, with the place it had.
+    fn take_chat(&mut self, id: u64) -> Option<(usize, Chat)> {
+        let index = self.state.chats.iter().position(|chat| chat.id == id)?;
         if self.editing.as_ref().is_some_and(|edit| edit.chat == id) {
             self.editing = None;
         }
@@ -139,27 +164,24 @@ impl JanusApp {
         self.attachment_loads.remove(&id);
         self.links_reading.remove(&id);
         self.links_read.remove(&id);
-        self.deleted = Some(Deleted {
-            chat: self.state.chats.remove(index),
-            index,
-            until: Instant::now() + Duration::from_secs(8),
-        });
-        if self.state.selected == Some(id) {
-            self.state.selected = None;
-            self.new_chat();
-        }
-        self.dirty = true;
+        Some((index, self.state.chats.remove(index)))
     }
 
-    /// Puts back the chat deleted last, while its notice is still up, and opens it.
+    /// Puts back the chats deleted last, while their notice is still up, each in its
+    /// place, and opens the first.
     pub(super) fn undo_delete(&mut self) {
-        let Some(Deleted { chat, index, .. }) = self.deleted.take() else {
+        let Some(Deleted { chats, .. }) = self.deleted.take() else {
             return;
         };
-        let id = chat.id;
-        self.state
-            .chats
-            .insert(index.min(self.state.chats.len()), chat);
-        self.select_chat(id);
+        let first = chats.first().map(|(_, chat)| chat.id);
+        // Last taken out, first put back: each goes where it was when it was taken.
+        for (index, chat) in chats.into_iter().rev() {
+            self.state
+                .chats
+                .insert(index.min(self.state.chats.len()), chat);
+        }
+        if let Some(id) = first {
+            self.select_chat(id);
+        }
     }
 }

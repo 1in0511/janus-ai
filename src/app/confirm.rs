@@ -5,6 +5,8 @@ use eframe::egui;
 /// An action that loses data, held until the user confirms it.
 pub(super) enum Pending {
     DeleteChat(u64),
+    /// Delete the chats picked together in the sidebar.
+    DeleteChats(Vec<u64>),
     /// Restart the selected chat from the user message at `position`, dropping the
     /// `later` exchanges that follow it.
     Restart {
@@ -105,6 +107,15 @@ impl JanusApp {
     pub(super) fn request_delete(&mut self, id: u64) {
         if self.state.chats.iter().any(|chat| chat.id == id) {
             self.confirm = Some(Pending::DeleteChat(id));
+        }
+    }
+
+    pub(super) fn request_delete_many(&mut self, mut ids: Vec<u64>) {
+        ids.retain(|id| self.state.chats.iter().any(|chat| chat.id == *id));
+        match ids.as_slice() {
+            [] => {}
+            [id] => self.request_delete(*id),
+            _ => self.confirm = Some(Pending::DeleteChats(ids)),
         }
     }
 
@@ -321,6 +332,15 @@ impl JanusApp {
                     t!("删除", "Delete"),
                 )
             }
+            Pending::DeleteChats(ids) => (
+                tf!("删除 {} 个对话？", "Delete {} chats?", ids.len()),
+                t!(
+                    "这些对话的全部消息和工具记录都会被删除，之后只能在几秒内撤销。",
+                    "All messages and tool records in these chats will be deleted. Undo is offered for a few seconds afterwards."
+                )
+                .to_owned(),
+                t!("删除", "Delete"),
+            ),
             Pending::Restart {
                 later,
                 edited,
@@ -447,6 +467,7 @@ impl JanusApp {
     fn confirmed(&mut self, pending: Pending) {
         match pending {
             Pending::DeleteChat(id) => self.delete_chat(id),
+            Pending::DeleteChats(ids) => self.delete_chats(&ids),
             Pending::Restart {
                 chat,
                 position,

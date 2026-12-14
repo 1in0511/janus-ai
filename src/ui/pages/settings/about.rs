@@ -232,6 +232,30 @@ fn shortcuts(ui: &mut egui::Ui) {
             ),
         ),
         (
+            t!(
+                "在侧栏中选中多个对话，一起删除",
+                "Pick several chats in the sidebar to delete together"
+            ),
+            {
+                // A modifier as shortcuts show it, before a click instead of a key.
+                let held = |modifiers| {
+                    let shown = format(modifiers, Key::A);
+                    let shown = shown.trim_end_matches('A');
+                    if shown.ends_with('+') {
+                        shown.to_owned()
+                    } else {
+                        format!("{shown} ")
+                    }
+                };
+                let click = t!("点击", "click");
+                format!(
+                    "{}{click} / {}{click}",
+                    held(Modifiers::COMMAND),
+                    held(Modifiers::SHIFT)
+                )
+            },
+        ),
+        (
             t!("在对话中查找", "Find in chat"),
             format(Modifiers::COMMAND, Key::F),
         ),

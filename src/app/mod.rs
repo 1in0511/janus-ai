@@ -145,6 +145,8 @@ pub(crate) struct JanusApp {
     workspace_files: Option<view::WorkspaceFiles>,
     /// The search field, while it has keyboard focus.
     search_focus: Option<eframe::egui::Id>,
+    /// The chats picked in the sidebar to delete together.
+    marked: Vec<u64>,
     /// The find bar over the selected conversation, while it is open.
     find: Option<crate::ui::pages::conversation::Find>,
     /// What to ask of the window manager once the frame runs, if Janus is in the background.
@@ -170,7 +172,7 @@ pub(crate) struct JanusApp {
     /// The window's size and state, saved on exit for the next start.
     window: crate::storage::window::WindowState,
     toast: Option<Toast>,
-    /// The chat deleted last, while the notice offering to undo it is up.
+    /// The chats deleted last, while the notice offering to undo it is up.
     deleted: Option<navigation::Deleted>,
     dirty: bool,
     last_save: Instant,

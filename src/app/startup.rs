@@ -123,6 +123,7 @@ impl JanusApp {
             usage_cache: None,
             workspace_files: None,
             search_focus: None,
+            marked: Vec::new(),
             find: None,
             attention: None,
             unseen: Default::default(),

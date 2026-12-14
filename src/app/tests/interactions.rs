@@ -2112,3 +2112,108 @@ fn a_new_chat_can_start_in_the_folder_another_chat_works_in() {
     assert!(!shown("在此文件夹新建对话"));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn chats_picked_with_cmd_or_shift_are_deleted_together_and_come_back_together() {
+    let mut app = app();
+    for (id, title, updated) in [
+        (2, "Alpha", 400),
+        (3, "Beta", 300),
+        (4, "Gamma", 200),
+        (5, "Delta", 100),
+    ] {
+        let mut chat = Chat::new(id);
+        chat.title = title.into();
+        chat.messages.push(Message::text(Role::User, "hello"));
+        chat.updated_at = updated;
+        app.state.chats.push(chat);
+    }
+    app.next_chat = 6;
+    app.select_chat(2);
+    let order: Vec<u64> = app.state.chats.iter().map(|chat| chat.id).collect();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, modifiers: Modifiers, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                modifiers,
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let pick = |app: &mut JanusApp, modifiers: Modifiers, title: &str| {
+        let output = frame(app, Modifiers::NONE, vec![]);
+        frame(app, modifiers, click(&output, title));
+    };
+    // Cmd adds the open chat with the first one picked, and takes a picked one out.
+    pick(&mut app, Modifiers::COMMAND, "Beta");
+    assert_eq!(app.marked, [2, 3]);
+    pick(&mut app, Modifiers::COMMAND, "Gamma");
+    pick(&mut app, Modifiers::COMMAND, "Alpha");
+    assert_eq!(app.marked, [3, 4]);
+    assert_eq!(app.state.selected, Some(2), "picking opens nothing");
+    // A plain click opens a chat and lets the picked ones go; Shift picks a run.
+    pick(&mut app, Modifiers::NONE, "Beta");
+    assert!(app.marked.is_empty());
+    assert_eq!(app.state.selected, Some(3));
+    pick(&mut app, Modifiers::SHIFT, "Delta");
+    assert_eq!(app.marked, [3, 4, 5]);
+    pick(&mut app, Modifiers::SHIFT, "Gamma");
+    assert_eq!(app.marked, [3, 4], "a run from the chat picked first");
+    // Their menu deletes them all, once confirmed.
+    let output = frame(&mut app, Modifiers::NONE, vec![]);
+    let mut events = click(&output, "Gamma");
+    for event in &mut events {
+        if let egui::Event::PointerButton { button, .. } = event {
+            *button = egui::PointerButton::Secondary;
+        }
+    }
+    frame(&mut app, Modifiers::NONE, events);
+    let output = frame(&mut app, Modifiers::NONE, vec![]);
+    frame(&mut app, Modifiers::NONE, click(&output, "删除 2 个对话"));
+    assert!(app.state.chats.iter().any(|chat| chat.id == 4), "not yet");
+    app.confirm_pending();
+    let left: Vec<u64> = app.state.chats.iter().map(|chat| chat.id).collect();
+    assert!(!left.contains(&3) && !left.contains(&4), "{left:?}");
+    assert!(left.contains(&2) && left.contains(&5));
+    assert!(app.marked.is_empty());
+    assert_ne!(app.state.selected, Some(3), "the open chat went with them");
+    // Undo puts both back where they were.
+    app.undo_delete();
+    let back: Vec<u64> = app
+        .state
+        .chats
+        .iter()
+        .map(|chat| chat.id)
+        .filter(|id| order.contains(id))
+        .collect();
+    assert_eq!(back, order);
+    assert_eq!(app.state.selected, Some(3));
+}
+
+#[test]
+fn escape_lets_chats_picked_in_the_sidebar_go() {
+    let mut app = app();
+    app.marked = vec![1, 2];
+    let context = egui::Context::default();
+    let _ = context.run(
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |context| app.escape(context),
+    );
+    assert!(app.marked.is_empty());
+}

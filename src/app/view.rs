@@ -144,6 +144,7 @@ impl JanusApp {
                 search: &mut self.search,
                 matches: matches.as_deref(),
                 search_focus: &mut self.search_focus,
+                marked: &mut self.marked,
             },
         );
         if self.question_open() {
@@ -186,6 +187,7 @@ impl JanusApp {
             }
             Some(sidebar::Action::ExportMarkdown(id)) => self.export_markdown(id),
             Some(sidebar::Action::Delete(id)) => self.request_delete(id),
+            Some(sidebar::Action::DeleteMany(ids)) => self.request_delete_many(ids),
             None => {}
         }
     }
@@ -819,7 +821,10 @@ impl JanusApp {
             self.deleted = None;
             return;
         }
-        let message = tf!("已删除“{}”", "Deleted “{}”", deleted.chat.title);
+        let message = match deleted.chats.as_slice() {
+            [(_, chat)] => tf!("已删除“{}”", "Deleted “{}”", chat.title),
+            chats => tf!("已删除 {} 个对话", "Deleted {} chats", chats.len()),
+        };
         let enabled = !self.dialog_open() && !self.question_open();
         if toast::undo(context, openness, &message, remaining, lift, enabled) {
             self.undo_delete();

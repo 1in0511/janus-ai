@@ -29,6 +29,9 @@ pub(crate) struct SidebarState<'a> {
     pub matches: Option<&'a [u64]>,
     /// Set to the search field while it has keyboard focus, for Escape to clear it.
     pub search_focus: &'a mut Option<egui::Id>,
+    /// The chats picked with Cmd (Ctrl) or Shift held, to delete together, in the order
+    /// they were picked.
+    pub marked: &'a mut Vec<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +54,8 @@ pub(crate) enum Action {
     CopyMarkdown(u64),
     ExportMarkdown(u64),
     Delete(u64),
+    /// Delete the chats picked together.
+    DeleteMany(Vec<u64>),
     /// A new chat in this folder, the one a chat works in.
     NewChatIn(std::path::PathBuf),
 }
@@ -219,6 +224,10 @@ pub(crate) fn show(
                 });
             ui.add_space(8.);
             let chats = listed(state.chats, state.matches);
+            // Only chats in the list stay picked, so a delete takes no chat out of view.
+            state
+                .marked
+                .retain(|id| chats.iter().any(|chat| chat.id == *id));
             if chats.is_empty() && state.matches.is_some() {
                 ui.add_space(10.);
                 ui.label(
@@ -242,7 +251,7 @@ pub(crate) fn show(
                 let visible = ui.clip_rect();
                 let step = row_height + ui.spacing().item_spacing.y;
                 let mut skipped = 0.;
-                for chat in &chats {
+                for (place, chat) in chats.iter().enumerate() {
                     let id = chat.id;
                     let title = &chat.title;
                     let group = Group::of(chat, now, offset);
@@ -259,9 +268,45 @@ pub(crate) fn show(
                         continue;
                     }
                     ui.add_space(std::mem::take(&mut skipped));
-                    let response = row(ui, id, title, selected, row_height);
+                    // While chats are picked, they are the ones shown as chosen.
+                    let shown = if state.marked.is_empty() {
+                        selected
+                    } else {
+                        state.marked.contains(&id)
+                    };
+                    let response = row(ui, id, title, shown, row_height);
                     if response.clicked() {
-                        action = Some(Action::Select(id));
+                        let modifiers = ui.input(|input| input.modifiers);
+                        let open = state.selected.filter(|_| state.page == Page::Chat);
+                        if modifiers.shift {
+                            // From the chat picked first, which stays first.
+                            let anchor = state.marked.first().copied().or(open);
+                            let from = anchor
+                                .and_then(|anchor| chats.iter().position(|c| c.id == anchor))
+                                .unwrap_or(place);
+                            let (low, high) = (from.min(place), from.max(place));
+                            *state.marked = chats[low..=high].iter().map(|c| c.id).collect();
+                            if from > place {
+                                state.marked.reverse();
+                            }
+                        } else if modifiers.command {
+                            // The chat open is picked with the first one, as a file
+                            // manager keeps the file chosen when another is added.
+                            if state.marked.is_empty()
+                                && let Some(open) = open.filter(|open| *open != id)
+                                && chats.iter().any(|c| c.id == open)
+                            {
+                                state.marked.push(open);
+                            }
+                            if let Some(at) = state.marked.iter().position(|m| *m == id) {
+                                state.marked.remove(at);
+                            } else {
+                                state.marked.push(id);
+                            }
+                        } else {
+                            state.marked.clear();
+                            action = Some(Action::Select(id));
+                        }
                     }
                     let activity = state.activity.get(&id).copied();
                     if let Some(activity) = activity {
@@ -309,19 +354,27 @@ pub(crate) fn show(
                     }
                     // The same items whether or not the first one is there.
                     let shift = usize::from(chat.workspace.is_some());
-                    match atoms::context_menu(ui, &response, &items) {
-                        Some(0) if shift == 1 => {
-                            action = chat.workspace.clone().map(Action::NewChatIn);
+                    if state.marked.len() > 1 && state.marked.contains(&id) {
+                        let label = tf!("删除 {} 个对话", "Delete {} chats", state.marked.len());
+                        let items = [MenuItem::new(&label, Icon::Trash).destructive()];
+                        if atoms::context_menu(ui, &response, &items) == Some(0) {
+                            action = Some(Action::DeleteMany(state.marked.clone()));
                         }
-                        Some(index) => match index - shift {
-                            0 => action = Some(Action::Rename(id, title.clone())),
-                            1 => action = Some(Action::Pin(id, !chat.pinned)),
-                            2 => action = Some(Action::CopyMarkdown(id)),
-                            3 => action = Some(Action::ExportMarkdown(id)),
-                            4 => action = Some(Action::Delete(id)),
-                            _ => {}
-                        },
-                        None => {}
+                    } else {
+                        match atoms::context_menu(ui, &response, &items) {
+                            Some(0) if shift == 1 => {
+                                action = chat.workspace.clone().map(Action::NewChatIn);
+                            }
+                            Some(index) => match index - shift {
+                                0 => action = Some(Action::Rename(id, title.clone())),
+                                1 => action = Some(Action::Pin(id, !chat.pinned)),
+                                2 => action = Some(Action::CopyMarkdown(id)),
+                                3 => action = Some(Action::ExportMarkdown(id)),
+                                4 => action = Some(Action::Delete(id)),
+                                _ => {}
+                            },
+                            None => {}
+                        }
                     }
                     // The title, the folder the chat works in, and what is going on, put
                     // together only for the row under the pointer.
