@@ -184,6 +184,32 @@ fn a_picture_on_the_request_does_not_fold_its_rounds() {
 }
 
 #[test]
+fn the_same_call_twice_in_one_round_runs_once() {
+    let write = json!({"path": "log.txt", "content": "line\n", "append": true});
+    let spaced = r#"{ "append": true, "content": "line\n", "path": "log.txt" }"#;
+    let round = json!({"choices":[{"message":{"tool_calls":[
+        {"id":"c1","type":"function","function":{"name":"write_file","arguments":write.to_string()}},
+        {"id":"c2","type":"function","function":{"name":"write_file","arguments":spaced}},
+        {"id":"c3","type":"function","function":{"name":"read_file","arguments":json!({"path":"log.txt"}).to_string()}}
+    ]},"finish_reason":"tool_calls"}]})
+    .to_string();
+    let (result, sent) = drive(
+        vec![round, answer("done")],
+        vec![Message::text(Role::User, "log it")],
+        &[],
+    );
+    assert_eq!(result.unwrap(), "done");
+    let results = tool_results(&sent[1]);
+    assert_eq!(results.len(), 3, "{results:?}");
+    assert!(
+        results[1].contains("not_run") && results[1].contains("tool:"),
+        "{results:?}"
+    );
+    // The file was written once.
+    assert!(results[2].contains(r#""total_lines":1"#), "{results:?}");
+}
+
+#[test]
 fn parallel_calls_share_one_round_so_it_fits_a_small_window() {
     // Six parallel 400-line reads, about 75 KiB together: more than the default 32K
     // window holds. The latest round is never folded, so its results must shrink to

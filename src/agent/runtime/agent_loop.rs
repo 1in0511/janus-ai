@@ -70,12 +70,12 @@ const FRAME_TOKENS_MIN: usize = 2048;
 
 /// Sent as the last message of the round before the final one, so results the user
 /// asked for (a file to write, say) can still be saved with tools.
-const SAVE_NOW: &str = "Only one more round of tool calls is allowed for this request. Use it to \
+pub(super) const SAVE_NOW: &str = "Only one more round of tool calls is allowed for this request. Use it to \
 save the results you were asked to produce, such as files to write, even if they are \
 incomplete. After that you must reply without calling tools.";
 
 /// Sent as the last message of the final round.
-const WRAP_UP: &str = "This is the last model call allowed for this request. Do not call any \
+pub(super) const WRAP_UP: &str = "This is the last model call allowed for this request. Do not call any \
 tools. Reply to the user now: what you completed, what is still unfinished, and the next \
 step you recommend.";
 
@@ -367,14 +367,30 @@ fn inline(output: &str, reference: &str, cap: usize) -> String {
     // own, so small fields such as exit_code, total_lines or next_page_arguments stay
     // visible however long stdout or content is.
     if let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(output) {
+        // Each string weighs as it is written, escapes included: JSON or coloured
+        // output in a field is largely `\"`, `\n` and `\u001b`, which counted as the
+        // object's own would leave its fields no room at all.
+        let written = |text: &str| weight(&Value::from(text).to_string()).saturating_sub(2);
         let mut strings: Vec<(String, usize)> = fields
             .iter()
-            .filter_map(|(key, value)| value.as_str().map(|s| (key.clone(), weight(s))))
+            .filter_map(|(key, value)| value.as_str().map(|s| (key.clone(), written(s))))
             .collect();
         strings.sort_by_key(|(_, len)| *len);
-        let total: usize = strings.iter().map(|(_, len)| len).sum();
+        let skeleton = Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| {
+                    let value = if value.is_string() {
+                        Value::from("")
+                    } else {
+                        value.clone()
+                    };
+                    (key.clone(), value)
+                })
+                .collect(),
+        );
         // Shorter fields stay whole; what they leave over is shared by the longer.
-        let mut room = cap.saturating_sub(weight(output).saturating_sub(total));
+        let mut room = cap.saturating_sub(weight(&skeleton.to_string()));
         let mut remaining = strings.len();
         for (key, len) in strings {
             let allowed = len.min(room / remaining);
@@ -382,7 +398,9 @@ fn inline(output: &str, reference: &str, cap: usize) -> String {
             room -= allowed;
             if allowed < len {
                 let text = fields.get(&key).and_then(Value::as_str).unwrap_or_default();
-                let clipped = clip(text, allowed, reference);
+                // `clip` weighs the text as it is: its escapes take the rest.
+                let plain = (allowed as u128 * weight(text) as u128 / len as u128) as usize;
+                let clipped = clip(text, plain, reference);
                 fields.insert(key, Value::String(clipped));
             }
         }
@@ -533,6 +551,15 @@ fn repeat_note(rounds: &[Round], call: &ToolCall, output: String) -> String {
         })
         .count();
     if same >= 2 { with_note } else { output }
+}
+
+/// Whether two calls name the same tool with the same arguments, however their JSON
+/// is spaced or ordered.
+pub(super) fn same_call(a: &ToolCall, b: &ToolCall) -> bool {
+    a.name == b.name
+        && (a.arguments == b.arguments
+            || serde_json::from_str::<Value>(&a.arguments)
+                .is_ok_and(|first| serde_json::from_str::<Value>(&b.arguments).ok() == Some(first)))
 }
 
 /// Whether `value`, down to `depth` levels, reports a process still starting or running.
@@ -1355,6 +1382,19 @@ pub(super) async fn run(
         let mut exchanges: Vec<Exchange> = Vec::new();
         let mut calls_left = std::mem::take(&mut turn.calls).into_iter().peekable();
         while let Some(call) = calls_left.next() {
+            // The same call twice in one round, as a model repeating itself makes it,
+            // runs once: an issue filed or a message sent twice cannot be taken back.
+            if let Some(first) = exchanges.iter().find(|done| same_call(&done.call, &call)) {
+                reporter.tool_started(&call);
+                let output = json!({ "not_run": format!(
+                    "The same call as tool:{} earlier in this round, which ran; its result is that one's.",
+                    first.index
+                ) })
+                .to_string();
+                reporter.tool_finished(&call, &output, None);
+                exchanges.push(Exchange::new(calls + exchanges.len(), call, output, share));
+                continue;
+            }
             // Calls that wait on the network and need no approval, side by side in the
             // round, run at the same time: five pages take as long as the slowest.
             let alongside = |call: &ToolCall| {
@@ -1366,7 +1406,9 @@ pub(super) async fn run(
                 // and search engines turn away bursts.
                 let mut group = vec![call];
                 while group.len() < MAX_AT_ONCE
-                    && let Some(next) = calls_left.next_if(|next| alongside(next))
+                    && let Some(next) = calls_left.next_if(|next| {
+                        alongside(next) && !group.iter().any(|call| same_call(call, next))
+                    })
                 {
                     group.push(next);
                 }

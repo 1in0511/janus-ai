@@ -358,6 +358,46 @@ fn dense_text_is_cut_to_the_same_estimated_tokens_as_ascii() {
 }
 
 #[test]
+fn json_or_coloured_text_inside_a_result_keeps_its_share_of_the_cap() {
+    // An MCP tool's pretty-printed JSON, wrapped as a string, and build output in
+    // colour: mostly quotes, line breaks and escape codes once written as JSON.
+    let records: Vec<Value> = (0..3000)
+        .map(
+            |i| json!({"id": i, "title": format!("Issue {i}"), "state": "open", "labels": ["bug"]}),
+        )
+        .collect();
+    let pretty = serde_json::to_string_pretty(&records).unwrap();
+    let coloured: String = (0..2000)
+        .map(|i| format!("\u{1b}[32m   Compiling\u{1b}[0m crate{i} v0.1.0\n"))
+        .collect();
+    for (output, field) in [
+        (json!({"result": pretty}).to_string(), "result"),
+        (
+            json!({"exit_code": 0, "stdout": coloured}).to_string(),
+            "stdout",
+        ),
+    ] {
+        for cap in [4096, 16 * 1024, 32 * 1024] {
+            let shown = inline(&output, "tool:7", cap);
+            assert!(
+                weight(&shown) <= cap + cap / 4,
+                "{} at {cap}",
+                weight(&shown)
+            );
+            let value: Value = serde_json::from_str(&shown).unwrap();
+            let kept = value[field].as_str().unwrap();
+            let (head, rest) = kept.split_once("\n[... ").unwrap();
+            let tail = rest.split_once("...]\n").unwrap().1;
+            assert!(
+                head.len() + tail.len() > cap / 3,
+                "{field} kept {} of {cap}",
+                head.len() + tail.len()
+            );
+        }
+    }
+}
+
+#[test]
 fn a_clipped_json_result_stays_valid_json_and_keeps_each_field_whole_at_its_ends() {
     let stdout = mixed(400);
     let stderr = "错误：".repeat(3000);

@@ -2,7 +2,10 @@
 //! as for any such chat, with the servers' tools offered and each round's calls and
 //! results added to it as they happen. Later requests send those rounds again from the
 //! chat's record, as they do for every reply that called tools.
-use super::{Reply, agent_loop::stream_round};
+use super::{
+    Reply,
+    agent_loop::{SAVE_NOW, WRAP_UP, same_call, stream_round},
+};
 use crate::{
     agent::{SessionTools, reporter::Reporter, tools::Interaction},
     domain::{
@@ -56,10 +59,27 @@ pub(super) async fn run(
     // Where the messages that carry the tools' pictures are, from `first`, oldest first.
     let mut pictures: Vec<usize> = Vec::new();
     for round in 1..=MAX_ROUNDS {
+        let last = round == MAX_ROUNDS;
+        // The round before the last is told to save what it must, and the last to
+        // reply without tools, as in a chat with a workspace.
+        let closing = if last {
+            Some(WRAP_UP)
+        } else if round == MAX_ROUNDS - 1 {
+            Some(SAVE_NOW)
+        } else {
+            None
+        };
         let mut refitted = false;
         let (mut turn, estimate) = loop {
             let (body, estimate) = loop {
-                let mut body = inference::request_body(settings, &messages);
+                let mut body = match closing {
+                    Some(note) => {
+                        let mut sent = messages.clone();
+                        sent.push(Message::text(Role::User, note));
+                        inference::request_body(settings, &sent)
+                    }
+                    None => inference::request_body(settings, &messages),
+                };
                 body["tools"] = specs.clone();
                 if let Some(interaction) = interaction {
                     body["_janus_cache_key"] =
@@ -120,9 +140,35 @@ pub(super) async fn run(
             }
             return Ok(Outcome::Done);
         }
+        if last {
+            // The last round still asked for tools. Its calls are not run; whatever it
+            // said, already shown, is the reply.
+            reporter.calls_not_run(t!(
+                "已到本次请求的轮数上限，这次调用没有执行",
+                "The request reached its round limit, so this call did not run"
+            ));
+            if turn.text.trim().is_empty() {
+                break;
+            }
+            return Ok(Outcome::Done);
+        }
         let mut results = Vec::new();
         let mut images = Vec::new();
-        for call in &turn.calls {
+        for (position, call) in turn.calls.iter().enumerate() {
+            // The same call twice in one round runs once, as with a workspace.
+            if turn.calls[..position]
+                .iter()
+                .any(|earlier| same_call(earlier, call))
+            {
+                reporter.tool_started(call);
+                let output = json!({
+                    "not_run": "The same call ran earlier in this round; its result is that one's."
+                })
+                .to_string();
+                reporter.tool_finished(call, &output, None);
+                results.push(output);
+                continue;
+            }
             reporter.tool_started(call);
             if tools.needs_approval(&call.name, interaction.map(|i| i.request)) {
                 reporter.tool_waiting(call);

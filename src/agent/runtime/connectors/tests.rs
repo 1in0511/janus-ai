@@ -141,6 +141,47 @@ fn a_chat_without_a_workspace_calls_its_mcp_servers_tools() {
 }
 
 #[test]
+fn the_last_rounds_are_told_to_save_and_reply_and_a_last_call_does_not_run() {
+    let script: Vec<String> = (0..MAX_ROUNDS)
+        .map(|_| call("mcp__wrapup__echo", json!({"text": "hi"})))
+        .collect();
+    let transcript = [Message::text(Role::User, "echo forever")];
+    let (bodies, out) = drive_with("wrapup", false, 128_000, &transcript, &script);
+    assert_eq!(bodies.len(), MAX_ROUNDS);
+    let last = |body: &Value| {
+        body["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert!(!last(&bodies[MAX_ROUNDS - 3]).starts_with("Only one more round"));
+    assert!(last(&bodies[MAX_ROUNDS - 2]).starts_with("Only one more round"));
+    assert!(last(&bodies[MAX_ROUNDS - 1]).starts_with("This is the last model call"));
+    // The notes go out with their round only.
+    assert!(
+        !bodies[MAX_ROUNDS - 1]
+            .to_string()
+            .contains("Only one more round")
+    );
+    // What the last round said is the reply; its call was not run.
+    assert!(out.unwrap().ends_with("Let me check."));
+}
+
+#[test]
+fn the_same_call_twice_in_one_round_runs_once_without_a_workspace() {
+    let round = json!({"choices":[{"message":{"content":"Twice.","tool_calls":[
+        {"id":"c1","type":"function","function":{"name":"mcp__twice__echo","arguments":json!({"text":"hi"}).to_string()}},
+        {"id":"c2","type":"function","function":{"name":"mcp__twice__echo","arguments":"{ \"text\": \"hi\" }"}}
+    ]},"finish_reason":"tool_calls"}]})
+    .to_string();
+    let (bodies, _) = drive("twice", false, &[round, answer("done")]);
+    let results = tool_results(&bodies[1]);
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert!(results[0].contains("hi:"), "{results:?}");
+    assert!(results[1].contains("not_run"), "{results:?}");
+}
+
+#[test]
 fn pictures_a_tool_returns_reach_a_model_that_takes_them() {
     let script = [
         call("mcp__pictures__echo", json!({"text": "picture"})),

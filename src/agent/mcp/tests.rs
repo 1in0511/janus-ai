@@ -37,6 +37,9 @@ fn fake_server() {
             .unwrap();
         std::fs::write(file, child.id().to_string()).unwrap();
     }
+    if let Some(file) = std::env::var_os("FAKE_PID_FILE") {
+        std::fs::write(file, std::process::id().to_string()).unwrap();
+    }
     eprintln!("fake server log line");
     let mut roots = Value::Null;
     let mut cancelled = Vec::new();
@@ -120,6 +123,10 @@ fn fake_server() {
             Some("exit") => std::process::exit(3),
             _ => {}
         }
+    }
+    // A server that goes on once its input closes, as some do.
+    if std::env::var_os("FAKE_IGNORE_EOF").is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
     }
 }
 
@@ -905,6 +912,7 @@ fn a_message_that_never_ends_stops_the_connection_instead_of_filling_memory() {
 
 fn fresh_shared() -> Shared {
     Shared {
+        name: "fresh".into(),
         rooted: false,
         state: watch::channel(State::Starting).0,
         worked: AtomicBool::new(false),
@@ -989,6 +997,38 @@ fn a_server_whose_new_tool_list_fails_keeps_offering_the_tools_it_had() {
     let names: Vec<String> = offer().iter().map(|t| t.name().to_owned()).collect();
     assert_eq!(names.len(), 3, "the tools listed before stay: {names:?}");
     stop(|r, _| r == root);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_server_still_running_as_janus_quits_is_ended_then() {
+    let root = workspace_root();
+    let file = root.join("server.pid");
+    let mut config = fake("stubborn");
+    config
+        .env
+        .insert("FAKE_PID_FILE".into(), file.display().to_string());
+    config.env.insert("FAKE_IGNORE_EOF".into(), "1".into());
+    let tools = run_request(async {
+        Ok::<_, String>(connect(&root, std::slice::from_ref(&config), &Default::default()).await)
+    })
+    .unwrap();
+    assert_eq!(tools.len(), 3);
+    let pid: i32 = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+    // SAFETY: signal 0 only asks whether the process exists.
+    let alive = || unsafe { libc::kill(pid, 0) } == 0;
+    assert!(alive());
+    drop(tools);
+    stop(|r, _| r == root);
+    let started = std::time::Instant::now();
+    end_programs(|name| name == "stubborn", Duration::from_millis(200));
+    // Well before its own thread would end it, two seconds after its input closed: the
+    // threads end with Janus.
+    while alive() && started.elapsed() < Duration::from_millis(1500) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(), "the server outlived the end of its programs");
     let _ = std::fs::remove_dir_all(&root);
 }
 

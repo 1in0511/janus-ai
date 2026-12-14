@@ -155,6 +155,12 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Tool calls and MCP servers, from a review of the agent loop:
+  - A tool result holding JSON, as many MCP servers return, or build output in colour, could reach the model as only an "omitted" marker: the quotes, line breaks and escape codes it is written with counted against the room of the result itself. Each field now weighs as it is written and keeps its share.
+  - The same call twice in one round, as a model repeating itself makes it, ran twice: an issue filed or a message sent twice. It now runs once, and the copy is told so.
+  - In a chat without a workspace, the last of the 50 rounds ran its calls and then stopped with no reply. As with a workspace, the round before it is told to save its work and the last to reply without tools.
+  - MCP servers still running as Janus quit were left behind with what they had started, as a browser. They are given a moment and then ended with it; on Windows a stopped server's whole process tree ends, not only `npx.cmd`.
+
 - Document readers, from a review of them with damaged and crafted files:
   - A Word, Excel, PowerPoint, OpenDocument, EPUB, e-mail or archive file over 10 MB added from disk was cut at 10 MB and then called damaged or encrypted; such files, kept as their text, are now taken up to 50 MB.
   - An Excel cell naming a shared string past the first megabyte of them came out blank, as Excel keeps strings in the order they were first typed; they are read further now, as for `.xls`.

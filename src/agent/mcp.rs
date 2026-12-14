@@ -81,6 +81,8 @@ pub(crate) enum State {
 }
 
 struct Shared {
+    /// The server's name in the settings.
+    name: String,
     /// Whether the server works for a workspace, offered as its root; a server for chats
     /// without one is told of no root, so it keeps to the folders it was set up with.
     rooted: bool,
@@ -129,6 +131,21 @@ pub(crate) struct RemoteTool {
 
 type Key = (PathBuf, McpServer);
 static SERVERS: LazyLock<Mutex<HashMap<Key, Arc<Server>>>> = LazyLock::new(Default::default);
+
+/// The programs of servers still running, by process id, with their servers' names:
+/// their threads end with Janus, so what is left when it quits is ended here.
+static PROGRAMS: LazyLock<Mutex<HashMap<u32, String>>> = LazyLock::new(Default::default);
+
+/// A program in `PROGRAMS` while its server's thread looks after it.
+struct Running(Option<u32>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            PROGRAMS.locked().remove(&pid);
+        }
+    }
+}
 /// The server and tool each name offered stands for, as the interface shows them: the
 /// name may have lost characters, as one in Chinese does.
 static OFFERED: LazyLock<Mutex<HashMap<String, (String, String)>>> =
@@ -343,9 +360,57 @@ pub(crate) fn address(config: &McpServer) -> String {
         .unwrap_or_else(|| config.url.clone())
 }
 
-/// Stops every server, when Janus quits.
+/// Stops every server, when Janus quits. Their threads end with Janus, so a program
+/// that has not ended on its own a moment after its input closes is ended here, with
+/// what it started.
 pub(crate) fn shutdown() {
     stop(|_, _| true);
+    end_programs(|_| true, Duration::from_secs(1));
+}
+
+/// Waits up to `grace` for the programs of the servers `named` to end, then ends those
+/// still running.
+fn end_programs(named: impl Fn(&str) -> bool, grace: Duration) {
+    let left = || -> Vec<u32> {
+        PROGRAMS
+            .locked()
+            .iter()
+            .filter(|(_, name)| named(name))
+            .map(|(pid, _)| *pid)
+            .collect()
+    };
+    let deadline = Instant::now() + grace;
+    while !left().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for pid in left() {
+        end_tree(pid);
+    }
+}
+
+/// Ends a server's program and what it started: its process group on Unix, as it was
+/// started in one of its own, and its process tree on Windows, where `npx.cmd` or
+/// `uvx.exe` is only the launcher of the program that serves.
+fn end_tree(pid: u32) {
+    #[cfg(unix)]
+    if let Ok(group) = i32::try_from(pid) {
+        // SAFETY: the program was started in a group of its own, whose id is its pid;
+        // a negative pid signals that group.
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(0x0800_0000)
+            .status();
+    }
 }
 
 fn stop(matches: impl Fn(&Path, &McpServer) -> bool) {
@@ -627,6 +692,7 @@ type Serve = Box<
 fn launch(config: McpServer, address: String, rooted: bool, serve: Serve) -> Arc<Server> {
     let (outgoing, receiver) = mpsc::unbounded_channel();
     let shared = Arc::new(Shared {
+        name: config.name.clone(),
         rooted,
         state: watch::channel(State::Starting).0,
         worked: AtomicBool::new(false),
@@ -679,6 +745,9 @@ async fn serve(
         Err(error) => return error,
     };
     let mut child = connection.child;
+    let _running = Running(child.as_ref().and_then(|child| child.id()).inspect(|&pid| {
+        PROGRAMS.locked().insert(pid, shared.name.clone());
+    }));
     let stderr = Arc::new(Mutex::new(String::new()));
     if let Some(mut source) = connection.stderr {
         let stderr = stderr.clone();
@@ -710,25 +779,26 @@ async fn serve(
     );
     let reason = connected(handshake, pump, shared).await;
     if let Some(child) = &mut child {
-        #[cfg(unix)]
-        let group = child.id();
+        let pid = child.id();
         // Its input is closed by now: a server that ends then has a moment to finish.
         if tokio::time::timeout(Duration::from_secs(2), child.wait())
             .await
             .is_err()
         {
+            // With what it started: on Windows, killing `npx.cmd` alone leaves the
+            // server it ran.
+            #[cfg(windows)]
+            if let Some(pid) = pid {
+                end_tree(pid);
+            }
             let _ = child.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
         }
         // What it started in its group ends too, such as the server npx or uvx ran, or
         // the browser that server opened.
         #[cfg(unix)]
-        if let Some(group) = group.and_then(|pid| i32::try_from(pid).ok()) {
-            // SAFETY: the program was started in a group of its own, whose id is its pid;
-            // a negative pid signals that group.
-            unsafe {
-                libc::kill(-group, libc::SIGKILL);
-            }
+        if let Some(pid) = pid {
+            end_tree(pid);
         }
     }
     // Give the reader a moment to take in what the program said on its way out.
