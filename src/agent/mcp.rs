@@ -360,6 +360,22 @@ pub(crate) fn address(config: &McpServer) -> String {
         .unwrap_or_else(|| config.url.clone())
 }
 
+/// Stops the servers started for `root`, once no chat works there: each holds its
+/// program, and what that started, until Janus quits otherwise.
+pub(crate) fn stop_root(root: &Path) {
+    // Tests running alongside share the servers kept for no folder.
+    if cfg!(test) && root.as_os_str().is_empty() {
+        return;
+    }
+    stop(|running, _| running == root);
+}
+
+/// Whether a server is kept for `root`.
+#[cfg(test)]
+pub(crate) fn serves(root: &Path) -> bool {
+    SERVERS.locked().keys().any(|(running, _)| running == root)
+}
+
 /// Stops every server, when Janus quits. Their threads end with Janus, so a program
 /// that has not ended on its own a moment after its input closes is ended here, with
 /// what it started.

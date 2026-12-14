@@ -1822,3 +1822,26 @@ fn a_sidebar_menu_stays_with_its_chat_while_the_list_scrolls() {
         .collect();
     assert_eq!(pinned, [target]);
 }
+
+#[test]
+fn a_folder_s_mcp_servers_stop_once_no_chat_there_uses_them() {
+    let mut app = app();
+    let root = crate::workspace::fixture();
+    let mut second = crate::domain::Chat::new(2);
+    second.set_workspace(Some(root.clone()));
+    app.state.chats[0].set_workspace(Some(root.clone()));
+    app.state.chats.push(second);
+    for id in [1, 2] {
+        let tools = SessionTools::new(Workspace::open(&root).unwrap());
+        tools.set_mcp(&[crate::agent::mcp::tests::fake("folder-servers")]);
+        crate::agent::run_request(tools.prepare()).unwrap();
+        app.tool_sessions.insert(id, tools);
+    }
+    assert!(crate::agent::mcp::serves(&root));
+    // Another chat there still uses them.
+    app.delete_chat(1);
+    assert!(crate::agent::mcp::serves(&root));
+    app.delete_chat(2);
+    assert!(!crate::agent::mcp::serves(&root));
+    let _ = std::fs::remove_dir_all(&root);
+}

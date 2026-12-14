@@ -23,7 +23,7 @@ impl JanusApp {
                     let id = self.state.chats[index].id;
                     self.questions.remove(&id);
                     if let Some(tools) = self.tool_sessions.remove(&id) {
-                        tools.shutdown();
+                        self.release_tools(&tools);
                     }
                 }
                 self.state.chats[index].set_workspace(workspace.map(|workspace| workspace.root));

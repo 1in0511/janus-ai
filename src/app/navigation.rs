@@ -76,6 +76,20 @@ impl JanusApp {
         self.dirty = true;
     }
 
+    /// Ends a chat's tools, and the MCP servers of its folder once no other chat's
+    /// tools use them; a later request there starts them again.
+    pub(super) fn release_tools(&self, tools: &crate::agent::SessionTools) {
+        tools.shutdown();
+        let root = tools.mcp_root();
+        if !self
+            .tool_sessions
+            .values()
+            .any(|other| other.mcp_root() == root)
+        {
+            crate::agent::mcp::stop_root(&root);
+        }
+    }
+
     pub(super) fn delete_chat(&mut self, id: u64) {
         let Some(index) = self.state.chats.iter().position(|chat| chat.id == id) else {
             return;
@@ -85,7 +99,7 @@ impl JanusApp {
         }
         self.stop(id);
         if let Some(tools) = self.tool_sessions.remove(&id) {
-            tools.shutdown();
+            self.release_tools(&tools);
         }
         // Files dropped while it was reading, such as a large pasted picture, would stay
         // in memory until quitting.

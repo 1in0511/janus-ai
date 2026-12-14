@@ -218,7 +218,7 @@ impl JanusApp {
             .is_some_and(|tools| tools.connectors_only() != workspace.is_none())
             && let Some(tools) = self.tool_sessions.remove(&id)
         {
-            tools.shutdown();
+            self.release_tools(&tools);
         }
         let tools = match &workspace {
             Some(workspace) => Some(

@@ -127,6 +127,13 @@ impl SessionTools {
     pub(crate) fn connectors_only(&self) -> bool {
         self.0.connectors_only
     }
+    /// The folder its MCP servers are kept for: none for a chat without a workspace.
+    pub(crate) fn mcp_root(&self) -> std::path::PathBuf {
+        match self.0.connectors_only {
+            true => std::path::PathBuf::new(),
+            false => self.0.workspace.root.clone(),
+        }
+    }
     fn with(workspace: Workspace, connectors_only: bool) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self(Arc::new(Inner {
@@ -451,11 +458,7 @@ impl SessionTools {
             Vec::new()
         } else {
             let network = self.0.network.locked().clone();
-            let root = match self.0.connectors_only {
-                true => std::path::PathBuf::new(),
-                false => self.0.workspace.root.clone(),
-            };
-            super::mcp::connect(&root, &servers, &network).await
+            super::mcp::connect(&self.mcp_root(), &servers, &network).await
         };
         *self.0.remote.locked() = remote.into_iter().map(Arc::new).collect();
         let workspace = self.0.workspace.clone();
