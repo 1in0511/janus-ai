@@ -63,6 +63,87 @@ fn pictures_out_of_view_for_a_while_are_forgotten_and_load_again_when_drawn() {
 }
 
 #[test]
+fn a_small_copy_out_of_view_for_a_while_lets_go_of_the_bytes_it_was_made_from() {
+    // A card of a picture not yet sent hands its bytes over in memory each frame it is
+    // shown; once it is gone, nothing else would let go of them.
+    let context = egui::Context::default();
+    install(&context);
+    let source = "bytes://attachments/unsent";
+    let uri = thumbnail(source, "image/png").unwrap();
+    let bytes = picture(image::ImageFormat::Png);
+    let frame = |time: f64, show: bool| {
+        let _ = context.run(
+            egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            },
+            |context| {
+                if show {
+                    drawn(context, &uri);
+                    context.include_bytes(source, bytes.clone());
+                    let _ = egui::Image::new(&uri).load_for_size(context, egui::vec2(64., 64.));
+                }
+                release_unseen(context);
+            },
+        );
+    };
+    let held = |kind: &str| -> usize {
+        let loaders = context.loaders();
+        match kind {
+            "bytes" => loaders.bytes.lock().iter().map(|l| l.byte_size()).sum(),
+            _ => loaders.texture.lock().iter().map(|l| l.byte_size()).sum(),
+        }
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut time = 0.;
+    while held("textures") == 0 {
+        assert!(std::time::Instant::now() < deadline, "the copy was shown");
+        frame(time, true);
+        time += 0.01;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(held("bytes"), bytes.len());
+    frame(40., false);
+    assert_eq!((held("bytes"), held("textures")), (0, 0));
+}
+
+#[test]
+fn a_phone_photo_stored_on_its_side_is_shown_as_it_was_taken() {
+    // A phone stores a photo taken upright as a landscape one, with a note to turn it.
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(60, 20, image::Rgb([200, 200, 200]))
+        .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+        .unwrap();
+    let jpeg = jpeg.into_inner();
+    // An Exif segment right after the start of the image: one entry, Orientation = 6.
+    let mut exif = b"\xFF\xE1\x00\x22Exif\x00\x00MM\x00\x2A\x00\x00\x00\x08".to_vec();
+    exif.extend_from_slice(b"\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00");
+    exif.extend_from_slice(b"\x00\x00\x00\x00");
+    let photo = [&jpeg[..2], &exif, &jpeg[2..]].concat();
+    let context = egui::Context::default();
+    install(&context);
+    let source = "bytes://attachments/photo";
+    context.include_bytes(source, photo);
+    for uri in [
+        thumbnail(source, "image/jpeg").unwrap(),
+        upright(source, "image/jpeg").unwrap(),
+    ] {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let size = loop {
+            match context.try_load_image(&uri, SizeHint::default()) {
+                Ok(egui::load::ImagePoll::Ready { image }) => break image.size,
+                Ok(egui::load::ImagePoll::Pending { .. }) => {
+                    assert!(std::time::Instant::now() < deadline, "{uri} was made");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => panic!("{uri}: {error}"),
+            }
+        };
+        assert_eq!(size, [20, 60], "{uri} stands upright");
+    }
+}
+
+#[test]
 fn the_size_a_picture_was_shown_at_outlives_the_picture() {
     let context = egui::Context::default();
     let uri = "file:///pictures/drawn.png";

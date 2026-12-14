@@ -82,6 +82,9 @@ impl Measured {
         preferences.line_spacing.to_bits().hash(&mut hash);
         preferences.thinking.hash(&mut hash);
         preferences.tool_details_expanded.hash(&mut hash);
+        // Text is laid out in pixels, so it wraps differently once zoomed even where the
+        // column keeps its width in points.
+        ui.ctx().pixels_per_point().to_bits().hash(&mut hash);
         Self {
             key,
             signature: hash.finish(),

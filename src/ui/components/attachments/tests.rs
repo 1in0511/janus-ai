@@ -456,3 +456,43 @@ fn a_large_photo_is_shown_from_a_small_copy_made_away_from_the_window() {
         assert!(held("images") < 1 << 20, "{}", held("images"));
     }
 }
+
+#[test]
+fn a_photo_scrolled_away_before_it_was_read_leaves_nothing_behind() {
+    let root = crate::workspace::fixture();
+    let repository = Repository::new(&root.join("state.sqlite3"));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(400, 300)
+        .write_to(&mut bytes, image::ImageFormat::Jpeg)
+        .unwrap();
+    let photo = repository.add_bytes("photo.jpg", bytes.get_ref()).unwrap();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    crate::ui::pictures::install(&context);
+    // Drawn once, as every row is on the frame a chat opens, then skipped.
+    frame(&context, &[photo], vec![], 900.);
+    let made = |context: &egui::Context| -> usize {
+        context
+            .loaders()
+            .image
+            .lock()
+            .iter()
+            .map(|loader| loader.byte_size())
+            .sum()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while made(&context) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The file was read for the copy only: nothing keeps its bytes, which nothing would
+    // ever let go of while the card is out of view.
+    let held: usize = context
+        .loaders()
+        .bytes
+        .lock()
+        .iter()
+        .map(|loader| loader.byte_size())
+        .sum();
+    assert!(held < bytes.get_ref().len(), "{held} bytes held");
+    assert!(made(&context) > 0, "the small copy was never made");
+}

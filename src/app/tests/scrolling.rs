@@ -97,3 +97,51 @@ fn a_finished_last_reply_far_out_of_view_is_not_laid_out_on_every_frame() {
         "a finished newest reply far above the view keeps its measured room instead"
     );
 }
+
+#[test]
+fn a_reply_out_of_view_is_measured_again_once_zoomed() {
+    let mut app = app();
+    app.state.chats[0].draft.clear();
+    for turn in 0..8 {
+        app.state.chats[0].begin(format!("Question {turn}"));
+        app.state.chats[0]
+            .append_answer(&format!("Answer {turn} wraps over a few lines. ").repeat(60));
+    }
+    app.state.chats[0].begin("Last question".into());
+    app.state.chats[0].append_answer("LAST_REPLY_MARKER");
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    theme::apply(&context);
+    theme::apply_preferences(&context, app.state.settings.preferences);
+    scroll::enable_native(&context, true);
+    // A window wide enough that the chat keeps its widest column at either zoom, as it
+    // does on most screens: only the scale tells the text wraps differently.
+    let size = egui::vec2(2400., 900.);
+    let frame = |app: &mut JanusApp| {
+        let output = chat_frame_at_size(app, &context, vec![], size);
+        let region = scroll::take_regions(&context).pop().unwrap();
+        let laid_out = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, node)| {
+                [node.label(), node.value()]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| text.contains("LAST_REPLY_MARKER"))
+            });
+        (laid_out, region)
+    };
+    let (_, region) = frame(&mut app);
+    scroll::request_offset(&context, region.id, 0.);
+    frame(&mut app);
+    assert!(
+        !frame(&mut app).0,
+        "far above the view, the reply keeps its room"
+    );
+    context.set_zoom_factor(1.2);
+    assert!(frame(&mut app).0, "measured again once zoomed");
+}

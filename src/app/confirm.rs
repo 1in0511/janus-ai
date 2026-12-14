@@ -373,7 +373,7 @@ impl JanusApp {
                     0 if !changed.is_empty() => {
                         t!("还原文件并重新生成", "Restore files and regenerate")
                     }
-                    0 => t!("删除回复并重新生成", "Delete them and regenerate"),
+                    0 => t!("删除回复并重新生成", "Delete replies and regenerate"),
                     _ => t!("删除之后的对话并继续", "Delete later turns and continue"),
                 },
             ),

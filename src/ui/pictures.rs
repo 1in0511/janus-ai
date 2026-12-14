@@ -9,6 +9,7 @@ use egui::load::{SizeHint, SizedTexture, TextureLoadResult, TexturePoll};
 use std::{
     borrow::Cow,
     collections::HashMap,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -88,6 +89,13 @@ pub(crate) fn release_unseen(context: &egui::Context) {
         context.forget_image(&uri);
         // egui asks for WebP pictures, which may be animated, by their first frame.
         context.forget_image(&format!("{uri}#0"));
+        // The bytes a small copy was made from, when they were handed over in memory:
+        // the card hands them over again while it is shown.
+        if let Some((source, _)) =
+            copy_of(&uri).filter(|(source, _)| source.starts_with("bytes://"))
+        {
+            context.forget_image(source);
+        }
     }
 }
 
@@ -100,25 +108,45 @@ pub(crate) fn install(context: &egui::Context) {
 }
 
 const THUMBNAIL: &str = "thumbnail://";
+const UPRIGHT: &str = "upright://";
 /// The shorter side of a thumbnail, in pixels: a card is 120 points wide at most, and a
 /// pixel a point is doubled on a sharp screen.
 const THUMBNAIL_SIDE: f32 = 256.;
 
-/// The address of a small copy of the picture at `source`, made away from the window,
-/// when it is of a kind this can make one of.
-pub(crate) fn thumbnail(source: &str, media_type: &str) -> Option<String> {
+/// Whether copies can be made of pictures of `media_type`.
+fn copied(media_type: &str) -> bool {
     matches!(
         media_type,
         "image/png" | "image/jpeg" | "image/webp" | "image/bmp" | "image/tiff" | "image/x-icon"
     )
-    .then(|| format!("{THUMBNAIL}{source}"))
 }
 
-/// Small copies of pictures attached to messages. egui decodes a picture where it is
-/// drawn and keeps it at full size: a phone photo held up the window for 60 ms each time
-/// its card was shown, and kept about 100 MB for a card 120 points wide. These are made
-/// on a thread of their own, and only the small copy is kept.
-/// A small copy by its address, or why it could not be made.
+/// The address of a small copy of the picture at `source`, made away from the window,
+/// when it is of a kind this can make one of.
+pub(crate) fn thumbnail(source: &str, media_type: &str) -> Option<String> {
+    copied(media_type).then(|| format!("{THUMBNAIL}{source}"))
+}
+
+/// The address of the picture at `source` at full size, made away from the window and
+/// turned as it was taken, when it is of a kind this can make one of: egui shows a phone
+/// photo on its side, as the camera stored it.
+pub(crate) fn upright(source: &str, media_type: &str) -> Option<String> {
+    copied(media_type).then(|| format!("{UPRIGHT}{source}"))
+}
+
+/// The picture a copy at `uri` is of, and whether the copy is a small one.
+fn copy_of(uri: &str) -> Option<(&str, bool)> {
+    uri.strip_prefix(THUMBNAIL)
+        .map(|source| (source, true))
+        .or_else(|| uri.strip_prefix(UPRIGHT).map(|source| (source, false)))
+}
+
+/// Copies of pictures attached to messages. egui decodes a picture where it is drawn,
+/// keeps it at full size and never turns it as it was taken: a phone photo held up the
+/// window for 60 ms each time its card was shown, kept about 100 MB for a card 120 points
+/// wide, and lay on its side. These are made on a thread of their own, turned upright,
+/// and for a card only a small copy is kept.
+/// A copy by its address, or why it could not be made.
 type Made = HashMap<String, Result<Arc<egui::ColorImage>, String>>;
 
 #[derive(Default)]
@@ -134,7 +162,7 @@ impl egui::load::ImageLoader for Thumbnails {
 
     fn load(&self, context: &egui::Context, uri: &str, _: SizeHint) -> egui::load::ImageLoadResult {
         use egui::load::{BytesPoll, ImagePoll, LoadError};
-        let Some(source) = uri.strip_prefix(THUMBNAIL) else {
+        let Some((source, small)) = copy_of(uri) else {
             return Err(LoadError::NotSupported);
         };
         // A copy is finished under this lock, so it is never made twice.
@@ -151,16 +179,29 @@ impl egui::load::ImageLoader for Thumbnails {
         if making.contains(uri) {
             return Ok(ImagePoll::Pending { size: None });
         }
-        let bytes = match context.try_load_bytes(source)? {
-            BytesPoll::Pending { size } => return Ok(ImagePoll::Pending { size }),
-            BytesPoll::Ready { bytes, .. } => bytes,
+        // A file is read by the thread that makes the copy, so its bytes are let go as
+        // soon as the copy is made, and are never held by egui, which keeps what it
+        // reads until it is told to forget it.
+        let read = match source.strip_prefix("file://") {
+            // As egui's own loader reads the address.
+            Some(path) if cfg!(windows) => Read::File(PathBuf::from(path.trim_start_matches('/'))),
+            Some(path) => Read::File(PathBuf::from(path)),
+            None => match context.try_load_bytes(source)? {
+                BytesPoll::Pending { size } => return Ok(ImagePoll::Pending { size }),
+                BytesPoll::Ready { bytes, .. } => Read::Bytes(bytes),
+            },
         };
         making.insert(uri.to_owned());
         let (made, making) = (self.made.clone(), self.making.clone());
-        let (context, uri, source) = (context.clone(), uri.to_owned(), source.to_owned());
+        let (context, uri) = (context.clone(), uri.to_owned());
         std::thread::spawn(move || {
             let image = crate::crash::guarded(
-                || small_copy(&bytes),
+                || match &read {
+                    Read::File(path) => std::fs::read(path)
+                        .map_err(|error| error.to_string())
+                        .and_then(|bytes| copy(&bytes, small)),
+                    Read::Bytes(bytes) => copy(bytes, small),
+                },
                 || Err(t!("无法读取图片", "The image could not be read").into()),
             );
             let mut making = making.lock().unwrap_or_else(|e| e.into_inner());
@@ -169,12 +210,6 @@ impl egui::load::ImageLoader for Thumbnails {
                 .insert(uri.clone(), image.map(Arc::new));
             making.remove(&uri);
             drop(making);
-            // The file's bytes were read only for this.
-            if source.starts_with("file://") {
-                for loader in context.loaders().bytes.lock().iter() {
-                    loader.forget(&source);
-                }
-            }
             context.request_repaint();
         });
         Ok(ImagePoll::Pending { size: None })
@@ -202,14 +237,34 @@ impl egui::load::ImageLoader for Thumbnails {
     }
 }
 
-/// The picture in `bytes`, its shorter side scaled down to `THUMBNAIL_SIDE` and its
-/// longer one kept within a texture.
-fn small_copy(bytes: &[u8]) -> Result<egui::ColorImage, String> {
-    let image = image::load_from_memory(bytes).map_err(|error| error.to_string())?;
+/// Where a small copy is made from.
+enum Read {
+    File(PathBuf),
+    Bytes(egui::load::Bytes),
+}
+
+/// The picture in `bytes`, turned as it was taken; when `small`, its shorter side scaled
+/// down to `THUMBNAIL_SIDE` and its longer one kept within a texture.
+fn copy(bytes: &[u8], small: bool) -> Result<egui::ColorImage, String> {
+    use image::ImageDecoder as _;
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| error.to_string())?
+        .into_decoder()
+        .map_err(|error| error.to_string())?;
+    let turn = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut image =
+        image::DynamicImage::from_decoder(decoder).map_err(|error| error.to_string())?;
+    image.apply_orientation(turn);
     let (width, height) = (image.width() as f32, image.height() as f32);
-    let scale = (THUMBNAIL_SIDE / width.min(height).max(1.))
-        .min(2048. / width.max(height))
-        .min(1.);
+    let scale = match small {
+        true => (THUMBNAIL_SIDE / width.min(height).max(1.))
+            .min(2048. / width.max(height))
+            .min(1.),
+        false => 1.,
+    };
     let image = if scale < 1. {
         image.resize_exact(
             ((width * scale).round() as u32).max(1),

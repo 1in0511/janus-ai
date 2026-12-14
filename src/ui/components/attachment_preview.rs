@@ -244,21 +244,25 @@ pub(crate) fn show(context: &egui::Context, preview: &mut Preview) -> bool {
 
 /// The picture, no larger than `room` and never above its own size.
 fn picture(ui: &mut egui::Ui, attachment: &Attachment, room: egui::Vec2) {
-    let image = match (&attachment.data, &attachment.path) {
-        (Some(bytes), _) => {
-            let uri = format!("bytes://attachments/{}", attachment.id);
-            crate::ui::pictures::drawn(ui.ctx(), &uri);
-            egui::Image::from_bytes(uri, bytes.clone())
-        }
-        (None, Some(path)) => {
-            let uri = format!("file://{}", path.display());
-            crate::ui::pictures::drawn(ui.ctx(), &uri);
-            egui::Image::new(uri)
-        }
+    let source = match (&attachment.data, &attachment.path) {
+        (Some(_), _) => format!("bytes://attachments/{}", attachment.id),
+        (None, Some(path)) => format!("file://{}", path.display()),
         (None, None) => {
             ui.label(t!("图片不可用", "The image is unavailable"));
             return;
         }
+    };
+    // Turned as it was taken, and made away from the window, where it can be.
+    let upright = crate::ui::pictures::upright(&source, &attachment.media_type);
+    crate::ui::pictures::drawn(ui.ctx(), upright.as_ref().unwrap_or(&source));
+    let image = match (&attachment.data, upright) {
+        (Some(bytes), Some(upright)) => {
+            ui.ctx().include_bytes(source, bytes.clone());
+            egui::Image::new(upright)
+        }
+        (Some(bytes), None) => egui::Image::from_bytes(source, bytes.clone()),
+        (None, Some(upright)) => egui::Image::new(upright),
+        (None, None) => egui::Image::new(source),
     };
     ui.add(
         image
