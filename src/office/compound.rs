@@ -199,7 +199,18 @@ impl<'a> Compound<'a> {
 
     /// The bytes of the stream at `name`, its path, from the small-stream area when it
     /// is small.
+    /// The stream at `name`, counted against what the file being read may take: many
+    /// entries may point at the same sectors.
     pub(super) fn stream(&self, name: &str) -> Option<Vec<u8>> {
+        if super::work_left() == 0 {
+            return None;
+        }
+        let out = self.read_stream(name)?;
+        super::spend(out.len());
+        Some(out)
+    }
+
+    fn read_stream(&self, name: &str) -> Option<Vec<u8>> {
         let &(_, start, size) = self
             .entries
             .iter()

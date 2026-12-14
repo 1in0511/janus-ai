@@ -29,6 +29,13 @@ pub(super) fn document(archive: &Archive, budget: usize, slides: bool) -> Option
     // A footnote's citation and body, and a slide's speaker notes, while read.
     let (mut citation, mut note): (Option<(usize, String)>, Option<String>) = (None, None);
     let mut speaker: Option<String> = None;
+    // Which of them a citation began in: a malformed one may end in another.
+    let place = |note: &Option<String>, speaker: &Option<String>| match (note, speaker) {
+        (Some(_), _) => 0u8,
+        (None, Some(_)) => 1,
+        (None, None) => 2,
+    };
+    let mut cited_in = 2u8;
     let mut page_notes = String::new();
     let (mut skip, mut paragraph, mut cells, mut pages) = (0usize, 0usize, 0usize, 0usize);
     let mut bullet = false;
@@ -69,7 +76,10 @@ pub(super) fn document(archive: &Archive, budget: usize, slides: bool) -> Option
                     out.push_str(&format!("## Slide {pages}\n"));
                 }
                 "notes" if slides && !empty => speaker = Some(String::new()),
-                "note-citation" => citation = Some((target!().len(), String::new())),
+                "note-citation" => {
+                    cited_in = place(&note, &speaker);
+                    citation = Some((target!().len(), String::new()));
+                }
                 "note-body" if !empty => note = Some(String::new()),
                 "list-item" => bullet = !slides,
                 "h" | "p" if !empty => {
@@ -134,8 +144,16 @@ pub(super) fn document(archive: &Archive, budget: usize, slides: bool) -> Option
                 "table-row" | "table" => target!().push('\n'),
                 "note-citation" => {
                     if let Some((start, _)) = citation.take() {
+                        let same = place(&note, &speaker) == cited_in;
                         let target = target!();
-                        let start = start.min(target.len());
+                        let mut start = if same {
+                            start.min(target.len())
+                        } else {
+                            target.len()
+                        };
+                        while !target.is_char_boundary(start) {
+                            start -= 1;
+                        }
                         let number = target.split_off(start).trim().to_owned();
                         target.push_str(&format!("[{number}]"));
                         citation = Some((0, number));
@@ -281,7 +299,11 @@ pub(super) fn spreadsheet(archive: &Archive, budget: usize) -> Option<String> {
                         let room = MAX_COLUMNS.saturating_sub(row.len());
                         let before = std::mem::take(&mut gap).min(room);
                         row.extend(std::iter::repeat_n(String::new(), before));
-                        let times = times.min(room - before);
+                        // As many as the budget has room for: a long value repeated
+                        // across a whole row is otherwise copied thousands of times.
+                        let times = times
+                            .min(room - before)
+                            .min((budget.saturating_sub(held) / (value.len() + 1)).max(1));
                         // A filled cell repeated across a row is written each time.
                         held += before + (value.len() + 1) * times;
                         row.extend(std::iter::repeat_n(value, times));

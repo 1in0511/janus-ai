@@ -152,20 +152,39 @@ fn words(value: &str) -> String {
     let mut out = String::new();
     let mut rest = value;
     let mut after_word = false;
+    // The next `?=` in `value`, found once and kept until passed: a header of many `=?`
+    // that never close is read in one pass, rather than to its end once for each.
+    let mut closing: Option<(usize, Option<usize>)> = None;
     while let Some(start) = rest.find("=?") {
         let decoded = rest[start + 2..]
             .split_once('?')
             .and_then(|(charset, tail)| {
-                let (encoding, tail) = tail.split_once('?')?;
-                let (encoded, tail) = tail.split_once("?=")?;
-                let bytes = match encoding {
-                    "B" | "b" => base64(encoded.as_bytes()),
-                    "Q" | "q" => quoted_printable(encoded.replace('_', " ").as_bytes()),
-                    _ => return None,
+                let bytes = tail.as_bytes();
+                if bytes.get(1) != Some(&b'?') || !b"BbQq".contains(bytes.first()?) {
+                    return None;
+                }
+                let begin = value.len() - tail.len() + 2;
+                let end = match closing {
+                    Some((searched, found))
+                        if searched <= begin && found.is_none_or(|end| end >= begin) =>
+                    {
+                        found
+                    }
+                    _ => {
+                        let found = value[begin..].find("?=").map(|end| begin + end);
+                        closing = Some((begin, found));
+                        found
+                    }
+                }?;
+                let encoded = &value[begin..end];
+                let bytes = if bytes[0].eq_ignore_ascii_case(&b'b') {
+                    base64(encoded.as_bytes())
+                } else {
+                    quoted_printable(encoded.replace('_', " ").as_bytes())
                 };
                 // RFC 2231 lets a language follow the charset.
                 let charset = charset.split('*').next().unwrap_or(charset);
-                Some((text_of(&bytes, Some(charset)), tail))
+                Some((text_of(&bytes, Some(charset)), &value[end + 2..]))
             });
         match decoded {
             Some((text, tail)) => {
@@ -476,7 +495,7 @@ fn attachment_text(
         return super::text(office, content, budget).ok();
     }
     if extension.as_deref() == Some("pdf") || kind == "application/pdf" {
-        return crate::pdf::text(content, budget).ok();
+        return super::pdf(content, budget);
     }
     let texty = kind.starts_with("text/")
         || matches!(

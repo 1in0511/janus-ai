@@ -17,6 +17,10 @@ const MAX_FORM_DEPTH: usize = 8;
 /// Forms drawn in the whole document: enough for a logo on every page, not for a form
 /// that draws itself again and again.
 const MAX_FORM_CALLS: usize = 100_000;
+/// Bytes of content streams read for the whole document, forms counted each time they
+/// are drawn: objects alone leave out the white space and comments between them, so a
+/// small file drawing a large empty form many times would read for minutes.
+const MAX_CONTENT_BYTES: usize = if cfg!(test) { 8 << 20 } else { 512 << 20 };
 
 fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
     [
@@ -77,6 +81,9 @@ pub(super) struct Reader<'d> {
     work: usize,
     /// Forms still to be drawn in this document.
     calls: usize,
+    /// Bytes of content still to be read in this document, of `allowed`.
+    bytes: usize,
+    allowed: usize,
     /// Codes shown with no text to give, as with a font that has no ToUnicode map.
     pub unmapped: usize,
 }
@@ -90,8 +97,22 @@ impl<'d> Reader<'d> {
             forms: HashMap::new(),
             work: MAX_OBJECTS,
             calls: MAX_FORM_CALLS,
+            bytes: MAX_CONTENT_BYTES,
+            allowed: MAX_CONTENT_BYTES,
             unmapped: 0,
         }
+    }
+
+    /// Reads at most `bytes` of content, as for a PDF inside another file.
+    pub(super) fn within(mut self, bytes: usize) -> Self {
+        self.bytes = self.bytes.min(bytes);
+        self.allowed = self.bytes;
+        self
+    }
+
+    /// Bytes of content read so far.
+    pub(super) fn read(&self) -> usize {
+        self.allowed - self.bytes
     }
 
     /// The text of `page`, about `limit` bytes at most.
@@ -122,6 +143,8 @@ impl<'d> Reader<'d> {
     }
 
     fn run(&mut self, run: &mut Run, data: &[u8], resources: &Dict, depth: usize) {
+        let data = &data[..data.len().min(self.bytes)];
+        self.bytes -= data.len();
         let mut parser = Parser::new(data, 0);
         let mut operands: Vec<Object> = Vec::new();
         while let Some(object) = parser.object() {

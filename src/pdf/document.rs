@@ -24,6 +24,8 @@ pub(super) struct Document {
     /// Trailer dictionaries and cross-reference stream dictionaries, in file order.
     trailers: Vec<Dict>,
     decoded: Cell<usize>,
+    /// Bytes streams may decode to in all, `TOTAL_BYTES` unless less is allowed.
+    total: usize,
     /// A stream was left undecoded because the document's budget was spent.
     spent: Cell<bool>,
     /// Encrypted in a way that needs a password, or that this reader does not know.
@@ -42,11 +44,17 @@ impl Document {
     /// replaces an earlier one and a damaged cross-reference table does not matter,
     /// then the objects packed in object streams.
     pub(super) fn parse(data: &[u8]) -> Self {
+        Self::parse_within(data, TOTAL_BYTES)
+    }
+
+    /// [`Self::parse`] with streams decoding to `total` bytes at most in all.
+    pub(super) fn parse_within(data: &[u8], total: usize) -> Self {
         let mut document = Self {
             objects: HashMap::new(),
             offsets: HashMap::new(),
             trailers: Vec::new(),
             decoded: Cell::new(0),
+            total: total.min(TOTAL_BYTES),
             spent: Cell::new(false),
             locked: false,
             protected: false,
@@ -134,8 +142,23 @@ impl Document {
             return;
         };
         let encrypt_metadata = self.get(&encryption, b"EncryptMetadata") != &Object::Bool(false);
+        let dictionary = match trailer.get(b"Encrypt".as_slice()) {
+            Some(Object::Ref(number)) => Some(*number),
+            _ => None,
+        };
         for (number, object) in &mut self.objects {
+            let generation = generations.get(number).copied().unwrap_or(0);
+            // The strings of other objects are encrypted too, as the names and values
+            // of a form's fields; those packed in object streams are not, nor the
+            // encryption dictionary's own.
             let Object::Stream(dict, raw) = object else {
+                if Some(*number) != dictionary {
+                    decrypt_strings(
+                        object,
+                        &|bytes| decryptor.string(*number, generation, bytes),
+                        0,
+                    );
+                }
                 continue;
             };
             let kind = dict.get(b"Type".as_slice()).and_then(Object::name);
@@ -147,9 +170,34 @@ impl Document {
             {
                 continue;
             }
-            let generation = generations.get(number).copied().unwrap_or(0);
             *raw = decryptor.stream(*number, generation, raw);
         }
+    }
+
+    /// `plain` encrypted as a string of object `number` is in this file, which must
+    /// open without a password: RC4 is its own inverse.
+    #[cfg(test)]
+    pub(super) fn encrypted_string(data: &[u8], number: u32, plain: &[u8]) -> Vec<u8> {
+        let document = Self::parse(data);
+        let trailer = document
+            .trailers
+            .iter()
+            .rev()
+            .find(|trailer| trailer.contains_key(b"Encrypt".as_slice()))
+            .unwrap();
+        let id = match document
+            .get(trailer, b"ID")
+            .array()
+            .and_then(|ids| ids.first())
+        {
+            Some(Object::String(id)) => id.clone(),
+            _ => Vec::new(),
+        };
+        let encryption = document.get(trailer, b"Encrypt").dict().unwrap();
+        document
+            .decryptor(encryption, &id)
+            .unwrap()
+            .string(number, 0, plain)
     }
 
     fn decryptor(&self, encryption: &Dict, id: &[u8]) -> Option<Decryptor> {
@@ -193,6 +241,26 @@ impl Document {
         } else {
             Method::Rc4
         };
+        // Strings have a crypt filter of their own; one this reader does not know leaves
+        // them as they are.
+        let strings = if version >= 4 {
+            let filter = self.get(encryption, b"StrF").name().unwrap_or(b"Identity");
+            let method = self
+                .get(encryption, b"CF")
+                .dict()
+                .map(|filters| self.get(filters, filter))
+                .and_then(Object::dict)
+                .and_then(|crypt| self.get(crypt, b"CFM").name());
+            match (filter, method) {
+                (b"Identity", _) => Method::Identity,
+                (_, Some(b"V2")) => Method::Rc4,
+                (_, Some(b"AESV2")) => Method::Aes128,
+                (_, Some(b"AESV3")) => Method::Aes256,
+                _ => Method::Identity,
+            }
+        } else {
+            Method::Rc4
+        };
         Decryptor::open(&Standard {
             version,
             revision: number(b"R").unwrap_or(0.0) as u32,
@@ -204,6 +272,7 @@ impl Document {
             encrypt_metadata: self.get(encryption, b"EncryptMetadata") != &Object::Bool(false),
             id,
             streams,
+            strings,
         })
     }
 
@@ -308,7 +377,7 @@ impl Document {
                 .collect(),
             _ => Vec::new(),
         };
-        let budget = TOTAL_BYTES.saturating_sub(self.decoded.get());
+        let budget = self.total.saturating_sub(self.decoded.get());
         if budget == 0 {
             self.spent.set(true);
             return None;
@@ -330,6 +399,11 @@ impl Document {
         }
         self.decoded.set(self.decoded.get() + data.len());
         Some(data)
+    }
+
+    /// Bytes the streams decoded so far came to.
+    pub(super) fn decoded(&self) -> usize {
+        self.decoded.get()
     }
 
     /// Whether streams were left undecoded once the document's budget was spent, so
@@ -676,4 +750,22 @@ fn text_string(bytes: &[u8]) -> String {
         return String::from_utf8_lossy(text).into_owned();
     }
     bytes.iter().map(|&byte| char::from(byte)).collect()
+}
+
+/// Decrypts every string in `object`, however deep in its arrays and dictionaries.
+fn decrypt_strings(object: &mut Object, decrypt: &dyn Fn(&[u8]) -> Vec<u8>, depth: usize) {
+    match object {
+        Object::String(bytes) => *bytes = decrypt(bytes),
+        Object::Array(items) if depth < 64 => {
+            for item in items {
+                decrypt_strings(item, decrypt, depth + 1);
+            }
+        }
+        Object::Dict(dict) if depth < 64 => {
+            for value in dict.values_mut() {
+                decrypt_strings(value, decrypt, depth + 1);
+            }
+        }
+        _ => {}
+    }
 }

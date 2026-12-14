@@ -260,6 +260,29 @@ fn word_notes_and_comments_follow_the_text_numbered_where_they_are_referred_to()
 }
 
 #[test]
+fn a_note_is_held_only_so_far_while_it_is_read() {
+    let document = format!(
+        r#"<w:document {W}><w:body><w:p><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p></w:body></w:document>"#
+    );
+    // Left open, a note would hold every token after it until the part ends.
+    let footnotes = format!(
+        r#"<w:footnotes {W}><w:footnote w:id="1">{}</w:footnote></w:footnotes>"#,
+        "<w:p><w:r><w:t>x</w:t></w:r></w:p>".repeat(40_000)
+    );
+    let file = zip(
+        &[
+            ("word/document.xml", &document),
+            ("word/footnotes.xml", &footnotes),
+        ],
+        &[],
+    );
+    let read = text(Kind::Word, &file, usize::MAX).unwrap();
+    assert!(read.starts_with("Body[1]"), "{}", &read[..40]);
+    let kept = read.matches('x').count();
+    assert!(kept > 20_000 && kept < 40_000, "{kept}");
+}
+
+#[test]
 fn word_headers_and_footers_follow_once_without_page_numbers() {
     let document = format!(
         r#"<w:document {W}><w:body><w:p><w:r><w:t>Body text.</w:t></w:r></w:p>
@@ -342,6 +365,27 @@ fn an_empty_shared_string_keeps_its_place_and_wide_sheets_keep_their_far_columns
     assert!(row.starts_with("1,second,"), "{row}");
     assert!(row.ends_with(",257"), "{row}");
     assert_eq!(row.matches(',').count(), 257);
+}
+
+#[test]
+fn a_cell_naming_a_late_shared_string_is_not_left_blank() {
+    let mut strings = String::from("<sst>");
+    for index in 0..2_000 {
+        strings.push_str(&format!("<si><t>{index:04}{}</t></si>", "x".repeat(1_000)));
+    }
+    strings.push_str("<si><t>最后一个</t></si></sst>");
+    let sheet = r#"<worksheet><sheetData>
+        <row r="1"><c r="A1"><v>1</v></c><c r="B1" t="s"><v>2000</v></c><c r="C1"><v>5</v></c></row>
+        </sheetData></worksheet>"#;
+    let book = zip(
+        &[
+            ("xl/sharedStrings.xml", &strings),
+            ("xl/worksheets/sheet1.xml", sheet),
+        ],
+        &[],
+    );
+    let text = text(Kind::Excel, &book, 100_000).unwrap();
+    assert!(text.contains("1,1,最后一个,5"), "{text}");
 }
 
 #[test]
@@ -572,6 +616,37 @@ fn opendocument_spreadsheets_and_presentations_read_like_excel_and_powerpoint() 
     assert_eq!(
         text(kind("talk.odp").unwrap(), &file, usize::MAX).unwrap(),
         "## Slide 1\nWelcome\nPoint one\nNotes:\nSay hello\n\n## Slide 2\nThanks"
+    );
+}
+
+#[test]
+fn a_footnote_citation_left_open_into_its_body_reads_without_failing() {
+    let content = format!(
+        r#"<office:document-content {ODF}><office:body><office:text><text:p>a<text:note-citation><text:note-body><text:p>中</text:p></text:note-citation></text:note-body></text:p><text:p>after</text:p></office:text></office:body></office:document-content>"#
+    );
+    let file = zip(&[("content.xml", &content)], &[]);
+    let read = text(kind("broken.odt").unwrap(), &file, usize::MAX).unwrap();
+    assert!(read.starts_with('a') && read.contains("after"), "{read}");
+}
+
+#[test]
+fn a_long_value_repeated_across_a_row_is_copied_only_as_far_as_the_budget_goes() {
+    let started = std::time::Instant::now();
+    let value = "长".repeat(4_000);
+    let content = format!(
+        r#"<office:document-content {ODF}><office:body><office:spreadsheet><table:table table:name="S"><table:table-row><table:table-cell table:number-columns-repeated="16384"><text:p>{value}</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#
+    );
+    let file = zip(&[("content.xml", &content)], &[]);
+    let read = text(kind("repeated.ods").unwrap(), &file, 100_000).unwrap();
+    assert!(
+        read.contains(&value) && read.len() < 200_000,
+        "{}",
+        read.len()
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
     );
 }
 
@@ -1501,6 +1576,26 @@ fn powerpoint_97_presentations_give_their_slides_in_order_with_notes() {
 }
 
 #[test]
+fn a_header_of_many_encoded_words_that_never_close_reads_quickly() {
+    let started = std::time::Instant::now();
+    let message = format!(
+        "From: a@example.com\r\nSubject: {}\r\nTo: =?UTF-8?B?5byg5LiJ?= <b@example.com>\r\n\r\nbody\r\n",
+        "=?a?B?x ".repeat(100_000)
+    );
+    let read = text(kind("long.eml").unwrap(), message.as_bytes(), usize::MAX).unwrap();
+    assert!(
+        read.contains("张三") && read.contains("body"),
+        "{}",
+        &read[..200]
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
 fn emails_give_their_headers_text_and_attachments() {
     use base64::Engine;
     let docx = zip(
@@ -1677,6 +1772,33 @@ fn outlook_messages_give_their_headers_text_and_attachments() {
     for cut in (0..file.len()).step_by(97) {
         let _ = read(&file[..cut]);
     }
+}
+
+#[test]
+fn an_outlook_message_s_attachments_share_one_budget() {
+    let wide = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let mut streams = vec![("__substg1.0_0037001F".to_owned(), wide("附件很多"))];
+    for index in 0..10 {
+        let folder = format!("__attach_version1.0_#{index:08X}");
+        streams.push((
+            format!("{folder}/__substg1.0_3707001F"),
+            wide(&format!("{index}.txt")),
+        ));
+        streams.push((
+            format!("{folder}/__substg1.0_37010102"),
+            format!("attachment {index} {}", "x".repeat(300_000)).into_bytes(),
+        ));
+    }
+    let streams: Vec<(&str, Vec<u8>)> = streams
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.clone()))
+        .collect();
+    let file = compound_file(&streams);
+    super::limit_work(1 << 20);
+    let read = text(kind("附件.msg").unwrap(), &file, usize::MAX).unwrap();
+    super::limit_work(256 << 20);
+    assert!(read.contains("attachment 0 "), "{}", &read[..200]);
+    assert!(!read.contains("attachment 9 "));
 }
 
 /// A ZIP archive of stored entries, each with its name as bytes and its flags.
@@ -2030,6 +2152,57 @@ fn notebooks_leave_out_base64_and_cut_very_long_outputs_line_for_line() {
             .0
             .contains("[5 KB of base64 left out]\n\"b\": 1")
     );
+}
+
+#[test]
+fn pdfs_inside_an_archive_share_its_budget() {
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::Write;
+    // Ten PDFs whose page is 600 KB of white space before its text, against 2 MB.
+    let documents: Vec<Vec<u8>> = (0..10)
+        .map(|index| {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(&vec![b' '; 600_000]).unwrap();
+            encoder
+                .write_all(format!("BT /F1 10 Tf 72 700 Td (page {index}) Tj ET").as_bytes())
+                .unwrap();
+            let content = encoder.finish().unwrap();
+            let mut pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+                2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+                3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>\nendobj\n"
+                .to_vec();
+            pdf.extend(
+                format!(
+                    "4 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n",
+                    content.len()
+                )
+                .as_bytes(),
+            );
+            pdf.extend(content);
+            pdf.extend(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+            pdf
+        })
+        .collect();
+    let names: Vec<String> = (0..10).map(|index| format!("{index}.pdf")).collect();
+    let entries: Vec<(&[u8], &[u8], u16)> = names
+        .iter()
+        .zip(&documents)
+        .map(|(name, document)| (name.as_bytes(), document.as_slice(), 0))
+        .collect();
+    let archive = zip_files(&entries);
+    super::limit_work(2 << 20);
+    let read = text(Kind::Zip, &archive, usize::MAX).unwrap();
+    super::limit_work(256 << 20);
+    assert!(read.contains("page 0"), "{read}");
+    assert!(!read.contains("page 9"), "{read}");
+    let again = text(Kind::Zip, &archive, usize::MAX).unwrap();
+    assert!(again.contains("page 9"), "{again}");
+    // One that alone would read past the budget stops where it runs out.
+    let one = zip_files(&[(b"0.pdf", &documents[0], 0)]);
+    super::limit_work(400_000);
+    let read = text(Kind::Zip, &one, usize::MAX).unwrap();
+    super::limit_work(256 << 20);
+    assert!(!read.contains("page 0"), "{read}");
 }
 
 #[test]

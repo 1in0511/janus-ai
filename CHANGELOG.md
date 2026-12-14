@@ -155,6 +155,17 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Document readers, from a review of them with damaged and crafted files:
+  - A Word, Excel, PowerPoint, OpenDocument, EPUB, e-mail or archive file over 10 MB added from disk was cut at 10 MB and then called damaged or encrypted; such files, kept as their text, are now taken up to 50 MB.
+  - An Excel cell naming a shared string past the first megabyte of them came out blank, as Excel keeps strings in the order they were first typed; they are read further now, as for `.xls`.
+  - A malformed OpenDocument footnote could stop the reading of the whole file, and with it a model's request.
+  - A spreadsheet cell repeated across a row was copied up to 16,384 times before the size limit was checked: a 365-byte `.ods` took half a gigabyte.
+  - A Word note left open held every token after it, so a 49 KB file could take most of a gigabyte.
+  - An e-mail header of many `=?` that never close took minutes to read; it now reads in one pass.
+  - A small PDF drawing a large empty form many times could read for minutes; content is now counted by the byte as well.
+  - PDFs inside e-mails and archives, and the streams of an Outlook message, now share the outer file's limit, so a thousand copies of one attachment cannot each take a full one.
+  - The form fields of a PDF locked only against changes showed as scrambled bytes; strings are now decrypted along with streams.
+
 - History and undo, from a review of how they are kept:
   - Setting an unreadable history aside to start over let the daily copies of the new one push the last copies of the old history out of `backups/` within three days. They now go along with it, as links, to the `unreadable-…` folder.
   - A history written by a newer Janus with a provider, tool or other kind this one does not know read as damaged, and was offered to be set aside; it now asks for an upgrade, as a newer data version does.

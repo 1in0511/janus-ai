@@ -7,6 +7,8 @@ use std::{
 
 pub(crate) const MAX_ATTACHMENTS: usize = 8;
 pub(crate) const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
+/// An Office file, e-mail or archive is kept as its text, so a larger one is taken.
+pub(crate) const MAX_DOCUMENT_BYTES: usize = 50 * 1024 * 1024;
 pub(crate) const MAX_TOTAL_BYTES: u64 = 20 * 1024 * 1024;
 pub(crate) const MAX_TEXT_BYTES: usize = 1024 * 1024;
 

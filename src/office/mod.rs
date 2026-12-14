@@ -165,6 +165,14 @@ pub(super) fn work_left() -> u64 {
     WORK_LIMIT.get().saturating_sub(WORK.get())
 }
 
+/// The text of a PDF inside the file being read, which shares its `work_left`.
+fn pdf(bytes: &[u8], room: usize) -> Option<String> {
+    let allowance = usize::try_from(work_left()).unwrap_or(usize::MAX);
+    let (text, taken) = crate::pdf::text_within(bytes, room, allowance);
+    spend(taken);
+    text.ok()
+}
+
 /// Counts bytes taken out of an archive against `work_left`.
 pub(super) fn spend(bytes: usize) {
     if NESTING.get() > 0 {
@@ -460,13 +468,20 @@ fn notes(
                 }
                 _ => {}
             }
-            if let Some((.., inner)) = &mut note {
+            // A real note is a few hundred tokens; one left open to the end of a large
+            // part would otherwise hold every token after it at once.
+            if let Some((.., inner)) = &mut note
+                && inner.len() < MAX_NOTE_TOKENS
+            {
                 inner.push(token);
             }
         }
     }
     notes
 }
+
+/// Tokens of one footnote, endnote or comment kept to be read once it closes.
+const MAX_NOTE_TOKENS: usize = 200_000;
 
 /// The text of Word paragraphs and tables, with Markdown-like headings, lists and
 /// tables; footnote and endnote references become `[1]` and comments `[C1]`, numbered
@@ -727,7 +742,10 @@ fn csv(value: &str) -> String {
 const MAX_COLUMNS: usize = 16_384;
 
 fn excel(archive: &Archive, budget: usize) -> Option<String> {
-    let strings = shared_strings(archive, budget);
+    // Excel keeps strings in the order they were first typed over the file's life, so
+    // the first rows can name the last of them: they are read past the budget, as the
+    // `.xls` reader reads them.
+    let strings = shared_strings(archive, budget.saturating_add(64 << 20));
     let dates = dates::Dates::load(archive);
     let sheets = sheets(archive);
     if sheets.is_empty() {

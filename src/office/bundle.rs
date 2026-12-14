@@ -201,7 +201,7 @@ fn readable(name: &str, bytes: &[u8], room: usize) -> Option<String> {
             .flatten();
     }
     if name.to_ascii_lowercase().ends_with(".pdf") || bytes.starts_with(b"%PDF-") {
-        return crate::pdf::text(bytes, room).ok();
+        return super::pdf(bytes, room);
     }
     if bytes.contains(&0) || image::guess_format(bytes).is_ok() {
         return None;

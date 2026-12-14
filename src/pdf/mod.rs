@@ -82,16 +82,41 @@ pub(crate) const PAGE_TOKENS: usize = 2_500;
 /// The text of each page in order, marked `[Page n]` when there are several. Text past
 /// `limit` bytes is left out, with a note saying where it stops.
 pub(crate) fn text(data: &[u8], limit: usize) -> Result<String, Problem> {
+    text_within(data, limit, usize::MAX).0
+}
+
+/// [`text`] of a PDF inside another file, as an e-mail's attachment or an archive's
+/// entry: the streams it decodes and the content it reads are each held to
+/// `allowance` bytes, so many of them share what the outer file may take. Returns too
+/// the bytes it took, the file's own included.
+pub(crate) fn text_within(
+    data: &[u8],
+    limit: usize,
+    allowance: usize,
+) -> (Result<String, Problem>, usize) {
     let head = &data[..data.len().min(1024)];
     if !head.windows(5).any(|window| window == b"%PDF-") {
-        return Err(Problem::NotPdf);
+        return (Err(Problem::NotPdf), 0);
     }
-    let document = document::Document::parse(data);
+    let document = document::Document::parse_within(data, allowance);
+    let mut reader = content::Reader::new(&document).within(allowance);
+    let text = pages_text(&document, &mut reader, limit);
+    let taken = data
+        .len()
+        .saturating_add(document.decoded())
+        .saturating_add(reader.read());
+    (text, taken)
+}
+
+fn pages_text(
+    document: &document::Document,
+    reader: &mut content::Reader,
+    limit: usize,
+) -> Result<String, Problem> {
     if document.encrypted() {
         return Err(Problem::Encrypted);
     }
     let pages = document.pages();
-    let mut reader = content::Reader::new(&document);
     let mut out = String::new();
     let mut found = false;
     let missing = |reader: &content::Reader| {
@@ -126,11 +151,7 @@ pub(crate) fn text(data: &[u8], limit: usize) -> Result<String, Problem> {
                 index + 1,
                 pages.len()
             ));
-            return if found {
-                Ok(out)
-            } else {
-                Err(missing(&reader))
-            };
+            return if found { Ok(out) } else { Err(missing(reader)) };
         }
         out.push_str(&piece);
     }
@@ -149,7 +170,7 @@ pub(crate) fn text(data: &[u8], limit: usize) -> Result<String, Problem> {
         found = true;
     }
     if !found {
-        return Err(missing(&reader));
+        return Err(missing(reader));
     }
     let mut out = out.trim_end().to_owned();
     let shown = out.chars().filter(|c| !c.is_whitespace()).count();

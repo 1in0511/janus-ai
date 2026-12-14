@@ -1,5 +1,6 @@
 use crate::domain::attachment::{
-    Attachment, MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_TEXT_BYTES, MAX_TOTAL_BYTES,
+    Attachment, MAX_ATTACHMENTS, MAX_DOCUMENT_BYTES, MAX_FILE_BYTES, MAX_TEXT_BYTES,
+    MAX_TOTAL_BYTES,
 };
 use std::{
     fs,
@@ -49,8 +50,13 @@ impl Repository {
             )
             .into());
         }
+        let limit = if crate::office::kind(name).is_some() {
+            MAX_DOCUMENT_BYTES
+        } else {
+            MAX_FILE_BYTES
+        };
         let mut bytes = Vec::new();
-        file.take((MAX_FILE_BYTES + 1) as u64)
+        file.take((limit + 1) as u64)
             .read_to_end(&mut bytes)
             .map_err(|_| tf!("无法读取 {name}", "Could not read {name}"))?;
         self.add_bytes(name, &bytes)
@@ -66,6 +72,9 @@ impl Repository {
             }
             None => bytes,
         };
+        if crate::office::kind(name).is_some() && bytes.len() > MAX_DOCUMENT_BYTES {
+            return Err(tf!("{name} 超过 50 MB", "{name} exceeds 50 MB"));
+        }
         let text;
         let (bytes, media_type) = match crate::office::kind(name) {
             // Word, Excel, PowerPoint, OpenDocument, EPUB and RTF files are kept as their text, which every model

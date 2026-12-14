@@ -231,3 +231,36 @@ fn text_in_gbk_or_utf16_is_kept_as_utf8() {
     assert!(error.contains("10 MB"), "{error}");
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn an_office_file_over_ten_megabytes_is_read_whole_from_disk() {
+    let store = store();
+    let repository = Repository::new(&store.path);
+    let folder = store.path.parent().unwrap();
+    fs::create_dir_all(folder).unwrap();
+    let filler = "0".repeat(MAX_FILE_BYTES + (1 << 20));
+    let docx = crate::office::tests::zip(
+        &[
+            (
+                "word/document.xml",
+                "<w:document><w:body><w:p><w:r><w:t>季度报告</w:t></w:r></w:p></w:body></w:document>",
+            ),
+            ("word/media/scan.bin", &filler),
+        ],
+        &["word/media/scan.bin"],
+    );
+    assert!(docx.len() > MAX_FILE_BYTES);
+    let path = folder.join("报告.docx");
+    fs::write(&path, &docx).unwrap();
+    let added = repository.add_file(&path).unwrap();
+    assert_eq!(
+        fs::read_to_string(added.path.as_deref().unwrap()).unwrap(),
+        "季度报告"
+    );
+    // Past the larger limit it says so, rather than that the file is damaged.
+    let error = repository
+        .add_bytes("大.docx", &vec![b'P'; MAX_DOCUMENT_BYTES + 1])
+        .unwrap_err();
+    assert!(error.contains("50 MB"), "{error}");
+    fs::remove_dir_all(folder).unwrap();
+}

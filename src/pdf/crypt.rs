@@ -33,11 +33,13 @@ pub(super) struct Standard<'a> {
     /// The first string of the trailer's `ID`.
     pub id: &'a [u8],
     pub streams: Method,
+    pub strings: Method,
 }
 
 pub(super) struct Decryptor {
     key: Vec<u8>,
     method: Method,
+    strings: Method,
     /// Revision 5 and later use the file key for every object.
     per_object: bool,
 }
@@ -68,6 +70,7 @@ impl Decryptor {
             return Some(Self {
                 key,
                 method: standard.streams,
+                strings: standard.strings,
                 per_object: false,
             });
         }
@@ -103,24 +106,34 @@ impl Decryptor {
         matches.then_some(Self {
             key,
             method: standard.streams,
+            strings: standard.strings,
             per_object: true,
         })
     }
 
     /// The bytes of stream `number` `generation`, decrypted.
     pub(super) fn stream(&self, number: u32, generation: u16, data: &[u8]) -> Vec<u8> {
+        self.apply(self.method, number, generation, data)
+    }
+
+    /// A string of object `number` `generation`, decrypted.
+    pub(super) fn string(&self, number: u32, generation: u16, data: &[u8]) -> Vec<u8> {
+        self.apply(self.strings, number, generation, data)
+    }
+
+    fn apply(&self, method: Method, number: u32, generation: u16, data: &[u8]) -> Vec<u8> {
         let key = if self.per_object {
             let mut input = self.key.clone();
             input.extend(&number.to_le_bytes()[..3]);
             input.extend(generation.to_le_bytes());
-            if self.method == Method::Aes128 {
+            if method == Method::Aes128 {
                 input.extend(b"sAlT");
             }
             md5(&input)[..(self.key.len() + 5).min(16)].to_vec()
         } else {
             self.key.clone()
         };
-        match self.method {
+        match method {
             Method::Identity => data.to_vec(),
             Method::Rc4 => rc4(&key, data),
             Method::Aes128 | Method::Aes256 => aes_cbc(&key, data),

@@ -291,6 +291,39 @@ fn files_locked_only_against_changes_open_and_ones_with_a_password_do_not() {
 }
 
 #[test]
+fn form_fields_of_a_file_locked_only_against_changes_read_in_the_clear() {
+    // A filled form saved as an update to an RC4 file: the field's strings are
+    // encrypted with its object's key, as Acrobat writes them.
+    let locked = include_bytes!("fixtures/locked-rc4-128.pdf");
+    let hex = |bytes: Vec<u8>| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let name = hex(super::document::Document::encrypted_string(
+        locked, 20, b"Name",
+    ));
+    let mut value = vec![0xfe, 0xff];
+    value.extend("张三".encode_utf16().flat_map(u16::to_be_bytes));
+    let value = hex(super::document::Document::encrypted_string(
+        locked, 20, &value,
+    ));
+    let mut file = locked.to_vec();
+    file.extend(
+        format!(
+            "9 0 obj\n<< /Version /1.6 /Pages 4 0 R /Type /Catalog /AcroForm << /Fields [20 0 R] >> >>\nendobj\n\
+             20 0 obj\n<< /FT /Tx /T <{name}> /V <{value}> >>\nendobj\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    assert_eq!(
+        text(&file, ALL).as_deref(),
+        Ok("Locked Hello\n\n[Form fields]\nName: 张三")
+    );
+}
+
+#[test]
 fn damaged_files_never_panic() {
     let file = page(
         b"BT /F1 12 Tf 72 700 Td [(Hello)-250(World)] TJ (\\101\\102) Tj <414> Tj ET",
@@ -355,6 +388,33 @@ fn small_files_that_ask_for_a_lot_of_work_stop_early() {
         ],
     );
     assert_eq!(text(&file, ALL), Ok("A\nAB".to_owned()));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_large_empty_form_drawn_many_times_counts_each_time_it_is_read() {
+    let started = std::time::Instant::now();
+    let mut form = vec![b' '; 1 << 20];
+    form.extend(b"BT /F1 10 Tf 72 700 Td (Z) Tj ET");
+    let file = page(
+        format!(
+            "{}BT /F1 10 Tf 72 600 Td (END) Tj ET",
+            "/X1 Do ".repeat(1_000)
+        )
+        .as_bytes(),
+        "/F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /XObject << /X1 5 0 R",
+        &[compressed(
+            "/Type /XObject /Subtype /Form /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>",
+            &form,
+        )],
+    );
+    let read = text(&file, ALL).unwrap();
+    let drawn = read.matches('Z').count();
+    assert!(read.contains("END") && drawn > 0 && drawn < 10, "{drawn}");
     assert!(
         started.elapsed() < std::time::Duration::from_secs(5),
         "{:?}",
