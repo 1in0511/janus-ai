@@ -4,6 +4,7 @@ mod attachments;
 use crate::domain::{Message, Settings};
 pub(crate) use attachments::fits_window as text_fits_window;
 pub(crate) use attachments::prepare as prepare_attachments;
+pub(crate) use attachments::text_of as attachment_text;
 use serde_json::{Value, json};
 /// Names a wire protocol in tests, which pin one (or leave the configured one, with
 /// `Native`). Production requests always use the protocol the connection is set to.

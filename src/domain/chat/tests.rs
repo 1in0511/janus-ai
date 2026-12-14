@@ -179,7 +179,7 @@ fn workspace_context_carries_the_tool_results_behind_an_earlier_reply() {
 }
 
 #[test]
-fn earlier_recall_pages_are_not_carried_into_later_requests() {
+fn earlier_recall_pages_are_not_carried_into_later_requests_yet_keep_their_numbers() {
     use crate::domain::{
         execution::{Step, StepKind, StepStatus},
         transcript::{RecordedCall, RecordedTurn},
@@ -217,7 +217,15 @@ fn earlier_recall_pages_are_not_carried_into_later_requests() {
     let context = chat.context();
     let reply = context.iter().find(|m| m.role == Role::Assistant).unwrap();
     let replay = reply.replay.as_ref().expect("tool results ride along");
-    assert_eq!(replay.results, ["Ticket T-1055 opened by Kofi Halvorsen"]);
+    // The recall keeps its number, tool:1, without what it read back.
+    assert_eq!(replay.results.len(), 2);
+    assert_eq!(replay.results[0], "Ticket T-1055 opened by Kofi Halvorsen");
+    assert!(
+        !replay.results[1].contains("T-1055"),
+        "{:?}",
+        replay.results
+    );
+    assert_eq!(replay.turn.calls[1].index, 1);
 }
 
 #[test]
@@ -299,6 +307,15 @@ fn workspace_context_keeps_files_only_requests_and_what_unfinished_replies_said(
             "continue",
         ]
     );
+    // The earlier files ride along, for the tool loop to keep their text in reach.
+    let sent: Vec<Vec<String>> = chat
+        .context()
+        .into_iter()
+        .skip(1)
+        .map(|m| m.attachments.into_iter().map(|file| file.name).collect())
+        .collect();
+    assert_eq!(sent[0], ["spec.pdf"]);
+    assert_eq!(sent[2], ["notes.txt"]);
 }
 
 #[test]

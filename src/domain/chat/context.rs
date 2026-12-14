@@ -5,6 +5,9 @@ use crate::domain::{
     transcript::{RecordedCall, RecordedTurn, Replay},
 };
 
+/// Stands in for what a `recall` read back, which its own reference still holds.
+const RECALLED: &str =
+    r#"{"recalled":"Earlier text read back; recall the reference it named to read it again."}"#;
 /// Marks an interrupted reply in the tool loop's conversation, after what it had said.
 const STOPPED_REPLY: &str = "[The user stopped this reply before it finished.]";
 /// Stands in for a request that ended without a reply (it failed), so the tool results
@@ -17,9 +20,10 @@ const FAILED_REPLY: &str = "[This request ended with an error before it finished
 const LIMITED_REPLY: &str = "[This reply stopped at the model's output limit before it finished, so a tool call it was still writing did not run. Keep each reply shorter: write a long file in parts, with write_file and append set to true for each part after the first.]";
 
 impl Chat {
-    /// The tool calls and their full results behind the reply at `position`.
-    /// `recall` pages are left out: they repeat results already listed here, and a later
-    /// search would otherwise find each fact again inside its own earlier answers.
+    /// The tool calls and their full results behind the reply at `position`, numbered as
+    /// the request numbered them, so a note that names `tool:23` still finds it. What a
+    /// `recall` read back is left out: it repeats results already listed here, and a
+    /// later search would otherwise find each fact again inside its own earlier answers.
     fn tool_results(&self, position: usize) -> Option<Replay> {
         let traces: Vec<_> = self
             .traces
@@ -46,7 +50,6 @@ impl Chat {
             .iter()
             .flat_map(|trace| &trace.steps)
             .filter(|step| step.kind == StepKind::Tool && !step.output.is_empty())
-            .filter(|step| !recalls.contains(&step.id))
             .filter(|step| !step.id.starts_with(super::undo::UNDO_STEP))
             .collect();
         if steps.is_empty() {
@@ -74,6 +77,9 @@ impl Chat {
             results: steps
                 .iter()
                 .map(|step| {
+                    if recalls.contains(&step.id) {
+                        return RECALLED.to_owned();
+                    }
                     let interrupted = !step.result_confirmed
                         && matches!(step.status, StepStatus::Stopped | StepStatus::Failed);
                     if !interrupted {
@@ -156,12 +162,19 @@ impl Chat {
                 {
                     continue;
                 }
+                // An earlier request's files other than pictures come along for the tool
+                // loop to keep their text within `recall`'s reach; they are not sent again.
                 let mut message = Message {
                     replay: None,
                     attachments: if Some(index) == last {
                         message.attachments.clone()
                     } else {
-                        Vec::new()
+                        message
+                            .attachments
+                            .iter()
+                            .filter(|file| !file.is_image())
+                            .cloned()
+                            .collect()
                     },
                     reasoning_content: None,
                     role: message.role.clone(),

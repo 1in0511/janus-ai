@@ -1,6 +1,16 @@
 pub(crate) mod catalog;
 mod patch_text;
 
+/// The key a call's arguments are kept under when they could not be read as JSON even
+/// when asked for again: such a call does not run, and says why.
+const UNREADABLE: &str = "janus_unreadable_arguments";
+
+/// Arguments that are not JSON, kept as JSON that marks them, with their start.
+pub(crate) fn unreadable(source: &str) -> String {
+    let start: String = source.chars().take(2000).collect();
+    json!({ UNREADABLE: start }).to_string()
+}
+
 /// A tool call's arguments that are not JSON as JSON, where what was meant is plain (see
 /// `workspace::tools::arguments`), and a patch given as text to `apply_patch` as its
 /// argument; none where they cannot be mended.
@@ -596,6 +606,16 @@ impl SessionTools {
         };
         if !self.offered(name) {
             return ToolResult::new(Err(self.not_offered(name)), Vec::new());
+        }
+        if serde_json::from_str::<Value>(source).is_ok_and(|args| args.get(UNREADABLE).is_some()) {
+            return ToolResult::new(
+                Err(t!(
+                    "这次调用的参数不是有效的 JSON，即使重新请求一次也是如此，所以没有执行。请把参数重新写成一个 JSON 对象，注意转义字符串中的引号和换行；很长的文件请分几次用 write_file 写入，之后的部分把 append 设为 true",
+                    "This call's arguments were not valid JSON, even when asked for again, so it did not run. Write them again as one JSON object, with the quotes and newlines in strings escaped; write a long file in parts with write_file, with append set to true for each part after the first"
+                )
+                .into()),
+                Vec::new(),
+            );
         }
         // Taken before the session's first tool of any kind, so a repository the file
         // tools lay out is not taken for one that was there before. A chat without a

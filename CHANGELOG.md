@@ -155,6 +155,15 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Long tasks in workspace chats, from a review of the agent loop:
+  - Files attached to an earlier request were left out of later ones, so "now fix the bug in the log I sent" found nothing; their text stays within recall, and the request names the reference that reads it.
+  - A task carried on with a run of short requests ("continue", "go on") lost its first request once that fell out of the recent ones; the latest request that set the task is kept in full while only short ones follow it.
+  - A tool call whose arguments were not valid JSON twice in a row ended the whole request with an error; the model is now told the call did not run and goes on.
+  - A call repeated after a change in the same round, as reading a file again after editing it or running the tests again after a fix, was refused as a repeat; only repeats with nothing in between that changes things are.
+  - The numbers recall uses for earlier tool results shifted once a recall step left the window, so a reference read back the wrong result; they now stay fixed.
+  - A long file read was cut mid-line, and the next page began after the part sent rather than at the first line left out; reads now keep whole lines and go on from where they stopped, and recall returns plain text instead of escaped JSON.
+  - Folded earlier calls named only the tool for page reads, searches and edits; they now name the page, the query or the file.
+
 - Workspace safety, from a review of what a model told to misbehave could get around:
   - Git's settings and hooks planted by a command in a nested or linked repository were missed once the workspace held a few hundred folders that looked like repositories, as a monorepo's packages or a model can make; the workspace's own repository and what it links to are now looked at first, each with room of its own.
   - Hooks run through a hook manager were not taken for hooks: Husky 9's (in the folder above `.husky/_`), and the pre-commit and lefthook configs a hook runs. Changes there are now set aside like any planted hook.

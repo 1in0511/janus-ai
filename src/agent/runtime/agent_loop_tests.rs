@@ -209,6 +209,42 @@ fn the_same_call_twice_in_one_round_runs_once() {
     assert!(results[2].contains(r#""total_lines":1"#), "{results:?}");
 }
 
+/// A repeat runs again once a call in between may have changed what it finds, and
+/// input for a process is sent each time it is asked for.
+#[test]
+fn a_repeat_after_a_change_in_the_same_round_runs_again() {
+    let read = json!({"path": "a.txt"}).to_string();
+    let edit = json!({"path": "a.txt", "old_text": "old", "new_text": "new"}).to_string();
+    let listed = json!({"session_id": "none", "input": "y\n"}).to_string();
+    let call = |id: &str, name: &str, arguments: &str| json!({"id": id, "type": "function", "function": {"name": name, "arguments": arguments}});
+    let round = json!({"choices":[{"message":{"tool_calls":[
+        call("c1", "read_file", &read),
+        call("c2", "edit_file", &edit),
+        call("c3", "read_file", &read),
+        call("c4", "read_file", &read),
+        call("c5", "send_process_input", &listed),
+        call("c6", "send_process_input", &listed),
+    ]},"finish_reason":"tool_calls"}]})
+    .to_string();
+    let (result, sent) = drive(
+        vec![round, answer("done")],
+        vec![Message::text(Role::User, "fix it")],
+        &[("a.txt", "old\n")],
+    );
+    assert_eq!(result.unwrap(), "done");
+    let results = tool_results(&sent[1]);
+    assert_eq!(results.len(), 6, "{results:?}");
+    assert!(results[0].contains("old"), "{results:?}");
+    assert!(
+        results[2].contains("new") && !results[2].contains("not_run"),
+        "{results:?}"
+    );
+    assert!(results[3].contains("not_run"), "{results:?}");
+    for sent in &results[4..] {
+        assert!(!sent.contains("not_run"), "{results:?}");
+    }
+}
+
 #[test]
 fn parallel_calls_share_one_round_so_it_fits_a_small_window() {
     // Six parallel 400-line reads, about 75 KiB together: more than the default 32K
@@ -242,7 +278,8 @@ fn parallel_calls_share_one_round_so_it_fits_a_small_window() {
     let results = tool_results(&sent[1]);
     assert_eq!(results.len(), 6);
     for (f, shown) in results.iter().enumerate() {
-        // Each result kept its shape, its head and its tail.
+        // Each result kept its shape and the whole lines from its start that fit;
+        // reading on starts at the first line left out.
         let page: Value = serde_json::from_str(shown).unwrap();
         assert_eq!(page["total_lines"], 400);
         let content = page["content"].as_str().unwrap();
@@ -250,8 +287,11 @@ fn parallel_calls_share_one_round_so_it_fits_a_small_window() {
             content.starts_with(&format!("1: {line} {f}-1")),
             "{content}"
         );
-        assert!(content.ends_with(&format!("{f}-400")), "{content}");
-        assert!(content.contains("bytes omitted"), "{content}");
+        let kept = content.lines().count();
+        assert!(kept < 400, "{kept}");
+        assert!(content.ends_with(&format!("{f}-{kept}")), "{content}");
+        assert_eq!(page["next_page_arguments"]["start_line"], kept + 1);
+        assert!(page["page_cut"].is_string(), "{page}");
     }
 }
 
@@ -453,7 +493,7 @@ fn recall_returns_what_a_label_or_an_omission_left_behind() {
     let line = "y".repeat(150);
     let big: String = (1..=401)
         .map(|i| {
-            if i == 150 {
+            if i == 350 {
                 "MARKER_MIDDLE\n".to_owned()
             } else {
                 format!("{line}{i}\n")
@@ -462,7 +502,7 @@ fn recall_returns_what_a_label_or_an_omission_left_behind() {
         .collect();
     let script = vec![
         call("read_file", json!({"path":"big.txt","line_count":400})),
-        call("recall", json!({"ref":"tool:0"})),
+        call("recall", json!({"query":"marker_middle"})),
         answer("found it"),
     ];
     let (result, sent) = drive(
@@ -475,17 +515,16 @@ fn recall_returns_what_a_label_or_an_omission_left_behind() {
     // The clipped result is still the tool's JSON, with its small fields intact.
     let page: Value = serde_json::from_str(shown).unwrap();
     assert_eq!(page["total_lines"], 401);
-    assert_eq!(page["next_page_arguments"]["start_line"], 401);
     let content = page["content"].as_str().unwrap();
-    // Head and tail survive; the middle is behind a recall note.
+    // The lines from the start that fit survive, and the next page starts after them.
     assert!(content.starts_with("1: yyy"), "{content}");
-    assert!(content.contains(&format!("400: {line}400")), "{content}");
-    assert!(content.contains("bytes omitted"), "{content}");
+    let kept = content.lines().count();
+    assert_eq!(page["next_page_arguments"]["start_line"], kept + 1);
     assert!(!shown.contains("MARKER_MIDDLE"));
-    // Recalling the result brings the middle back.
-    assert!(sent[2].to_string().contains("MARKER_MIDDLE"));
-    let first = tool_results(&sent[2]).pop().unwrap();
-    assert!(!first.contains("\"hint\""), "a first read needs no hint");
+    // What the page left out is still searched, and says where it is.
+    let found: Value = serde_json::from_str(&tool_results(&sent[2]).pop().unwrap()).unwrap();
+    assert_eq!(found["matches"][0]["ref"], "tool:0", "{found}");
+    assert_eq!(found["matches"][0]["line"], "350: MARKER_MIDDLE", "{found}");
 }
 
 #[test]
@@ -1237,4 +1276,156 @@ fn a_call_repeated_with_the_same_result_round_after_round_is_pointed_out() {
         );
         assert!(result["content"].as_str().unwrap().contains("alpha"));
     }
+}
+
+/// A folded call says what it was about: the page, the query, the file it moved or
+/// patched, not only its name.
+#[test]
+fn folded_calls_name_their_page_query_or_file() {
+    let labelled = |name: &str, arguments: Value| {
+        let call = ToolCall {
+            index: 0,
+            id: "c".into(),
+            name: name.into(),
+            arguments: arguments.to_string(),
+        };
+        label(5, &call, "{}")
+    };
+    for (name, arguments, subject) in [
+        (
+            "fetch_url",
+            json!({"url": "https://docs.rs/serde"}),
+            "https://docs.rs/serde",
+        ),
+        (
+            "web_search",
+            json!({"query": "tokio select"}),
+            "tokio select",
+        ),
+        (
+            "move_path",
+            json!({"source": "a.rs", "destination": "b.rs"}),
+            "a.rs",
+        ),
+        (
+            "apply_patch",
+            json!({"edits": [{"path": "src/lib.rs", "old_text": "a", "new_text": "b"}]}),
+            "src/lib.rs",
+        ),
+    ] {
+        let shown = labelled(name, arguments);
+        assert!(shown.contains(&format!("{name} {subject}")), "{shown}");
+    }
+}
+
+/// A file sent with a request that did not finish is not sent again with the request
+/// that continues it, but its text stays one `recall` or search away.
+#[test]
+fn the_files_of_an_earlier_request_stay_within_recall() {
+    let mut first = Message::text(Role::User, "implement the spec\n\n[Sent files: spec.txt]");
+    first.attachments.push(Attachment {
+        id: "spec".into(),
+        name: "spec.txt".into(),
+        media_type: "text/plain".into(),
+        byte_len: 26,
+        path: None,
+        data: Some(std::sync::Arc::from(&b"The server listens on 8123"[..])),
+    });
+    let transcript = vec![
+        first,
+        Message::text(
+            Role::Assistant,
+            "[This request ended with an error before a reply.]",
+        ),
+        Message::text(Role::User, "continue"),
+    ];
+    let (result, sent) = drive(
+        vec![
+            call("recall", json!({"query": "listens on"})),
+            answer("port 8123"),
+        ],
+        transcript,
+        &[],
+    );
+    assert_eq!(result.unwrap(), "port 8123");
+    let first_request = sent[0].to_string();
+    assert!(
+        first_request.contains("The text of spec.txt: recall request:0/tool:0"),
+        "{first_request}"
+    );
+    // Named, not sent again.
+    assert!(!first_request.contains("listens on"), "{first_request}");
+    let found: Value = serde_json::from_str(&tool_results(&sent[1]).pop().unwrap()).unwrap();
+    assert_eq!(found["matches"][0]["ref"], "request:0/tool:0", "{found}");
+}
+
+/// Requests that only say to go on leave the task they go on with in full, its lists
+/// and code intact, however many of them there are.
+#[test]
+fn a_task_continued_again_and_again_stays_in_full() {
+    let steps: String = (1..=60)
+        .map(|i| format!("- step {i}: implement handler_{i} in `src/h{i}.rs`\n"))
+        .collect();
+    let task = format!("Build the API:\n{steps}```toml\n[server]\nport = 8123\n```\n");
+    assert!(task.chars().count() > 1200);
+    let mut transcript = vec![
+        Message::text(Role::User, task.clone()),
+        Message::text(
+            Role::Assistant,
+            "[This request ended with an error before a reply.]",
+        ),
+    ];
+    for _ in 0..3 {
+        transcript.push(Message::text(Role::User, "Continue"));
+        transcript.push(Message::text(Role::Assistant, "Did a few more."));
+    }
+    transcript.push(Message::text(Role::User, "Continue"));
+    let (result, sent) = drive(vec![answer("ok")], transcript, &[]);
+    assert_eq!(result.unwrap(), "ok");
+    let first = sent[0].to_string();
+    for kept in [
+        "- step 60: implement handler_60",
+        "port = 8123",
+        "request:0, in full",
+    ] {
+        assert!(first.contains(kept), "{kept}: {first}");
+    }
+    // A request with a task of its own needs nothing more.
+    let (_, sent) = drive(
+        vec![answer("ok")],
+        vec![
+            Message::text(Role::User, task),
+            Message::text(Role::Assistant, "done"),
+            Message::text(Role::User, "Continue"),
+            Message::text(Role::Assistant, "done"),
+            Message::text(Role::User, "Continue"),
+            Message::text(Role::Assistant, "done"),
+            Message::text(Role::User, "Now write the README for the new handlers"),
+        ],
+        &[],
+    );
+    assert!(!sent[0].to_string().contains("in full:"));
+}
+
+/// Arguments still not JSON when asked for again end no request: that call says what
+/// went wrong, the others in its round run, and the model goes on.
+#[test]
+fn a_call_garbled_twice_is_told_so_and_the_request_goes_on() {
+    let garbled = json!({"choices":[{"message":{"content":"","tool_calls":[
+        {"id":"c1","type":"function","function":{"name":"write_file","arguments":"{\"path\": \"a.py\", \"content\": \"print(\"hi\")\"}"}},
+        {"id":"c2","type":"function","function":{"name":"read_file","arguments":json!({"path":"b.txt"}).to_string()}}
+    ]},"finish_reason":"tool_calls"}]})
+    .to_string();
+    let (result, sent) = drive(
+        vec![garbled.clone(), garbled, answer("rewrote it")],
+        vec![Message::text(Role::User, "write a.py")],
+        &[("b.txt", "kept\n")],
+    );
+    assert_eq!(result.unwrap(), "rewrote it");
+    let results = tool_results(&sent[2]);
+    assert!(
+        results[0].contains("\"error\"") && results[0].contains("JSON"),
+        "{results:?}"
+    );
+    assert!(results[1].contains("kept"), "{results:?}");
 }

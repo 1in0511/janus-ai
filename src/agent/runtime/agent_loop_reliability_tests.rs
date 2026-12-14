@@ -606,7 +606,10 @@ fn an_earlier_tool_record_survives_save_and_reload_and_is_recalled_byte_for_byte
     let frame = split(&transcript, &transcript).unwrap();
     assert_eq!(frame.prior.len(), 1);
     assert_eq!(frame.prior[0].tools.len(), 1);
-    assert_eq!(read_all("request:0/tool:0", &frame, &[], 1024, 0), record);
+    assert_eq!(
+        read_all("request:0/tool:0", &frame, &[], 1024, 0),
+        readable(&record)
+    );
 }
 
 /// A chat whose first request ran `write_file` (confirmed) and then a command that
@@ -681,7 +684,10 @@ fn a_large_read_after_a_long_request_is_clipped_to_the_room_left_not_the_window(
     assert_eq!(result.unwrap(), "read");
     assert_eq!(sent.len(), 2);
     let shown = tool_results(&sent[1]).pop().unwrap();
-    assert!(shown.contains("bytes omitted"), "{}", shown.len());
+    let page: Value = serde_json::from_str(&shown).unwrap();
+    let kept = page["content"].as_str().unwrap().lines().count();
+    assert!(kept < 400, "{kept}");
+    assert_eq!(page["next_page_arguments"]["start_line"], kept + 1);
 }
 
 #[test]
@@ -874,7 +880,7 @@ fn a_search_match_says_where_to_read_on_from_it() {
         read["content"]
             .as_str()
             .unwrap()
-            .starts_with(r#"found \"needle\" here\nnext line"#),
+            .starts_with("found \"needle\" here\nnext line"),
         "{read}"
     );
 }

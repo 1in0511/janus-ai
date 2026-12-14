@@ -61,6 +61,9 @@ pub(super) const RECENT_REQUESTS: usize = 2;
 const INDEX_BYTES: usize = 32 * 1024;
 /// Characters of one earlier request shown in its index line.
 const PRIOR_CHARS: usize = 1200;
+/// Characters a request may have and still be taken for "continue", which says to go on
+/// with the task an earlier request set.
+const CONTINUE_CHARS: usize = 30;
 /// However large the window, the frame stays under this many tokens. A 96K-token read
 /// held inline was recalled without loss; past this, old tool output is likelier to
 /// dilute attention than to help, and `recall` reaches what folds.
@@ -100,8 +103,14 @@ impl Exchange {
     fn new(index: usize, call: ToolCall, output: String, cap: usize) -> Self {
         // A recall page is already sized by `recall` itself; capping it again would
         // make the rest of a long result unreachable.
+        let over = output.len() > cap || weight(&output) > cap;
         let shown = if call.name == "recall" {
             output.clone()
+        } else if let Some(page) = (over && call.name == "read_file")
+            .then(|| fit_page(&output, &call, cap))
+            .flatten()
+        {
+            page
         } else {
             inline(&output, &format!("tool:{index}"), cap)
         };
@@ -206,6 +215,33 @@ pub(super) struct Prior {
     pub tools: Vec<(String, String)>,
 }
 
+/// An earlier request, its reply and tool results, and the text of the files sent with
+/// it after them: the files are not sent again, and the model works from them, so a
+/// request that continues one still reaches them with `recall` and search.
+fn earlier(
+    index: usize,
+    mut request: String,
+    reply: String,
+    mut tools: Vec<(String, String)>,
+    sent: &[Attachment],
+) -> Prior {
+    for file in sent {
+        if let Some(text) = inference::attachment_text(file) {
+            request.push_str(&format!(
+                "\n[The text of {}: recall request:{index}/tool:{}]",
+                file.name,
+                tools.len()
+            ));
+            tools.push((format!("[file] {}", file.name), text));
+        }
+    }
+    Prior {
+        request,
+        reply,
+        tools,
+    }
+}
+
 /// The tool results an earlier reply carried in from the chat, labelled for `recall`.
 fn earlier_tools(message: &Message) -> Vec<(String, String)> {
     let Some(replay) = &message.replay else {
@@ -253,38 +289,61 @@ pub(super) fn split(prepared: &[Message], transcript: &[Message]) -> Result<Fram
         .iter()
         .rposition(|m| m.role == Role::User)
         .unwrap_or(transcript.len());
+    // The files of earlier requests as prepared, with their text read: the transcript's
+    // own are not loaded. The two list the same messages, but for the system prompt.
+    let files: Vec<&[Attachment]> = prepared
+        .iter()
+        .filter(|m| m.role != Role::System)
+        .map(|m| m.attachments.as_slice())
+        .collect();
+    let aligned = files.len() == transcript.iter().filter(|m| m.role != Role::System).count();
     let mut prior = Vec::new();
-    let mut pending: Option<String> = None;
+    let mut pending: Option<(String, &[Attachment])> = None;
+    let mut position = 0;
     for message in &transcript[..last] {
+        if message.role == Role::System {
+            continue;
+        }
+        let sent = match aligned {
+            true => files[position],
+            false => message.attachments.as_slice(),
+        };
+        position += 1;
         match message.role {
             Role::User => {
-                if let Some(request) = pending.take() {
-                    prior.push(Prior {
+                if let Some((request, sent)) = pending.take() {
+                    prior.push(earlier(
+                        prior.len(),
                         request,
-                        reply: String::new(),
-                        tools: Vec::new(),
-                    });
+                        String::new(),
+                        Vec::new(),
+                        sent,
+                    ));
                 }
-                pending = Some(message.content.clone());
+                pending = Some((message.content.clone(), sent));
             }
             Role::Assistant => {
-                if let Some(request) = pending.take() {
-                    prior.push(Prior {
+                if let Some((request, sent)) = pending.take() {
+                    prior.push(earlier(
+                        prior.len(),
                         request,
-                        reply: message.content.clone(),
-                        tools: earlier_tools(message),
-                    });
+                        message.content.clone(),
+                        earlier_tools(message),
+                        sent,
+                    ));
                 }
             }
             Role::System => {}
         }
     }
-    if let Some(request) = pending {
-        prior.push(Prior {
+    if let Some((request, sent)) = pending {
+        prior.push(earlier(
+            prior.len(),
             request,
-            reply: String::new(),
-            tools: Vec::new(),
-        });
+            String::new(),
+            Vec::new(),
+            sent,
+        ));
     }
     Ok(Frame {
         base,
@@ -358,6 +417,52 @@ fn clip(text: &str, bytes: usize, reference: &str) -> String {
     )
 }
 
+/// A `read_file` page over its share keeps the whole lines from its start that fit, and
+/// `next_page_arguments` goes on from the first one left out: reading on misses nothing,
+/// where a page cut in the middle would skip what the next page starts after.
+fn fit_page(output: &str, call: &ToolCall, cap: usize) -> Option<String> {
+    let mut page: Value = serde_json::from_str(output).ok()?;
+    let content = page.get("content")?.as_str()?.to_owned();
+    let start = page.get("start_line")?.as_u64()?;
+    let total = page.get("total_lines")?.as_u64()?;
+    let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+    let path = page["next_page_arguments"]["path"]
+        .as_str()
+        .or_else(|| arguments["path"].as_str())?
+        .to_owned();
+    let count = page["next_page_arguments"]["line_count"]
+        .as_u64()
+        .or_else(|| arguments["line_count"].as_u64());
+    page["content"] = Value::from("");
+    page["next_page_arguments"] = json!({"path": path, "start_line": total, "line_count": count});
+    page["page_cut"] = Value::from(
+        "Only the lines shown fit in this round; next_page_arguments goes on from the next one.",
+    );
+    let room = cap.saturating_sub(weight(&page.to_string()));
+    let mut used = 0;
+    let mut kept = 0;
+    for line in content.split('\n') {
+        let size = weight(&Value::from(line).to_string());
+        if used + size > room {
+            break;
+        }
+        used += size;
+        kept += 1;
+    }
+    if kept == 0 {
+        return None;
+    }
+    let lines: Vec<&str> = content.split('\n').take(kept).collect();
+    page["content"] = Value::from(lines.join("\n"));
+    page["next_page_arguments"]["start_line"] = Value::from(start + kept as u64);
+    if count.is_none() {
+        page["next_page_arguments"]
+            .as_object_mut()?
+            .remove("line_count");
+    }
+    Some(page.to_string())
+}
+
 /// A tool result as inlined into the frame, weighing at most about `cap`.
 fn inline(output: &str, reference: &str, cap: usize) -> String {
     if output.len() <= cap && weight(output) <= cap {
@@ -415,11 +520,21 @@ fn inline(output: &str, reference: &str, cap: usize) -> String {
 /// One line naming what an older exchange did and how to get it back.
 fn label(index: usize, call: &ToolCall, output: &str) -> String {
     let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
-    let subject = ["path", "command", "pattern", "session_id", "ref"]
-        .iter()
-        .find_map(|key| arguments[*key].as_str())
-        .map(|s| format!(" {}", shorten(s, 60)))
-        .unwrap_or_default();
+    let subject = [
+        "path",
+        "command",
+        "pattern",
+        "session_id",
+        "ref",
+        "url",
+        "query",
+        "source",
+    ]
+    .iter()
+    .find_map(|key| arguments[*key].as_str())
+    .or_else(|| arguments["edits"][0]["path"].as_str())
+    .map(|s| format!(" {}", shorten(s, 60)))
+    .unwrap_or_default();
     let failed = serde_json::from_str::<Value>(output)
         .ok()
         .and_then(|v| v.get("error").filter(|e| !e.is_null()).cloned())
@@ -555,6 +670,15 @@ fn repeat_note(rounds: &[Round], call: &ToolCall, output: String) -> String {
 
 /// Whether two calls name the same tool with the same arguments, however their JSON
 /// is spaced or ordered.
+/// Whether a call may change what a later one finds: anything but looking around.
+fn changes_things(name: &str) -> bool {
+    !(matches!(name, "recall" | "read_process_output" | "list_processes")
+        || matches!(
+            crate::agent::tools::catalog::group(name),
+            Some("workspace-browser" | "web" | "ask-user")
+        ))
+}
+
 pub(super) fn same_call(a: &ToolCall, b: &ToolCall) -> bool {
     a.name == b.name
         && (a.arguments == b.arguments
@@ -656,15 +780,30 @@ pub(super) fn render(frame: &Frame, rounds: &[Round], folding: Folding) -> Vec<M
     let recent = frame.prior.len().saturating_sub(RECENT_REQUESTS);
     if recent > 0 {
         let lines = index_lines(&frame.prior[..recent], frame.index_bytes);
-        messages.push(Message::text(
-            Role::User,
-            format!(
-                "Earlier requests in this conversation, oldest first. Rules, preferences and facts \
-                 the user stated in them still hold unless a later request replaced them. Recall a \
-                 reference for the full text, the reply and its tool results:\n{}",
-                lines.join("\n")
-            ),
-        ));
+        let mut index = format!(
+            "Earlier requests in this conversation, oldest first. Rules, preferences and facts \
+             the user stated in them still hold unless a later request replaced them. Recall a \
+             reference for the full text, the reply and its tool results:\n{}",
+            lines.join("\n")
+        );
+        // After a few requests that only say to go on, the task they go on with would be
+        // one flattened index line: it stays in full.
+        let short = |text: &str| text.trim().chars().count() <= CONTINUE_CHARS;
+        if short(&frame.current.content)
+            && frame.prior[recent..]
+                .iter()
+                .all(|prior| short(&prior.request))
+            && let Some(task) = frame.prior[..recent]
+                .iter()
+                .rposition(|prior| !short(&prior.request))
+        {
+            let reference = format!("request:{task}");
+            index.push_str(&format!(
+                "\n\nThe task the latest requests go on with, {reference}, in full:\n{}",
+                clip(&frame.prior[task].request, frame.recent_bytes, &reference)
+            ));
+        }
+        messages.push(Message::text(Role::User, index));
     }
     for (i, prior) in frame.prior.iter().enumerate().skip(recent) {
         let reference = format!("request:{i}");
@@ -912,7 +1051,7 @@ fn text_of(
                 .flat_map(|r| &r.exchanges)
                 .chain(pending)
                 .nth(i)
-                .map(|e| e.output.clone())
+                .map(|e| readable(&e.output))
         }),
         Some(("request", rest)) => match rest.split_once("/tool:") {
             Some((n, m)) => n
@@ -921,7 +1060,7 @@ fn text_of(
                 .and_then(|i| frame.prior.get(i))
                 .zip(m.parse::<usize>().ok())
                 .and_then(|(p, m)| p.tools.get(m))
-                .map(|(_, output)| output.clone()),
+                .map(|(_, output)| readable(output)),
             None => rest
                 .parse::<usize>()
                 .ok()
@@ -1009,6 +1148,23 @@ fn locate(text: &str, line: &str, from: usize) -> Option<(usize, usize)> {
             .or_else(|| text.find(needle))
             .map(|at| (at, at + needle.len()))
     })
+}
+
+/// A tool result as `recall` pages through it: a JSON object's fields one by one, each
+/// text as it is, so a line copied from it, as `edit_file` takes one, needs no unescaping.
+fn readable(output: &str) -> String {
+    let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(output) else {
+        return output.to_owned();
+    };
+    fields
+        .iter()
+        .map(|(key, value)| match value {
+            Value::String(text) if text.contains('\n') => format!("{key}:\n{text}"),
+            Value::String(text) => format!("{key}: {text}"),
+            other => format!("{key}: {other}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The lines of a tool result as a reader sees them: a JSON result's string fields
@@ -1383,8 +1539,22 @@ pub(super) async fn run(
         let mut calls_left = std::mem::take(&mut turn.calls).into_iter().peekable();
         while let Some(call) = calls_left.next() {
             // The same call twice in one round, as a model repeating itself makes it,
-            // runs once: an issue filed or a message sent twice cannot be taken back.
-            if let Some(first) = exchanges.iter().find(|done| same_call(&done.call, &call)) {
+            // runs once: an issue filed or a message sent twice cannot be taken back. Not
+            // when a call in between may have changed what it finds, as an edit between
+            // two reads of a file does, nor input meant for a process each time.
+            let repeated = exchanges
+                .iter()
+                .rposition(|done| same_call(&done.call, &call))
+                .filter(|&first| {
+                    !matches!(
+                        call.name.as_str(),
+                        "send_process_input" | "read_process_output"
+                    ) && !exchanges[first + 1..]
+                        .iter()
+                        .any(|between| changes_things(&between.call.name))
+                })
+                .map(|first| &exchanges[first]);
+            if let Some(first) = repeated {
                 reporter.tool_started(&call);
                 let output = json!({ "not_run": format!(
                     "The same call as tool:{} earlier in this round, which ran; its result is that one's.",

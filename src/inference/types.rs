@@ -102,6 +102,21 @@ impl Turn {
         Ok(())
     }
 
+    /// Mends arguments a smaller model got wrong as JSON, or a server encoded twice, where
+    /// what was meant is plain: they run and are replayed as mended, since servers that
+    /// read past calls' arguments would refuse them as written.
+    pub(super) fn mend_arguments(&mut self) {
+        for call in &mut self.calls {
+            if !call.arguments.trim().is_empty()
+                && !matches!(serde_json::from_str(&call.arguments), Ok(Value::Object(_)))
+                && let Some(mended) =
+                    crate::agent::tools::mended_arguments(&call.name, &call.arguments)
+            {
+                call.arguments = mended;
+            }
+        }
+    }
+
     pub(super) fn validate(mut self) -> Result<Self> {
         match self.finish_reason.as_deref() {
             // Zhipu names it `model_context_window_exceeded`.
@@ -153,16 +168,8 @@ impl Turn {
             if call.arguments.trim().is_empty() {
                 call.arguments = "{}".into();
             }
-            // Arguments a smaller model got wrong as JSON, or a server encoded twice, mended
-            // where what was meant is plain, run and are replayed as mended: servers that
-            // read past calls' arguments would refuse them as written.
-            if !matches!(serde_json::from_str(&call.arguments), Ok(Value::Object(_)))
-                && let Some(mended) =
-                    crate::agent::tools::mended_arguments(&call.name, &call.arguments)
-            {
-                call.arguments = mended;
-            }
         }
+        self.mend_arguments();
         if self.calls.iter().any(|call| {
             call.id.is_empty()
                 || call.id.len() > 256

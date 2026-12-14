@@ -23,8 +23,8 @@ pub(crate) use models::{CATALOG_URL, cached_contexts, enrich_models};
 pub(crate) use models::{fetch_models, test_connection};
 #[cfg(test)]
 pub(crate) use protocol::Api;
-pub(crate) use protocol::prepare_attachments;
 pub(crate) use protocol::text_fits_window;
+pub(crate) use protocol::{attachment_text, prepare_attachments};
 pub(crate) use protocol::{cache_key, request_body};
 
 pub(crate) use transport::endpoint;

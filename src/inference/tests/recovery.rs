@@ -580,4 +580,21 @@ fn an_empty_answer_is_asked_for_once_more_and_used_up_quota_not_at_all() {
     ]);
     assert_eq!(result.unwrap().text, "done");
     assert_eq!(requests, 2);
+    // Garbled again: the turn is used, its call marked, so the request goes on and the
+    // model is told what went wrong.
+    let garbled = r#"{"choices":[{"message":{"content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"write_file","arguments":"{\"path\": \"a.py\", \"content\": \"print(\"hi\")\"}"}}]},"finish_reason":"tool_calls"}]}"#;
+    let (result, requests) = ask(vec![
+        ("200 OK", "application/json", garbled),
+        ("200 OK", "application/json", garbled),
+    ]);
+    let turn = result.unwrap();
+    assert_eq!(requests, 2);
+    let arguments: serde_json::Value = serde_json::from_str(&turn.calls[0].arguments).unwrap();
+    assert!(
+        arguments["janus_unreadable_arguments"]
+            .as_str()
+            .unwrap()
+            .contains("print("),
+        "{arguments}"
+    );
 }

@@ -292,6 +292,20 @@ fn pdf_as_text(file: &Attachment, limit: usize) -> Result<Attachment, String> {
     }
 }
 
+/// The text a prepared attachment holds, as an earlier request's file is kept for
+/// `recall`: a text file's, or a PDF's sent as a file, taken out here. None for pictures.
+pub(crate) fn text_of(file: &Attachment) -> Option<String> {
+    if let Some(text) = file.text() {
+        return Some(text.to_owned());
+    }
+    if !file.is_pdf() || file.data.is_none() {
+        return None;
+    }
+    pdf_as_text(file, MAX_TEXT_BYTES)
+        .ok()
+        .and_then(|text| text.text().map(str::to_owned))
+}
+
 fn text_attachment(file: &Attachment, text: impl Into<Arc<[u8]>>) -> Attachment {
     let text = text.into();
     Attachment {

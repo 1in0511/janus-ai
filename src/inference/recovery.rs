@@ -17,6 +17,18 @@ pub(super) struct Failure {
     /// refuses, a balance or quota used up, a model it does not have. Not tried again
     /// here, but on the next service that serves the model.
     pub elsewhere: bool,
+    /// What to use once asking again is done: a turn whose garbled tool arguments are
+    /// marked, so the model is told of them instead of the request ending.
+    pub fallback: Option<Fallback>,
+}
+
+/// A usable turn kept with a failure.
+pub(super) struct Fallback(pub Box<super::Turn>);
+
+impl std::fmt::Debug for Fallback {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Fallback")
+    }
 }
 impl Failure {
     pub(super) fn transient(message: impl Into<String>) -> Self {
@@ -26,6 +38,7 @@ impl Failure {
             delay: None,
             unusable: false,
             elsewhere: false,
+            fallback: None,
         }
     }
     pub(super) fn unusable(message: impl Into<String>) -> Self {
@@ -46,6 +59,7 @@ impl Failure {
             delay: retry_after,
             unusable: false,
             elsewhere: matches!(status, 401..=404),
+            fallback: None,
         }
     }
     /// Out of credit, or a day's quota used up: no try soon goes through on this service.
@@ -67,6 +81,7 @@ impl Failure {
             delay: None,
             unusable: false,
             elsewhere: false,
+            fallback: None,
         }
     }
 }
@@ -78,6 +93,7 @@ impl From<String> for Failure {
             delay: None,
             unusable: false,
             elsewhere: false,
+            fallback: None,
         }
     }
 }
