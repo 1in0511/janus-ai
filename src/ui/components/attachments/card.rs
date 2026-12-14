@@ -126,12 +126,22 @@ fn preview(ui: &mut egui::Ui, attachment: &Attachment, rect: Rect) {
                 .as_ref()
                 .map(|path| format!("file://{}", path.display()))
         };
-        if let Some(uri) = &uri {
+        // A small copy, made away from the window, where the picture is of a kind one
+        // can be made of.
+        let thumbnail = uri
+            .as_deref()
+            .and_then(|uri| crate::ui::pictures::thumbnail(uri, &attachment.media_type));
+        if let Some(uri) = thumbnail.as_ref().or(uri.as_ref()) {
             crate::ui::pictures::drawn(ui.ctx(), uri);
         }
-        let image = match (&attachment.data, uri) {
-            (Some(bytes), Some(uri)) => Some(egui::Image::from_bytes(uri, bytes.clone())),
-            (None, Some(uri)) => Some(egui::Image::new(uri)),
+        let image = match (&attachment.data, uri, thumbnail) {
+            (Some(bytes), Some(uri), Some(thumbnail)) => {
+                ui.ctx().include_bytes(uri, bytes.clone());
+                Some(egui::Image::new(thumbnail))
+            }
+            (None, Some(_), Some(thumbnail)) => Some(egui::Image::new(thumbnail)),
+            (Some(bytes), Some(uri), None) => Some(egui::Image::from_bytes(uri, bytes.clone())),
+            (None, Some(uri), None) => Some(egui::Image::new(uri)),
             _ => None,
         };
         if let Some(image) = image {

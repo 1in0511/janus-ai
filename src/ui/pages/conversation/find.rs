@@ -69,7 +69,22 @@ impl Find {
             .counted
             .as_ref()
             .is_none_or(|(counted, ..)| counted != query);
-        if changed || query.is_empty() {
+        // Typed on, a query is found only in messages that held what it was before, so
+        // the others are not read again: a long chat took a noticeable while each key.
+        let narrowed = changed
+            && self.counted.as_ref().is_some_and(|(counted, ..)| {
+                !counted.is_empty()
+                    && query
+                        .to_ascii_lowercase()
+                        .contains(&counted.to_ascii_lowercase())
+            });
+        if narrowed {
+            for (_, length, holds) in &mut self.checked {
+                if *holds {
+                    *length = usize::MAX;
+                }
+            }
+        } else if changed || query.is_empty() {
             self.checked.clear();
         }
         if !query.is_empty() {
@@ -277,6 +292,30 @@ mod tests {
         find.query.clear();
         find.count(&chat);
         assert!(find.matches.is_empty());
+    }
+
+    #[test]
+    fn a_query_typed_on_reads_again_only_the_messages_that_held_it() {
+        let mut chat = Chat::new(1);
+        chat.begin("where is the needle".into());
+        chat.append_answer("a Needle found");
+        chat.begin("still looking".into());
+        let mut find = Find::searching(1, "need");
+        find.count(&chat);
+        assert_eq!(find.matches, [0, 1]);
+        // The text kept for message 2 changes behind its revision, standing in for a
+        // count of the messages read: typed on, the query does not read it.
+        find.shown[2].2 = "still looking for needles".into();
+        find.query = "Needle".into();
+        find.count(&chat);
+        assert_eq!(find.matches, [0, 1]);
+        find.query = "needle f".into();
+        find.count(&chat);
+        assert_eq!(find.matches, [1]);
+        // A shorter query reads every message again.
+        find.query = "needle".into();
+        find.count(&chat);
+        assert_eq!(find.matches, [0, 1, 2]);
     }
 
     #[test]

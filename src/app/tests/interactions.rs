@@ -175,6 +175,14 @@ fn a_search_left_in_the_sidebar_reads_again_only_the_chats_that_changed() {
     assert_eq!(*app.search_matches().unwrap(), [3]);
     app.search = "kyoto".into();
     assert_eq!(*app.search_matches().unwrap(), [2]);
+    // Typed on, only the chats the shorter search found are read again: chat 3 would
+    // now match, behind its revision, but is not read.
+    app.state.chats[2].messages[0].content = "on kyoto".into();
+    app.search = "On Kyoto".into();
+    assert_eq!(*app.search_matches().unwrap(), [2]);
+    // A shorter search reads them all again.
+    app.search = "kyoto".into();
+    assert_eq!(*app.search_matches().unwrap(), [2, 3]);
 }
 
 #[test]

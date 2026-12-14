@@ -79,9 +79,19 @@ impl JanusApp {
             return None;
         }
         let cache = self.search_cache.get_or_insert_with(Default::default);
+        // Typed on, a search is found only in chats that held what it was before, so
+        // only those are searched again: going through every message of thousands of
+        // chats took a noticeable while for each key.
+        let mut narrowed = false;
         if cache.query != query {
+            narrowed = !cache.query.is_empty()
+                && query
+                    .to_ascii_lowercase()
+                    .contains(&cache.query.to_ascii_lowercase());
             cache.query = query.to_owned();
-            cache.chats.clear();
+            if !narrowed {
+                cache.chats.clear();
+            }
         }
         let mut chats = std::collections::HashMap::with_capacity(self.state.chats.len());
         let mut matches = Vec::new();
@@ -90,7 +100,7 @@ impl JanusApp {
             (chat.revision(), &chat.title).hash(&mut hasher);
             let version = hasher.finish();
             let found = match cache.chats.get(&chat.id) {
-                Some(&(searched, found)) if searched == version => found,
+                Some(&(searched, found)) if searched == version && !(narrowed && found) => found,
                 _ => chat.matches(query),
             };
             chats.insert(chat.id, (version, found));

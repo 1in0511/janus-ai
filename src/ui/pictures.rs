@@ -96,6 +96,134 @@ pub(crate) fn install(context: &egui::Context) {
     egui_extras::install_image_loaders(context);
     // Tried before egui's own, which is never reached.
     context.add_texture_loader(Arc::new(Fitted::default()));
+    context.add_image_loader(Arc::new(Thumbnails::default()));
+}
+
+const THUMBNAIL: &str = "thumbnail://";
+/// The shorter side of a thumbnail, in pixels: a card is 120 points wide at most, and a
+/// pixel a point is doubled on a sharp screen.
+const THUMBNAIL_SIDE: f32 = 256.;
+
+/// The address of a small copy of the picture at `source`, made away from the window,
+/// when it is of a kind this can make one of.
+pub(crate) fn thumbnail(source: &str, media_type: &str) -> Option<String> {
+    matches!(
+        media_type,
+        "image/png" | "image/jpeg" | "image/webp" | "image/bmp" | "image/tiff" | "image/x-icon"
+    )
+    .then(|| format!("{THUMBNAIL}{source}"))
+}
+
+/// Small copies of pictures attached to messages. egui decodes a picture where it is
+/// drawn and keeps it at full size: a phone photo held up the window for 60 ms each time
+/// its card was shown, and kept about 100 MB for a card 120 points wide. These are made
+/// on a thread of their own, and only the small copy is kept.
+/// A small copy by its address, or why it could not be made.
+type Made = HashMap<String, Result<Arc<egui::ColorImage>, String>>;
+
+#[derive(Default)]
+struct Thumbnails {
+    made: Arc<Mutex<Made>>,
+    making: Arc<Mutex<std::collections::HashSet<String>>>,
+}
+
+impl egui::load::ImageLoader for Thumbnails {
+    fn id(&self) -> &str {
+        egui::generate_loader_id!(Thumbnails)
+    }
+
+    fn load(&self, context: &egui::Context, uri: &str, _: SizeHint) -> egui::load::ImageLoadResult {
+        use egui::load::{BytesPoll, ImagePoll, LoadError};
+        let Some(source) = uri.strip_prefix(THUMBNAIL) else {
+            return Err(LoadError::NotSupported);
+        };
+        // A copy is finished under this lock, so it is never made twice.
+        let mut making = self.making.lock().unwrap_or_else(|e| e.into_inner());
+        match self.made.lock().unwrap_or_else(|e| e.into_inner()).get(uri) {
+            Some(Ok(image)) => {
+                return Ok(ImagePoll::Ready {
+                    image: image.clone(),
+                });
+            }
+            Some(Err(error)) => return Err(LoadError::Loading(error.clone())),
+            None => {}
+        }
+        if making.contains(uri) {
+            return Ok(ImagePoll::Pending { size: None });
+        }
+        let bytes = match context.try_load_bytes(source)? {
+            BytesPoll::Pending { size } => return Ok(ImagePoll::Pending { size }),
+            BytesPoll::Ready { bytes, .. } => bytes,
+        };
+        making.insert(uri.to_owned());
+        let (made, making) = (self.made.clone(), self.making.clone());
+        let (context, uri, source) = (context.clone(), uri.to_owned(), source.to_owned());
+        std::thread::spawn(move || {
+            let image = crate::crash::guarded(
+                || small_copy(&bytes),
+                || Err(t!("无法读取图片", "The picture could not be read").into()),
+            );
+            let mut making = making.lock().unwrap_or_else(|e| e.into_inner());
+            made.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(uri.clone(), image.map(Arc::new));
+            making.remove(&uri);
+            drop(making);
+            // The file's bytes were read only for this.
+            if source.starts_with("file://") {
+                for loader in context.loaders().bytes.lock().iter() {
+                    loader.forget(&source);
+                }
+            }
+            context.request_repaint();
+        });
+        Ok(ImagePoll::Pending { size: None })
+    }
+
+    fn forget(&self, uri: &str) {
+        self.made
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(uri);
+    }
+
+    fn forget_all(&self) {
+        self.made.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    fn byte_size(&self) -> usize {
+        self.made
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter_map(|image| image.as_ref().ok())
+            .map(|image| image.pixels.len() * 4)
+            .sum()
+    }
+}
+
+/// The picture in `bytes`, its shorter side scaled down to `THUMBNAIL_SIDE` and its
+/// longer one kept within a texture.
+fn small_copy(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    let image = image::load_from_memory(bytes).map_err(|error| error.to_string())?;
+    let (width, height) = (image.width() as f32, image.height() as f32);
+    let scale = (THUMBNAIL_SIDE / width.min(height).max(1.))
+        .min(2048. / width.max(height))
+        .min(1.);
+    let image = if scale < 1. {
+        image.resize_exact(
+            ((width * scale).round() as u32).max(1),
+            ((height * scale).round() as u32).max(1),
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        image
+    };
+    let size = [image.width() as usize, image.height() as usize];
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        size,
+        image.to_rgba8().as_raw(),
+    ))
 }
 
 /// egui's texture loader, except that a picture wider or taller than the graphics card

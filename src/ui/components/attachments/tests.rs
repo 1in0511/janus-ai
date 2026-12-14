@@ -68,7 +68,7 @@ fn mixed_file_cards_stay_aligned_while_images_load_and_long_names_keep_remove_co
     let context = egui::Context::default();
     context.enable_accesskit();
     theme::apply(&context);
-    egui_extras::install_image_loaders(&context);
+    crate::ui::pictures::install(&context);
     let (initial, _) = frame(&context, &files, vec![], 900.);
     let original = cards(&initial);
     assert_eq!(original.len(), 4);
@@ -119,10 +119,13 @@ fn mixed_file_cards_stay_aligned_while_images_load_and_long_names_keep_remove_co
         );
         assert!(((control.y0 + control.y1) as f32 / 2. - card.center().y).abs() < 1.);
     }
-    let image = egui::Image::new(format!(
-        "file://{}",
-        files[0].path.as_ref().unwrap().display()
-    ));
+    let image = egui::Image::new(
+        crate::ui::pictures::thumbnail(
+            &format!("file://{}", files[0].path.as_ref().unwrap().display()),
+            "image/png",
+        )
+        .unwrap(),
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let (output, _) = frame(&context, &files, vec![], 900.);
@@ -406,4 +409,50 @@ fn a_click_on_a_card_shows_the_attachment_and_its_text_as_the_model_gets_it() {
         &text[text.len().saturating_sub(300)..]
     );
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_large_photo_is_shown_from_a_small_copy_made_away_from_the_window() {
+    let root = crate::workspace::fixture();
+    let repository = Repository::new(&root.join("state.sqlite3"));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(4000, 3000)
+        .write_to(&mut bytes, image::ImageFormat::Jpeg)
+        .unwrap();
+    let mut photo = repository.add_bytes("photo.jpg", bytes.get_ref()).unwrap();
+    for data in [None, Some(bytes.into_inner().into())] {
+        // Kept as a file, as sent messages are, and in memory, as before sending.
+        photo.data = data;
+        let files = [photo.clone()];
+        let context = egui::Context::default();
+        theme::apply(&context);
+        crate::ui::pictures::install(&context);
+        let started = Instant::now();
+        frame(&context, &files, vec![], 900.);
+        assert!(
+            // Decoding the photo here took seconds in a test build.
+            started.elapsed() < Duration::from_secs(1),
+            "the first frame does not wait for the photo: {:?}",
+            started.elapsed()
+        );
+        let held = |kind: &str| -> usize {
+            let loaders = context.loaders();
+            match kind {
+                "images" => loaders.image.lock().iter().map(|l| l.byte_size()).sum(),
+                _ => loaders.texture.lock().iter().map(|l| l.byte_size()).sum(),
+            }
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while held("textures") == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the photo's card never showed it"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            frame(&context, &files, vec![], 900.);
+        }
+        // 341 × 256 pixels, not 4000 × 3000: about 350 KB each, not 48 MB.
+        assert!(held("textures") < 1 << 20, "{}", held("textures"));
+        assert!(held("images") < 1 << 20, "{}", held("images"));
+    }
 }
