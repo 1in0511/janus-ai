@@ -1759,15 +1759,37 @@ fn the_workspace_button_offers_the_folders_other_chats_used() {
     assert!(shown(&output));
     // And to open it in a code editor installed here.
     chat_frame(&mut app, &context, click(&output, "在 Zed 中打开"));
+    let folder = janus::paths::plain(&Workspace::open(&second).unwrap().root);
     assert_eq!(
         crate::platform::editors::OPENED.with(|opened| opened.take()),
-        [(
-            "Zed",
-            vec![janus::paths::plain(&Workspace::open(&second).unwrap().root)]
-        )]
+        [("Zed", vec![folder.clone()])]
     );
+    // The button's right-click menu offers the editors too, after its own items.
+    let output = chat_frame(&mut app, &context, vec![]);
+    let mut events = click(&output, &name);
+    for event in &mut events {
+        if let egui::Event::PointerButton { button, .. } = event {
+            *button = egui::PointerButton::Secondary;
+        }
+    }
+    chat_frame(&mut app, &context, events);
+    let output = chat_frame(&mut app, &context, vec![]);
+    assert!(shown(&output), "{reveal} is in the menu");
+    chat_frame(&mut app, &context, click(&output, "在 VS Code 中打开"));
+    assert_eq!(
+        crate::platform::editors::OPENED.with(|opened| opened.take()),
+        [("VS Code", vec![folder])]
+    );
+    // A folder that is gone is not handed to an editor, which would make a file there.
+    std::fs::remove_dir_all(&second).unwrap();
+    app.edit_folder(0, 0);
+    assert!(
+        crate::platform::editors::OPENED
+            .with(|opened| opened.take())
+            .is_empty()
+    );
+    assert!(app.toast.take().is_some());
     std::fs::remove_dir_all(first).unwrap();
-    std::fs::remove_dir_all(second).unwrap();
 }
 
 #[test]
@@ -2236,9 +2258,18 @@ fn chats_can_be_listed_under_the_folder_each_works_in() {
     for pair in order.windows(2) {
         assert!(top(&output, pair[0]) < top(&output, pair[1]), "{pair:?}");
     }
-    // A folder's heading starts a chat there.
+    // A folder's heading starts a chat there, the one whose menu is open even when the
+    // list changes under it.
     frame(&mut app, right_click(&output, "site"));
+    let plain = app
+        .state
+        .chats
+        .iter_mut()
+        .find(|chat| chat.id == 4)
+        .unwrap();
+    plain.updated_at = 500;
     let output = frame(&mut app, vec![]);
+    assert!(top(&output, "没有文件夹") < top(&output, "site"));
     assert!(drawn(&output, "按时间分组"));
     frame(&mut app, click(&output, "在此文件夹新建对话"));
     let selected = app.state.selected.unwrap();
@@ -2267,6 +2298,86 @@ fn chats_can_be_listed_under_the_folder_each_works_in() {
     assert!(app.state.settings.preferences.chats_by_folder);
     assert!(app.settings_draft.preferences.chats_by_folder);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn folder_headings_out_of_view_keep_their_place_in_the_list() {
+    let mut app = app();
+    let root = crate::workspace::fixture();
+    for id in 0..40 {
+        let mut chat = Chat::new(id + 2);
+        chat.title = format!("Chat {id:02}");
+        chat.messages.push(Message::text(Role::User, "hello"));
+        chat.set_workspace(Some(root.join(format!("f{id:02}"))));
+        chat.updated_at = 1000 - id;
+        app.state.chats.push(chat);
+    }
+    app.next_chat = 50;
+    app.state.chats[0].draft.clear();
+    app.state.settings.preferences.chats_by_folder = true;
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let scroll = |app: &mut JanusApp, by: f32| {
+        frame(
+            app,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(60., 620.)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., -by),
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        for _ in 0..30 {
+            frame(app, vec![]);
+        }
+    };
+    let rows = |output: &egui::FullOutput| -> Vec<(String, f32)> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text.starts_with("Chat ") => {
+                    Some((t.galley.job.text.clone(), t.pos.y))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    frame(&mut app, vec![]);
+    scroll(&mut app, 300.);
+    let before = rows(&frame(&mut app, vec![]));
+    assert!(
+        !before.iter().any(|(title, _)| title == "Chat 00"),
+        "{before:?}"
+    );
+    // Rows move just as far as the list does, while headings above go out of view.
+    scroll(&mut app, 200.);
+    let after = rows(&frame(&mut app, vec![]));
+    let moved: Vec<_> = before
+        .iter()
+        .filter_map(|(title, y)| {
+            let now = after.iter().find(|(other, _)| other == title)?.1;
+            Some(y - now)
+        })
+        .collect();
+    assert!(moved.len() > 2, "{before:?} {after:?}");
+    assert!(moved.iter().all(|by| (by - 200.).abs() < 0.5), "{moved:?}");
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

@@ -471,19 +471,7 @@ impl JanusApp {
                 self.change_workspace(Some(&path));
                 ui.ctx().request_repaint();
             }
-            Some(workspace_picker::Action::Edit(editor)) => {
-                let folder = self
-                    .state
-                    .chats
-                    .get(index)
-                    .and_then(|chat| chat.workspace.clone());
-                let editor = crate::platform::editors::installed().get(editor);
-                if let (Some(folder), Some(editor)) = (folder, editor)
-                    && let Err(error) = crate::platform::editors::open(editor, &folder, None)
-                {
-                    self.show_toast(&error, true);
-                }
-            }
+            Some(workspace_picker::Action::Edit(editor)) => self.edit_folder(index, editor),
             Some(workspace_picker::Action::Reveal) => {
                 let folder = self
                     .state

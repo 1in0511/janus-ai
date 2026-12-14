@@ -152,6 +152,28 @@ impl JanusApp {
         }
     }
 
+    /// Opens chat `index`'s folder in the editor at place `editor` in
+    /// `editors::installed`, where the folder is still there.
+    pub(super) fn edit_folder(&mut self, index: usize, editor: usize) {
+        let folder = self
+            .state
+            .chats
+            .get(index)
+            .and_then(|chat| chat.workspace.clone());
+        let editor = crate::platform::editors::installed().get(editor);
+        let (Some(folder), Some(editor)) = (folder, editor) else {
+            return;
+        };
+        let opened = if folder.is_dir() {
+            crate::platform::editors::open(editor, &folder, None)
+        } else {
+            Err(t!("文件夹不存在", "The folder is not there").into())
+        };
+        if let Err(error) = opened {
+            self.show_toast(&error, true);
+        }
+    }
+
     /// Opens a file a reply named, as in `src/main.rs:42`, in the first code editor
     /// found, at its line; with no editor, shows it in the file manager.
     pub(super) fn file_named(&mut self, named: &str) {

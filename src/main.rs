@@ -68,6 +68,7 @@ fn main() -> eframe::Result<()> {
     let smoke = std::env::args_os().skip(1).any(|arg| arg == "--smoke-ui");
     if !smoke {
         platform::login::warm();
+        platform::editors::warm();
     }
     #[cfg(target_os = "linux")]
     if !smoke {

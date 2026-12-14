@@ -60,7 +60,21 @@ const KNOWN: [Known; 5] = [
     },
 ];
 
-/// The editors found here, looked for once.
+#[cfg(not(test))]
+static FOUND: std::sync::OnceLock<Vec<Editor>> = std::sync::OnceLock::new();
+
+/// Looks for the editors once, on a thread of its own: their commands are found on the
+/// login shell's PATH, which can take seconds to read as Janus starts.
+pub(crate) fn warm() {
+    #[cfg(not(test))]
+    let _ = std::thread::Builder::new()
+        .name("editors".into())
+        .spawn(|| {
+            FOUND.get_or_init(|| find(&applications(), &super::login::path_entries()));
+        });
+}
+
+/// The editors found here; none until `warm` has looked, so a frame never waits.
 pub(crate) fn installed() -> &'static [Editor] {
     #[cfg(test)]
     {
@@ -68,8 +82,7 @@ pub(crate) fn installed() -> &'static [Editor] {
     }
     #[cfg(not(test))]
     {
-        static FOUND: std::sync::OnceLock<Vec<Editor>> = std::sync::OnceLock::new();
-        FOUND.get_or_init(|| find(&applications(), &super::login::path_entries()))
+        FOUND.get().map(Vec::as_slice).unwrap_or_default()
     }
 }
 

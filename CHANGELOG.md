@@ -11,7 +11,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - **Safer workspaces**: optional approval before commands, MCP tools or file changes; read-only chats; undo for a reply's file changes; `.git` hooks and settings kept out of the model's reach; remote pictures load only on a click.
 - **More files read**: Word, Excel, PowerPoint (old and new), OpenDocument, EPUB, emails, archives and notebooks, and PDFs with every model.
 - **Web pages and search**: `fetch_url` and `web_search` in workspace chats, linked pages and an optional search in other chats.
-- **Chat tools**: find with Cmd+F (Ctrl+F), pinned chats, branches, earlier replies kept, chat instructions, saved prompts with `/`, `@` file mentions, usage and cost.
+- **Chat tools**: find with Cmd+F (Ctrl+F), pinned chats, chats listed by folder, branches, earlier replies kept, chat instructions, saved prompts with `/`, `@` file mentions, usage and cost, and chats saved as Markdown or as a web page.
+- **With your editor**: changed files, the chat's folder and file names in replies, as `src/main.rs:42`, open in VS Code, Cursor, Windsurf, Zed or Sublime Text.
 - **Easier setup**: presets for Tencent TokenHub, Baidu Qianfan, StepFun, Fireworks, NVIDIA NIM, Hugging Face and ModelScope, keys from environment variables such as `OPENAI_API_KEY`, one-click Ollama, LM Studio or llama.cpp, custom models and headers, the other region's address tried by itself, and imports from ChatGPT and Claude.
 - **Smooth with long chats**: only what is in view is laid out and highlighted, photos are shown from small copies made in the background and stand as they were taken, and searches narrow as you type.
 - **Your data kept**: a copy of the history each day, the 1.0 file kept before the upgrade, and confirmation before deleting a chat or later messages, with a deleted chat brought back by Undo for a few seconds.

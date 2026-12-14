@@ -88,25 +88,22 @@ pub(crate) fn listed<'a>(
         .collect();
     listed.sort_by_key(|chat| (!chat.pinned, std::cmp::Reverse(chat.updated_at)));
     if by_folder {
-        let mut latest = std::collections::HashMap::new();
+        // Newest first already, so a folder's first chat is its latest.
+        let mut rank = std::collections::HashMap::new();
         for chat in listed.iter().filter(|chat| !chat.pinned) {
-            latest
-                .entry(chat.workspace.as_deref())
-                .or_insert(chat.updated_at);
+            let next = rank.len();
+            rank.entry(chat.workspace.as_deref()).or_insert(next);
         }
-        // Stable: within a folder the chats stay newest first.
-        listed.sort_by_key(|chat| {
-            let folder = (!chat.pinned).then_some(chat.workspace.as_deref());
-            let latest = folder.map(|folder| std::cmp::Reverse(latest[&folder]));
-            (!chat.pinned, latest, folder)
-        });
+        // Stable: pinned chats (no rank) stay first and every folder's chats newest
+        // first.
+        listed.sort_by_cached_key(|chat| (!chat.pinned).then(|| rank[&chat.workspace.as_deref()]));
     }
     listed
 }
 
 /// What a run of chats in the sidebar goes under: a time, or a folder (none for chats
 /// without one).
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Hash)]
 enum Heading<'a> {
     Time(Group),
     Folder(Option<&'a std::path::Path>),
@@ -150,7 +147,7 @@ fn folder_names<'a>(chats: &[&'a Chat]) -> std::collections::HashMap<&'a std::pa
 
 /// Where a chat goes in the sidebar: pinned, by how recent it is, then by month this
 /// year and by year before, all by the days of this computer's clock.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Hash)]
 enum Group {
     Pinned,
     Today,
@@ -221,19 +218,39 @@ fn heading_label(
     heading: Heading<'_>,
     names: &std::collections::HashMap<&std::path::Path, String>,
     by_folder: bool,
+    height: f32,
 ) -> Option<Action> {
     let label = match heading {
         Heading::Time(group) => group.label(),
         Heading::Folder(Some(folder)) => names.get(folder).cloned().unwrap_or_default(),
         Heading::Folder(None) => t!("没有文件夹", "No folder").into(),
     };
-    let mut response = ui.add(
-        egui::Label::new(RichText::new(label).small().weak())
-            .truncate()
-            .sense(egui::Sense::click()),
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::hover(),
     );
+    // Its own id, unlike one by its place, so that a menu opened on it stays its own
+    // while the list scrolls or changes under it.
+    let mut response = ui.interact(
+        rect,
+        egui::Id::new(("chat-heading", heading)),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
+    if ui.is_rect_visible(rect) {
+        let text = egui::WidgetText::from(RichText::new(label).small().weak()).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            rect.width(),
+            egui::TextStyle::Small,
+        );
+        ui.painter()
+            .galley(rect.left_top(), text, ui.visuals().weak_text_color());
+    }
     if let Heading::Folder(Some(folder)) = heading {
-        response = response.on_hover_text(janus::paths::plain(folder).display().to_string());
+        response = response.on_hover_ui(|ui| {
+            ui.label(janus::paths::plain(folder).display().to_string());
+        });
     }
     let mut items = vec![if by_folder {
         MenuItem::new(t!("按时间分组", "Group by date"), Icon::Clock)
@@ -258,6 +275,9 @@ fn heading_label(
 
 /// Height of a chat's row in the sidebar, at the least: larger text makes rows taller.
 const ROW_HEIGHT: f32 = 36.;
+
+/// Space above a heading in the sidebar.
+const HEADING_GAP: f32 = 10.;
 
 pub(crate) fn show(
     context: &egui::Context,
@@ -396,6 +416,16 @@ pub(crate) fn show(
                 );
                 let visible = ui.clip_rect();
                 let step = row_height + ui.spacing().item_spacing.y;
+                // A heading is one line of small text, which is as high as any.
+                let heading_height = egui::WidgetText::from(RichText::new(" ").small())
+                    .into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Truncate),
+                        f32::INFINITY,
+                        egui::TextStyle::Small,
+                    )
+                    .size()
+                    .y;
                 let mut skipped = 0.;
                 for (place, chat) in chats.iter().enumerate() {
                     let id = chat.id;
@@ -407,12 +437,21 @@ pub(crate) fn show(
                         Heading::Time(group)
                     };
                     if previous_heading != Some(heading) {
-                        ui.add_space(std::mem::take(&mut skipped));
-                        ui.add_space(10.);
-                        if let Some(chosen) = heading_label(ui, heading, &names, state.by_folder) {
-                            action = Some(chosen);
-                        }
                         previous_heading = Some(heading);
+                        // Out of view, a heading only takes its space too, as there can
+                        // be one for every folder.
+                        let top = ui.cursor().top() + skipped + HEADING_GAP;
+                        if top + heading_height < visible.top() || top > visible.bottom() {
+                            skipped += HEADING_GAP + heading_height + ui.spacing().item_spacing.y;
+                        } else {
+                            ui.add_space(std::mem::take(&mut skipped));
+                            ui.add_space(HEADING_GAP);
+                            if let Some(chosen) =
+                                heading_label(ui, heading, &names, state.by_folder, heading_height)
+                            {
+                                action = Some(chosen);
+                            }
+                        }
                     }
                     let top = ui.cursor().top() + skipped;
                     let selected = state.page == Page::Chat && state.selected == Some(id);
