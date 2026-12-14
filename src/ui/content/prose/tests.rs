@@ -399,3 +399,29 @@ fn chinese_emphasis_with_punctuation_just_inside_its_markers_is_still_emphasis()
         assert!(text.contains("**"), "{source}: {text}");
     }
 }
+
+#[test]
+fn replies_that_tripped_the_markdown_parser_are_read_and_drawn() {
+    // A definition list in a quote panicked in pulldown-cmark, and `<detailſ>` was taken
+    // for `<details>` and cut inside its `ſ`: either closed the window whenever the chat
+    // that held it was shown, at every start if it was the one open.
+    let replies = [
+        "> Term\n> : Definition\n\nnext paragraph",
+        ">x\n>:\ny",
+        " >]\r>:",
+        "Here you go:\n\n<detailſ>\nhidden\n</details>\n",
+        "<DETAILſ open>\nhidden\n</details>",
+    ];
+    let context = egui::Context::default();
+    for reply in replies {
+        // Read without the fallback, which would hide a panic.
+        assert!(!details::parse(reply, 0, 0).is_empty(), "{reply:?}");
+        let _ = context.run(egui::RawInput::default(), |context| {
+            egui::CentralPanel::default().show(context, |ui| show(ui, reply));
+        });
+    }
+    assert!(shown_text(replies[0]).contains("next paragraph"));
+    // `<detailſ>` folds nothing away.
+    assert!(shown_text(replies[3]).contains("hidden"));
+    assert!(shown_text(replies[4]).contains("hidden"));
+}

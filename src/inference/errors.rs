@@ -358,7 +358,7 @@ pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> R
         quota: value["quota"] == true,
         delay: value["retry_seconds"]
             .as_f64()
-            .map(std::time::Duration::from_secs_f64),
+            .and_then(|seconds| std::time::Duration::try_from_secs_f64(seconds).ok()),
     }
 }
 

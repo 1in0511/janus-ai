@@ -34,7 +34,7 @@ pub(super) fn nodes(context: &egui::Context, source: &str) -> Arc<Vec<Node<'stat
         cache.entries.push_front(entry);
         return result;
     }
-    let nodes = Arc::new(super::details::parse(source, 0, 0));
+    let nodes = Arc::new(super::parsed(source));
     if source.len() <= MAX_BYTES {
         while cache.entries.len() >= MAX_ENTRIES || cache.bytes + source.len() > MAX_BYTES {
             let entry = cache.entries.pop_back().unwrap();

@@ -333,7 +333,7 @@ fn heading_styles(archive: &Archive) -> HashMap<String, usize> {
                         value
                             .strip_prefix("heading ")
                             .and_then(|level| level.parse::<usize>().ok())
-                            .map(|level| (level + 1).min(6))
+                            .map(|level| level.saturating_add(1).min(6))
                     };
                     if let (Some(style), Some(level)) = (&style, level) {
                         levels.insert(style.clone(), level);

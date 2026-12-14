@@ -880,14 +880,15 @@ pub(crate) fn http_error(args: &Value) -> Value {
             })
         })
     });
-    // How long Gemini says to wait, as "45s".
+    // How long Gemini says to wait, as "45s"; one too long to be a time, as "1e300s",
+    // is left out.
     let retry_seconds = details.iter().find_map(|detail| {
         detail["retryDelay"]
             .as_str()?
             .strip_suffix('s')?
             .parse::<f64>()
             .ok()
-            .filter(|seconds| seconds.is_finite() && *seconds >= 0.)
+            .filter(|&seconds| std::time::Duration::try_from_secs_f64(seconds).is_ok())
     });
     json!({"message":detail,"context_limit":limit,"quota":quota,"retry_seconds":retry_seconds})
 }

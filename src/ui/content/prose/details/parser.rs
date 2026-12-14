@@ -5,7 +5,9 @@ use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
 
 static TAGS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)</?(details|summary)\b(?:[^<>"']|"[^"]*"|'[^']*')*>"#).unwrap()
+    // The names in ASCII only: folded the Unicode way, `s` also takes `ſ`, two bytes long,
+    // and the tag would no longer be the eight bytes it is read as.
+    Regex::new(r#"(?is)</?((?-u:details|summary))\b(?:[^<>"']|"[^"]*"|'[^']*')*>"#).unwrap()
 });
 static ATTRIBUTES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"([^\s=/>]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?"#).unwrap());

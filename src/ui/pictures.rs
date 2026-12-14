@@ -5,7 +5,12 @@
 //! memory for the rest of the run. The pictures a chat draws are noted here, and those
 //! not drawn for `KEEP_FOR` are forgotten; drawn again, they load again.
 use eframe::egui;
-use std::collections::HashMap;
+use egui::load::{SizeHint, SizedTexture, TextureLoadResult, TexturePoll};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 /// How long a picture out of view stays decoded, so scrolling back is instant.
 const KEEP_FOR: f64 = 30.;
@@ -84,6 +89,109 @@ pub(crate) fn release_unseen(context: &egui::Context) {
         // egui asks for WebP pictures, which may be animated, by their first frame.
         context.forget_image(&format!("{uri}#0"));
     }
+}
+
+/// egui's loaders for pictures, with textures that fit the graphics card.
+pub(crate) fn install(context: &egui::Context) {
+    egui_extras::install_image_loaders(context);
+    // Tried before egui's own, which is never reached.
+    context.add_texture_loader(Arc::new(Fitted::default()));
+}
+
+/// egui's texture loader, except that a picture wider or taller than the graphics card
+/// takes is scaled down to fit: egui hands it on as it is, and the renderer then stops
+/// the app. A picture in a reply, such as a full-page screenshot or one a model points
+/// at, can be that large, and the chat that holds it would close the window whenever it
+/// is shown.
+#[derive(Default)]
+struct Fitted {
+    textures: Mutex<HashMap<(Cow<'static, str>, egui::TextureOptions), egui::TextureHandle>>,
+}
+
+impl egui::load::TextureLoader for Fitted {
+    fn id(&self) -> &str {
+        egui::generate_loader_id!(Fitted)
+    }
+
+    fn load(
+        &self,
+        context: &egui::Context,
+        uri: &str,
+        options: egui::TextureOptions,
+        size_hint: SizeHint,
+    ) -> TextureLoadResult {
+        let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(handle) = textures.get(&(Cow::Borrowed(uri), options)) {
+            return Ok(TexturePoll::Ready {
+                texture: SizedTexture::from_handle(handle),
+            });
+        }
+        let image = match context.try_load_image(uri, size_hint)? {
+            egui::load::ImagePoll::Pending { size } => return Ok(TexturePoll::Pending { size }),
+            egui::load::ImagePoll::Ready { image } => image,
+        };
+        let side = context.input(|input| input.max_texture_side);
+        let image = if image.size.iter().any(|&length| length > side) {
+            Arc::new(fit(&image, side).ok_or_else(|| {
+                egui::load::LoadError::Loading(t!("图片太大", "The picture is too large").into())
+            })?)
+        } else {
+            image
+        };
+        let handle = context.load_texture(uri, image, options);
+        let texture = SizedTexture::from_handle(&handle);
+        textures.insert((Cow::Owned(uri.to_owned()), options), handle);
+        Ok(TexturePoll::Ready { texture })
+    }
+
+    fn forget(&self, uri: &str) {
+        self.textures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(held, _), _| held != uri);
+    }
+
+    fn forget_all(&self) {
+        self.textures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    fn end_pass(&self, _: usize) {}
+
+    fn byte_size(&self) -> usize {
+        self.textures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .map(egui::TextureHandle::byte_size)
+            .sum()
+    }
+}
+
+/// `image` scaled down so neither side is longer than `side`, keeping its shape.
+fn fit(image: &egui::ColorImage, side: usize) -> Option<egui::ColorImage> {
+    let [width, height] = image.size;
+    let scale = side as f64 / width.max(height) as f64;
+    let scaled = |length: usize| ((length as f64 * scale).round() as usize).clamp(1, side);
+    let size = [scaled(width), scaled(height)];
+    // Colours stay premultiplied by their alpha, which blends right when scaled.
+    let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
+        u32::try_from(width).ok()?,
+        u32::try_from(height).ok()?,
+        image.as_raw(),
+    )?;
+    let resized = image::imageops::resize(
+        &source,
+        u32::try_from(size[0]).ok()?,
+        u32::try_from(size[1]).ok()?,
+        image::imageops::FilterType::Triangle,
+    );
+    Some(egui::ColorImage::from_rgba_premultiplied(
+        size,
+        resized.as_raw(),
+    ))
 }
 
 #[cfg(test)]

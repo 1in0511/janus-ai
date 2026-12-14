@@ -13,11 +13,11 @@ fn text<'a>(output: &'a egui::FullOutput, prefix: &str) -> &'a egui::epaint::Tex
 }
 
 #[test]
-fn definitions_footnotes_and_tasks_share_body_typography_and_muted_rules() {
+fn footnotes_and_tasks_share_body_typography_and_muted_rules() {
     for size in [FONT_SIZE, TRACE_BODY_FONT_SIZE] {
         let context = egui::Context::default();
         theme::apply(&context);
-        let source = "# Heading\n\n- [ ] Pending task\n- [x] Completed task\n- Plain item\n\nTerm\n: Definition **bold** and `code`.\n\n> Quoted text.\n\nReference[^note].\n\n---\n\n[^note]: Footnote content.";
+        let source = "# Heading\n\n- [ ] Pending task\n- [x] Completed task\n- Plain item\n\n> Quoted text.\n\nReference[^note].\n\n---\n\n[^note]: Footnote content.";
         let (output, _) = content_frame(&context, vec![], |ui, preview| {
             ui.style_mut().override_font_id = Some(egui::FontId::proportional(size));
             message(ui, source, preview);
@@ -26,8 +26,6 @@ fn definitions_footnotes_and_tasks_share_body_typography_and_muted_rules() {
             "Heading",
             "Pending",
             "Completed",
-            "Term",
-            "Definition",
             "Quoted",
             "Reference",
             "Footnote",
@@ -46,7 +44,6 @@ fn definitions_footnotes_and_tasks_share_body_typography_and_muted_rules() {
             );
         }
         assert_eq!(text(&output, "Reference").galley.job.text, "Reference[1].");
-        assert!(text(&output, "Definition").pos.x > text(&output, "Term").pos.x);
         assert_eq!(
             output
                 .shapes

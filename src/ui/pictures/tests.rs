@@ -78,3 +78,34 @@ fn the_size_a_picture_was_shown_at_outlives_the_picture() {
     );
     assert_eq!(last_size(&context, uri), Some(egui::vec2(640., 360.)));
 }
+
+#[test]
+fn a_picture_larger_than_the_graphics_card_takes_is_scaled_down_to_fit() {
+    // egui's own loader hands such a picture to the renderer as it is, which then stops
+    // the app; one in a reply did so whenever its chat was shown.
+    let context = egui::Context::default();
+    install(&context);
+    let wide = image::RgbaImage::from_pixel(5000, 10, image::Rgba([40, 120, 200, 255]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    wide.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let uri = "bytes://reply/wide.png";
+    context.include_bytes(uri, bytes.into_inner());
+    let load = |context: &egui::Context| {
+        context
+            .try_load_texture(uri, Default::default(), SizeHint::default())
+            .ok()
+            .and_then(|poll| poll.size())
+    };
+    let mut size = None;
+    let _ = context.run(
+        egui::RawInput {
+            max_texture_side: Some(2048),
+            ..Default::default()
+        },
+        |context| size = load(context),
+    );
+    assert_eq!(size, Some(egui::vec2(2048., 4.)));
+    // Kept: asked again, it is the same texture.
+    let _ = context.run(Default::default(), |context| size = load(context));
+    assert_eq!(size, Some(egui::vec2(2048., 4.)));
+}

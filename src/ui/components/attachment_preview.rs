@@ -56,7 +56,12 @@ impl Preview {
             let mut file = attachment.clone();
             let context = context.clone();
             std::thread::spawn(move || {
-                let _ = send.send(read(&mut file, window));
+                // A reader that trips over the file still ends the wait.
+                let text = crate::crash::guarded(
+                    || read(&mut file, window),
+                    || Err(crate::crash::internal_error()),
+                );
+                let _ = send.send(text);
                 context.request_repaint();
             });
             Content::Loading(receive)

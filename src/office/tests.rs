@@ -96,6 +96,30 @@ fn word_documents_keep_headings_lists_and_tables() {
 }
 
 #[test]
+fn a_word_heading_numbered_past_every_level_is_the_smallest_heading() {
+    // One past the largest number overflowed and panicked the thread reading it.
+    let styles = format!(
+        r#"<?xml version="1.0"?><w:styles {W}>
+        <w:style w:type="paragraph" w:styleId="H"><w:name w:val="heading 18446744073709551615"/></w:style>
+        </w:styles>"#
+    );
+    let document = format!(
+        r#"<?xml version="1.0"?><w:document {W}><w:body>
+        <w:p><w:pPr><w:pStyle w:val="H"/></w:pPr><w:r><w:t>Deep</w:t></w:r></w:p>
+        </w:body></w:document>"#
+    );
+    let file = zip(
+        &[
+            ("[Content_Types].xml", "<Types/>"),
+            ("word/document.xml", &document),
+            ("word/styles.xml", &styles),
+        ],
+        &["[Content_Types].xml"],
+    );
+    assert_eq!(text(Kind::Word, &file, usize::MAX).unwrap(), "###### Deep");
+}
+
+#[test]
 fn workbooks_give_each_sheet_as_numbered_rows() {
     let workbook = r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
         <sheets><sheet name="Sales &amp; costs" sheetId="1" r:id="rId2"/><sheet name="Empty" sheetId="2" r:id="rId1"/></sheets></workbook>"#;

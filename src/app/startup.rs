@@ -11,7 +11,7 @@ impl JanusApp {
     pub(crate) fn new(
         cc: &eframe::CreationContext<'_>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        egui_extras::install_image_loaders(&cc.egui_ctx);
+        crate::ui::pictures::install(&cc.egui_ctx);
         let store = Store::new(Store::default_path());
         let mut data_kept = false;
         let (mut state, store, unreadable, notice) = match store.load() {

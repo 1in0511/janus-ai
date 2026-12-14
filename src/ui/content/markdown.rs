@@ -7,15 +7,16 @@ use super::{
 use eframe::egui;
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
-/// The Markdown that replies use: tables, footnotes, definition lists, strikethrough,
-/// task lists, math and GitHub's note blocks. Not smart punctuation, which turns
-/// `--release` into a dash and quotes in commands into curly ones; not metadata blocks,
-/// which take a section between two `---` rules for YAML and hide it; nor heading
-/// attributes, which take `{1, 2, 3}` at the end of a heading; nor `~sub~` and `^sup^`,
-/// which take "~5 to ~10" apart.
+/// The Markdown that replies use: tables, footnotes, strikethrough, task lists, math and
+/// GitHub's note blocks. Not smart punctuation, which turns `--release` into a dash and
+/// quotes in commands into curly ones; not metadata blocks, which take a section between
+/// two `---` rules for YAML and hide it; nor heading attributes, which take `{1, 2, 3}` at
+/// the end of a heading; nor `~sub~` and `^sup^`, which take "~5 to ~10" apart; nor
+/// definition lists, which models hardly write and which pulldown-cmark panics on in a
+/// quote, as in `> Term` then `> : Definition`, closing the window on every start that
+/// shows the chat.
 pub(crate) fn options() -> Options {
-    Options::ENABLE_DEFINITION_LIST
-        | Options::ENABLE_TABLES
+    Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS

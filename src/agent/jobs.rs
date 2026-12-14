@@ -162,10 +162,30 @@ pub(crate) fn spawn_connection_test(settings: Settings, generation: u64, emit: E
     });
 }
 
+/// Runs `request` on a runtime of its own. A bug that panics while it runs ends it with
+/// an error, so a thread listing models or testing a connection still reports back and
+/// the page waiting on it does not say "Loading…" for the rest of the run.
 pub(crate) fn run_request<T>(request: impl Future<Output = Result<T>>) -> Result<T> {
-    tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|_| t!("无法启动请求线程", "Could not start the request thread").to_string())?
-        .block_on(request)
+        .map_err(|_| t!("无法启动请求线程", "Could not start the request thread").to_string())?;
+    crate::crash::guarded(
+        || runtime.block_on(request),
+        || Err(crate::crash::internal_error()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_request_that_panics_ends_with_an_error_instead_of_never_ending() {
+        let result = super::run_request::<()>(async {
+            if true {
+                panic!("a bug in a reader");
+            }
+            Ok(())
+        });
+        assert!(result.unwrap_err().contains("crash-reports"));
+    }
 }

@@ -359,6 +359,14 @@ fn quota_used_up_is_final_and_a_wait_gemini_asks_for_is_kept() {
         &json!({"status":429,"body":{"error":{"message":"Rate limit reached","type":"requests","code":"rate_limit_exceeded"}}}),
     );
     assert_eq!(busy["quota"], false);
+    // A wait too long to be a time is left out: turned into one, it panicked the thread
+    // that listed models or tested the connection, which then never finished.
+    for delay in ["1e300s", "-5s", "NaNs", "infs"] {
+        let odd = http_error(
+            &json!({"status":429,"body":{"error":{"code":429,"message":"slow down","details":[{"retryDelay":delay}]}}}),
+        );
+        assert!(odd["retry_seconds"].is_null(), "{delay}: {odd}");
+    }
 }
 
 #[test]

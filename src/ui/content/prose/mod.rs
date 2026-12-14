@@ -53,8 +53,32 @@ pub(super) fn shown_text(source: &str) -> String {
         }
     }
     let mut out = String::new();
-    walk(&details::parse(source, 0, 0), &mut out);
+    walk(&parsed(source), &mut out);
     out
+}
+
+/// `source` as a tree of blocks. Should the Markdown parser trip over it, as
+/// pulldown-cmark has on odd nesting, the reply shows as its plain text instead of
+/// closing the window, and a chat that holds it can still be opened; the crash report is
+/// saved all the same.
+fn parsed(source: &str) -> Vec<Node<'static>> {
+    crate::crash::guarded(
+        || details::parse(source, 0, 0),
+        || {
+            let text = Node {
+                event: Event::Text(source.to_owned().into()),
+                offset: 0,
+                children: Vec::new(),
+                details: None,
+            };
+            vec![Node {
+                event: Event::Start(Tag::Paragraph),
+                offset: 0,
+                children: vec![text],
+                details: None,
+            }]
+        },
+    )
 }
 
 pub(super) fn show_streamed(
@@ -242,17 +266,6 @@ impl Renderer<'_> {
                 if let Some(stream) = style.stream {
                     stream.block_tail(response.response.rect);
                 }
-            }
-            Event::Start(Tag::DefinitionListTitle) => inline(
-                ui,
-                &node.children.iter().collect::<Vec<_>>(),
-                InlineStyle {
-                    strong: true,
-                    ..style
-                },
-            ),
-            Event::Start(Tag::DefinitionListDefinition) => {
-                ui.indent("definition", |ui| self.sequence(ui, &node.children, style));
             }
             Event::Start(Tag::FootnoteDefinition(label)) => self.footnote(ui, node, label, style),
             Event::Start(Tag::MetadataBlock(_)) => {}

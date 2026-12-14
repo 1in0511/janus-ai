@@ -125,10 +125,6 @@ fn long_replies_wrap_inside_the_page_during_streaming_and_window_resizing() {
             format!("> ReplyBoundary {}", "quoted answer ".repeat(120)),
         ),
         (
-            "definition",
-            format!("ReplyBoundary term\n: {}", "definition text ".repeat(120)),
-        ),
-        (
             "footnote",
             format!(
                 "ReplyBoundary reference[^1]\n\n[^1]: {}",

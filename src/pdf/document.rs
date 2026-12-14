@@ -79,7 +79,8 @@ impl Document {
                 if let Some(Object::Dict(dict)) = parser.object() {
                     document.trailers.push(dict);
                 }
-                at = parser.at.max(whole.end());
+                // The parser can stop one past the end, where a search may no longer start.
+                at = parser.at.max(whole.end()).min(data.len());
                 continue;
             };
             let number = std::str::from_utf8(number.as_bytes())
@@ -109,7 +110,7 @@ impl Document {
                 document.offsets.insert(number, whole.start());
                 generations.insert(number, generation);
             }
-            at = parser.at.max(whole.end());
+            at = parser.at.max(whole.end()).min(data.len());
         }
         document.decrypt(&generations);
         document.unpack_object_streams();
