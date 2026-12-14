@@ -1014,9 +1014,13 @@ async fn probe_shell(workspace: &Workspace) -> Result<(), String> {
     // It changes no files, so it needs no snapshots around it.
     let mut workspace = workspace.clone();
     workspace.snapshots = None;
-    // Windows PowerShell has no printf, and can take a while to start the first time.
+    // Windows PowerShell has no printf. It, and WSL, whose virtual machine may have to
+    // start first, can take a while the first time: a probe given up on too soon leaves
+    // the chat without commands until the next is tried.
     let probe = if native {
         r#"{"command":"[Console]::Out.Write('janus-shell-ready')","timeout_ms":60000}"#
+    } else if cfg!(windows) {
+        r#"{"command":"printf janus-shell-ready","timeout_ms":60000}"#
     } else {
         r#"{"command":"printf janus-shell-ready","timeout_ms":10000}"#
     };

@@ -194,6 +194,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - A command stopped, or one that ran past its time, was ended at once, so a server could not save its data and a test runner could not say which test hung. On macOS it is now asked to end and given two seconds first; on Linux, Bubblewrap ends it at once as before.
   - Output too long to keep whole was cut partway through a line on both sides of what was left out, so a path could read as another one; it is now cut at whole lines.
   - A process that ended with an error just as it was stopped was reported as stopped, and its error left out.
+  - On Windows, the first command after WSL had gone idle was given ten seconds to start its virtual machine; one that took longer left the chat without commands for half a minute. It now has a minute, as PowerShell does.
 - File tools, from a review of how they read, edit and move files:
   - A patch given as text, as models trained on other agents write it, could land inside a longer line: a stale hunk changing `x = 1` turned `max = 1` into `max = 2`, reported as done. A hunk's lines now match only where a line starts, its indent aside.
   - A line in a hunk that read like a diff's header, such as an added line holding "file mode" or a context line starting with `index `, ended the hunk and was dropped; the rest was applied as if it were whole. Headers are only read as such before a file's first hunk.
