@@ -212,7 +212,7 @@ fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
     controls::code(
         ui,
         &mut text,
-        r#"{"mcpServers": {"filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]}}}"#,
+        r#"{"mcpServers": {"filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "${workspaceFolder}"]}}}"#,
     );
     let mut changed = false;
     let mut base = base;

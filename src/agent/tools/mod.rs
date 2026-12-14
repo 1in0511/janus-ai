@@ -70,6 +70,9 @@ struct Inner {
     git_baseline: std::sync::OnceLock<git_guard::Baseline>,
     /// Whether background processes are being watched for Git settings they add.
     watching: std::sync::atomic::AtomicBool,
+    /// Commands running in the foreground, which are watched like background processes:
+    /// one may add a setting and then wait, as for a build, while an editor runs git.
+    commands: std::sync::atomic::AtomicUsize,
     /// What sweeps between tool calls disabled, told with the next command's result.
     swept_meanwhile: Mutex<Vec<String>>,
 }
@@ -81,14 +84,24 @@ type ShellHealth = Result<(), (String, std::time::Instant)>;
 /// after this long rather than leaving the chat without commands.
 const SHELL_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// While background processes run, the Git settings they add are swept this often.
+/// While commands or background processes run, the Git settings they add are swept this
+/// often.
 const WATCH_EVERY: std::time::Duration =
-    std::time::Duration::from_millis(if cfg!(test) { 200 } else { 10_000 });
+    std::time::Duration::from_millis(if cfg!(test) { 200 } else { 5_000 });
 
 /// What `run_command` is described as where commands run in Windows PowerShell.
 const NATIVE_RUN_COMMAND: &str = "Run a non-interactive Windows PowerShell 5.1 script on the user's Windows computer, without a sandbox; the user approves each one first. working_directory is relative to the workspace (default '.'). Use PowerShell syntax: ';' or 'if ($?) { ... }' instead of '&&', $env:NAME for environment variables, and Windows paths; cmd.exe built-ins need 'cmd /c'. Supports pipelines, builds, tests, git, and network clients found on the user's PATH. Streams stdout/stderr and captures at most 64 KiB per stream: when there is more, the first 16 KiB and the end are kept with a note of how much was left out between them. The exit code is the last command's. Kills the process tree on timeout or stop. Use start_process for development servers; never detach them with Start-Process or Start-Job. Never claim tests passed unless exit_code is zero.";
 /// What `start_process` is described as where commands run in Windows PowerShell.
 const NATIVE_START_PROCESS: &str = "Start a persistent Windows PowerShell 5.1 script on the user's Windows computer, without a sandbox (the user approves it first), in this conversation's workspace, with piped stdin/stdout/stderr (not a console). It survives model replies and tool calls, but stops when Janus exits or restarts. Use for dev servers or interactive line-based programs; bind servers to 127.0.0.1. Read input with [Console]::In.ReadLine(), not Read-Host, which fails without a console. Do not detach with Start-Process or Start-Job. Up to 8 active sessions per conversation.";
+
+/// A foreground command counted while it runs, however its call ends.
+struct Running<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// Tools through which sandboxed commands run, now or in the background.
 const COMMAND_TOOLS: [&str; 6] = [
@@ -153,6 +166,7 @@ impl SessionTools {
             closed: watch::channel(false).0,
             git_baseline: std::sync::OnceLock::new(),
             watching: Default::default(),
+            commands: Default::default(),
             swept_meanwhile: Mutex::default(),
             workspace,
         }))
@@ -172,11 +186,32 @@ impl SessionTools {
         self.sweep_git();
     }
     pub(crate) fn set_network(&self, network: &crate::domain::settings::NetworkSettings) {
-        *self.0.network.locked() = network.clone();
+        let cut_off = {
+            let mut current = self.0.network.locked();
+            let cut_off = network.offline_commands && !current.offline_commands;
+            *current = network.clone();
+            cut_off
+        };
         self.terminals().set_network(network);
+        if cut_off {
+            self.stop_processes();
+        }
     }
     pub(crate) fn set_disabled(&self, disabled: &std::collections::BTreeSet<String>) {
-        *self.0.disabled.locked() = disabled.clone();
+        let cut_off = {
+            let mut current = self.0.disabled.locked();
+            let cut_off = disabled.contains("terminal") && !current.contains("terminal");
+            *current = disabled.clone();
+            cut_off
+        };
+        if cut_off {
+            self.stop_processes();
+        }
+    }
+    /// Stops the processes still running once commands are turned off, or their network
+    /// is: one keeps what it started with, and the model could go on typing into it.
+    fn stop_processes(&self) {
+        self.terminals().stop_since(&Default::default());
     }
     pub(crate) fn set_mcp(&self, servers: &[McpServer]) {
         *self.0.mcp.locked() = servers.to_vec();
@@ -232,8 +267,8 @@ impl SessionTools {
     pub(crate) fn needs_approval(&self, name: &str, request: Option<u64>) -> bool {
         // Every MCP tool: what a server says of its own tools, such as that one changes
         // nothing, is its word, which it can change at any time.
-        let command =
-            matches!(name, "run_command" | "start_process") || super::mcp::is_remote(name);
+        let command = matches!(name, "run_command" | "start_process" | "send_process_input")
+            || super::mcp::is_remote(name);
         if self.unsandboxed(name) {
             return true;
         }
@@ -248,7 +283,23 @@ impl SessionTools {
                     )
             }
         };
-        needed && (request.is_none() || *self.0.trusted_request.locked() != request)
+        needed && !self.trusted(request)
+    }
+    /// Whether the user allowed everything for this request.
+    fn trusted(&self, request: Option<u64>) -> bool {
+        request.is_some() && *self.0.trusted_request.locked() == request
+    }
+    /// Whether this call waits for the user's go-ahead, by what it would do as well: a
+    /// page on this computer or the local network asks as a command does.
+    pub(crate) fn asks(&self, name: &str, arguments: &str, request: Option<u64>) -> bool {
+        let args = crate::workspace::tools::arguments(arguments).unwrap_or_default();
+        self.asks_for(name, &args, request)
+    }
+    fn asks_for(&self, name: &str, args: &Value, request: Option<u64>) -> bool {
+        match local_page(name, args) {
+            true => *self.0.approval.locked() != Approval::Never && !self.trusted(request),
+            false => self.needs_approval(name, request),
+        }
     }
     /// Asks the user whether a call may run, with what it would do.
     async fn approve(
@@ -257,7 +308,7 @@ impl SessionTools {
         args: &Value,
         interaction: Option<&Interaction>,
     ) -> Result<(), String> {
-        if !self.needs_approval(name, interaction.map(|i| i.request)) {
+        if !self.asks_for(name, args, interaction.map(|i| i.request)) {
             return Ok(());
         }
         let i = interaction.ok_or(t!(
@@ -431,12 +482,13 @@ impl SessionTools {
                 let tools = SessionTools(inner);
                 let running = || {
                     !*tools.0.closed.borrow()
-                        && tools
-                            .0
-                            .terminals
-                            .snapshots()
-                            .iter()
-                            .any(|process| process.status.active())
+                        && (tools.0.commands.load(Ordering::Acquire) > 0
+                            || tools
+                                .0
+                                .terminals
+                                .snapshots()
+                                .iter()
+                                .any(|process| process.status.active()))
                 };
                 let still = running();
                 let disabled = tools.sweep_git();
@@ -594,6 +646,16 @@ impl SessionTools {
         } else if let Some(tool) = self.remote(name) {
             catalog::fit(&tool.definition["parameters"], &mut args);
         }
+        if local_page(name, &args) && self.0.disabled.locked().contains("terminal") {
+            return ToolResult::new(
+                Err(t!(
+                    "这个对话里命令已关闭；本机或局域网上的地址按命令对待，同样不能访问",
+                    "Commands are off in this chat, and an address on this computer or the local network counts as one"
+                )
+                .into()),
+                Vec::new(),
+            );
+        }
         if let Err(error) = self.approve(name, &args, interaction).await {
             return ToolResult::new(Err(error), Vec::new());
         }
@@ -647,12 +709,29 @@ impl SessionTools {
             Ok(Some(report)) => return ToolResult::new(Ok(report), Vec::new()),
             Ok(None) => {}
         }
+        let foreground = (name == "run_command").then(|| {
+            self.0.commands.fetch_add(1, Ordering::AcqRel);
+            self.watch_processes();
+            Running(&self.0.commands)
+        });
+        // A file tool writes from Janus, outside the sandbox that keeps the repository's
+        // own config and hooks read-only; what changes there while it writes is undone.
+        let own = matches!(
+            catalog::group(name),
+            Some("file-editor" | "file-organizer" | "file-delete" | "authoring")
+        )
+        .then(|| git_guard::own(&self.0.workspace.root));
         let mut result = tokio::select! {biased; _=closed.changed()=>ToolResult::new(Err(t!("工具会话已关闭", "The tool session is closed").into()),Vec::new()), result=self.execute_host(name,&args,interaction,progress)=>result};
-        if COMMAND_TOOLS.contains(&name) || FILE_WRITES.contains(&name) {
+        drop(foreground);
+        let put_back = own
+            .map(|own| git_guard::put_back_own(&self.0.workspace.root, &own))
+            .unwrap_or_default();
+        if COMMAND_TOOLS.contains(&name) || FILE_WRITES.contains(&name) || !put_back.is_empty() {
             if name == "start_process" {
                 self.watch_processes();
             }
             let mut disabled = std::mem::take(&mut *self.0.swept_meanwhile.locked());
+            disabled.extend(put_back);
             disabled.extend(self.sweep_git());
             if !disabled.is_empty()
                 && let Ok(Value::Object(mut output)) = serde_json::from_str(&result.output)
@@ -782,6 +861,18 @@ mod tests;
 /// What an approval shows of a call: each argument, its text as it reads rather than
 /// escaped, so a command's lines show as lines. A very long call keeps its start and its
 /// end, where a harmful part could otherwise hide past a cut.
+/// Whether a call fetches a page on this computer or the local network, such as a
+/// development server's or a router's: a plain GET there can change something, and what
+/// comes back can be sent on anywhere, so it is asked for, and turned off, as a command.
+fn local_page(name: &str, args: &Value) -> bool {
+    name == "fetch_url"
+        && args["url"]
+            .as_str()
+            .and_then(|url| reqwest::Url::parse(url.trim()).ok())
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .is_some_and(|url| !crate::workspace::tools::public(&url))
+}
+
 fn approval_detail(args: &Value) -> String {
     const SHOWN: usize = 24_000;
     let detail = match args.as_object() {

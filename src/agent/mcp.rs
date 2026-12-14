@@ -1465,14 +1465,16 @@ fn command(
 }
 
 /// The folder a server's program starts in: its `cwd`, from the workspace.
+/// Where a local server starts: the folder its `cwd` names, relative to the workspace,
+/// or else an empty folder of Janus's own. Not the workspace itself, where the model
+/// writes: npx, `python -m` and uvx take a package, an `.npmrc` or a project file in the
+/// folder they start in over the server named, and the server runs outside the sandbox.
+/// `${workspaceFolder}` and the server's roots tell it the workspace.
 fn working_directory(config: &McpServer, root: &Path) -> PathBuf {
-    let base = match root.as_os_str().is_empty() {
-        true => unrooted_directory(),
-        false => plain(root),
-    };
-    match config.cwd.trim() {
-        "" => base,
-        cwd => base.join(cwd),
+    match (config.cwd.trim(), root.as_os_str().is_empty()) {
+        ("", _) => unrooted_directory(),
+        (cwd, true) => unrooted_directory().join(cwd),
+        (cwd, false) => plain(root).join(cwd),
     }
 }
 

@@ -406,13 +406,9 @@ pub(super) fn checked(raw: &str) -> Result<PathBuf, String> {
 /// sandbox the next time the user or their editor runs it, so the agent leaves git
 /// metadata to git. Reads stay allowed.
 pub(super) fn writable(path: &Path) -> Result<(), String> {
-    let git = |name: &std::ffi::OsStr| {
-        // Windows may also reach `.git` by its short name.
-        name.eq_ignore_ascii_case(".git") || (cfg!(windows) && name.eq_ignore_ascii_case("git~1"))
-    };
     if path
         .components()
-        .any(|part| matches!(part, Component::Normal(name) if git(name)))
+        .any(|part| matches!(part, Component::Normal(name) if dot_git(name)))
     {
         return Err(t!(
             "不能用文件工具修改 .git 目录",
@@ -421,6 +417,29 @@ pub(super) fn writable(path: &Path) -> Result<(), String> {
         .into());
     }
     Ok(())
+}
+
+/// Whether a path part names `.git` as some file system reads it, as git itself checks:
+/// in any case, with the characters macOS's HFS+ leaves out of names, with the dots and
+/// spaces Windows drops from the end, with an NTFS stream after a colon, or by a Windows
+/// short name such as `GIT~1`.
+fn dot_git(name: &std::ffi::OsStr) -> bool {
+    let ignored = |c: char| matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}');
+    let name: String = name
+        .to_string_lossy()
+        .chars()
+        .filter(|c| !ignored(*c))
+        .collect();
+    let name = name
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(['.', ' '])
+        .to_ascii_lowercase();
+    name == ".git"
+        || name
+            .strip_prefix("git~")
+            .is_some_and(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// A relative path without `.` parts; empty for the root.

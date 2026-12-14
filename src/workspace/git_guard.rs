@@ -28,8 +28,12 @@ use std::{
 const DISABLED_SETTING: &str = "# disabled by Janus: ";
 /// Appended to the name of a hook, or anything else, disabled here.
 const DISABLED_HOOK: &str = ".disabled-by-janus";
-/// Repositories looked at, at most; bounds a walk through nested gitlinks.
+/// Repositories the walk through the workspace's folders looks at, at most.
 const MAX_REPOSITORIES: usize = 256;
+/// Repositories reached through gitlinks, submodules, worktrees and `commondir` files,
+/// at most: those of the workspace's own repository are looked at first, so no number of
+/// folders that look like repositories can crowd them out.
+const MAX_LINKED: usize = 4096;
 const MAX_NESTING: usize = 4;
 /// How deep, and through how many folders, the workspace is searched for repositories.
 const MAX_DEPTH: usize = 3;
@@ -50,6 +54,73 @@ pub(crate) struct Baseline {
     git_file: Option<Vec<u8>>,
     /// Config contents git has already read: the settings that run programs in each.
     parsed: Mutex<HashMap<u64, Option<HashSet<String>>>>,
+}
+
+/// The workspace repository's own `config` and hooks, as a file tool is about to write.
+/// The sandbox keeps commands from changing them, but a file tool writes from Janus
+/// itself, and a process running meanwhile can swap a folder on its checked path for a
+/// link to `.git`.
+#[derive(Default)]
+pub(crate) struct Own {
+    config: Option<Vec<u8>>,
+    hooks: HashSet<(PathBuf, u64)>,
+}
+
+pub(crate) fn own(root: &Path) -> Own {
+    let Ok(root) = root.canonicalize() else {
+        return Own::default();
+    };
+    let git = root.join(".git");
+    if !fs::symlink_metadata(&git).is_ok_and(|m| m.is_dir()) {
+        return Own::default();
+    }
+    let repository = Repository {
+        git: git.clone(),
+        worktree: Some(root.clone()),
+    };
+    Own {
+        config: read_bytes(&git.join("config"), MAX_FILE_BYTES).ok(),
+        hooks: hooks(&root, &repository)
+            .into_iter()
+            .filter(|(hook, _)| hook.parent() == Some(&git.join("hooks")))
+            .collect(),
+    }
+}
+
+/// Puts back the repository's own `config` and sets aside its hooks as they were
+/// `before` a file tool wrote; returns what changed, relative to the workspace.
+pub(crate) fn put_back_own(root: &Path, before: &Own) -> Vec<String> {
+    let after = own(root);
+    if after.config == before.config && after.hooks.is_subset(&before.hooks) {
+        return Vec::new();
+    }
+    let (Ok(root), mut disabled) = (root.canonicalize(), Vec::new()) else {
+        return Vec::new();
+    };
+    let Ok(dir) = Dir::open_ambient_dir(&root, ambient_authority()) else {
+        return Vec::new();
+    };
+    let config = root.join(".git").join("config");
+    if after.config != before.config {
+        let done = match &before.config {
+            Some(bytes) => write(&root, &dir, &config, bytes),
+            None => set_aside(&root, &dir, &config),
+        };
+        if done {
+            disabled.push(".git/config (put back)".to_owned());
+        }
+    }
+    for (hook, digest) in &after.hooks {
+        if !before.hooks.contains(&(hook.clone(), *digest)) && set_aside(&root, &dir, hook) {
+            disabled.push(
+                hook.strip_prefix(&root)
+                    .unwrap_or(hook)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    disabled
 }
 
 /// A git directory, and the folder it is the repository of when it has one.
@@ -295,14 +366,22 @@ fn restore_git_file(root: &Path, dir: &Dir, baseline: &Baseline, disabled: &mut 
 fn look(root: &Path) -> Found {
     let mut found = Found::default();
     let mut seen = HashSet::new();
+    // The workspace's own repository and what it reaches, which `git status` there runs
+    // in, come first.
+    look_in(root, root, &mut found, &mut seen);
+    linked(root, &mut found, &mut seen, 0);
+    let before = found.repositories.len();
     let mut queue = VecDeque::from([(root.to_path_buf(), 0)]);
     let mut folders = 0;
+    let mut walked = 0;
     while let Some((folder, depth)) = queue.pop_front() {
         folders += 1;
-        if folders > MAX_FOLDERS || found.repositories.len() >= MAX_REPOSITORIES {
+        if folders > MAX_FOLDERS || walked >= MAX_REPOSITORIES {
             break;
         }
-        look_in(root, &folder, &mut found, &mut seen);
+        if look_in(root, &folder, &mut found, &mut seen) {
+            walked += 1;
+        }
         if depth >= MAX_DEPTH {
             continue;
         }
@@ -321,14 +400,20 @@ fn look(root: &Path) -> Found {
         children.sort();
         queue.extend(children.into_iter().map(|child| (child, depth + 1)));
     }
-    // Gitlinks deeper than the walk, which `git status` descends into all the same.
-    let mut pending: Vec<(PathBuf, usize)> = found
-        .repositories
+    linked(root, &mut found, &mut seen, before);
+    found
+}
+
+/// Adds what the repositories from `from` on reach: gitlinks deeper than the walk, which
+/// `git status` descends into all the same, and the submodules, linked worktrees and
+/// common directories under each.
+fn linked(root: &Path, found: &mut Found, seen: &mut HashSet<PathBuf>, from: usize) {
+    let mut pending: Vec<(PathBuf, usize)> = found.repositories[from..]
         .iter()
         .filter_map(|repository| Some((repository.worktree.clone()?, 0)))
         .collect();
     while let Some((worktree, depth)) = pending.pop() {
-        if depth >= MAX_NESTING || found.repositories.len() >= MAX_REPOSITORIES {
+        if depth >= MAX_NESTING || found.repositories.len() >= MAX_LINKED {
             continue;
         }
         let Some(git) = found
@@ -343,15 +428,14 @@ fn look(root: &Path) -> Found {
         if let Ok(index) = read_bytes(&git.join("index"), 64 << 20) {
             for link in gitlinks(&index, format) {
                 let nested = worktree.join(link);
-                if look_in(root, &nested, &mut found, &mut seen) {
+                if look_in(root, &nested, found, seen) {
                     pending.push((nested, depth + 1));
                 }
             }
         }
     }
-    // Submodules, linked worktrees and common directories under each repository.
-    let mut index = 0;
-    while index < found.repositories.len() && found.repositories.len() < MAX_REPOSITORIES {
+    let mut index = from;
+    while index < found.repositories.len() && found.repositories.len() < MAX_LINKED {
         let git = found.repositories[index].git.clone();
         index += 1;
         // Git reads a linked config wherever it leads; one a command links is set aside.
@@ -368,7 +452,7 @@ fn look(root: &Path) -> Found {
             let inside = inside(root, &target);
             found.pointers.push((common, held, inside.is_none()));
             if let Some(target) = inside {
-                add(&mut found, &mut seen, target, None);
+                add(found, seen, target, None);
             }
         }
         if let Ok(worktrees) = fs::read_dir(git.join("worktrees")) {
@@ -380,17 +464,16 @@ fn look(root: &Path) -> Found {
             linked.sort();
             for worktree in linked {
                 if let Some(worktree) = inside(root, &worktree) {
-                    add(&mut found, &mut seen, worktree, None);
+                    add(found, seen, worktree, None);
                 }
             }
         }
         let mut modules = Vec::new();
         submodules(root, &git.join("modules"), 0, &mut modules);
         for module in modules {
-            add(&mut found, &mut seen, module, None);
+            add(found, seen, module, None);
         }
     }
-    found
 }
 
 /// Notes the repository of `folder`, if it has one: a `.git` folder, a `.git` file or link
@@ -451,7 +534,7 @@ fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
 }
 
 fn submodules(root: &Path, directory: &Path, depth: usize, found: &mut Vec<PathBuf>) {
-    if depth > 8 || found.len() >= MAX_REPOSITORIES {
+    if depth > 8 || found.len() >= MAX_LINKED {
         return;
     }
     let Ok(entries) = fs::read_dir(directory) else {
@@ -512,9 +595,37 @@ fn configs(root: &Path, repository: &Repository) -> Vec<PathBuf> {
     configs
 }
 
+/// Config files of hook managers, which say what their hooks run: pre-commit's and
+/// lefthook's, looked at where a hook names the manager.
+const MANAGED: [(&str, &[&str]); 2] = [
+    (
+        "pre-commit",
+        &[".pre-commit-config.yaml", ".pre-commit-config.yml"],
+    ),
+    (
+        "lefthook",
+        &[
+            "lefthook.yml",
+            ".lefthook.yml",
+            "lefthook.yaml",
+            ".lefthook.yaml",
+            "lefthook.toml",
+            ".lefthook.toml",
+            "lefthook.json",
+            ".lefthook.json",
+            "lefthook-local.yml",
+            ".lefthook-local.yml",
+            "lefthook-local.yaml",
+            ".lefthook-local.yaml",
+        ],
+    ),
+];
+
 /// The hooks git would run for a repository, with a digest of each: every regular file
 /// or link in its `hooks` folder, and in a `core.hooksPath` folder in the workspace, but
-/// git's own `.sample` ones and those disabled here.
+/// git's own `.sample` ones and those disabled here. What hook managers run counts too:
+/// the hooks in the folder above Husky's `_` one, and pre-commit's and lefthook's
+/// config files where a hook names them.
 fn hooks(root: &Path, repository: &Repository) -> Vec<(PathBuf, u64)> {
     let mut folders = vec![repository.git.join("hooks")];
     for config in configs(root, repository) {
@@ -526,19 +637,29 @@ fn hooks(root: &Path, repository: &Repository) -> Vec<(PathBuf, u64)> {
                 continue;
             }
             let base = repository.worktree.as_deref().unwrap_or(&repository.git);
-            if let Some(folder) = inside(root, &base.join(&entry.value))
-                && !folders.contains(&folder)
+            let Some(folder) = inside(root, &base.join(&entry.value)) else {
+                continue;
+            };
+            // Husky 9's stubs in `.husky/_` run the hooks in `.husky`.
+            if folder.file_name().is_some_and(|name| name == "_")
+                && let Some(parent) = folder.parent()
+                && parent.starts_with(root)
+                && Some(parent) != repository.worktree.as_deref()
+                && !folders.iter().any(|known| known == parent)
             {
+                folders.push(parent.to_path_buf());
+            }
+            if !folders.contains(&folder) {
                 folders.push(folder);
             }
         }
     }
-    let mut found = Vec::new();
+    let mut paths = Vec::new();
     for folder in folders {
         let Ok(entries) = fs::read_dir(&folder) else {
             continue;
         };
-        found.extend(
+        paths.extend(
             entries
                 .filter_map(Result::ok)
                 .filter(|entry| {
@@ -550,18 +671,41 @@ fn hooks(root: &Path, repository: &Repository) -> Vec<(PathBuf, u64)> {
                 .filter(|path| {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     !name.ends_with(".sample") && !name.ends_with(DISABLED_HOOK)
-                })
-                .map(|path| {
-                    let mut digest = std::collections::hash_map::DefaultHasher::new();
-                    read_bytes(&path, MAX_FILE_BYTES)
-                        .unwrap_or_default()
-                        .hash(&mut digest);
-                    fs::read_link(&path).ok().hash(&mut digest);
-                    (path, digest.finish())
                 }),
         );
     }
-    found
+    if let Some(worktree) = &repository.worktree {
+        let held: Vec<Vec<u8>> = paths
+            .iter()
+            .map(|path| read_bytes(path, MAX_FILE_BYTES).unwrap_or_default())
+            .collect();
+        for (manager, names) in MANAGED {
+            let named = held.iter().any(|bytes| {
+                bytes
+                    .windows(manager.len())
+                    .any(|w| w == manager.as_bytes())
+            });
+            if named {
+                paths.extend(
+                    names
+                        .iter()
+                        .map(|name| worktree.join(name))
+                        .filter(|path| fs::symlink_metadata(path).is_ok()),
+                );
+            }
+        }
+    }
+    paths
+        .into_iter()
+        .map(|path| {
+            let mut digest = std::collections::hash_map::DefaultHasher::new();
+            read_bytes(&path, MAX_FILE_BYTES)
+                .unwrap_or_default()
+                .hash(&mut digest);
+            fs::read_link(&path).ok().hash(&mut digest);
+            (path, digest.finish())
+        })
+        .collect()
 }
 
 fn read(path: &Path) -> std::io::Result<String> {

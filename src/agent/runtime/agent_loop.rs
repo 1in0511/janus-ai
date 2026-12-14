@@ -1399,7 +1399,7 @@ pub(super) async fn run(
             // round, run at the same time: five pages take as long as the slowest.
             let alongside = |call: &ToolCall| {
                 matches!(call.name.as_str(), "fetch_url" | "web_search")
-                    && !tools.needs_approval(&call.name, interaction.map(|i| i.request))
+                    && !tools.asks(&call.name, &call.arguments, interaction.map(|i| i.request))
             };
             if alongside(&call) && calls_left.peek().is_some_and(&alongside) {
                 // A few at a time: each holds a connection and up to a page in memory,
@@ -1442,7 +1442,7 @@ pub(super) async fn run(
                 text
             } else {
                 if tools.waits_for_input(&call.name)
-                    || tools.needs_approval(&call.name, interaction.map(|i| i.request))
+                    || tools.asks(&call.name, &call.arguments, interaction.map(|i| i.request))
                 {
                     reporter.tool_waiting(&call);
                 }

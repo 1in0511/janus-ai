@@ -291,6 +291,28 @@ fn partial_pages_supply_arguments_for_the_same_read_capability() {
 }
 
 #[test]
+fn every_spelling_a_file_system_takes_for_git_s_folder_is_refused() {
+    for name in [
+        ".git",
+        ".GIT",
+        ".g\u{200c}it",
+        "\u{feff}.git",
+        ".git.",
+        ".git ",
+        ".git::$INDEX_ALLOCATION",
+        "GIT~1",
+        "git~2",
+    ] {
+        let path = std::path::Path::new(name).join("config");
+        assert!(super::super::paths::writable(&path).is_err(), "{name:?}");
+    }
+    for name in [".github", "git", ".gitignore", "git~", "git~x", "a.git"] {
+        let path = std::path::Path::new(name).join("config");
+        assert!(super::super::paths::writable(&path).is_ok(), "{name:?}");
+    }
+}
+
+#[test]
 fn file_tools_read_git_metadata_but_never_change_it() {
     let root = fixture();
     fs::create_dir_all(root.join(".git/hooks")).unwrap();

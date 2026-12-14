@@ -589,3 +589,57 @@ fn text_sent_as_bytes_of_no_type_is_read_and_binary_files_are_not() {
     let binary = run("blob.bin").unwrap_err();
     assert!(binary.contains("application/octet-stream"), "{binary}");
 }
+
+/// A page on the internet cannot reach this computer or the local network by a name: one
+/// it redirects to must resolve to the internet, and its own keeps the kind of address
+/// it first had. A name chosen for a page that is local all along, as an intranet's,
+/// stays reachable.
+#[test]
+fn names_that_turn_out_local_are_refused_where_a_page_could_use_them() {
+    let settled = Settled::new(&Url::parse("https://example.com/page").unwrap());
+    let at = |ips: &[&str]| -> Vec<std::net::SocketAddr> {
+        ips.iter()
+            .map(|ip| std::net::SocketAddr::new(ip.parse().unwrap(), 0))
+            .collect()
+    };
+    assert!(
+        settled
+            .settle("rebind.example.net", &at(&["192.168.1.1"]))
+            .is_err()
+    );
+    assert!(
+        settled
+            .settle("cdn.example.net", &at(&["93.184.215.14"]))
+            .is_ok()
+    );
+    assert!(
+        settled
+            .settle("example.com", &at(&["93.184.215.14"]))
+            .is_ok()
+    );
+    assert!(settled.settle("example.com", &at(&["127.0.0.1"])).is_err());
+    assert!(
+        settled
+            .settle("EXAMPLE.com", &at(&["93.184.215.14", "::ffff:10.0.0.1"]))
+            .is_err()
+    );
+    let intranet = Settled::new(&Url::parse("https://wiki.example.org/").unwrap());
+    for _ in 0..2 {
+        assert!(
+            intranet
+                .settle("wiki.example.org", &at(&["10.1.2.3"]))
+                .is_ok()
+        );
+    }
+    // Through the resolver, as a connection asks it.
+    let refused = crate::agent::run_request(async {
+        Ok(
+            reqwest::dns::Resolve::resolve(&settled, "localhost".parse().unwrap())
+                .await
+                .err()
+                .map(|error| error.to_string()),
+        )
+    })
+    .unwrap();
+    assert_eq!(refused.as_deref(), Some(LocalAddress.to_string().as_str()));
+}

@@ -170,7 +170,7 @@ pub(super) async fn run(
                 continue;
             }
             reporter.tool_started(call);
-            if tools.needs_approval(&call.name, interaction.map(|i| i.request)) {
+            if tools.asks(&call.name, &call.arguments, interaction.map(|i| i.request)) {
                 reporter.tool_waiting(call);
             }
             let result = tools

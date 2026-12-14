@@ -200,12 +200,16 @@ fn a_server_program_lists_its_tools_page_by_page_and_runs_them() {
         "{shown}"
     );
     assert_eq!(run_request(tools[1].run(json!({}))).unwrap_err(), "broken");
+    // Started outside the workspace, where a package the model wrote could take the
+    // server's place, and told the workspace as its root.
     let place = run_request(tools[2].run(json!({}))).unwrap();
     assert_eq!(
         PathBuf::from(place["result"]["cwd"].as_str().unwrap())
             .canonicalize()
             .unwrap(),
-        root
+        crate::agent::mcp::unrooted_directory()
+            .canonicalize()
+            .unwrap()
     );
     assert_eq!(place["result"]["roots"][0]["uri"], file_uri(&root));
     assert_eq!(place["result"]["cancelled"], json!([]));

@@ -125,6 +125,43 @@ fn commands_can_stop_their_own_children_and_use_shared_memory() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// The clipboard, other apps and the data Homebrew's services keep stay out of reach;
+/// Homebrew's own records do not.
+#[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS command sandbox")]
+fn commands_reach_neither_the_clipboard_other_apps_nor_service_data() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    // The ruler pasteboard, which nothing uses, should this ever get through.
+    let result = command(
+        &workspace,
+        json!({"command":"printf janus | pbcopy -pboard ruler && echo copied; lsappinfo front"}),
+    );
+    let stdout = result["stdout"].as_str().unwrap();
+    assert!(!stdout.contains("copied"), "{result}");
+    assert!(!stdout.contains("ASN:"), "{result}");
+    for prefix in ["/opt/homebrew", "/usr/local"] {
+        let data = std::path::Path::new(prefix).join("var");
+        if !data.is_dir() {
+            continue;
+        }
+        let listed = |path: &std::path::Path| {
+            command(
+                &workspace,
+                json!({"command": format!("ls '{}' >/dev/null && echo listed", path.display())}),
+            )["stdout"]
+                .as_str()
+                .unwrap()
+                .contains("listed")
+        };
+        assert!(!listed(&data), "{}", data.display());
+        if data.join("homebrew").is_dir() {
+            assert!(listed(&data.join("homebrew")));
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS command sandbox")]
 fn commands_keep_local_time_unix_sockets_and_a_module_cache() {

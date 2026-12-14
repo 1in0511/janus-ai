@@ -155,6 +155,18 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Workspace safety, from a review of what a model told to misbehave could get around:
+  - Git's settings and hooks planted by a command in a nested or linked repository were missed once the workspace held a few hundred folders that looked like repositories, as a monorepo's packages or a model can make; the workspace's own repository and what it links to are now looked at first, each with room of its own.
+  - Hooks run through a hook manager were not taken for hooks: Husky 9's (in the folder above `.husky/_`), and the pre-commit and lefthook configs a hook runs. Changes there are now set aside like any planted hook.
+  - What a command planted and then waited on, as a `git` call later in the same command, could run before the command ended; git settings are now also swept every few seconds while a command runs, not only while a background process does.
+  - A path spelling `.git` as a file system reads it, as `.GIT.`, `.git::$DATA`, `GIT~1` or with characters macOS drops from names, got past the file tools' refusal to write in `.git`.
+  - A local MCP server started in the workspace, where a package or `.npmrc` the model wrote could run in place of the server named by `npx`, `uvx` or `python -m`; servers now start in an empty folder of Janus's own unless `cwd` names one, and are told the workspace as their root. The example uses `${workspaceFolder}`.
+  - With Ask before running set, text sent to a running process, which a shell runs as a command, never asked; it asks as a command does. So does reading a page on this computer or the local network, as a router's or a development server's, where a plain request can change something; with commands off, as in read-only mode, such a page is not read.
+  - Turning read-only mode or commands off, or the network for commands, left the processes already running as they were, and the model could go on typing into them; they are stopped.
+  - A name on the internet that answered with a local address, at once or on a later lookup, took a page read for the model to this computer or the local network; over a direct connection, a page now goes only where its name first led, and a name it redirects to must lead to the internet.
+  - On macOS, commands could use the clipboard, start or drive other apps through `open` or Apple events, and read the databases and logs Homebrew's services keep in its `var` folder; none of these is reachable from the sandbox now.
+  - A file tool's write that a process running meanwhile turned into `.git` by swapping a folder for a link could change the repository's own config or hooks, which commands cannot; what changes there during a file tool's write is put back.
+
 - First start, packaging and the READMEs, from a review of what a new user meets:
   - A key pasted into the first service, still on the OpenAI preset, left the address empty and Test connection greyed out without saying why; the key now fills in the provider's address, and the button says when an address is missing.
   - Add model service on the start page, and sending with no service, opened Settings on whichever tab was open last; they open Model services.

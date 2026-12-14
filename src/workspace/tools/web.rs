@@ -132,7 +132,7 @@ async fn fetch_from(
     // A page on the internet may not send the request on to this computer or the local
     // network; one there already, such as a development server, may.
     let client = if public_only || public(&url) {
-        client_with(network, &url, public_redirects())?
+        client_with(network, &url, public_redirects(), Some(Settled::new(&url)))?
     } else {
         client(network, &url)?
     };
@@ -414,7 +414,7 @@ fn looks_like_html(text: &str) -> bool {
 }
 
 fn client(network: &NetworkSettings, url: &Url) -> Result<reqwest::Client, String> {
-    client_with(network, url, reqwest::redirect::Policy::limited(5))
+    client_with(network, url, reqwest::redirect::Policy::limited(5), None)
 }
 
 /// At most five redirects, none of them to this computer or the local network.
@@ -488,42 +488,8 @@ pub(crate) fn public(url: &Url) -> bool {
     {
         return false;
     }
-    let public_v4 = |ip: Ipv4Addr| {
-        let [first, second, ..] = ip.octets();
-        !(ip.is_loopback()
-            || ip.is_private()
-            || ip.is_link_local()
-            || ip.is_unspecified()
-            || ip.is_broadcast()
-            || first == 0
-            || (first == 100 && second & 0xc0 == 64))
-    };
     match host.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => public_v4(ip),
-        Ok(IpAddr::V6(ip)) => {
-            let segments = ip.segments();
-            let first = segments[0];
-            // Mapped (::ffff:a.b.c.d), compatible (::a.b.c.d) and NAT64 (64:ff9b::a.b.c.d)
-            // addresses reach the IPv4 one in them.
-            let nat64 = segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0];
-            let [.., high, low] = segments;
-            match ip
-                .to_ipv4()
-                .filter(|_| !ip.is_loopback() && !ip.is_unspecified())
-            {
-                Some(ip) => public_v4(ip),
-                None if nat64 => {
-                    public_v4(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)))
-                }
-                None => {
-                    !(ip.is_loopback()
-                        || ip.is_unspecified()
-                        || first & 0xfe00 == 0xfc00
-                        || first & 0xffc0 == 0xfe80
-                        || first & 0xffc0 == 0xfec0)
-                }
-            }
-        }
+        Ok(ip) => public_address(ip),
         Err(_) => {
             // Services such as nip.io and sslip.io answer a name with the address in it,
             // as `10.0.0.1.nip.io` or `10-0-0-1.sslip.io`.
@@ -539,10 +505,115 @@ pub(crate) fn public(url: &Url) -> bool {
     }
 }
 
+fn public_v4(ip: std::net::Ipv4Addr) -> bool {
+    let [first, second, ..] = ip.octets();
+    !(ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || first == 0
+        || (first == 100 && second & 0xc0 == 64))
+}
+
+/// Whether an address is on the internet, not this computer or the local network.
+fn public_address(ip: std::net::IpAddr) -> bool {
+    let ip = match ip {
+        std::net::IpAddr::V4(ip) => return public_v4(ip),
+        std::net::IpAddr::V6(ip) => ip,
+    };
+    let segments = ip.segments();
+    let first = segments[0];
+    // Mapped (::ffff:a.b.c.d), compatible (::a.b.c.d) and NAT64 (64:ff9b::a.b.c.d)
+    // addresses reach the IPv4 one in them.
+    let nat64 = segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0];
+    let [.., high, low] = segments;
+    match ip
+        .to_ipv4()
+        .filter(|_| !ip.is_loopback() && !ip.is_unspecified())
+    {
+        Some(ip) => public_v4(ip),
+        None if nat64 => public_v4(std::net::Ipv4Addr::from(
+            (u32::from(high) << 16) | u32::from(low),
+        )),
+        None => {
+            !(ip.is_loopback()
+                || ip.is_unspecified()
+                || first & 0xfe00 == 0xfc00
+                || first & 0xffc0 == 0xfe80
+                || first & 0xffc0 == 0xfec0)
+        }
+    }
+}
+
+/// Resolves names for a page on the internet read over a direct connection: a name it
+/// redirects to must lead to the internet too, and its own keeps the kind of address it
+/// first had, so a name that answered with a public address cannot answer with this
+/// computer or the local network the next time (DNS rebinding).
+#[derive(Clone)]
+struct Settled {
+    host: String,
+    local: std::sync::Arc<std::sync::Mutex<Option<bool>>>,
+}
+
+impl Settled {
+    fn new(url: &Url) -> Self {
+        Self {
+            host: url.host_str().unwrap_or_default().to_owned(),
+            local: Default::default(),
+        }
+    }
+    fn settle(&self, name: &str, addresses: &[std::net::SocketAddr]) -> Result<(), LocalAddress> {
+        let local = addresses
+            .iter()
+            .any(|address| !public_address(address.ip()));
+        if !name.eq_ignore_ascii_case(&self.host) {
+            return if local { Err(LocalAddress) } else { Ok(()) };
+        }
+        let mut first = self.local.lock().unwrap_or_else(|e| e.into_inner());
+        match *first {
+            Some(false) if local => Err(LocalAddress),
+            Some(_) => Ok(()),
+            None => {
+                *first = Some(local);
+                Ok(())
+            }
+        }
+    }
+}
+
+impl reqwest::dns::Resolve for Settled {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let settled = self.clone();
+        Box::pin(async move {
+            let addresses: Vec<std::net::SocketAddr> =
+                tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            settled.settle(name.as_str(), &addresses)?;
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// A name that leads to this computer or the local network where it may not.
+#[derive(Debug)]
+struct LocalAddress;
+
+impl std::fmt::Display for LocalAddress {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(t!(
+            "网址解析到了本机或内网地址",
+            "The address resolves to this computer or the local network"
+        ))
+    }
+}
+
+impl std::error::Error for LocalAddress {}
+
 fn client_with(
     network: &NetworkSettings,
     url: &Url,
     redirects: reqwest::redirect::Policy,
+    settled: Option<Settled>,
 ) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .user_agent(concat!(
@@ -560,24 +631,28 @@ fn client_with(
                 .parse::<std::net::IpAddr>()
                 .is_ok_and(|ip| ip.is_loopback())
     });
-    builder = match network.for_tools() {
-        _ if loopback => builder.no_proxy(),
-        ProxyMode::Auto => match NetworkSettings::auto_proxies() {
-            // The proxy commands get, so a page a command can reach the tool reaches too.
-            Some(proxies) => proxies
-                .into_iter()
-                .fold(builder.no_proxy(), |builder, proxy| builder.proxy(proxy)),
-            None => builder,
-        },
-        ProxyMode::Direct => builder.no_proxy(),
+    // The proxy commands get, so a page a command can reach the tool reaches too.
+    let proxies = match network.for_tools() {
+        _ if loopback => None,
+        ProxyMode::Auto => NetworkSettings::auto_proxies(),
+        ProxyMode::Direct => None,
         ProxyMode::Custom => {
             network.validate()?;
-            builder.no_proxy().proxy(
+            Some(vec![
                 reqwest::Proxy::all(network.proxy_url.trim())
                     .map_err(|_| t!("代理地址无效", "The proxy URL is not valid"))?,
-            )
+            ])
         }
     };
+    let direct = proxies.is_none();
+    builder = proxies
+        .into_iter()
+        .flatten()
+        .fold(builder.no_proxy(), |builder, proxy| builder.proxy(proxy));
+    // Through a proxy, the proxy resolves names, and where they lead cannot be told here.
+    if let Some(settled) = settled.filter(|_| direct) {
+        builder = builder.dns_resolver(std::sync::Arc::new(settled));
+    }
     builder = network.trust(builder)?;
     builder.build().map_err(|_| {
         t!(
@@ -591,6 +666,9 @@ fn client_with(
 fn describe(error: &reqwest::Error) -> String {
     let mut cause = std::error::Error::source(error);
     while let Some(inner) = cause {
+        if inner.is::<LocalAddress>() {
+            return LocalAddress.to_string();
+        }
         let text = inner.to_string().to_ascii_lowercase();
         if text.contains("certificate") || text.contains("unknownissuer") {
             return t!(

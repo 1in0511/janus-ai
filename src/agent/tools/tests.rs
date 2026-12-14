@@ -243,6 +243,90 @@ async fn a_hook_a_background_process_plants_later_is_disabled_while_it_runs() {
 }
 
 #[tokio::test]
+#[cfg(not(windows))]
+async fn a_setting_a_command_plants_and_then_waits_on_is_disabled_while_it_waits() {
+    let fixture = Fixture::new();
+    let nested = fixture.session.workspace().root.join("lib");
+    fs::create_dir(&nested).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&nested)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // An editor running git meanwhile would run it: it is gone before the command ends.
+    let output = fixture
+        .call(
+            "run_command",
+            json!({"command":"git -C lib config core.fsmonitor ./run-me.sh; sleep 2; git -C lib config --get core.fsmonitor || echo gone"}),
+        )
+        .await;
+    assert!(
+        output["stdout"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("gone"),
+        "{output}"
+    );
+}
+
+/// Read-only mode, or commands turned off, stops what is still running and keeps pages
+/// on this computer out of reach; so does turning their network off.
+#[tokio::test]
+async fn turning_commands_or_their_network_off_stops_what_still_runs() {
+    let fixture = Fixture::new();
+    let running = || {
+        fixture
+            .session
+            .terminals()
+            .snapshots()
+            .iter()
+            .filter(|process| process.status.active())
+            .count()
+    };
+    let start = || fixture.call("start_process", json!({"command":"sleep 30"}));
+    let wait_for_none = || async {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while running() > 0 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        running()
+    };
+    let output = start().await;
+    assert_eq!(output["status"], "running", "{output}");
+    // Settings that leave commands as they were stop nothing.
+    fixture
+        .session
+        .set_disabled(&["file-delete".to_owned()].into());
+    fixture.session.set_network(&Default::default());
+    assert_eq!(running(), 1);
+    fixture
+        .session
+        .set_disabled(&["terminal".to_owned()].into());
+    assert_eq!(wait_for_none().await, 0);
+    let refused = fixture
+        .call("fetch_url", json!({"url": "http://127.0.0.1:9/"}))
+        .await;
+    assert!(
+        refused["error"].as_str().unwrap().contains("命令已关闭"),
+        "{refused}"
+    );
+    fixture.session.set_disabled(&Default::default());
+    let output = start().await;
+    assert_eq!(output["status"], "running", "{output}");
+    fixture
+        .session
+        .set_network(&crate::domain::settings::NetworkSettings {
+            offline_commands: true,
+            ..Default::default()
+        });
+    assert_eq!(wait_for_none().await, 0);
+    fixture.session.set_network(&Default::default());
+}
+
+#[tokio::test]
 async fn calls_wait_for_the_users_go_ahead_and_a_decline_runs_nothing() {
     use crate::domain::{
         question::{Answer, QuestionPrompt, QuestionReply},
@@ -331,6 +415,29 @@ async fn calls_wait_for_the_users_go_ahead_and_a_decline_runs_nothing() {
     fixture.session.set_approval(Approval::Commands);
     assert!(!fixture.session.needs_approval("write_file", Some(2)));
     assert!(fixture.session.needs_approval("run_command", Some(2)));
+    // So do what a running process is sent, which it may run, and a page on this
+    // computer or the local network, which a plain GET may change.
+    assert!(
+        fixture
+            .session
+            .needs_approval("send_process_input", Some(2))
+    );
+    let page = |url: &str| json!({ "url": url }).to_string();
+    for url in [
+        "http://localhost:3000/admin",
+        "http://192.168.1.1/",
+        "http://[::1]/",
+    ] {
+        assert!(
+            fixture.session.asks("fetch_url", &page(url), Some(2)),
+            "{url}"
+        );
+    }
+    assert!(
+        !fixture
+            .session
+            .asks("fetch_url", &page("https://example.com/"), Some(2))
+    );
     assert!(
         fixture
             .session
@@ -343,6 +450,11 @@ async fn calls_wait_for_the_users_go_ahead_and_a_decline_runs_nothing() {
     assert!(result.change.is_some() && receive.try_recv().is_err());
     fixture.session.set_approval(Approval::Never);
     assert!(!fixture.session.needs_approval("run_command", Some(2)));
+    assert!(
+        !fixture
+            .session
+            .asks("fetch_url", &page("http://localhost:3000/"), Some(2))
+    );
     // Commands outside any sandbox, in PowerShell on Windows, ask whatever the setting.
     let native = crate::domain::settings::NetworkSettings {
         commands_without_wsl: true,

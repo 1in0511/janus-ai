@@ -192,8 +192,9 @@ impl JanusApp {
 
     /// Switches off, for each chat's tools, the groups the settings switch off and, in a
     /// read-only workspace chat, those that change things, and sets what is asked before
-    /// it runs. A running request's tools look them up at every call, so a change
-    /// applies to it at once.
+    /// it runs and whether commands reach the network. A running request's tools look
+    /// them up at every call, so a change applies to it at once; turning commands or
+    /// their network off stops the processes still running.
     pub(super) fn refresh_tool_groups(&self) {
         let settings = &self.state.settings;
         for (id, session) in &self.tool_sessions {
@@ -212,6 +213,7 @@ impl JanusApp {
             }
             session.set_disabled(&groups);
             session.set_approval(settings.approval);
+            session.set_network(&settings.network);
         }
     }
 

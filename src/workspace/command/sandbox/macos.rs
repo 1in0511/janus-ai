@@ -7,6 +7,13 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+/// The system services a command may not look up.
+const SHUT_SERVICES: [&str; 3] = [
+    "com.apple.pasteboard.1",
+    "com.apple.coreservices.appleevents",
+    "com.apple.coreservices.launchservicesd",
+];
+
 pub struct Runtime {
     directory: PathBuf,
     home: PathBuf,
@@ -212,6 +219,30 @@ impl Runtime {
             runtime
                 .profile
                 .push_str(" (allow network-outbound (literal \"/private/var/run/mDNSResponder\"))");
+        }
+        // Services that reach past the sandbox, as `(allow mach-lookup)` would let any
+        // command: the clipboard, and other apps, by Apple events or by LaunchServices,
+        // which `open` uses to start a program or script outside the sandbox. (The
+        // login keychain is out of reach already: it is not on the sandbox home's list.)
+        runtime.profile.push_str(&format!(
+            " (deny mach-lookup {})",
+            SHUT_SERVICES
+                .iter()
+                .map(|name| format!("(global-name \"{name}\")"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+        // Homebrew's services keep their data under `var`: databases, Redis dumps, logs.
+        // Its own records there stay readable for `brew`.
+        for prefix in ["/opt/homebrew", "/usr/local"] {
+            let data = Path::new(prefix).join("var");
+            if !workspace.root.starts_with(&data) {
+                runtime.profile.push_str(&format!(
+                    " (deny file-read-data (subpath {})) (allow file-read-data (subpath {}))",
+                    quote(&data),
+                    quote(&data.join("homebrew"))
+                ));
+            }
         }
         // Git metadata stays read-only. A later rule wins and the rules name paths, not
         // files, so a `.git` renamed away and written anew is denied all the same.
