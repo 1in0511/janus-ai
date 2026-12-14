@@ -159,7 +159,8 @@ fn a_process_killed_in_the_middle_of_a_save_leaves_the_previous_state_loadable()
     assert_eq!(
         output.status.signal(),
         Some(libc::SIGXFSZ),
-        "the child was not killed mid-save: {}\n{}",
+        "the child was not killed mid-save ({}): {}\n{}",
+        output.status,
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -186,7 +187,14 @@ fn after_a_crash_the_previous_state_is_intact_once_the_journal_is_rolled_back() 
     let (store, original) = saved_fixture();
     let output = run_child("kill", &store.path);
     use std::os::unix::process::ExitStatusExt;
-    assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
+    assert_eq!(
+        output.status.signal(),
+        Some(libc::SIGXFSZ),
+        "the child was not killed mid-save ({}): {}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(committed_rows(&store.path), (2, "ok".into()));
     assert!(!store.path.with_extension("sqlite3-journal").exists());
     assert_state(&Store::new(store.path.clone()).load().unwrap(), &original);
