@@ -72,12 +72,17 @@ impl JanusApp {
 
     /// What model calls used, month by month: the steps of every chat's replies,
     /// earlier versions of a reply included, worked out again only when a chat or a
-    /// price has changed.
+    /// price has changed. A chat writing a reply changes with every piece of text, so
+    /// it is counted again once the reply ends, not on every frame while it is written.
     fn usage(&mut self) -> Vec<crate::domain::execution::MonthSpend> {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for chat in &self.state.chats {
-            (chat.id, chat.revision()).hash(&mut hasher);
+            if self.active.contains_key(&chat.id) {
+                (chat.id, "writing").hash(&mut hasher);
+            } else {
+                (chat.id, chat.revision()).hash(&mut hasher);
+            }
         }
         for service in self.state.settings.services() {
             (

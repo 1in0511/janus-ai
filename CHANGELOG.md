@@ -155,6 +155,12 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Slow frames with long chats and long histories, from a performance review:
+  - A reply that ran hundreds of commands was laid out again in full on every frame, even far out of view and long finished, so scrolling or typing in its chat stuttered: 17 ms a frame with tool details shown, now under 1 ms. Only the part of a reply being written that is in view is laid out again.
+  - Opening a chat, or showing its earlier messages, highlighted every code block and drew every formula on the page at once; those out of view now wait until they are scrolled to. A chat of long code blocks opened in 184 ms, now 7 ms.
+  - With thousands of workspace chats, the message field went through every chat once for each of their folders on every frame: 13 ms, now under 1 ms.
+  - A code block being written was highlighted again up to 128 lines at a time for each piece of text that arrived; now 32 at most.
+  - Settings → Data counted monthly usage again on every frame while a reply was being written.
 - Screen readers such as VoiceOver and Narrator named nothing for a link in a reply or a file attached to a message; a link is now read by its words, and a file by its name.
 - Data that could be lost, from an audit of saving, restoring and undo:
   - A history file gone from the data folder while its daily copies were still there was read as a first start: the old chats' attachments were deleted on the next start, and their copies pushed out of `backups/` a few days later. Janus now offers to restore the newest copy, as it does for an emptied file.

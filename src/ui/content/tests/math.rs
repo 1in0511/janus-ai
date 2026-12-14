@@ -329,3 +329,36 @@ fn a_formula_whose_lines_start_with_a_sign_stays_one_formula() {
     assert!(text.contains("- not math"), "{text}");
     assert_eq!(text.matches('•').count(), 2, "{text}");
 }
+
+#[test]
+fn formulas_out_of_view_are_not_drawn_into_pictures() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    crate::ui::pictures::install(&context);
+    let formula =
+        "Inline $x^2 + y^2 = z^2$ here.\n\n$$\n\\int_0^1 x^2 \\, dx = \\frac{1}{3}\n$$\n\n";
+    let held = |context: &egui::Context| {
+        context
+            .loaders()
+            .texture
+            .lock()
+            .iter()
+            .map(|loader| loader.byte_size())
+            .sum::<usize>()
+    };
+    let below = format!(
+        "{}{formula}",
+        "A paragraph before the formulas.\n\n".repeat(80)
+    );
+    render(&context, &below, 600.);
+    render(&context, &below, 600.);
+    assert_eq!(
+        held(&context),
+        0,
+        "formulas below the view take no pictures"
+    );
+    render(&context, formula, 600.);
+    let output = render(&context, formula, 600.);
+    assert_eq!(formulas(&output), 2);
+    assert!(held(&context) > 0, "formulas in view are drawn");
+}

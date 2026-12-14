@@ -70,3 +70,60 @@ fn latest_action_is_visible_at_the_end_of_a_long_streamed_reply() {
         "the earlier action stays in its earlier position"
     );
 }
+
+#[test]
+fn early_parts_of_a_reply_being_written_are_not_laid_out_while_far_out_of_view() {
+    let mut app = app();
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    theme::apply(&context);
+    running(&mut app);
+    (app.emit)(Event::Delta {
+        chat: 1,
+        request: 7,
+        text: "FIRST_PART_MARKER\n\n".into(),
+    });
+    for round in 0..40 {
+        let mut step = Step::new(format!("step-{round}"), StepKind::Tool, "读取文件".into());
+        step.arguments = format!(r#"{{"path":"file-{round}.rs"}}"#);
+        step.finish(StepStatus::Completed, "完成");
+        (app.emit)(Event::Step {
+            chat: 1,
+            request: 7,
+            step: step.into(),
+        });
+        (app.emit)(Event::Delta {
+            chat: 1,
+            request: 7,
+            text: format!("Paragraph after round {round}.\n\n").repeat(3),
+        });
+    }
+    app.events();
+    let laid_out = |output: &egui::FullOutput, marker: &str| {
+        output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, node)| {
+                [node.label(), node.value()]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| text.contains(marker))
+            })
+    };
+    for _ in 0..5 {
+        chat_frame(&mut app, &context, vec![]);
+    }
+    let output = chat_frame(&mut app, &context, vec![]);
+    assert!(
+        laid_out(&output, "Paragraph after round 39."),
+        "the end of the reply is drawn"
+    );
+    assert!(
+        !laid_out(&output, "FIRST_PART_MARKER"),
+        "the start of the reply, far above the view, keeps its measured room instead"
+    );
+}

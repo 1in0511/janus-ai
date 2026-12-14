@@ -180,7 +180,9 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                 .map(Vec::as_slice)
                                 .unwrap_or_default();
                             let row = history::Row::new(ui, chat, position, traces);
-                            let dynamic = position + 1 == chat.messages.len()
+                            // The reply being written changes every frame; a finished one
+                            // keeps its measured room while out of view, as the others do.
+                            let dynamic = busy && position + 1 == chat.messages.len()
                                 || props.editing.as_ref().is_some_and(|edit| {
                                     edit.chat == id && edit.position == position
                                 })
@@ -251,6 +253,9 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                                     traces,
                                                     streaming: busy
                                                         && position + 1 == chat.messages.len(),
+                                                    // A match the find bar scrolls to must
+                                                    // be drawn wherever it is.
+                                                    cull: found.is_none(),
                                                     busy,
                                                     undoable: chat.can_undo(position),
                                                     models: props.models,

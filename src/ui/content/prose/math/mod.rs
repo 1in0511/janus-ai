@@ -21,6 +21,11 @@ impl Formula {
     }
 
     fn paint(&self, ui: &egui::Ui, rect: Rect, color: Color32) {
+        // A page of formulas laid out at once, as a chat opened at its end is, would
+        // otherwise draw each into a picture, out of view or not.
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
         // Its picture is let go when out of view for a while, like any other.
         crate::ui::pictures::drawn(ui.ctx(), &self.uri);
         egui::Image::from_bytes(self.uri.clone(), self.svg.clone())

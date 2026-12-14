@@ -23,7 +23,14 @@ const MAX_HIGHLIGHTED_BYTES: usize = 100_000;
 /// frame to frame and come from the cache, so a block is not highlighted again in full
 /// for every piece of text that arrives. A finished reply is highlighted whole, since a
 /// string or comment running across a cut is coloured wrongly after it.
-const HIGHLIGHT_PART_LINES: usize = 64;
+const HIGHLIGHT_PART_LINES: usize = 16;
+
+#[cfg(test)]
+thread_local! {
+    /// How many times code was laid out highlighted, for tests of what is left plain.
+    pub(in crate::ui::content) static HIGHLIGHTED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
 
 fn highlighted_in_parts(
     ui: &egui::Ui,
@@ -345,20 +352,31 @@ fn code_block(
             }
             let theme = egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style());
             let highlight_language = super::language::syntax_token(language);
-            let layout = |ui: &egui::Ui, text: &str, wrap_width: f32| {
-                let mut job = if let Some(diff) = diff {
-                    diff_layout(ui, diff)
-                } else if language == "text" || text.len() > MAX_HIGHLIGHTED_BYTES {
-                    egui::text::LayoutJob::simple(
+            let plain = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                ui.fonts(|fonts| {
+                    fonts.layout_job(egui::text::LayoutJob::simple(
                         text.into(),
                         egui::FontId::monospace(font_size),
                         ui.visuals().text_color(),
                         wrap_width,
-                    )
-                } else if streaming {
-                    highlighted_in_parts(ui, &theme, text, highlight_language)
+                    ))
+                })
+            };
+            let highlights =
+                diff.is_none() && language != "text" && source.len() <= MAX_HIGHLIGHTED_BYTES;
+            let layout = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                let mut job = if let Some(diff) = diff {
+                    diff_layout(ui, diff)
+                } else if !highlights {
+                    return plain(ui, text, wrap_width);
                 } else {
-                    highlighted(ui, &theme, text, highlight_language)
+                    #[cfg(test)]
+                    HIGHLIGHTED.with(|count| count.set(count.get() + 1));
+                    if streaming {
+                        highlighted_in_parts(ui, &theme, text, highlight_language)
+                    } else {
+                        highlighted(ui, &theme, text, highlight_language)
+                    }
                 };
                 job.wrap.max_width = wrap_width;
                 ui.fonts(|fonts| fonts.layout_job(job))
@@ -369,7 +387,22 @@ fn code_block(
             // A label rather than a read-only text box, so a selection that starts in the
             // prose around it runs through the code too and copies it.
             let span = ui.available_rect_before_wrap().x_range();
-            let galley = layout(ui, text, ui.available_width());
+            // Highlighting takes about 2 ms a kilobyte the first time, and a chat opened
+            // or scrolled back lays out every message of the page at once. A block out of
+            // view is laid out plain, in the same font and so the same size, until it is
+            // scrolled to.
+            let width = ui.available_width();
+            let galley = if highlights {
+                let galley = plain(ui, text, width);
+                let room = egui::Rect::from_min_size(ui.cursor().min, galley.size());
+                if ui.is_rect_visible(room.expand(300.)) {
+                    layout(ui, text, width)
+                } else {
+                    galley
+                }
+            } else {
+                layout(ui, text, width)
+            };
             let response = ui.add(egui::Label::new(galley.clone()).selectable(true));
             let galley_pos = response.rect.left_top();
             super::find::mark(ui, marks, &galley, galley_pos);

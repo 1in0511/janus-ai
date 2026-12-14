@@ -45,4 +45,17 @@ fn usage_counts_each_call_once_across_branches_and_earlier_replies() {
     assert_eq!(usage.len(), 1);
     assert_eq!(usage[0].calls, 2);
     assert_eq!(usage[0].usage.input, 200);
+
+    // A reply being written is not counted again for every piece of its text.
+    let (cancel, _cancelled) = oneshot::channel();
+    app.active.insert(1, Active::reply(7, cancel));
+    app.data_info(&context);
+    let counted = app.usage_cache.as_ref().unwrap().0;
+    app.state.chats[0].append_answer(" and more");
+    app.data_info(&context);
+    assert_eq!(app.usage_cache.as_ref().unwrap().0, counted);
+    // Once it ends, it is.
+    app.stop(1);
+    app.data_info(&context);
+    assert_ne!(app.usage_cache.as_ref().unwrap().0, counted);
 }

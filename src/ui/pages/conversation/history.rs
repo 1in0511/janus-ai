@@ -50,7 +50,7 @@ pub(super) fn reveal(ui: &egui::Ui, chat: &Chat, position: usize) {
 /// reading whole texts made a long chat shown from far back slow on each frame; a row
 /// on screen is laid out again whatever this says, so a change it misses only leaves an
 /// off-screen row's space a little off until it is shown.
-fn sample(text: &str, hash: &mut impl Hasher) {
+pub(super) fn sample(text: &str, hash: &mut impl Hasher) {
     let bytes = text.as_bytes();
     bytes.len().hash(hash);
     bytes[..bytes.len().min(64)].hash(hash);
@@ -64,53 +64,34 @@ struct Height {
     height: f32,
 }
 
-pub(super) struct Row {
+/// A part of the page that keeps the room it was last drawn in while it is out of view,
+/// instead of being laid out again on every frame.
+pub(super) struct Measured {
     key: egui::Id,
     signature: u64,
     width: f32,
     top: f32,
 }
 
-impl Row {
-    pub(super) fn new(ui: &egui::Ui, chat: &Chat, position: usize, traces: &[&Trace]) -> Self {
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
+impl Measured {
+    /// `signature` tells what the part shows apart from what it showed when measured.
+    pub(super) fn new(ui: &egui::Ui, key: egui::Id, mut hash: impl Hasher) -> Self {
         let preferences = crate::ui::theme::preferences(ui.ctx());
         preferences.font_size.to_bits().hash(&mut hash);
         preferences.code_font_size.to_bits().hash(&mut hash);
         preferences.line_spacing.to_bits().hash(&mut hash);
         preferences.thinking.hash(&mut hash);
         preferences.tool_details_expanded.hash(&mut hash);
-        let message = &chat.messages[position];
-        (position + 1 == chat.messages.len()).hash(&mut hash);
-        sample(&message.content, &mut hash);
-        message.attachments.hash(&mut hash);
-        sample(
-            message.reasoning_content.as_deref().unwrap_or_default(),
-            &mut hash,
-        );
-        for trace in traces {
-            trace.request.hash(&mut hash);
-            trace.steps.len().hash(&mut hash);
-            for step in &trace.steps {
-                step.text_offset.hash(&mut hash);
-                step.finished_at.hash(&mut hash);
-                step.detail.len().hash(&mut hash);
-                step.output.len().hash(&mut hash);
-                step.thinking.len().hash(&mut hash);
-            }
-        }
         Self {
-            key: egui::Id::new(("message-height", chat.id, position)),
+            key,
             signature: hash.finish(),
             width: ui.available_width(),
             top: ui.cursor().min.y,
         }
     }
 
-    pub(super) fn skip(&self, ui: &mut egui::Ui, dynamic: bool) -> bool {
-        if dynamic {
-            return false;
-        }
+    /// Takes the part's measured room, when it is out of view and unchanged since.
+    pub(super) fn skip(&self, ui: &mut egui::Ui) -> bool {
         let cached = ui.ctx().data(|data| data.get_temp::<Height>(self.key));
         if let Some(height) =
             cached.filter(|h| h.signature == self.signature && (h.width - self.width).abs() < 0.5)
@@ -129,6 +110,7 @@ impl Row {
         false
     }
 
+    /// Notes the room the part took, once drawn.
     pub(super) fn record(self, ui: &egui::Ui) {
         ui.ctx().data_mut(|data| {
             data.insert_temp(
@@ -140,6 +122,52 @@ impl Row {
                 },
             )
         });
+    }
+}
+
+/// A message of the page.
+pub(super) struct Row(Measured);
+
+impl Row {
+    pub(super) fn new(ui: &egui::Ui, chat: &Chat, position: usize, traces: &[&Trace]) -> Self {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        let message = &chat.messages[position];
+        (position + 1 == chat.messages.len()).hash(&mut hash);
+        sample(&message.content, &mut hash);
+        message.attachments.hash(&mut hash);
+        sample(
+            message.reasoning_content.as_deref().unwrap_or_default(),
+            &mut hash,
+        );
+        for trace in traces {
+            trace.request.hash(&mut hash);
+            steps(&trace.steps, &mut hash);
+        }
+        Self(Measured::new(
+            ui,
+            egui::Id::new(("message-height", chat.id, position)),
+            hash,
+        ))
+    }
+
+    pub(super) fn skip(&self, ui: &mut egui::Ui, dynamic: bool) -> bool {
+        !dynamic && self.0.skip(ui)
+    }
+
+    pub(super) fn record(self, ui: &egui::Ui) {
+        self.0.record(ui);
+    }
+}
+
+/// What tells steps apart from what they were when measured.
+pub(super) fn steps(steps: &[crate::domain::execution::Step], hash: &mut impl Hasher) {
+    steps.len().hash(hash);
+    for step in steps {
+        step.text_offset.hash(hash);
+        step.finished_at.hash(hash);
+        step.detail.len().hash(hash);
+        step.output.len().hash(hash);
+        step.thinking.len().hash(hash);
     }
 }
 

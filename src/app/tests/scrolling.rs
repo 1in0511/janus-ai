@@ -55,3 +55,45 @@ fn a_new_instruction_immediately_scrolls_to_the_bottom_after_reading_earlier_mes
         app.stop(1);
     }
 }
+
+#[test]
+fn a_finished_last_reply_far_out_of_view_is_not_laid_out_on_every_frame() {
+    let mut app = app();
+    app.state.chats[0].draft.clear();
+    for turn in 0..8 {
+        app.state.chats[0].begin(format!("Question {turn}"));
+        app.state.chats[0].append_answer(&format!("Answer {turn}.\n\n").repeat(30));
+    }
+    app.state.chats[0].begin("Last question".into());
+    app.state.chats[0].append_answer("LAST_REPLY_MARKER");
+    let context = egui::Context::default();
+    context.enable_accesskit();
+    theme::apply(&context);
+    theme::apply_preferences(&context, app.state.settings.preferences);
+    scroll::enable_native(&context, true);
+    let laid_out = |output: &egui::FullOutput| {
+        output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, node)| {
+                [node.label(), node.value()]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| text.contains("LAST_REPLY_MARKER"))
+            })
+    };
+    let (output, region) = frame(&mut app, &context);
+    assert!(laid_out(&output), "the newest reply is drawn at the bottom");
+    scroll::request_offset(&context, region.id, 0.);
+    frame(&mut app, &context);
+    let (output, region) = frame(&mut app, &context);
+    assert_eq!(region.offset, 0.);
+    assert!(
+        !laid_out(&output),
+        "a finished newest reply far above the view keeps its measured room instead"
+    );
+}

@@ -96,6 +96,7 @@ fn frame(
                                 message: &chat.messages[1],
                                 traces: &chat.traces.iter().collect::<Vec<_>>(),
                                 streaming,
+                                cull: false,
                                 busy: streaming,
                                 undoable: false,
                                 models: &[],

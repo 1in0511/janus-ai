@@ -477,19 +477,21 @@ impl JanusApp {
     /// The folders the other chats work in, most recently used first, at most six; the
     /// chat at `index` has its own folder left out.
     pub(super) fn recent_workspaces(&mut self, index: usize) -> Vec<std::path::PathBuf> {
-        let current = self.state.chats[index].workspace.as_ref();
-        let mut used: Vec<(u64, &std::path::PathBuf)> = Vec::new();
+        let current = self.state.chats[index].workspace.as_deref();
+        // This runs on every frame of the chat page, so a history of thousands of
+        // workspace chats is gone through once, not once per folder.
+        let mut latest: std::collections::HashMap<&std::path::Path, u64> = Default::default();
         for chat in &self.state.chats {
-            let Some(workspace) = chat.workspace.as_ref().filter(|w| Some(*w) != current) else {
+            let Some(workspace) = chat.workspace.as_deref().filter(|w| Some(*w) != current) else {
                 continue;
             };
-            match used.iter_mut().find(|(_, path)| *path == workspace) {
-                Some((at, _)) => *at = (*at).max(chat.updated_at),
-                None => used.push((chat.updated_at, workspace)),
-            }
+            let at = latest.entry(workspace).or_insert(chat.updated_at);
+            *at = (*at).max(chat.updated_at);
         }
-        used.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-        let used: Vec<&std::path::PathBuf> = used.into_iter().map(|(_, path)| path).collect();
+        let mut used: Vec<(u64, &std::path::Path)> =
+            latest.into_iter().map(|(path, at)| (at, path)).collect();
+        used.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        let used: Vec<&std::path::Path> = used.into_iter().map(|(_, path)| path).collect();
         // Looking a folder up can take seconds on a network share that is gone, so the
         // folders are looked up when the list changes, not in every frame.
         let key = {
@@ -507,7 +509,7 @@ impl JanusApp {
                 .into_iter()
                 .filter(|path| path.is_dir())
                 .take(6)
-                .cloned()
+                .map(std::path::Path::to_path_buf)
                 .collect();
             self.recent_folders = Some((key, found));
         }

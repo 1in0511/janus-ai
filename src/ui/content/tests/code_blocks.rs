@@ -260,3 +260,60 @@ fn a_selection_through_a_code_block_copies_its_code_and_not_its_header() {
     assert!(copied.ends_with("后文"), "{copied:?}");
     assert!(!copied.contains("rust"), "{copied:?}");
 }
+
+#[test]
+fn a_code_block_out_of_view_is_highlighted_only_once_it_is_shown() {
+    use super::code_block::HIGHLIGHTED;
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let code = "```rust\nfn main() {\n    let answer = 42; // the answer\n    println!(\"{answer}\");\n}\n```";
+    let below = format!(
+        "{}{code}",
+        "A paragraph of prose before the code.\n\n".repeat(60)
+    );
+    HIGHLIGHTED.with(|count| count.set(0));
+    frame(&context, &below, vec![]);
+    frame(&context, &below, vec![]);
+    assert_eq!(
+        HIGHLIGHTED.with(std::cell::Cell::get),
+        0,
+        "a block below the view is laid out plain"
+    );
+    frame(&context, code, vec![]);
+    assert!(
+        HIGHLIGHTED.with(std::cell::Cell::get) > 0,
+        "a block in view is highlighted"
+    );
+
+    // Laid out plain, a block takes the room it takes highlighted, so the page does not
+    // move when it is scrolled to.
+    let _ = context.run(egui::RawInput::default(), |context| {
+        egui::CentralPanel::default().show(context, |ui| {
+            let font = egui::FontId::monospace(13.);
+            ui.style_mut()
+                .text_styles
+                .insert(egui::TextStyle::Monospace, font.clone());
+            let theme = egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style());
+            let source = "/// A comment, *emphasized* in some themes.\nfn main() { let text = \"a string that runs on and on past the width of the column\"; }\n";
+            for language in ["rs", "py", "js", "md"] {
+                let mut job = egui_extras::syntax_highlighting::highlight(
+                    ui.ctx(),
+                    ui.style(),
+                    &theme,
+                    source,
+                    language,
+                );
+                job.wrap.max_width = 240.;
+                let plain = egui::text::LayoutJob::simple(
+                    source.into(),
+                    font.clone(),
+                    egui::Color32::WHITE,
+                    240.,
+                );
+                let (highlighted, plain) =
+                    ui.fonts(|fonts| (fonts.layout_job(job), fonts.layout_job(plain)));
+                assert_eq!(highlighted.size(), plain.size(), "{language}");
+            }
+        });
+    });
+}

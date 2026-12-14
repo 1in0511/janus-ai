@@ -1,3 +1,4 @@
+use super::history::{self, Measured, sample};
 use crate::{
     domain::{
         Message,
@@ -57,6 +58,10 @@ pub(super) struct Reply<'a> {
     pub message: &'a Message,
     pub traces: &'a [&'a Trace],
     pub streaming: bool,
+    /// Parts before the last keep the room they were drawn in while out of view. A reply
+    /// being written is otherwise laid out whole on every frame, and one that has run
+    /// hundreds of commands slowed every frame of its chat while it worked.
+    pub cull: bool,
     pub busy: bool,
     /// The reply changed files that can still be put back.
     pub undoable: bool,
@@ -77,6 +82,7 @@ pub(super) fn show(
         message,
         traces,
         streaming,
+        cull,
         busy,
         undoable,
         models,
@@ -97,6 +103,10 @@ pub(super) fn show(
         if index > 0 {
             ui.add_space(8.);
         }
+        let measured = (cull && index + 1 < parts.len()).then(|| measure(ui, message, part));
+        if measured.as_ref().is_some_and(|part| part.skip(ui)) {
+            continue;
+        }
         match part {
             Part::Text(range) => {
                 let response = ui.push_id(("text", range.start), |ui| {
@@ -115,6 +125,9 @@ pub(super) fn show(
             Part::Actions { trace, steps } => {
                 execution_log::show(ui, trace.request, &trace.steps[steps.clone()], preview)
             }
+        }
+        if let Some(measured) = measured {
+            measured.record(ui);
         }
     }
     // A reply that only took steps, as when it was stopped or failed before writing
@@ -152,6 +165,21 @@ pub(super) fn show(
     } else {
         message::Action::None
     }
+}
+
+fn measure(ui: &egui::Ui, message: &Message, part: &Part<'_>) -> Measured {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    let key = match part {
+        Part::Text(range) => {
+            sample(&message.content[range.clone()], &mut hash);
+            ui.id().with(("text-height", range.start))
+        }
+        Part::Actions { trace, steps } => {
+            history::steps(&trace.steps[steps.clone()], &mut hash);
+            ui.id().with(("actions-height", trace.request, steps.start))
+        }
+    };
+    Measured::new(ui, key, hash)
 }
 
 /// The tokens the reply's model calls used, and what they cost when every model's
