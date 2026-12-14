@@ -97,78 +97,9 @@ fn tail(text: &str, max_lines: usize) -> String {
     }
 }
 
-// Strip terminal escape sequences and interpret carriage-return progress lines.
-// Keep raw tool output intact; normalization is only for presentation.
+/// What a terminal would show of `source`; see [`crate::workspace::terminal_text`].
 pub(super) fn normalize(source: &str) -> String {
-    enum Escape {
-        None,
-        Start,
-        Csi,
-        Osc,
-        OscEnd,
-    }
-    let mut escape = Escape::None;
-    let mut result = String::new();
-    let mut line = String::new();
-    let mut replace_line = false;
-    for ch in source.chars() {
-        match escape {
-            Escape::Start => {
-                escape = match ch {
-                    '[' => Escape::Csi,
-                    ']' => Escape::Osc,
-                    _ => Escape::None,
-                };
-                continue;
-            }
-            Escape::Csi => {
-                if ('\u{40}'..='\u{7e}').contains(&ch) {
-                    escape = Escape::None;
-                }
-                continue;
-            }
-            Escape::Osc => {
-                if ch == '\u{7}' {
-                    escape = Escape::None;
-                } else if ch == '\u{1b}' {
-                    escape = Escape::OscEnd;
-                }
-                continue;
-            }
-            Escape::OscEnd => {
-                escape = if ch == '\\' {
-                    Escape::None
-                } else {
-                    Escape::Osc
-                };
-                continue;
-            }
-            Escape::None => {}
-        }
-        match ch {
-            '\u{1b}' => escape = Escape::Start,
-            '\r' => replace_line = true,
-            '\n' => {
-                result.push_str(&line);
-                result.push('\n');
-                line.clear();
-                replace_line = false;
-            }
-            '\u{8}' => {
-                line.pop();
-            }
-            _ if !ch.is_control() || ch == '\t' => {
-                if replace_line {
-                    line.clear();
-                    replace_line = false;
-                }
-                line.push(ch);
-            }
-            _ => {}
-        }
-    }
-    result.push_str(&line);
-    result
+    crate::workspace::terminal_text(source)
 }
 
 #[cfg(test)]

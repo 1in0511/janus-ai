@@ -6,9 +6,9 @@ mod paths;
 pub(crate) mod snapshots;
 pub(crate) mod tools;
 
-pub(crate) use command::TerminalManager;
 #[cfg(unix)]
 pub(crate) use command::run_process_guard;
+pub(crate) use command::{TerminalManager, terminal_text};
 pub(crate) use paths::Workspace;
 pub(crate) use tools::ToolResult;
 

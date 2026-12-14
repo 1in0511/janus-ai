@@ -1,5 +1,8 @@
 use super::{Control, Notify, State};
-use crate::{domain::terminal::TerminalStatus, workspace::command::process::Prepared};
+use crate::{
+    domain::terminal::TerminalStatus,
+    workspace::command::process::{GRACE, Prepared},
+};
 use janus::core::Lock;
 use std::{
     sync::{
@@ -80,10 +83,15 @@ async fn execute(
     updates.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut control_open = true;
     let mut drain_deadline = tokio::time::Instant::now() + Duration::from_secs(86400);
+    // When a process asked to end is ended if it has not.
+    let mut kill_at: Option<tokio::time::Instant> = None;
+    // Whether it ended before it was asked to: its own exit code then stands.
+    let mut on_its_own = false;
     while out_open || err_open || status.is_none() {
         tokio::select! {
             result=child.wait(), if status.is_none()=>{
                 status=Some(result.map_err(|e|tf!("等待终端退出失败：{e}", "Failed to wait for the terminal to exit: {e}"))?);
+                on_its_own = !stopped && !state.locked().stop_requested;
                 group.terminate();
                 drain_deadline=tokio::time::Instant::now()+Duration::from_millis(250);
             }
@@ -98,6 +106,10 @@ async fn execute(
                 dirty |= n>0;
             }
             _=tokio::time::sleep_until(drain_deadline),if status.is_some()=>break,
+            _=tokio::time::sleep_until(kill_at.unwrap_or(drain_deadline)),if kill_at.is_some() && status.is_none()=>{
+                group.terminate();
+                kill_at=None;
+            }
             _=updates.tick(),if dirty=>{notify();dirty=false;}
             command=control.recv(),if control_open=>{
                 match command {
@@ -109,12 +121,22 @@ async fn execute(
                         if close {stdin=None;}
                         let _=reply.send(result);
                     }
-                    Some(Control::Stop)|None=>{
+                    Some(Control::Stop(_))|None if status.is_some()=>{
+                        control_open=false;
+                        stdin=None;
+                    }
+                    Some(Control::Stop(true)) if group.interrupt()=>{
+                        control_open=false;
+                        stopped=true;
+                        stdin=None;
+                        kill_at=Some(tokio::time::Instant::now()+GRACE);
+                    }
+                    Some(Control::Stop(_))|None=>{
                         control_open=false;
                         stopped=true;
                         group.terminate();
                         stdin=None;
-                        if status.is_none(){status=Some(child.wait().await.map_err(|_|t!("无法回收终端进程", "Could not reap the terminal process"))?);}
+                        status=Some(child.wait().await.map_err(|_|t!("无法回收终端进程", "Could not reap the terminal process"))?);
                         drain_deadline=tokio::time::Instant::now()+Duration::from_millis(250);
                     }
                 }
@@ -123,7 +145,7 @@ async fn execute(
     }
     pid.store(0, Ordering::Release);
     let status = status.unwrap();
-    stopped |= state.locked().stop_requested;
+    stopped = !on_its_own && (stopped || state.locked().stop_requested);
     let terminal_status = if stopped {
         TerminalStatus::Stopped
     } else if status.success() {

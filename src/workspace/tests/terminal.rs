@@ -235,3 +235,39 @@ fn input_a_process_stops_reading_says_how_much_it_got_and_sessions_list_oldest_f
     drop(manager);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn stopping_a_process_gives_what_was_not_read_and_lets_it_end_on_its_own() {
+    let root = fixture();
+    let manager = TerminalManager::new(Workspace::open(&root).unwrap());
+    let mut output = call(
+        &manager,
+        "start_process",
+        json!({"command":"trap 'echo bye; exit 0' TERM; printf '\\033[32mready\\033[0m\\n'; while :; do sleep 0.05; done"}),
+    );
+    let id = output["session_id"].as_str().unwrap().to_owned();
+    for _ in 0..10 {
+        if output["stdout"].as_str().unwrap().contains("ready") {
+            break;
+        }
+        output = call(
+            &manager,
+            "read_process_output",
+            json!({"session_id":id,"cursor":output["cursor"],"wait_ms":2000}),
+        );
+    }
+    // As a terminal shows it, without its colour.
+    assert_eq!(output["stdout"], "ready\n", "{output}");
+    let stopped = call(&manager, "stop_process", json!({"session_id":id}));
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    // What was read already is not given again.
+    assert!(
+        !stopped["stdout"].as_str().unwrap().contains("ready"),
+        "{stopped}"
+    );
+    // Under Bubblewrap only Bubblewrap hears the request to end, and ends the rest.
+    #[cfg(target_os = "macos")]
+    assert_eq!(stopped["stdout"], "bye\n", "{stopped}");
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}

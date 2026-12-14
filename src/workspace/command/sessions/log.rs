@@ -19,6 +19,8 @@ const HEAD_BYTES: usize = 8 * 1024;
 pub(super) struct State {
     pub view: TerminalSnapshot,
     pub stop_requested: bool,
+    /// How far the model has read, so stopping gives it only what it has not seen.
+    pub read: u64,
     chunks: VecDeque<Chunk>,
     bytes: usize,
     /// The newest chunk dropped, by sequence; chunks between the head and it are gone.
@@ -77,6 +79,7 @@ impl State {
             head_open: true,
             left_out: 0,
             stop_requested: false,
+            read: 0,
             partial: Default::default(),
         }
     }
@@ -134,8 +137,8 @@ impl State {
                 stdout.extend_from_slice(&chunk.bytes);
             }
         }
-        view.stdout = super::super::decode_output(&stdout).into_owned();
-        view.stderr = super::super::decode_output(&stderr).into_owned();
+        view.stdout = super::super::terminal_text(&super::super::decode_output(&stdout));
+        view.stderr = super::super::terminal_text(&super::super::decode_output(&stderr));
         view.truncated = self.dropped_before > after;
         view
     }

@@ -25,7 +25,8 @@ use tokio::sync::{mpsc, oneshot};
 type Notify = Arc<dyn Fn() + Send + Sync>;
 
 pub(super) enum Control {
-    Stop,
+    /// Stop the process: gently, giving it `GRACE` to end on its own, or at once.
+    Stop(bool),
     Input {
         text: String,
         close: bool,
@@ -48,9 +49,21 @@ impl Session {
         }
         state.stop_requested = true;
         drop(state);
-        let _ = self.control.send(Control::Stop);
+        let _ = self.control.send(Control::Stop(false));
         #[cfg(unix)]
         terminate(self.pid.load(Ordering::Acquire));
+    }
+
+    /// Asks the process to end, as the model does, and ends it after `GRACE` if it has
+    /// not.
+    fn stop_gently(&self) {
+        let mut state = self.state.locked();
+        if !state.view.status.active() {
+            return;
+        }
+        state.stop_requested = true;
+        drop(state);
+        let _ = self.control.send(Control::Stop(true));
     }
 }
 
@@ -177,7 +190,14 @@ impl TerminalManager {
                     .unwrap_or(0);
                 let deadline = tokio::time::Instant::now() + Duration::from_millis(wait);
                 loop {
-                    let view = session.state.locked().snapshot(cursor);
+                    let view = {
+                        let mut state = session.state.locked();
+                        let view = state.snapshot(cursor);
+                        if cursor <= view.cursor {
+                            state.read = state.read.max(view.cursor);
+                        }
+                        view
+                    };
                     if cursor > view.cursor {
                         return Err(t!(
                             "cursor 超出当前输出范围",
@@ -242,9 +262,13 @@ impl TerminalManager {
                 )
             }
             "stop_process" => {
-                session.stop();
-                for _ in 0..80 {
-                    let view = session.state.locked().snapshot(0);
+                session.stop_gently();
+                // Past the time a process is given to end on its own.
+                for _ in 0..(super::process::GRACE.as_millis() / 25 + 40) {
+                    let view = {
+                        let state = session.state.locked();
+                        state.snapshot(state.read)
+                    };
                     if !view.status.active() {
                         return Ok(json!(view));
                     }
@@ -348,7 +372,9 @@ impl TerminalManager {
         receiver
             .await
             .map_err(|_| t!("终端启动被中断", "Terminal start was interrupted"))??;
-        let view = session.state.locked().snapshot(0);
+        let mut state = session.state.locked();
+        let view = state.snapshot(0);
+        state.read = view.cursor;
         Ok(json!(view))
     }
 }

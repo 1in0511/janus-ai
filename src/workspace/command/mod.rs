@@ -26,6 +26,83 @@ fn decode_output(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// What a terminal would show of `source`: escape sequences, as for colours and links,
+/// taken out, and a line written over after a carriage return, as a progress bar is,
+/// only as it was last written. The model is given this too: a download's progress
+/// would otherwise reach it as thousands of lines, and push out of a terminal's kept
+/// output what was printed before them.
+pub(crate) fn terminal_text(source: &str) -> String {
+    enum Escape {
+        None,
+        Start,
+        Csi,
+        Osc,
+        OscEnd,
+    }
+    let mut escape = Escape::None;
+    let mut result = String::new();
+    let mut line = String::new();
+    let mut replace_line = false;
+    for ch in source.chars() {
+        match escape {
+            Escape::Start => {
+                escape = match ch {
+                    '[' => Escape::Csi,
+                    ']' => Escape::Osc,
+                    _ => Escape::None,
+                };
+                continue;
+            }
+            Escape::Csi => {
+                if ('\u{40}'..='\u{7e}').contains(&ch) {
+                    escape = Escape::None;
+                }
+                continue;
+            }
+            Escape::Osc => {
+                if ch == '\u{7}' {
+                    escape = Escape::None;
+                } else if ch == '\u{1b}' {
+                    escape = Escape::OscEnd;
+                }
+                continue;
+            }
+            Escape::OscEnd => {
+                escape = if ch == '\\' {
+                    Escape::None
+                } else {
+                    Escape::Osc
+                };
+                continue;
+            }
+            Escape::None => {}
+        }
+        match ch {
+            '\u{1b}' => escape = Escape::Start,
+            '\r' => replace_line = true,
+            '\n' => {
+                result.push_str(&line);
+                result.push('\n');
+                line.clear();
+                replace_line = false;
+            }
+            '\u{8}' => {
+                line.pop();
+            }
+            _ if !ch.is_control() || ch == '\t' => {
+                if replace_line {
+                    line.clear();
+                    replace_line = false;
+                }
+                line.push(ch);
+            }
+            _ => {}
+        }
+    }
+    result.push_str(&line);
+    result
+}
+
 /// How output in UTF-16, as Windows programs may write it, is laid out: the length of
 /// its byte order mark and whether it is big-endian. `None` for anything else.
 fn utf16_order(bytes: &[u8]) -> Option<(usize, bool)> {
@@ -127,11 +204,21 @@ pub(super) async fn run(
     let drain = tokio::time::sleep(Duration::from_millis(timeout));
     tokio::pin!(drain);
     let mut left_open = false;
+    // A command that ran too long is asked to end first, and ended after a while.
+    let grace = tokio::time::sleep(Duration::from_millis(timeout));
+    tokio::pin!(grace);
     while out_open || err_open || status.is_none() {
         tokio::select! {
             // Once the command has ended, only the drain is waited for: a command that
             // ended in time did not run too long.
-            _=&mut deadline,if status.is_none()=>{timed_out=true;break;}
+            _=&mut deadline,if status.is_none() && !timed_out=>{
+                timed_out=true;
+                if !group.interrupt() {
+                    break;
+                }
+                grace.as_mut().reset(tokio::time::Instant::now() + process::GRACE);
+            }
+            _=&mut grace,if status.is_none() && timed_out=>break,
             _=&mut drain,if status.is_some()=>{left_open=true;break;}
             result=child.wait(),if status.is_none()=>{
                 status=Some(result.map_err(|e|tf!("无法等待命令结束：{e}", "Could not wait for the command to end: {e}"))?);
@@ -156,7 +243,7 @@ pub(super) async fn run(
         );
     }
     let status = status.unwrap();
-    let mut result = json!({"stdout":out.text(),"stderr":err.text(),"exit_code":status.code(),"timed_out":timed_out,"truncated":out.truncated()||err.truncated(),"elapsed_ms":started.elapsed().as_millis() as u64});
+    let mut result = json!({"stdout":terminal_text(&out.text()),"stderr":terminal_text(&err.text()),"exit_code":status.code(),"timed_out":timed_out,"truncated":out.truncated()||err.truncated(),"elapsed_ms":started.elapsed().as_millis() as u64});
     if timed_out {
         result["error"] = json!(tf!(
             "命令执行超过 {timeout} ms，已停止进程组",
@@ -223,6 +310,9 @@ fn signal(_: &std::process::ExitStatus) -> Option<i32> {
 /// at the start, its summary at the end.
 const HEAD_BYTES: usize = 16 * 1024;
 
+/// How much of a line cut short beside left-out output is let go to cut at a line's end.
+const LINE_SLACK: usize = 2048;
+
 /// What a command printed on one stream, at most `MAX_OUTPUT_BYTES` of it: all of it
 /// while it fits, otherwise its start and its end.
 #[derive(Default)]
@@ -274,10 +364,19 @@ impl Captured {
                     .take(3)
                     .take_while(|byte| **byte & 0xc0 == 0x80)
                     .count();
-                (
-                    &self.head[..whole_characters(&self.head)],
-                    &self.tail[continuing..],
-                )
+                let head = &self.head[..whole_characters(&self.head)];
+                let tail = &self.tail[continuing..];
+                // At whole lines, where one ends near the cut: half a path reads as
+                // another one.
+                let head = match head.iter().rposition(|&byte| byte == b'\n') {
+                    Some(end) if head.len() - end <= LINE_SLACK => &head[..end],
+                    _ => head,
+                };
+                let tail = match tail.iter().take(LINE_SLACK).position(|&byte| byte == b'\n') {
+                    Some(end) => &tail[end + 1..],
+                    None => tail,
+                };
+                (head, tail)
             }
         };
         let text = |bytes: &[u8]| match order {
@@ -306,6 +405,23 @@ mod captured_tests {
         }
         assert!(captured.truncated());
         captured.text()
+    }
+
+    #[test]
+    fn long_output_is_cut_at_whole_lines() {
+        let lines: String = (1..=40_000).map(|n| format!("{n}\n")).collect();
+        for chunk in [1, 4096, 1 << 20] {
+            let text = captured(lines.as_bytes(), chunk);
+            let (head, tail) = text.split_once("\n[… ").unwrap();
+            let tail = tail.split_once(" …]\n").unwrap().1;
+            let head: Vec<u64> = head.lines().map(|line| line.parse().unwrap()).collect();
+            let tail: Vec<u64> = tail.lines().map(|line| line.parse().unwrap()).collect();
+            // Every line on each side is whole: they count on one at a time to the end.
+            assert_eq!(head[0], 1, "chunk {chunk}");
+            assert_eq!(*head.last().unwrap(), head.len() as u64, "chunk {chunk}");
+            assert_eq!(*tail.last().unwrap(), 40_000, "chunk {chunk}");
+            assert_eq!(tail[0] + tail.len() as u64 - 1, 40_000, "chunk {chunk}");
+        }
     }
 
     #[test]

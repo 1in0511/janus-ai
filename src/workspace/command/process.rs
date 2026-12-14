@@ -138,6 +138,20 @@ pub(super) struct ProcessGroup {
     swept: std::sync::atomic::AtomicBool,
 }
 impl ProcessGroup {
+    /// Asks the command's processes to end, as a terminal's Ctrl-C would, so a server
+    /// can save its data and a test runner say which test hung; whether that could be
+    /// asked. Windows has no such word for a whole job, and under Bubblewrap only
+    /// Bubblewrap hears it, ending the rest at once.
+    pub(super) fn interrupt(&self) -> bool {
+        #[cfg(unix)]
+        {
+            interrupt(self.pid);
+            true
+        }
+        #[cfg(not(unix))]
+        false
+    }
+
     /// Ends the command's processes, those that left its group with `setsid` included.
     pub(super) fn terminate(&self) {
         #[cfg(unix)]
@@ -154,6 +168,19 @@ impl ProcessGroup {
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         self.terminate();
+    }
+}
+
+/// How long a command asked to end is given before it is ended.
+pub(super) const GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[cfg(unix)]
+pub(super) fn interrupt(pid: u32) {
+    if pid > 0 {
+        // SAFETY: Children are spawned in their own process group. Negative pid targets that group.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGTERM);
+        }
     }
 }
 

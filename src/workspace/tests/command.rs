@@ -743,3 +743,31 @@ fn a_proxy_on_localhost_is_reached_at_the_windows_host_from_wsl() {
     assert_eq!(rewrite("http://127.0.0.1:7890"), "http://127.0.0.1:7890");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn progress_lines_and_colours_reach_the_model_as_a_terminal_shows_them() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let result = command(
+        &workspace,
+        json!({"command":"for i in $(seq 1 3000); do printf '\\r%d%%' $i; done; echo done; printf '\\033[31mred\\033[0m\\n' >&2"}),
+    );
+    assert_eq!(result["stdout"], "3000%done\n", "{result}");
+    assert_eq!(result["stderr"], "red\n", "{result}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Under Bubblewrap only Bubblewrap hears the request to end, and ends the rest.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_command_that_runs_too_long_is_asked_to_end_before_it_is_ended() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let result = command(
+        &workspace,
+        json!({"command":"trap 'echo bye; exit 0' TERM; while :; do sleep 0.05; done","timeout_ms":300}),
+    );
+    assert_eq!(result["timed_out"], true, "{result}");
+    assert_eq!(result["stdout"], "bye\n", "{result}");
+    fs::remove_dir_all(root).unwrap();
+}

@@ -188,6 +188,12 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - A server that writes a request's number back as text or with a decimal point, as some do, is no longer waited on for an answer it already gave.
   - A remote server on the older HTTP+SSE transport at an address not ending in `/sse`, set up without `"type": "sse"`, failed with the 404 or 405 its address gives a POST; such a server is now tried on the older transport when its address offers an event stream, and the first answer is shown when it does not.
   - A remote server on Streamable HTTP that says its tools changed, or asks something of its own, on the stream it keeps open between requests was never heard there; Janus now listens on it, opening it again with longer waits each time it ends soon, and not at all for a server that keeps none.
+- Commands, from a review of how they run and what the model is told of them:
+  - A download's or a training run's progress bar, written over and over after a carriage return, reached the model as thousands of lines, along with colour codes; in a process that keeps running it also pushed out of the kept output what was printed before it, such as a traceback. The model is now told what a terminal would show.
+  - Stopping a process gave the model all its kept output again, up to 64 KiB it had already read; it now gets only what it has not.
+  - A command stopped, or one that ran past its time, was ended at once, so a server could not save its data and a test runner could not say which test hung. On macOS it is now asked to end and given two seconds first; on Linux, Bubblewrap ends it at once as before.
+  - Output too long to keep whole was cut partway through a line on both sides of what was left out, so a path could read as another one; it is now cut at whole lines.
+  - A process that ended with an error just as it was stopped was reported as stopped, and its error left out.
 - File tools, from a review of how they read, edit and move files:
   - A patch given as text, as models trained on other agents write it, could land inside a longer line: a stale hunk changing `x = 1` turned `max = 1` into `max = 2`, reported as done. A hunk's lines now match only where a line starts, its indent aside.
   - A line in a hunk that read like a diff's header, such as an added line holding "file mode" or a context line starting with `index `, ended the hunk and was dropped; the rest was applied as if it were whole. Headers are only read as such before a file's first hunk.
