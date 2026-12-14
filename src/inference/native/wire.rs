@@ -217,6 +217,17 @@ pub(crate) fn request(
                 if !preserve {
                     m.as_object_mut().unwrap().remove("reasoning_content");
                 }
+                // Mistral's models refuse a user message straight after tool results,
+                // as the pictures a tool returned are sent: a word from the assistant
+                // goes between.
+                if role == "user"
+                    && mistral_family(service)
+                    && output
+                        .last()
+                        .is_some_and(|last: &Value| last["role"] == "tool")
+                {
+                    output.push(json!({"role":"assistant","content":"OK."}));
+                }
                 output.push(m);
             }
             Api::Responses => {
@@ -267,6 +278,16 @@ pub(crate) fn request(
                             block["type"] != "text"
                                 || block["text"].as_str().is_some_and(|t| !t.trim().is_empty())
                         });
+                        // The service's own calls, under the ids their results now use.
+                        for block in &mut opaque {
+                            if block["type"] == "tool_use"
+                                && let Some(fitted) = block["id"]
+                                    .as_str()
+                                    .and_then(|id| fit_id(id, IdRule::Anthropic))
+                            {
+                                block["id"] = json!(fitted);
+                            }
+                        }
                         opaque
                     };
                     if let Some(calls) = calls {
@@ -680,6 +701,23 @@ enum IdRule {
     Mistral,
 }
 
+/// Whether the model is one of Mistral's, at Mistral or served elsewhere, as vLLM and
+/// NVIDIA NIM do, all of which check the order of a chat's messages Mistral's way.
+fn mistral_family(service: &ModelService) -> bool {
+    let model = service.model.to_ascii_lowercase();
+    service.provider == Provider::Mistral
+        || [
+            "mistral",
+            "magistral",
+            "devstral",
+            "codestral",
+            "pixtral",
+            "ministral",
+        ]
+        .iter()
+        .any(|family| model.contains(family))
+}
+
 fn id_rule(service: &ModelService, api: Api) -> Option<IdRule> {
     match api {
         Api::Anthropic => Some(IdRule::Anthropic),
@@ -893,6 +931,77 @@ mod signature_tests {
         assert_eq!(
             sent["messages"][2]["content"][0]["tool_use_id"], used,
             "{text}"
+        );
+        // A service that speaks Claude's protocol and made such ids itself, as Kimi's
+        // does, gets its own call back once, under the id its result uses.
+        let history = json!([{"output":[{"janus_provider_output":[
+            {"type":"text","text":"Searching."},
+            {"type":"tool_use","id":"functions.search:0","name":"search","input":{}}
+        ]}]}]);
+        let sent = request(
+            &service,
+            Api::Anthropic,
+            json!({"messages":messages}),
+            history,
+            200_000,
+        )
+        .unwrap()
+        .body;
+        let text = sent.to_string();
+        let calls: Vec<_> = sent["messages"][1]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|block| block["type"] == "tool_use")
+            .collect();
+        assert_eq!(calls.len(), 1, "{text}");
+        assert_eq!(sent["messages"][1]["content"][0]["text"], "Searching.");
+        assert_eq!(
+            sent["messages"][2]["content"][0]["tool_use_id"], calls[0]["id"],
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn mistral_s_models_get_a_word_from_the_assistant_between_tool_results_and_a_user_message() {
+        let messages = json!([
+            {"role":"user","content":"Look at the chart"},
+            {"role":"assistant","tool_calls":[{"id":"Ab3dE6gH9","type":"function","function":{"name":"view_image","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"Ab3dE6gH9","content":"Shown below."},
+            {"role":"user","content":[{"type":"text","text":"The images you asked to view"}]},
+        ]);
+        let roles = |provider, model: &str| {
+            let service = ModelService {
+                provider,
+                model: model.into(),
+                ..Default::default()
+            };
+            let sent = request(
+                &service,
+                Api::Chat,
+                json!({"messages":messages}),
+                json!([]),
+                128_000,
+            )
+            .unwrap()
+            .body;
+            sent["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|message| message["role"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let between = ["user", "assistant", "tool", "assistant", "user"];
+        assert_eq!(roles(Provider::Mistral, "mistral-medium-latest"), between);
+        // Served by another, as vLLM serves Devstral.
+        assert_eq!(
+            roles(Provider::OpenAi, "mistralai/Devstral-Small-2507"),
+            between
+        );
+        assert_eq!(
+            roles(Provider::OpenAi, "gpt-fixture"),
+            ["user", "assistant", "tool", "user"]
         );
     }
 

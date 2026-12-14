@@ -174,6 +174,13 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Model requests, from a review of how Janus talks to model services:
+  - Mistral's models, at Mistral or served by vLLM or NVIDIA NIM, refused a workspace request once a tool returned a picture, or once a long request was asked to wrap up: they take no user message straight after tool results.
+  - A service speaking Claude's protocol whose tool call ids Claude would not take, as Kimi's does, was sent each call twice, one of them unanswered, and refused every round after the first tool call.
+  - A service that asked to be retried in an hour, as Azure does when a quota is used up, ended the request even when another service serves the model; a long wait now hands the request to the next service at once.
+  - An error llama.cpp's server reports while it answers, such as a request over its context, was lost, so the request was not shortened to fit and was tried again in vain.
+  - A reply cut off by the connection closing partway, streamed or not, ended with an error about unreadable JSON instead of being asked for again.
+  - An empty answer after a failed try was not asked for again as an empty answer alone is.
 - Slow frames with long chats and long histories, from a performance review:
   - A reply that ran hundreds of commands was laid out again in full on every frame, even far out of view and long finished, so scrolling or typing in its chat stuttered: 17 ms a frame with tool details shown, now under 1 ms. Only the part of a reply being written that is in view is laid out again.
   - Opening a chat, or showing its earlier messages, highlighted every code block and drew every formula on the page at once; those out of view now wait until they are scrolled to. A chat of long code blocks opened in 184 ms, now 7 ms.

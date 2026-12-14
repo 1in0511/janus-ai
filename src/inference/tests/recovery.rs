@@ -224,6 +224,67 @@ fn a_key_balance_or_quota_one_service_refuses_moves_on_to_the_next_that_serves_t
 }
 
 #[test]
+fn a_service_that_asks_for_a_long_wait_gives_way_to_the_next_that_serves_the_model() {
+    // More than the request may take in all, as Azure asks when a quota is used up, or
+    // only longer than a quick try would wait.
+    for wait in ["3600", "30"] {
+        let header = format!("application/json\r\nRetry-After: {wait}");
+        let (mut settings, limited) = scripted_service(vec![(
+            "429 Too Many Requests",
+            header.leak(),
+            r#"{"error":{"message":"Rate limit reached for requests"}}"#,
+        )]);
+        let (mut fallback, healthy) = scripted_service(vec![("200 OK", "application/json", DONE)]);
+        settings.model = "elsewhere-fixture".into();
+        fallback.id = 2;
+        fallback.model = settings.model.clone();
+        settings.other_services.push(fallback.connection);
+        let started = std::time::Instant::now();
+        let turn = run_request(super::super::request_turn(
+            &settings,
+            || crate::inference::request_body(&settings, &[]),
+            |_| {},
+            |_| {},
+        ))
+        .unwrap();
+        assert_eq!(turn.text, "done", "{wait}");
+        assert_eq!(turn.service_id, Some(2));
+        assert!(started.elapsed() < Duration::from_secs(10), "{wait}");
+        assert_eq!(limited.join().unwrap().len(), 1);
+        assert_eq!(healthy.join().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_reply_the_connection_cuts_off_partway_is_asked_for_again() {
+    for (content_type, cut) in [
+        (
+            "text/event-stream",
+            r#"data: {"choices":[{"delta":{"content":"he"#,
+        ),
+        (
+            "application/json",
+            r#"{"choices":[{"message":{"content":"he"#,
+        ),
+    ] {
+        let (mut settings, server) = scripted_service(vec![
+            ("200 OK", content_type, cut),
+            ("200 OK", "application/json", DONE),
+        ]);
+        settings.model = "retry-fixture".into();
+        let turn = run_request(super::super::request_turn(
+            &settings,
+            || crate::inference::request_body(&settings, &[]),
+            |_| {},
+            |_| {},
+        ))
+        .unwrap_or_else(|error| panic!("{content_type}: {error}"));
+        assert_eq!(turn.text, "done", "{content_type}");
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+}
+
+#[test]
 fn retry_after_respects_dates_and_cancellation_interrupts_backoff() {
     use super::super::recovery::{delay, retry_after};
     let mut headers = reqwest::header::HeaderMap::new();
@@ -542,6 +603,18 @@ fn an_empty_answer_is_asked_for_once_more_and_used_up_quota_not_at_all() {
     ]);
     assert!(result.is_err());
     assert_eq!(requests, 2);
+    // A failure before it does not use up the second ask.
+    let (result, requests) = ask(vec![
+        (
+            "503 Service Unavailable",
+            "application/json",
+            r#"{"error":{"message":"busy"}}"#,
+        ),
+        ("200 OK", "application/json", empty),
+        ("200 OK", "application/json", DONE),
+    ]);
+    assert_eq!(result.unwrap().text, "done");
+    assert_eq!(requests, 3);
     // Out of credit: said at once.
     let (result, requests) = ask(vec![(
         "429 Too Many Requests",

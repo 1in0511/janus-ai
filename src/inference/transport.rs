@@ -427,7 +427,15 @@ pub(super) fn merge_parameters(body: &mut Value, parameters: serde_json::Map<Str
     }
 }
 
-pub(super) async fn read_json(mut response: reqwest::Response) -> Result<Value> {
+pub(super) async fn read_json(response: reqwest::Response) -> Result<Value> {
+    read_reply(response)
+        .await
+        .map_err(|failure| failure.message)
+}
+
+/// A whole reply read as JSON: one the connection cut off partway can be asked for
+/// again.
+pub(super) async fn read_reply(mut response: reqwest::Response) -> super::recovery::Result<Value> {
     let mut bytes = Vec::new();
     while let Some(chunk) = next_chunk(&mut response).await? {
         // A reply can carry the pictures a model drew.
@@ -436,12 +444,19 @@ pub(super) async fn read_json(mut response: reqwest::Response) -> Result<Value> 
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| {
-        t!(
-            "服务返回了无法解析的 JSON",
-            "The service returned JSON that could not be parsed"
-        )
-        .into()
+    serde_json::from_slice(&bytes).map_err(|error| {
+        if error.is_eof() {
+            super::recovery::Failure::transient(t!(
+                "模型的回复没有传完，连接提前结束了",
+                "The model's reply stopped partway: the connection ended early"
+            ))
+        } else {
+            t!(
+                "服务返回了无法解析的 JSON",
+                "The service returned JSON that could not be parsed"
+            )
+            .into()
+        }
     })
 }
 

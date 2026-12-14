@@ -236,6 +236,20 @@ fn a_request_too_long_said_inside_the_stream_is_marked_for_refitting() {
         .unwrap();
     assert!(decoder.error_context_limit);
     assert!(!decoder.error_transient);
+    // llama.cpp's server, on a line of its own beside the usual `data:` ones.
+    let mut decoder = Decoder::new(crate::inference::Api::Chat);
+    decoder
+        .feed(b"error: {\"code\":400,\"message\":\"the request exceeds the available context size, try increasing it\",\"type\":\"exceed_context_size_error\",\"n_prompt_tokens\":9000,\"n_ctx\":4096}\n\ndata: [DONE]\n\n")
+        .unwrap();
+    assert!(decoder.error_context_limit);
+    assert!(
+        decoder
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("available context size")),
+        "{:?}",
+        decoder.error
+    );
     // Claude stops when the window fills up, and Zhipu's GLM.
     for reason in ["context_window_exceeded", "model_context_window_exceeded"] {
         let turn = crate::inference::types::Turn {

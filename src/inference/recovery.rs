@@ -161,6 +161,14 @@ const BACKOFF: Duration = if cfg!(test) {
     Duration::from_secs(1)
 };
 
+/// Longer than this, a wait a service asks for is not waited out where another service
+/// serves the model.
+pub(super) const QUICK_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(40)
+} else {
+    Duration::from_secs(4)
+};
+
 /// Wait before the next try: what the service asked for, else 1, 2, 4, 8, 16 seconds.
 pub(super) fn delay(attempt: usize, requested: Option<Duration>) -> Duration {
     requested.unwrap_or(BACKOFF * (1u32 << attempt.min(4)))

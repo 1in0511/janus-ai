@@ -94,6 +94,14 @@ impl Framer {
             } else if let Some(data) = line.strip_prefix("data:") {
                 self.data
                     .push(data.strip_prefix(' ').unwrap_or(data).to_owned());
+            } else if let Some(error) = line.strip_prefix("error:") {
+                // llama.cpp's server sends an error that comes up while it answers, such
+                // as a request over its context, as an `error:` line of its own.
+                let error = error.trim();
+                let error = serde_json::from_str::<Value>(error)
+                    .unwrap_or_else(|_| Value::String(error.to_owned()));
+                self.data
+                    .push(serde_json::json!({ "error": error }).to_string());
             }
         }
         Ok(None)

@@ -2,7 +2,7 @@ use super::{
     Result,
     decoder::{Decoder, response_text},
     errors::{Secrets, error_detail, service_message},
-    transport::{client, next_chunk, read_json, send_chat_request},
+    transport::{client, next_chunk, read_reply, send_chat_request},
     types::{Turn, TurnProgress},
     watch::{Limits, StreamWatch},
 };
@@ -118,6 +118,9 @@ async fn recover(
         } else {
             super::recovery::FAILOVER_ATTEMPTS
         };
+        // Unusable answers on this service, apart from its other failures: one is asked
+        // for again whatever failed before it.
+        let mut unusable = 0;
         for attempt in 0..tries {
             let remaining = limits.total.saturating_sub(started.elapsed());
             if remaining.is_zero() {
@@ -171,12 +174,15 @@ async fn recover(
                         first.clone_from(&last);
                     }
                     let shown = visible.swap(false, std::sync::atomic::Ordering::Relaxed);
+                    if error.unusable {
+                        unusable += 1;
+                    }
                     // A key, balance or model this service refuses: the next service that
                     // serves the model is asked straight away, where there is one.
                     let elsewhere = !error.retryable && error.elsewhere && !final_route;
                     if !error.retryable && !elsewhere
                         || shown && !limits.restart
-                        || error.unusable && attempt >= UNUSABLE_TRIES - 1
+                        || error.unusable && unusable >= UNUSABLE_TRIES
                     {
                         if let Some(super::recovery::Fallback(turn)) = error.fallback {
                             super::recovery::success(route);
@@ -208,9 +214,17 @@ async fn recover(
                     } else {
                         Duration::ZERO
                     };
-                    if delay >= limits.total.saturating_sub(started.elapsed()) {
+                    let left = limits.total.saturating_sub(started.elapsed());
+                    // A service that asks for a long wait, as a used-up rate limit does,
+                    // or for more than the time left, gives way to the next one.
+                    let long_wait = error
+                        .delay
+                        .is_some_and(|wait| wait > super::recovery::QUICK_WAIT);
+                    let switch = !final_route && again_here && (long_wait || delay >= left);
+                    if !switch && delay >= left {
                         return Err(last);
                     }
+                    let delay = if switch { Duration::ZERO } else { delay };
                     retries += 1;
                     progress(if shown {
                         TurnProgress::Restarting {
@@ -223,6 +237,9 @@ async fn recover(
                             delay,
                         }
                     });
+                    if switch {
+                        break;
+                    }
                     tokio::time::sleep(delay).await;
                 }
             }
@@ -334,7 +351,7 @@ async fn attempt_turn(
             .and_then(|h| h.to_str().ok())
             .is_some_and(|t| t.contains("application/json"));
     if is_json {
-        let value = tokio::time::timeout(limits.total, read_json(response))
+        let value = tokio::time::timeout(limits.total, read_reply(response))
             .await
             .map_err(|_| {
                 tf!(
@@ -507,10 +524,12 @@ async fn attempt_turn(
         }
     }
     if !decoder.done {
-        for text in decoder
-            .feed(b"\n\n")
-            .map_err(|error| error_detail(&error, &Secrets::of(settings)))?
-        {
+        // An event cut off by the connection closing reads as broken: the connection
+        // ended early, which another try may get past.
+        let Ok(texts) = decoder.feed(b"\n\n") else {
+            return Err(ended_early());
+        };
+        for text in texts {
             received = true;
             answer.push_str(&text);
             delta(text);
@@ -533,10 +552,7 @@ async fn attempt_turn(
         }
     }
     if !decoder.done {
-        return Err(super::recovery::Failure::transient(t!(
-            "模型连接提前结束，已保留收到的内容，可点击重试。",
-            "The model connection ended early. What arrived is kept; click Retry to try again."
-        )));
+        return Err(ended_early());
     }
     let turn = checked(decoder.into_turn(answer))?;
     if !received && turn.calls.is_empty() {
@@ -628,4 +644,12 @@ fn stream_failure(decoder: &Decoder, error: &str, secrets: &Secrets) -> super::r
         elsewhere: false,
         fallback: None,
     }
+}
+
+/// A stream that stopped before the service said it was done.
+fn ended_early() -> super::recovery::Failure {
+    super::recovery::Failure::transient(t!(
+        "模型连接提前结束，已保留收到的内容，可点击重试。",
+        "The model connection ended early. What arrived is kept; click Retry to try again."
+    ))
 }
