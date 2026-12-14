@@ -72,8 +72,27 @@ impl JanusApp {
     pub(super) fn select_chat(&mut self, id: u64) {
         self.close_preferences();
         self.state.selected = Some(id);
+        self.chat_model(id);
         self.focus_current_input();
         self.dirty = true;
+    }
+
+    /// Picks the model chat `id` went on with: the one picked in it this session, or
+    /// else the one that last answered in it, where it is still offered. A chat opened
+    /// again does not go on with whatever another chat was using.
+    fn chat_model(&mut self, id: u64) {
+        let model = self.chat_models.get(&id).cloned().or_else(|| {
+            let chat = self.state.chats.iter().find(|chat| chat.id == id)?;
+            chat.last_model().map(str::to_owned)
+        });
+        let Some(model) = model else {
+            return;
+        };
+        let settings = &self.state.settings;
+        if model != settings.selected_model() && settings.model_names().contains(&model) {
+            self.state.settings.chat_model.clone_from(&model);
+            self.settings_draft.chat_model = model;
+        }
     }
 
     /// Ends a chat's tools, and the MCP servers of its folder once no other chat's

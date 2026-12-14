@@ -72,6 +72,20 @@ fn agents_instructions_follow_scope_and_local_override_precedence() {
 }
 
 #[test]
+fn claude_md_is_read_where_a_folder_has_no_agents_md() {
+    let root = crate::workspace::fixture();
+    fs::create_dir_all(root.join("app")).unwrap();
+    fs::write(root.join("CLAUDE.md"), "CLAUDE ONLY RULE").unwrap();
+    fs::write(root.join("app/AGENTS.md"), "AGENTS RULE").unwrap();
+    fs::write(root.join("app/CLAUDE.md"), "SHADOWED CLAUDE RULE").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let rules = workspace.project_instructions("app").unwrap();
+    assert!(rules.find("CLAUDE ONLY RULE").unwrap() < rules.find("AGENTS RULE").unwrap());
+    assert!(!rules.contains("SHADOWED CLAUDE RULE"), "{rules}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn nested_instructions_pause_an_action_and_invalid_rules_do_not_get_ignored() {
     let root = crate::workspace::fixture();
     fs::create_dir_all(root.join("src")).unwrap();

@@ -1882,3 +1882,99 @@ fn a_folder_s_mcp_servers_stop_once_no_chat_there_uses_them() {
     assert!(!crate::agent::mcp::serves(&root));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_chat_opened_again_goes_on_with_its_own_model() {
+    let mut app = app();
+    app.state.settings.connection.known_models = vec!["model-a".into(), "model-b".into()];
+    let answered = |chat: &mut Chat, model: &str| {
+        chat.begin("Question".into());
+        chat.start_trace(1);
+        let mut step = crate::domain::execution::Step::new(
+            "model:1".into(),
+            crate::domain::execution::StepKind::Model,
+            "model".into(),
+        );
+        step.model = Some(model.into());
+        step.finish(crate::domain::execution::StepStatus::Completed, "done");
+        chat.update_step(1, step);
+        chat.append_answer("Answer");
+    };
+    answered(&mut app.state.chats[0], "model-a");
+    let mut second = Chat::new(2);
+    answered(&mut second, "model-b");
+    app.state.chats.push(second);
+    app.next_chat = 3;
+
+    app.select_chat(2);
+    assert_eq!(app.state.settings.selected_model(), "model-b");
+    app.select_chat(1);
+    assert_eq!(app.state.settings.selected_model(), "model-a");
+    // Picked in a chat and not yet sent with, it is still that chat's when it is opened
+    // again.
+    app.choose_model("model-b".into());
+    app.select_chat(2);
+    app.choose_model("model-a".into());
+    app.select_chat(1);
+    assert_eq!(app.state.settings.selected_model(), "model-b");
+    app.select_chat(2);
+    assert_eq!(app.state.settings.selected_model(), "model-a");
+    // A model no longer offered leaves the one in use.
+    app.state.settings.connection.known_models = vec!["model-c".into()];
+    app.chat_models.clear();
+    app.choose_model("model-c".into());
+    app.chat_models.clear();
+    app.select_chat(1);
+    assert_eq!(app.state.settings.selected_model(), "model-c");
+    assert_eq!(app.settings_draft.chat_model, "model-c");
+}
+
+#[test]
+fn models_used_lately_come_first_in_a_long_list() {
+    let mut app = app();
+    let answered = |chat: &mut Chat, model: &str, at: u64| {
+        chat.begin("Question".into());
+        chat.start_trace(1);
+        let mut step = crate::domain::execution::Step::new(
+            "model:1".into(),
+            crate::domain::execution::StepKind::Model,
+            "model".into(),
+        );
+        step.model = Some(model.into());
+        step.finish(crate::domain::execution::StepStatus::Completed, "done");
+        chat.update_step(1, step);
+        chat.append_answer("Answer");
+        chat.updated_at = at;
+    };
+    app.state.settings.connection.known_models = ["a", "b", "c"]
+        .iter()
+        .map(|name| format!("model-{name}"))
+        .collect();
+    answered(&mut app.state.chats[0], "model-c", 20);
+    // A short list stays in its order.
+    let short = app.offered_models();
+    assert_eq!(
+        short.first().map(String::as_str),
+        Some("model-a"),
+        "{short:?}"
+    );
+    app.state.settings.connection.known_models =
+        ('a'..='l').map(|name| format!("model-{name}")).collect();
+    let mut older = Chat::new(2);
+    answered(&mut older, "model-k", 10);
+    app.state.chats.push(older);
+    let mut gone = Chat::new(3);
+    answered(&mut gone, "model-z", 30);
+    app.state.chats.push(gone);
+    let offered = app.offered_models();
+    assert_eq!(
+        &offered[..3],
+        ["model-c", "model-k", "model-a"],
+        "{offered:?}"
+    );
+    assert_eq!(offered.len(), app.state.settings.model_names().len());
+    assert!(
+        !offered.contains(&"model-z".to_owned()),
+        "no longer offered"
+    );
+}

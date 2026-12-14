@@ -18,6 +18,25 @@ impl Toast {
     }
 }
 
+/// Asks for a toast from where the app is out of reach, as content drawn in a reply is;
+/// the app shows it on its next frame.
+pub(crate) fn post(context: &egui::Context, message: impl Into<String>, error: bool) {
+    let message = message.into();
+    context.data_mut(|data| data.insert_temp(posted_id(), (message, error)));
+    context.request_repaint();
+}
+
+/// The toast asked for with `post`, once.
+pub(crate) fn take_posted(context: &egui::Context) -> Option<Toast> {
+    context
+        .data_mut(|data| data.remove_temp::<(String, bool)>(posted_id()))
+        .map(|(message, error)| Toast::new(message, error))
+}
+
+fn posted_id() -> egui::Id {
+    egui::Id::new("posted-toast")
+}
+
 /// Shows the toast until it expires, and where it is; none once it has.
 pub(crate) fn show(
     context: &egui::Context,
@@ -114,4 +133,22 @@ fn notice(
             egui::vec2(96. * sidebar_openness, -24. - lift),
         )
         .interactable(interactable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_toast_posted_from_a_reply_is_taken_once() {
+        let context = egui::Context::default();
+        assert!(take_posted(&context).is_none());
+        post(&context, "The code could not be saved", true);
+        let toast = take_posted(&context).unwrap();
+        assert_eq!(
+            (toast.message.as_str(), toast.error),
+            ("The code could not be saved", true)
+        );
+        assert!(take_posted(&context).is_none());
+    }
 }

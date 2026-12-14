@@ -38,7 +38,13 @@ fn append(directory: &Path, text: &mut String, anywhere: bool) -> Result<(), Str
     let Ok(dir) = Dir::open_ambient_dir(directory, ambient_authority()) else {
         return Ok(());
     };
-    for name in ["AGENTS.override.md", "AGENTS.md"] {
+    // A project kept for Claude Code has its rules in CLAUDE.md, read where there is no
+    // AGENTS.md, as Codex and opencode do.
+    let names = ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"];
+    for name in names
+        .into_iter()
+        .filter(|name| !anywhere || name.starts_with("AGENTS"))
+    {
         // Rules that cannot be read stop the request rather than be left out, so
         // the user is told which file it is.
         let shown = directory.join(name).display().to_string();

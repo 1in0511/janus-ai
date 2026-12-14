@@ -1057,6 +1057,33 @@ fn the_stop_button_beside_reading_from_the_web_stops_waiting() {
 }
 
 #[test]
+fn files_copied_in_file_explorer_are_attached_when_pasted() {
+    // File Explorer puts no text on the clipboard, so only the files are there to find.
+    let mut app = app();
+    let _store = attach_store(&mut app);
+    let root = crate::workspace::fixture();
+    let note = root.join("note.txt");
+    std::fs::write(&note, "copied").unwrap();
+    crate::platform::copied::copy(vec![note]);
+    app.paste_image();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.state.chats[0].draft_attachments.is_empty() && std::time::Instant::now() < until {
+        app.events();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let attached = &app.state.chats[0].draft_attachments;
+    assert_eq!(attached.len(), 1);
+    assert_eq!(attached[0].name, "note.txt");
+    // A folder copied on its own becomes the chat's workspace, as a dropped one does.
+    crate::platform::copied::copy(vec![root.clone()]);
+    app.paste_image();
+    let opened = crate::workspace::Workspace::open(&root).unwrap().root;
+    assert_eq!(app.state.chats[0].workspace.as_ref(), Some(&opened));
+    crate::platform::copied::copy(Vec::new());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn long_pasted_text_is_attached_as_a_text_file() {
     let mut app = app();
     let directory = attach_store(&mut app);

@@ -39,6 +39,13 @@ impl JanusApp {
         let Some(id) = self.state.selected else {
             return;
         };
+        // On Windows, files copied in File Explorer come with no text, so they are found
+        // here, where a picture would be.
+        let files = crate::platform::copied::files();
+        if !files.is_empty() {
+            self.paste_files(files);
+            return;
+        }
         // While other files are read, the picture waits its turn, so it is taken now:
         // the pasteboard may change before then.
         if self.attachments_loading.contains(&id) {
@@ -48,6 +55,11 @@ impl JanusApp {
             return;
         }
         self.add_attachments(vec![Input::Pasteboard]);
+    }
+
+    /// Files copied in a file manager and pasted, added as dropped ones are.
+    pub(super) fn paste_files(&mut self, paths: Vec<PathBuf>) {
+        self.add_paths(paths, Vec::new());
     }
 
     /// Pasted text too long for the message field, attached as a text file; where it
@@ -85,36 +97,43 @@ impl JanusApp {
             );
             return;
         }
-        // A folder dropped on its own becomes the chat's workspace; with other files it
-        // cannot go along as an attachment.
-        let (folders, dropped): (Vec<_>, Vec<_>) = dropped
+        let (paths, read): (Vec<_>, Vec<_>) =
+            dropped.into_iter().partition(|file| file.path.is_some());
+        let read = read
             .into_iter()
-            .partition(|file| file.path.as_ref().is_some_and(|path| path.is_dir()));
+            .filter_map(|file| {
+                file.bytes
+                    .map(|bytes| Input::Bytes(file.name, bytes.to_vec()))
+            })
+            .collect();
+        self.add_paths(
+            paths.into_iter().filter_map(|file| file.path).collect(),
+            read,
+        );
+    }
+
+    /// Adds files dropped or pasted, with others already read. A folder on its own
+    /// becomes the chat's workspace; with other files it cannot go along as an
+    /// attachment.
+    fn add_paths(&mut self, paths: Vec<PathBuf>, mut inputs: Vec<Input>) {
+        let (folders, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.is_dir());
         if let [folder] = folders.as_slice()
-            && dropped.is_empty()
-            && let Some(path) = &folder.path
+            && files.is_empty()
+            && inputs.is_empty()
         {
-            self.change_workspace(Some(path));
+            self.change_workspace(Some(folder));
             return;
         }
         if !folders.is_empty() {
             self.show_toast(
                 t!(
-                    "文件夹不能作为附件：单独拖入一个文件夹，可以把它设为这个对话的工作区",
-                    "Folders cannot be attached: drop one folder on its own to make it this chat's workspace"
+                    "文件夹不能作为附件：单独拖入或粘贴一个文件夹，可以把它设为这个对话的工作区",
+                    "Folders cannot be attached: drop or paste one folder on its own to make it this chat's workspace"
                 ),
                 true,
             );
         }
-        let inputs = dropped
-            .into_iter()
-            .filter_map(|file| {
-                file.path.map(Input::File).or_else(|| {
-                    file.bytes
-                        .map(|bytes| Input::Bytes(file.name, bytes.to_vec()))
-                })
-            })
-            .collect();
+        inputs.splice(0..0, files.into_iter().map(Input::File));
         self.add_attachments(inputs);
     }
 

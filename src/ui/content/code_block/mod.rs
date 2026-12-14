@@ -235,6 +235,16 @@ fn code_block(
                     ui.push_id("copy-code", |ui| {
                         atoms::copy_button(ui, source, t!("复制代码", "Copy code"))
                     });
+                    if diff.is_none()
+                        && ui
+                            .small_button(
+                                RichText::new(t!("保存…", "Save…")).size(code_font_size(ui.ctx())),
+                            )
+                            .on_hover_text(t!("把这段代码存成文件", "Save this code as a file"))
+                            .clicked()
+                    {
+                        save(ui.ctx(), language, source);
+                    }
                     if request.is_some()
                         && ui
                             .small_button(
@@ -428,6 +438,31 @@ fn code_block(
 /// Opens a page in the browser, where unlike the preview it may reach the network, as
 /// pages that load a chart or style library from a CDN need. It is saved under a name
 /// of its contents in the temporary folder, marked as UTF-8 for pages that do not say.
+/// Writes `source` to a file the user chooses, named for its language.
+fn save(context: &egui::Context, language: &str, source: &str) {
+    let extension = super::language::extension(language);
+    let chosen = crate::platform::dialogs::choose_save(
+        t!("保存代码", "Save code"),
+        &format!("code.{extension}"),
+        (t!("代码", "Code"), extension),
+    );
+    let failed = match chosen {
+        Ok(Some(target)) => std::fs::write(target, source).err().map(|e| e.to_string()),
+        Ok(None) => None,
+        Err(error) => Some(error),
+    };
+    if let Some(error) = failed {
+        crate::ui::components::toast::post(
+            context,
+            tf!(
+                "无法保存代码：{error}",
+                "The code could not be saved: {error}"
+            ),
+            true,
+        );
+    }
+}
+
 fn open_in_browser(context: &egui::Context, html: &str) {
     use std::hash::{Hash, Hasher};
     let mut hash = std::hash::DefaultHasher::new();

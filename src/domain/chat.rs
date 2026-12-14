@@ -203,6 +203,15 @@ impl Chat {
         self.revisions.touch();
     }
 
+    /// The model that last answered in the chat, where that was recorded.
+    pub(crate) fn last_model(&self) -> Option<&str> {
+        self.traces
+            .iter()
+            .rev()
+            .flat_map(|trace| trace.steps.iter().rev())
+            .find_map(|step| step.model.as_deref())
+    }
+
     /// Whether the chat holds nothing the user put into it, so it can stay out of the
     /// list and be reused for the next new chat. One the user pinned is kept where it is.
     pub(crate) fn is_blank(&self) -> bool {

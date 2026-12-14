@@ -601,6 +601,40 @@ fn a_picture_that_comes_with_pasted_text_is_not_attached() {
 }
 
 #[test]
+fn files_copied_in_a_file_manager_are_pasted_as_files_not_their_names() {
+    let context = egui::Context::default();
+    let settings = Settings::default();
+    let mut focus = true;
+    let mut run = |text: &mut String, events| {
+        frame_in(&context, &settings, text, &mut focus, events, None, None)
+    };
+    let release = egui::Event::Key {
+        key: Key::V,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    let mut text = "see ".to_owned();
+    run(&mut text, vec![]);
+    run(&mut text, vec![]);
+    let copied = vec![std::path::PathBuf::from("/reports/q3.pdf")];
+    crate::platform::copied::copy(copied.clone());
+    // Finder puts the file's name on the clipboard as text beside the file.
+    let (action, ..) = run(&mut text, vec![egui::Event::Paste("q3.pdf".into())]);
+    assert_eq!(action.paste_files, copied);
+    assert_eq!(text, "see ");
+    // Nor is the picture of its icon, also on the clipboard, attached.
+    let (action, ..) = run(&mut text, vec![release]);
+    assert!(!action.paste_image);
+    // Text copied afterwards goes into the field again.
+    crate::platform::copied::copy(Vec::new());
+    let (action, ..) = run(&mut text, vec![egui::Event::Paste("q3.pdf".into())]);
+    assert!(action.paste_files.is_empty());
+    assert_eq!(text, "see q3.pdf");
+}
+
+#[test]
 fn long_pasted_text_goes_as_a_file_and_short_text_into_the_field() {
     let context = egui::Context::default();
     let settings = Settings::default();

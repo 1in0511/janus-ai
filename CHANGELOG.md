@@ -13,9 +13,16 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - **Web pages and search**: `fetch_url` and `web_search` in workspace chats, linked pages and an optional search in other chats.
 - **Chat tools**: find with Cmd+F (Ctrl+F), pinned chats, branches, earlier replies kept, chat instructions, saved prompts with `/`, `@` file mentions, usage and cost.
 - **Easier setup**: presets for Tencent TokenHub, Baidu Qianfan, StepFun, Fireworks, NVIDIA NIM, Hugging Face and ModelScope, keys from environment variables such as `OPENAI_API_KEY`, one-click Ollama, LM Studio or llama.cpp, custom models and headers, the other region's address tried by itself, and imports from ChatGPT and Claude.
+- **Smooth with long chats**: only what is in view is laid out and highlighted, photos are shown from small copies made in the background and stand as they were taken, and searches narrow as you type.
 - **Your data kept**: a copy of the history each day, the 1.0 file kept before the upgrade, and confirmation before deleting a chat or later messages, with a deleted chat brought back by Undo for a few seconds.
 
 ### Added
+
+- Files copied in Finder, File Explorer or a Linux file manager are attached when pasted into the message field, instead of their names being typed (or, on Windows, nothing happening); a folder pasted on its own becomes the chat's workspace, as a dropped one does.
+- A chat opened again goes on with its own model: the one picked in it this session, or else the one that last answered in it, instead of whatever another chat was using.
+- With many models on offer, as a gateway lists, the five that answered in chats most recently come first in the model menu.
+- Code blocks have a Save… button that writes the code to a file named for its language; saving a picture from a reply says when it fails.
+- In a workspace, a folder's `CLAUDE.md` is read as its rules where it has no `AGENTS.md`, so a project kept for Claude Code keeps its rules.
 
 - The workspace button's menus offer Show in Finder (Show in File Explorer on Windows, Open in file manager on Linux), opening the chat's folder; a folder that is gone says so.
 - Each reply shows when it was written beside its tokens: the time for today's, the date for older ones; pointing at it shows the full time and how long the reply took, a reply continued later counting only its own requests.

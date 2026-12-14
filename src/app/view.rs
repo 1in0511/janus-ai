@@ -260,7 +260,7 @@ impl JanusApp {
             return;
         };
         let settings = self.composer_settings(self.state.chats[index].id);
-        let models = self.state.settings.model_names();
+        let models = self.offered_models();
         let dialog_open = self.dialog_open();
         let recent_workspaces = self.recent_workspaces(index);
         let chat = &mut self.state.chats[index];
@@ -397,6 +397,9 @@ impl JanusApp {
             let chat = &self.state.chats[index];
             self.chat_instructions = Some((chat.id, chat.instructions.clone()));
         }
+        if !action.paste_files.is_empty() {
+            self.paste_files(action.paste_files);
+        }
         if action.paste_image {
             self.paste_image();
         }
@@ -484,6 +487,35 @@ impl JanusApp {
         }
     }
 
+    /// The models on offer. Where there are many to scroll through, as a gateway lists,
+    /// the five that answered in chats most recently come first.
+    pub(super) fn offered_models(&self) -> Vec<String> {
+        let mut models = self.state.settings.model_names();
+        if models.len() <= 8 {
+            return models;
+        }
+        let mut latest: std::collections::HashMap<&str, u64> = Default::default();
+        for chat in &self.state.chats {
+            if let Some(model) = chat.last_model() {
+                let at = latest.entry(model).or_insert(chat.updated_at);
+                *at = (*at).max(chat.updated_at);
+            }
+        }
+        let mut used: Vec<(u64, &str)> = latest
+            .into_iter()
+            .filter(|(model, _)| models.iter().any(|offered| offered == model))
+            .map(|(model, at)| (at, model))
+            .collect();
+        used.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        let recent: Vec<String> = used
+            .into_iter()
+            .take(5)
+            .map(|(_, model)| model.to_owned())
+            .collect();
+        models.retain(|model| !recent.contains(model));
+        recent.into_iter().chain(models).collect()
+    }
+
     /// The folders the other chats work in, most recently used first, at most six; the
     /// chat at `index` has its own folder left out.
     pub(super) fn recent_workspaces(&mut self, index: usize) -> Vec<std::path::PathBuf> {
@@ -531,6 +563,9 @@ impl JanusApp {
 
     /// Makes `model` the one new requests use, as picking it in the message field does.
     pub(super) fn choose_model(&mut self, model: String) {
+        if let Some(id) = self.state.selected {
+            self.chat_models.insert(id, model.clone());
+        }
         self.state.settings.chat_model = model;
         self.settings_draft
             .chat_model
@@ -572,7 +607,7 @@ impl JanusApp {
             .get(&id)
             .map(|s| s.terminals().snapshots())
             .unwrap_or_default();
-        let models = self.state.settings.model_names();
+        let models = self.offered_models();
         let action = ui
             .add_enabled_ui(!self.questions.contains_key(&id), |ui| {
                 conversation::show(
@@ -746,6 +781,9 @@ impl JanusApp {
     }
 
     pub(super) fn toast(&mut self, context: &egui::Context, openness: f32) {
+        if let Some(posted) = toast::take_posted(context) {
+            self.toast = Some(posted);
+        }
         let mut lift = 0.;
         if let Some(toast) = &self.toast {
             match toast::show(context, openness, toast) {

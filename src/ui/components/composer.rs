@@ -97,6 +97,8 @@ pub(crate) struct Action {
     pub toggle_queue: bool,
     pub attach: bool,
     pub paste_image: bool,
+    /// Files copied in a file manager and pasted, to go as attachments.
+    pub paste_files: Vec<std::path::PathBuf>,
     /// Text pasted that is too long for the field, to go as a text file instead.
     pub paste_text: Option<String>,
     pub remove_attachment: Option<usize>,
@@ -236,6 +238,25 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                     // came along with it, as spreadsheets put one beside copied cells, is
                     // not attached as well.
                     let pasted_text_id = edit_id.with("pasted-text");
+                    // Files copied in a file manager come with their names as text: the
+                    // files go along instead, and no picture of their icons either.
+                    if ui.input(|input| {
+                        input
+                            .events
+                            .iter()
+                            .any(|event| matches!(event, egui::Event::Paste(_)))
+                    }) {
+                        action.paste_files = crate::platform::copied::files();
+                        if !action.paste_files.is_empty() {
+                            ui.input_mut(|input| {
+                                input
+                                    .events
+                                    .retain(|event| !matches!(event, egui::Event::Paste(_)))
+                            });
+                            let now = ui.input(|input| input.time);
+                            ui.data_mut(|data| data.insert_temp(pasted_text_id, now));
+                        }
+                    }
                     if ui.input(|input| {
                         input.events.iter().any(
                             |event| matches!(event, egui::Event::Paste(text) if !text.is_empty()),

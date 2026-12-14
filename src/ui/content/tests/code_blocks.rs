@@ -342,3 +342,41 @@ fn a_file_change_is_compared_once_and_not_again_when_it_comes_back_into_view() {
     let again = compare(&context, true).unwrap();
     assert!(std::sync::Arc::ptr_eq(&first, &again));
 }
+
+#[test]
+fn code_can_be_saved_as_a_file_named_for_its_language_but_a_file_change_cannot() {
+    let context = egui::Context::default();
+    let drawn = |output: &egui::FullOutput, label: &str| {
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == label)
+        })
+    };
+    let reply = "```python\nprint('hi')\n```";
+    frame(&context, reply, vec![]);
+    let (output, _) = frame(&context, reply, vec![]);
+    assert!(drawn(&output, "保存…"));
+    // A file's change is already a file.
+    let change = FileChange {
+        path: "notes.txt".into(),
+        before: Some("old\n".into()),
+        after: "new\n".into(),
+    };
+    let mut render =
+        |ui: &mut egui::Ui, preview: &mut Option<PreviewRequest>| file_change(ui, &change, preview);
+    content_frame(&context, vec![], &mut render);
+    let (output, _) = content_frame(&context, vec![], &mut render);
+    assert!(!drawn(&output, "保存…"));
+    for (language, extension) in [
+        ("python", "py"),
+        ("rust", "rs"),
+        ("typescript", "ts"),
+        ("bash", "sh"),
+        ("toml", "toml"),
+        ("csv", "csv"),
+        ("text", "txt"),
+        ("objective-c", "m"),
+        ("my lang!", "txt"),
+    ] {
+        assert_eq!(super::super::language::extension(language), extension);
+    }
+}

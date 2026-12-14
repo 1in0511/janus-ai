@@ -80,7 +80,7 @@ pub(super) fn image(ui: &mut egui::Ui, node: &Node<'_>, style: InlineStyle<'_>) 
                 Icon::ImageFile,
             )];
             if context_menu(ui, &response, &items) == Some(0) {
-                save_copy(&path);
+                save_copy(ui.ctx(), &path);
             }
         }
         if let Some(url) = style.link
@@ -117,7 +117,7 @@ fn saved_file(uri: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Copies the picture at `path` to where the user chooses.
-fn save_copy(path: &Path) {
+fn save_copy(context: &egui::Context, path: &Path) {
     let name = path
         .file_name()
         .map_or("image.png".into(), |name| name.to_string_lossy());
@@ -126,8 +126,16 @@ fn save_copy(path: &Path) {
         t!("保存图片", "Save image"),
         &name,
         (t!("图片", "Image"), extension),
-    ) {
-        let _ = std::fs::copy(path, target);
+    ) && let Err(error) = std::fs::copy(path, &target)
+    {
+        crate::ui::components::toast::post(
+            context,
+            tf!(
+                "无法保存图片：{error}",
+                "The image could not be saved: {error}"
+            ),
+            true,
+        );
     }
 }
 
