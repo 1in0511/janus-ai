@@ -35,7 +35,7 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const CALL_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long a request waits for servers still starting; they go on starting, and their
 /// tools join the next request.
-const REQUEST_WAIT: Duration = Duration::from_secs(30);
+const REQUEST_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 /// How soon a server that never got going is started again, so a broken one does not
 /// hold up every request. One that stopped after working starts again at once.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
@@ -89,6 +89,9 @@ struct Shared {
     state: watch::Sender<State>,
     /// Whether it has ever been ready.
     worked: AtomicBool,
+    /// Whether a request already waited for it in full while it started: the next ones
+    /// go without it rather than each stall as long.
+    outwaited: AtomicBool,
     /// When it last failed.
     failed_at: Mutex<Option<Instant>>,
     tools: Mutex<Vec<Value>>,
@@ -164,8 +167,13 @@ pub(crate) async fn connect(
         .map(|config| (config, server(root, config, network)))
         .collect();
     let mut tools = Vec::new();
-    let deadline = tokio::time::Instant::now() + REQUEST_WAIT;
+    let now = tokio::time::Instant::now();
+    let deadline = now + REQUEST_WAIT;
     for (config, server) in servers {
+        let deadline = match server.shared.outwaited.load(Ordering::Relaxed) {
+            true => now,
+            false => deadline,
+        };
         if let Err(error) = server.ready(deadline).await {
             crate::trace::event(
                 || json!({"event":"mcp_unavailable","server":server.config.name,"error":error}),
@@ -598,6 +606,12 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
 /// the server is out of the settings.
 fn replace(servers: &mut HashMap<Key, Arc<Server>>, key: Key, server: &Arc<Server>) {
     if let Some(old) = servers.insert(key, server.clone()) {
+        // One that never got going, started again, is not waited for again either.
+        if !old.shared.worked.load(Ordering::Relaxed)
+            && old.shared.outwaited.load(Ordering::Relaxed)
+        {
+            server.shared.outwaited.store(true, Ordering::Relaxed);
+        }
         old.shared.closed.send_replace(true);
     }
 }
@@ -712,6 +726,7 @@ fn launch(config: McpServer, address: String, rooted: bool, serve: Serve) -> Arc
         rooted,
         state: watch::channel(State::Starting).0,
         worked: AtomicBool::new(false),
+        outwaited: AtomicBool::new(false),
         failed_at: Mutex::default(),
         tools: Mutex::default(),
         stale: AtomicBool::new(false),
@@ -1172,6 +1187,7 @@ impl Server {
         .await;
         match waited {
             Err(_) => {
+                self.shared.outwaited.store(true, Ordering::Relaxed);
                 return Err(t!("服务器仍在启动", "The server is still starting").into());
             }
             Ok(Err(_)) => return Err(stopped()),

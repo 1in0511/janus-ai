@@ -159,6 +159,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
   - A tool result holding JSON, as many MCP servers return, or build output in colour, could reach the model as only an "omitted" marker: the quotes, line breaks and escape codes it is written with counted against the room of the result itself. Each field now weighs as it is written and keeps its share.
   - The same call twice in one round, as a model repeating itself makes it, ran twice: an issue filed or a message sent twice. It now runs once, and the copy is told so.
   - In a chat without a workspace, the last of the 50 rounds ran its calls and then stopped with no reply. As with a workspace, the round before it is told to save its work and the last to reply without tools.
+  - An MCP server that never finished starting held up most requests for 30 seconds each, with nothing on screen to say why, even ones that used none of its tools. Only the first request now waits for it in full; the next go without it until it is ready, also when it is started again.
   - Each workspace kept its own copy of every MCP server until Janus quit, however many folders a day's work went through. A folder's servers now stop once no chat there uses them, as when its last chat is deleted or moved to another folder, and start again with the next request there.
   - MCP servers still running as Janus quit were left behind with what they had started, as a browser. They are given a moment and then ended with it; on Windows a stopped server's whole process tree ends, not only `npx.cmd`.
 

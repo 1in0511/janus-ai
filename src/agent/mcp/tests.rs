@@ -52,6 +52,8 @@ fn fake_server() {
         let id = message["id"].clone();
         let reply = |result: Value| json!({"jsonrpc":"2.0","id":id,"result":result});
         match message["method"].as_str() {
+            // A server that never gets going.
+            Some("initialize") if std::env::var_os("FAKE_SILENT").is_some() => {}
             Some("initialize") => write(reply(json!({
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": if bare { json!({"prompts": {}}) } else { json!({"tools": {"listChanged": true}}) },
@@ -916,6 +918,7 @@ fn fresh_shared() -> Shared {
         rooted: false,
         state: watch::channel(State::Starting).0,
         worked: AtomicBool::new(false),
+        outwaited: AtomicBool::new(false),
         failed_at: Mutex::default(),
         tools: Mutex::default(),
         stale: AtomicBool::new(false),
@@ -996,6 +999,30 @@ fn a_server_whose_new_tool_list_fails_keeps_offering_the_tools_it_had() {
     assert_eq!(changed["result"], "changed");
     let names: Vec<String> = offer().iter().map(|t| t.name().to_owned()).collect();
     assert_eq!(names.len(), 3, "the tools listed before stay: {names:?}");
+    stop(|r, _| r == root);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_server_that_never_answers_holds_up_only_the_first_request() {
+    let root = workspace_root();
+    let mut config = fake("silent");
+    config.env.insert("FAKE_SILENT".into(), "1".into());
+    let request = || {
+        let started = std::time::Instant::now();
+        let tools = run_request(async {
+            Ok::<_, String>(
+                connect(&root, std::slice::from_ref(&config), &Default::default()).await,
+            )
+        })
+        .unwrap();
+        assert!(tools.is_empty());
+        started.elapsed()
+    };
+    assert!(request() >= REQUEST_WAIT);
+    // It goes on starting; the next requests go without it.
+    assert!(request() < Duration::from_millis(500));
+    assert!(request() < Duration::from_millis(500));
     stop(|r, _| r == root);
     let _ = std::fs::remove_dir_all(&root);
 }
