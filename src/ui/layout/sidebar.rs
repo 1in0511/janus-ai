@@ -228,6 +228,36 @@ pub(crate) fn show(
             state
                 .marked
                 .retain(|id| chats.iter().any(|chat| chat.id == *id));
+            // What can be done with the picked chats, there to be seen rather than only
+            // in their menu.
+            if !state.marked.is_empty() {
+                let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(tf!("已选 {} 个", "{} selected", state.marked.len()))
+                            .small()
+                            .weak(),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.;
+                        let cancel = egui::Button::new(RichText::new(t!("取消", "Cancel")).small())
+                            .frame(false);
+                        if ui.add(cancel).clicked() {
+                            state.marked.clear();
+                        }
+                        let delete = egui::Button::new(
+                            RichText::new(t!("删除", "Delete"))
+                                .small()
+                                .color(ui.visuals().error_fg_color),
+                        )
+                        .frame(false);
+                        if ui.add(delete).clicked() {
+                            action = Some(Action::DeleteMany(state.marked.clone()));
+                        }
+                    });
+                });
+                ui.add_space(4.);
+            }
             if chats.is_empty() && state.matches.is_some() {
                 ui.add_space(10.);
                 ui.label(

@@ -2289,3 +2289,70 @@ fn a_changed_file_is_shown_or_its_path_copied_only_inside_the_chats_folder() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn picked_chats_have_a_bar_to_delete_or_let_them_go() {
+    let mut app = app();
+    for (id, title, updated) in [(2, "Alpha", 300), (3, "Beta", 200), (4, "Gamma", 100)] {
+        let mut chat = Chat::new(id);
+        chat.title = title.into();
+        chat.messages.push(Message::text(Role::User, "hello"));
+        chat.updated_at = updated;
+        app.state.chats.push(chat);
+    }
+    app.next_chat = 5;
+    app.select_chat(2);
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, modifiers: Modifiers, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                modifiers,
+                events,
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let text = |output: &egui::FullOutput, wanted: &str| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == wanted => {
+                Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+            }
+            _ => None,
+        })
+    };
+    let output = frame(&mut app, Modifiers::NONE, vec![]);
+    assert!(text(&output, "已选 2 个").is_none());
+    frame(&mut app, Modifiers::COMMAND, click(&output, "Gamma"));
+    let output = frame(&mut app, Modifiers::NONE, vec![]);
+    assert!(text(&output, "已选 2 个").is_some(), "the bar shows");
+    frame(&mut app, Modifiers::NONE, click(&output, "删除"));
+    assert!(
+        matches!(&app.confirm, Some(crate::app::confirm::Pending::DeleteChats(ids)) if ids == &[2, 4])
+    );
+    app.dismiss_confirm();
+    let output = frame(&mut app, Modifiers::NONE, vec![]);
+    frame(&mut app, Modifiers::NONE, click(&output, "取消"));
+    assert!(app.marked.is_empty());
+    let output = frame(&mut app, Modifiers::NONE, vec![]);
+    assert!(text(&output, "已选 2 个").is_none(), "the bar goes");
+    // In English too, it fits the sidebar.
+    crate::i18n::english_on_this_thread(true);
+    app.marked = vec![2, 3];
+    frame(&mut app, Modifiers::NONE, vec![]);
+    let output = frame(&mut app, Modifiers::NONE, vec![]);
+    let cancel = text(&output, "Cancel").expect("the bar in English");
+    let selected = text(&output, "2 selected").unwrap();
+    let delete = text(&output, "Delete").unwrap();
+    crate::i18n::english_on_this_thread(false);
+    assert!(selected.right() < delete.left() && delete.right() < cancel.left());
+    assert!(
+        cancel.right() <= crate::ui::theme::SIDEBAR_WIDTH,
+        "{cancel:?}"
+    );
+}
