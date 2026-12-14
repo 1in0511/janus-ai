@@ -45,6 +45,39 @@ fn deleting_a_chat_waits_for_confirmation_and_escape_cancels_it() {
 }
 
 #[test]
+fn chats_deleted_while_the_notice_is_up_come_back_with_the_earlier_ones() {
+    let mut app = app();
+    exchanges(&mut app, 1);
+    for id in [2, 3] {
+        let mut chat = crate::domain::Chat::new(id);
+        chat.messages.push(Message::text(Role::User, "hello"));
+        app.state.chats.push(chat);
+    }
+    app.next_chat = 10;
+    app.request_delete(2);
+    app.confirm_pending();
+    app.request_delete_many(vec![3, 1]);
+    app.confirm_pending();
+    assert!(
+        app.state
+            .chats
+            .iter()
+            .all(|chat| ![1, 2, 3].contains(&chat.id))
+    );
+    assert_eq!(app.deleted.as_ref().unwrap().chats.len(), 3);
+    app.undo_delete();
+    let back: Vec<u64> = app.state.chats.iter().map(|chat| chat.id).take(3).collect();
+    assert_eq!(back, [1, 2, 3]);
+    // Once the notice is gone, a new delete starts afresh.
+    app.request_delete(3);
+    app.confirm_pending();
+    app.deleted.as_mut().unwrap().until = std::time::Instant::now();
+    app.request_delete(2);
+    app.confirm_pending();
+    assert_eq!(app.deleted.as_ref().unwrap().chats.len(), 1);
+}
+
+#[test]
 fn a_deleted_chat_comes_back_from_the_notice_while_it_is_up() {
     let mut app = app();
     exchanges(&mut app, 1);

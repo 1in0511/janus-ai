@@ -132,6 +132,12 @@ impl JanusApp {
                 .map(|id| (*id, sidebar::Activity::Waiting)),
         );
         let matches = self.search_matches();
+        // Picked chats out of sight are let go, as are those the sidebar would change
+        // under a question, which takes no input meanwhile.
+        if !self.state.sidebar_open {
+            self.marked.clear();
+        }
+        let marked = self.marked.clone();
         let action = sidebar::show(
             context,
             openness,
@@ -148,6 +154,7 @@ impl JanusApp {
             },
         );
         if self.question_open() {
+            self.marked = marked;
             return;
         }
         match action {

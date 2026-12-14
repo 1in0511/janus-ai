@@ -308,8 +308,10 @@ impl SessionTools {
     }
     /// Whether the user allowed everything for this request, or this tool for the chat.
     fn trusted(&self, name: &str, request: Option<u64>) -> bool {
-        (request.is_some() && *self.0.trusted_request.locked() == request)
-            || self.0.trusted_tools.locked().contains(name)
+        self.trusted_request(request) || self.0.trusted_tools.locked().contains(name)
+    }
+    fn trusted_request(&self, request: Option<u64>) -> bool {
+        request.is_some() && *self.0.trusted_request.locked() == request
     }
     /// Whether this call waits for the user's go-ahead, by what it would do as well: a
     /// page on this computer or the local network asks as a command does.
@@ -319,7 +321,8 @@ impl SessionTools {
     }
     fn asks_for(&self, name: &str, args: &Value, request: Option<u64>) -> bool {
         match local_page(name, args) {
-            true => *self.0.approval.locked() != Approval::Never && !self.trusted(name, request),
+            // Each such page is its own: one allowed says nothing of the next.
+            true => *self.0.approval.locked() != Approval::Never && !self.trusted_request(request),
             false => self.needs_approval(name, request),
         }
     }
@@ -348,14 +351,15 @@ impl SessionTools {
         let detail = approval_detail(args);
         let allow = t!("允许", "Allow");
         let for_request = t!("本次请求中都允许", "Allow for this request");
-        let for_chat = t!(
-            "此对话中都允许此工具",
-            "Always allow this tool in this chat"
-        );
+        let for_chat = t!("本对话中都允许此工具", "Allow this tool for this chat");
         let decline = t!("拒绝", "Decline");
-        // A call outside any sandbox cannot be allowed beyond itself.
+        // A call outside any sandbox cannot be allowed beyond itself; a page on this
+        // computer or the local network, not for the chat, where the next page the
+        // model reads could name any other.
         let options: Vec<&str> = if self.unsandboxed(name) {
             vec![allow, decline]
+        } else if local_page(name, args) {
+            vec![allow, for_request, decline]
         } else {
             vec![allow, for_request, for_chat, decline]
         };

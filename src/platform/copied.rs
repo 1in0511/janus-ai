@@ -58,9 +58,14 @@ pub(crate) fn put_rich(html: &str, text: &str) -> bool {
             if clipboard.is_none() {
                 *clipboard = arboard::Clipboard::new().ok();
             }
+            // macOS wraps the HTML in a page that says it is UTF-8, and Windows' format
+            // is UTF-8 by definition; elsewhere it goes as it is, so it says so itself,
+            // or Chinese may be read as another encoding.
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            let html = format!("<meta charset=\"utf-8\">{html}");
             clipboard
                 .as_mut()
-                .is_some_and(|clipboard| clipboard.set().html(html, Some(text)).is_ok())
+                .is_some_and(|clipboard| clipboard.set().html(&*html, Some(text)).is_ok())
         })
     }
 }

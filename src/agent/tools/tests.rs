@@ -494,6 +494,37 @@ async fn calls_wait_for_the_users_go_ahead_and_a_decline_runs_nothing() {
             .session
             .asks("fetch_url", &page("https://example.com/"), Some(2))
     );
+    // Such a page is never allowed for the chat: the next one could be any other.
+    let arguments = page("http://localhost:3000/admin");
+    let options = std::sync::Mutex::new(Vec::new());
+    let fifth = interaction(5);
+    let (result, _) = tokio::join!(
+        fixture
+            .session
+            .execute("fetch_url", &arguments, Some(&fifth), |_| {}),
+        async {
+            let asked = receive.recv().await.unwrap();
+            *options.lock().unwrap() = asked.0.questions[0].options.clone();
+            answer(asked, Some(2))
+        },
+    );
+    assert!(result.output.contains("拒绝"), "{}", result.output);
+    assert_eq!(
+        *options.lock().unwrap(),
+        ["允许", "本次请求中都允许", "拒绝"]
+    );
+    fixture
+        .session
+        .0
+        .trusted_tools
+        .locked()
+        .insert("fetch_url".into());
+    assert!(
+        fixture
+            .session
+            .asks("fetch_url", &page("http://192.168.1.1/"), Some(6))
+    );
+    fixture.session.0.trusted_tools.locked().clear();
     assert!(
         fixture
             .session

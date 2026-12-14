@@ -172,7 +172,7 @@ fn an_approval_shows_the_call_and_decides_in_one_click() {
         questions: vec![crate::domain::question::Question {
             id: "approval".into(),
             question: "运行命令 · npm test\n\n{\n  \"command\": \"npm test\"\n}".into(),
-            options: ["允许", "本次请求中都允许", "此对话中都允许此工具", "拒绝"]
+            options: ["允许", "本次请求中都允许", "本对话中都允许此工具", "拒绝"]
                 .map(String::from)
                 .into(),
             multiple: false,
@@ -206,7 +206,7 @@ fn every_approval_choice_fits_in_the_narrowest_window() {
         let options = [
             "Allow",
             "Allow for this request",
-            "Always allow this tool in this chat",
+            "Allow this tool for this chat",
             "Decline",
         ];
         let prompt = QuestionPrompt {

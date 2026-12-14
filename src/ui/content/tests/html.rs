@@ -72,3 +72,27 @@ fn a_reply_shown_as_code_copies_as_its_text_alone() {
     assert_eq!(html("{\"a\": [1, 2]}"), None);
     assert_eq!(html("<html><body><p>Page</p></body></html>"), None);
 }
+
+#[test]
+fn line_breaks_badges_formulas_and_mail_addresses_copy_as_they_read() {
+    assert_eq!(
+        html("地址：北京\n电话：123\n").unwrap(),
+        "<p>地址：北京<br>\n电话：123</p>\n"
+    );
+    assert_eq!(
+        html("[![CI](https://example.com/ci.svg)](https://example.com/runs)\n").unwrap(),
+        "<p><a href=\"https://example.com/runs\">CI</a></p>\n"
+    );
+    assert_eq!(
+        html("Energy:\n$$\nE = mc^2\n$$\nso it goes.\n").unwrap(),
+        "<p>Energy:</p>\n<pre><code>E = mc^2</code></pre>\n<p>so it goes.</p>\n"
+    );
+    assert_eq!(
+        html("$$\nx^2\n$$\n").unwrap(),
+        "<pre><code>x^2</code></pre>\n"
+    );
+    assert_eq!(
+        html("Write to <help@example.com>.\n").unwrap(),
+        "<p>Write to <a href=\"mailto:help@example.com\">help@example.com</a>.</p>\n"
+    );
+}

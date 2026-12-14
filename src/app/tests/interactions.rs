@@ -2178,6 +2178,14 @@ fn chats_picked_with_cmd_or_shift_are_deleted_together_and_come_back_together() 
     let output = frame(&mut app, Modifiers::NONE, vec![]);
     frame(&mut app, Modifiers::NONE, click(&output, "删除 2 个对话"));
     assert!(app.state.chats.iter().any(|chat| chat.id == 4), "not yet");
+    // The dialog names them.
+    frame(&mut app, Modifiers::NONE, vec![]);
+    let output = frame(&mut app, Modifiers::NONE, vec![]);
+    assert!(
+        output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.job.text.ends_with("：\n“Beta”\n“Gamma”"))),
+        "the chats are named"
+    );
     app.confirm_pending();
     let left: Vec<u64> = app.state.chats.iter().map(|chat| chat.id).collect();
     assert!(!left.contains(&3) && !left.contains(&4), "{left:?}");
@@ -2198,23 +2206,39 @@ fn chats_picked_with_cmd_or_shift_are_deleted_together_and_come_back_together() 
 }
 
 #[test]
-fn escape_lets_chats_picked_in_the_sidebar_go() {
+fn escape_lets_chats_picked_in_the_sidebar_go_after_what_is_in_front() {
     let mut app = app();
     app.marked = vec![1, 2];
+    app.find = Some(crate::ui::pages::conversation::Find::new(1));
     let context = egui::Context::default();
-    let _ = context.run(
-        egui::RawInput {
-            events: vec![egui::Event::Key {
-                key: egui::Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            }],
-            ..Default::default()
-        },
-        |context| app.escape(context),
-    );
+    let escape = |app: &mut JanusApp| {
+        let _ = context.run(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |context| app.escape(context),
+        );
+    };
+    escape(&mut app);
+    assert!(app.find.is_none());
+    assert_eq!(app.marked, [1, 2]);
+    escape(&mut app);
+    assert!(app.marked.is_empty());
+    // Hidden with the sidebar, or another chat opened, they go too.
+    app.marked = vec![1, 2];
+    app.state.sidebar_open = false;
+    let _ = context.run(egui::RawInput::default(), |context| app.draw(context));
+    assert!(app.marked.is_empty());
+    app.state.sidebar_open = true;
+    app.marked = vec![1, 2];
+    app.new_chat();
     assert!(app.marked.is_empty());
 }
 

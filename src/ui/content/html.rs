@@ -5,7 +5,7 @@
 //! go as links to them, so pasting loads nothing on its own.
 
 use super::markdown::{options, shown_as_code};
-use pulldown_cmark::{Alignment, BlockQuoteKind, Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, BlockQuoteKind, Event, LinkType, Parser, Tag, TagEnd};
 
 /// The reply as HTML, or none when Janus shows it as code (a JSON document, a page of
 /// markup), which pastes best as the text it is.
@@ -17,7 +17,13 @@ pub(crate) fn html(markdown: &str) -> Option<String> {
     for event in Parser::new_ext(markdown, options()) {
         writer.event(event);
     }
-    Some(writer.out)
+    // What a formula on lines of its own leaves where it took a paragraph apart.
+    let out = writer
+        .out
+        .replace("<p></p>\n", "")
+        .replace("<p><br>\n", "<p>")
+        .replace("<br>\n</p>", "</p>");
+    Some(out)
 }
 
 #[derive(Default)]
@@ -33,6 +39,7 @@ struct Writer {
     links: Vec<(bool, usize, String)>,
     /// HTML of a block, gathered to be shown as text once the block ends.
     raw: Option<String>,
+    paragraph: bool,
 }
 
 impl Writer {
@@ -63,10 +70,18 @@ impl Writer {
                 self.out.push_str(&escape(&text));
                 self.out.push_str("</code>");
             }
+            // A block of its own, which a paragraph cannot hold: the one it is in is
+            // closed around it.
             Event::DisplayMath(text) => {
+                if self.paragraph {
+                    self.out.push_str("</p>\n");
+                }
                 self.out.push_str("<pre><code>");
                 self.out.push_str(&escape(text.trim()));
-                self.out.push_str("</code></pre>");
+                self.out.push_str("</code></pre>\n");
+                if self.paragraph {
+                    self.out.push_str("<p>");
+                }
             }
             Event::Html(text) | Event::InlineHtml(text) => {
                 self.out
@@ -77,8 +92,9 @@ impl Writer {
                 self.out.push_str(&escape(&name));
                 self.out.push_str("]</sup>");
             }
-            Event::SoftBreak => self.out.push('\n'),
-            Event::HardBreak => self.out.push_str("<br>\n"),
+            // A single line break is meant, as Janus shows it: in a poem or an address,
+            // and between lines of Chinese, which a space would set apart.
+            Event::SoftBreak | Event::HardBreak => self.out.push_str("<br>\n"),
             Event::Rule => self.out.push_str("<hr>\n"),
             Event::TaskListMarker(done) => self.out.push_str(if done { "☑ " } else { "☐ " }),
         }
@@ -86,7 +102,10 @@ impl Writer {
 
     fn start(&mut self, tag: Tag<'_>) {
         match tag {
-            Tag::Paragraph => self.out.push_str("<p>"),
+            Tag::Paragraph => {
+                self.paragraph = true;
+                self.out.push_str("<p>");
+            }
             Tag::Heading { level, .. } => self.out.push_str(&format!("<{level}>")),
             Tag::BlockQuote(kind) => {
                 self.out.push_str("<blockquote>\n");
@@ -142,11 +161,27 @@ impl Writer {
             Tag::Emphasis => self.out.push_str("<em>"),
             Tag::Strong => self.out.push_str("<strong>"),
             Tag::Strikethrough => self.out.push_str("<del>"),
-            Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
-                let opens = addressable(&dest_url);
+            Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            }
+            | Tag::Image {
+                link_type,
+                dest_url,
+                ..
+            } => {
+                let address = match link_type {
+                    LinkType::Email => format!("mailto:{dest_url}"),
+                    _ => dest_url.to_string(),
+                };
+                // A picture in a link, as a badge is, goes as the link it is in: links
+                // do not nest.
+                let inside = self.links.iter().any(|(opens, ..)| *opens);
+                let opens = addressable(&address) && !inside;
                 if opens {
                     self.out.push_str("<a href=\"");
-                    self.out.push_str(&escape(&dest_url));
+                    self.out.push_str(&escape(&address));
                     self.out.push_str("\">");
                 }
                 self.links
@@ -161,7 +196,10 @@ impl Writer {
 
     fn end(&mut self, tag: TagEnd) {
         match tag {
-            TagEnd::Paragraph => self.out.push_str("</p>\n"),
+            TagEnd::Paragraph => {
+                self.paragraph = false;
+                self.out.push_str("</p>\n");
+            }
             TagEnd::Heading(level) => self.out.push_str(&format!("</{level}>\n")),
             TagEnd::BlockQuote(_) => self.out.push_str("</blockquote>\n"),
             TagEnd::CodeBlock => self.out.push_str("</code></pre>\n"),

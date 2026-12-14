@@ -18,6 +18,8 @@ impl JanusApp {
 
     pub(super) fn new_chat(&mut self) {
         self.close_preferences();
+        // Chats picked in the sidebar are let go once another is opened.
+        self.marked.clear();
         if let Some(chat) = self
             .state
             .chats
@@ -83,6 +85,7 @@ impl JanusApp {
 
     pub(super) fn select_chat(&mut self, id: u64) {
         self.close_preferences();
+        self.marked.clear();
         self.state.selected = Some(id);
         self.chat_model(id);
         self.focus_current_input();
@@ -136,10 +139,21 @@ impl JanusApp {
             return;
         }
         self.marked.retain(|id| !ids.contains(id));
-        self.deleted = Some(Deleted {
-            chats: deleted,
-            until: Instant::now() + Duration::from_secs(8),
-        });
+        let until = Instant::now() + Duration::from_secs(8);
+        match &mut self.deleted {
+            // Chats deleted while the notice for earlier ones is up join them, so
+            // Undo still brings back every one.
+            Some(earlier) if earlier.until > Instant::now() => {
+                earlier.chats.extend(deleted);
+                earlier.until = until;
+            }
+            _ => {
+                self.deleted = Some(Deleted {
+                    chats: deleted,
+                    until,
+                })
+            }
+        }
         if self.state.selected.is_some_and(|id| ids.contains(&id)) {
             self.state.selected = None;
             self.new_chat();

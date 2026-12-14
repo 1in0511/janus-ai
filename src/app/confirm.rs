@@ -332,15 +332,32 @@ impl JanusApp {
                     t!("删除", "Delete"),
                 )
             }
-            Pending::DeleteChats(ids) => (
-                tf!("删除 {} 个对话？", "Delete {} chats?", ids.len()),
-                t!(
-                    "这些对话的全部消息和工具记录都会被删除，之后只能在几秒内撤销。",
-                    "All messages and tool records in these chats will be deleted. Undo is offered for a few seconds afterwards."
+            Pending::DeleteChats(ids) => {
+                // Named, so a chat picked along without a thought is seen before it goes.
+                const NAMED: usize = 5;
+                let titles: Vec<&str> = ids
+                    .iter()
+                    .filter_map(|id| self.state.chats.iter().find(|chat| chat.id == *id))
+                    .map(|chat| chat.title.as_str())
+                    .collect();
+                let mut named: Vec<String> = titles
+                    .iter()
+                    .take(NAMED)
+                    .map(|title| format!("“{title}”"))
+                    .collect();
+                if titles.len() > NAMED {
+                    named.push(tf!("…还有 {} 个", "…and {} more", titles.len() - NAMED));
+                }
+                (
+                    tf!("删除 {} 个对话？", "Delete {} chats?", ids.len()),
+                    tf!(
+                        "这些对话的全部消息和工具记录都会被删除，之后只能在几秒内撤销：\n{}",
+                        "All messages and tool records in these chats will be deleted. Undo is offered for a few seconds afterwards:\n{}",
+                        named.join("\n")
+                    ),
+                    t!("删除", "Delete"),
                 )
-                .to_owned(),
-                t!("删除", "Delete"),
-            ),
+            }
             Pending::Restart {
                 later,
                 edited,
