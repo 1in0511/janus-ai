@@ -1,11 +1,14 @@
 //! File names in a reply's inline code, as in `src/main.rs:42`, made links while the
 //! reply is shown in a chat with a folder that holds such a file. A click is passed to
 //! the app, which opens the file in a code editor, at the line where one is given.
+//!
+//! Whether a name is a file there is looked up on a thread of its own, as a folder on
+//! a network drive can take long to answer; a name becomes a link once it is known.
 use eframe::egui;
 use std::{
     collections::HashMap,
     path::{Component, Path},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock, mpsc},
     time::{Duration, Instant},
 };
 
@@ -51,25 +54,112 @@ pub(super) fn link(context: &egui::Context, code: &str) -> Option<String> {
         data.get_temp_mut_or_default::<Arc<Mutex<Found>>>(egui::Id::new("reply-file-found"))
             .clone()
     });
-    let mut found = found.lock().unwrap_or_else(|error| error.into_inner());
-    let key = (folder.clone(), relative.to_owned());
+    let key = (folder, relative.to_owned());
     let now = Instant::now();
-    let is_file = match found.0.get(&key) {
-        Some((is_file, at)) if now.duration_since(*at) < FRESH => *is_file,
-        _ => {
-            if found.0.len() >= MAX_REMEMBERED {
-                found.0.clear();
+    let mut known = found.lock().unwrap_or_else(|error| error.into_inner());
+    let is_file = match known.0.get_mut(&key) {
+        Some(entry) => {
+            if !entry.asked && now.duration_since(entry.at) >= FRESH {
+                entry.asked = true;
+                ask(&found, context, key);
             }
-            let is_file = folder.join(relative).is_file();
-            found.0.insert(key, (is_file, now));
-            is_file
+            entry.is_file
+        }
+        None => {
+            if known.0.len() >= MAX_REMEMBERED {
+                known.0.clear();
+            }
+            let entry = Known {
+                is_file: false,
+                at: now,
+                asked: true,
+            };
+            known.0.insert(key.clone(), entry);
+            ask(&found, context, key);
+            false
         }
     };
     is_file.then(|| format!("{SCHEME}{code}"))
 }
 
+/// Whether a name is a file in a folder, as last found, when, and whether it is being
+/// looked for again.
+struct Known {
+    is_file: bool,
+    at: Instant,
+    asked: bool,
+}
+
+type Key = (Arc<Path>, String);
+
 #[derive(Default)]
-struct Found(HashMap<(Arc<Path>, String), (bool, Instant)>);
+struct Found(HashMap<Key, Known>);
+
+/// A name to look for in a folder, and where to tell what was found.
+struct Ask {
+    found: Arc<Mutex<Found>>,
+    context: egui::Context,
+    key: Key,
+}
+
+/// Has the name in `key` looked for on the thread that does so, started the first
+/// time.
+fn ask(found: &Arc<Mutex<Found>>, context: &egui::Context, key: Key) {
+    static ASKS: OnceLock<Option<mpsc::Sender<Ask>>> = OnceLock::new();
+    let asks = ASKS.get_or_init(|| {
+        let (asks, asked) = mpsc::channel::<Ask>();
+        std::thread::Builder::new()
+            .name("file-links".into())
+            .spawn(move || {
+                for Ask {
+                    found,
+                    context,
+                    key,
+                } in asked
+                {
+                    let is_file = inside(&key.0, &key.1);
+                    let mut known = found.lock().unwrap_or_else(|error| error.into_inner());
+                    let was = known.0.get(&key).is_some_and(|entry| entry.is_file);
+                    let entry = Known {
+                        is_file,
+                        at: Instant::now(),
+                        asked: false,
+                    };
+                    known.0.insert(key, entry);
+                    drop(known);
+                    if was != is_file {
+                        context.request_repaint();
+                    }
+                }
+            })
+            .ok()?;
+        Some(asks)
+    });
+    if let Some(asks) = asks {
+        let _ = asks.send(Ask {
+            found: found.clone(),
+            context: context.clone(),
+            key,
+        });
+    }
+}
+
+/// Whether `relative` is a file in `folder`, and stays in it where a link along the
+/// way leads elsewhere.
+fn inside(folder: &Path, relative: &str) -> bool {
+    let path = folder.join(relative);
+    path.is_file()
+        && match (path.canonicalize(), folder.canonicalize()) {
+            (Ok(file), Ok(folder)) => file.starts_with(folder),
+            _ => false,
+        }
+}
+
+/// Whether `url` is a file link's address, which only Janus makes: one in a reply's
+/// own Markdown is not followed.
+pub(super) fn is_file_link(url: &str) -> bool {
+    url.starts_with(SCHEME)
+}
 
 /// Passes a click on a file link to the app; false for any other address.
 pub(super) fn open(context: &egui::Context, url: &str) -> bool {

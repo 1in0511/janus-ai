@@ -282,12 +282,12 @@ pub(crate) fn page(chat: &crate::domain::Chat) -> String {
     use crate::domain::Role;
     let title = escape(chat.title.trim());
     let mut body = format!("<h1>{title}</h1>\n");
-    let instructions = chat.instructions.trim();
+    let instructions = kept(&chat.instructions);
     if !instructions.is_empty() {
         body.push_str(&format!(
-            "<blockquote class=\"instructions\"><p><strong>{}</strong></p>\n<p>{}</p></blockquote>\n",
+            "<blockquote class=\"instructions\"><p><strong>{}</strong></p>\n<p class=\"typed\">{}</p></blockquote>\n",
             t!("对话指令", "Chat instructions"),
-            typed(instructions)
+            escape(instructions)
         ));
     }
     for message in &chat.messages {
@@ -297,10 +297,10 @@ pub(crate) fn page(chat: &crate::domain::Chat) -> String {
             Role::System => continue,
         };
         body.push_str(&format!("<section class=\"{class}\">\n<h2>{author}</h2>\n"));
-        let text = message.content.trim();
+        let text = kept(&message.content);
         if !text.is_empty() {
             match message.role {
-                Role::User => body.push_str(&format!("<p>{}</p>\n", typed(text))),
+                Role::User => body.push_str(&format!("<p class=\"typed\">{}</p>\n", escape(text))),
                 _ => body.push_str(
                     &html(text)
                         .unwrap_or_else(|| format!("<pre><code>{}</code></pre>\n", escape(text))),
@@ -328,9 +328,12 @@ pub(crate) fn page(chat: &crate::domain::Chat) -> String {
     )
 }
 
-/// Text as it was typed: escaped, with its line breaks kept.
-fn typed(text: &str) -> String {
-    escape(text).replace('\n', "<br>\n")
+/// `text` without blank lines around it, its first line still indented as typed.
+fn kept(text: &str) -> &str {
+    let text = text.trim_end();
+    let blank = text.len() - text.trim_start().len();
+    let start = text[..blank].rfind('\n').map_or(0, |end| end + 1);
+    &text[start..]
 }
 
 /// A plain, readable page that follows the system's light or dark look and prints well.
@@ -349,5 +352,6 @@ blockquote { margin: 0.75rem 0; padding: 0 1rem; border-left: 3px solid #8886; }
 table { border-collapse: collapse; }
 th, td { border: 1px solid #8886; padding: 0.3rem 0.6rem; }
 ul.attachments { opacity: 0.7; font-size: 0.9rem; }
+.typed { white-space: pre-wrap; }
 @media print { body { margin: 0; max-width: none; } pre { white-space: pre-wrap; } }
 ";

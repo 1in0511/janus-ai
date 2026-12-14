@@ -106,7 +106,7 @@ fn a_chat_saves_as_a_page_that_reads_like_janus_shows_it_and_runs_nothing() {
     chat.messages.push(Message::text(Role::System, "hidden"));
     let mut question = Message::text(
         Role::User,
-        "Line one\n<script>alert(1)</script> **as typed**",
+        "\n\n    fn main() {}\nLine one\n  <script>alert(1)</script> **as typed**\n\n",
     );
     question
         .attachments
@@ -136,11 +136,14 @@ fn a_chat_saves_as_a_page_that_reads_like_janus_shows_it_and_runs_nothing() {
     for part in [
         "<title>&lt;b&gt;Plan&lt;/b&gt; &amp; co</title>",
         "<h1>&lt;b&gt;Plan&lt;/b&gt; &amp; co</h1>",
-        "<p><strong>对话指令</strong></p>\n<p>Be brief.<br>\nNo &lt;tables&gt;.</p>",
-        "<section class=\"user\">\n<h2>你</h2>\n<p>Line one<br>\n&lt;script&gt;alert(1)&lt;/script&gt; **as typed**</p>\n\
+        "<p><strong>对话指令</strong></p>\n<p class=\"typed\">Be brief.\nNo &lt;tables&gt;.</p>",
+        // As typed, indented, where the page keeps every space and line break.
+        ".typed { white-space: pre-wrap; }",
+        "<section class=\"user\">\n<h2>你</h2>\n<p class=\"typed\">    fn main() {}\nLine one\n  \
+         &lt;script&gt;alert(1)&lt;/script&gt; **as typed**</p>\n\
          <ul class=\"attachments\">\n<li>附件：road&lt;map&gt;.pdf</li>\n</ul>\n</section>",
         "<section class=\"assistant\">\n<h2>Janus</h2>\n<p>Use <strong>bold</strong>.</p>\n\
-         <pre><code>left open</code></pre>\n</section>\n<section class=\"user\">\n<h2>你</h2>\n<p>next</p>",
+         <pre><code>left open</code></pre>\n</section>\n<section class=\"user\">\n<h2>你</h2>\n<p class=\"typed\">next</p>",
         "<pre><code>{&quot;a&quot;: &quot;&lt;1&gt;&quot;}</code></pre>\n</section>\n</body>\n</html>\n",
     ] {
         assert!(page.contains(part), "{part:?} missing from {page}");

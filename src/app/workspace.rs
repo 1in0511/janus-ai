@@ -230,5 +230,12 @@ impl JanusApp {
                 )
             })
             .then(|| root.join(relative))
+            .filter(|file| {
+                // Nor where a link on the way leads out of it.
+                match (file.canonicalize(), root.canonicalize()) {
+                    (Ok(file), Ok(root)) => file.starts_with(root),
+                    _ => true,
+                }
+            })
     }
 }

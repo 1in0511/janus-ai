@@ -793,6 +793,36 @@ fn keys_open_chats_in_the_sidebar_order_and_a_backslash_hides_the_list() {
     app.select_chat(1);
     press_with(&mut app, next, egui::Key::Tab);
     assert_eq!(app.state.selected, Some(4));
+    // Listed by folder, the keys follow the folders: the one used last first.
+    let mut oldest = Chat::new(5);
+    oldest.messages.push(Message::text(Role::User, "Oldest"));
+    app.state.chats.push(oldest);
+    for (id, folder, updated_at) in [(2, "b", now), (3, "a", now - 100), (5, "b", now - 200)] {
+        let chat = app
+            .state
+            .chats
+            .iter_mut()
+            .find(|chat| chat.id == id)
+            .unwrap();
+        chat.set_workspace(Some(std::env::temp_dir().join(folder)));
+        chat.updated_at = updated_at;
+    }
+    app.state.settings.preferences.chats_by_folder = true;
+    let mut visited = Vec::new();
+    for key in [
+        egui::Key::Num1,
+        egui::Key::Num2,
+        egui::Key::Num3,
+        egui::Key::Num4,
+    ] {
+        press(&mut app, key);
+        visited.push(app.state.selected.unwrap());
+    }
+    assert_eq!(visited, [4, 2, 5, 3]);
+    press_with(&mut app, next, egui::Key::Tab);
+    assert_eq!(app.state.selected, Some(4));
+    press_with(&mut app, previous, egui::Key::Tab);
+    assert_eq!(app.state.selected, Some(3));
 }
 
 #[test]
@@ -2622,12 +2652,8 @@ fn a_file_a_reply_names_opens_in_an_editor_at_its_line_or_else_in_the_file_manag
         .push(Message::text(Role::Assistant, "In `src/main.rs:1`."));
     let context = egui::Context::default();
     theme::apply(&context);
-    chat_frame(&mut app, &context, vec![]);
-    let output = chat_frame(&mut app, &context, vec![]);
-    let point = output
-        .shapes
-        .iter()
-        .find_map(|shape| match &shape.shape {
+    let link = |output: &egui::FullOutput| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(text) => {
                 let job = &text.galley.job;
                 let index = job.sections.iter().position(|section| {
@@ -2643,7 +2669,17 @@ fn a_file_a_reply_names_opens_in_an_editor_at_its_line_or_else_in_the_file_manag
             }
             _ => None,
         })
-        .expect("the file name is a link");
+    };
+    // The name becomes a link once another thread has found the file.
+    let mut point = None;
+    for _ in 0..500 {
+        point = link(&chat_frame(&mut app, &context, vec![]));
+        if point.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let point = point.expect("the file name is a link");
     let press = |pressed| egui::Event::PointerButton {
         pos: point,
         button: egui::PointerButton::Primary,
@@ -2663,8 +2699,11 @@ fn a_file_a_reply_names_opens_in_an_editor_at_its_line_or_else_in_the_file_manag
             .ends_with("main.rs:1"),
         "{opened_files:?}"
     );
-    // Outside the folder, or gone: nothing opens, and the user is told.
-    for named in ["../outside.txt", "src/gone.rs:1"] {
+    // Outside the folder, also by a link in it, or gone: nothing opens, and the user is
+    // told.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&root, opened.join("up")).unwrap();
+    for named in ["../outside.txt", "src/gone.rs:1", "up/outside.txt"] {
         app.file_named(named);
         assert!(app.toast.take().is_some(), "{named}");
         assert!(

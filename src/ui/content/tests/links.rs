@@ -191,10 +191,16 @@ fn file_names_in_a_reply_open_the_files_in_the_chats_folder() {
     let root = crate::workspace::fixture();
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(root.join("README.md"), "# Readme\n").unwrap();
+    let outside = crate::workspace::fixture();
+    std::fs::write(outside.join("secret.txt"), "secret\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, root.join("away")).unwrap();
     let context = egui::Context::default();
     crate::ui::theme::apply(&context);
-    let source = "Fixed in `src/main.rs:12`; `src/gone.rs`, `src` and `cargo test` are no files, \
-        nor is [`src/main.rs`](https://example.com/main).";
+    let source = "Fixed in `src/main.rs:12`; `src/gone.rs`, `src`, `cargo test` and \
+        `away/secret.txt` are no files here, nor is [`src/main.rs`](https://example.com/main) \
+        or [this one](janus-file:src/main.rs). See `README.md`.";
     let render = |folder: Option<&std::path::Path>, events| {
         content_frame(&context, events, |ui, preview| {
             crate::ui::content::file_links::set_folder(ui.ctx(), folder);
@@ -207,9 +213,18 @@ fn file_names_in_a_reply_open_the_files_in_the_chats_folder() {
     render(None, vec![]);
     let output = render(None, vec![]);
     assert!(link_points(&output, "src/main.rs:12").is_empty());
-    render(Some(&root), vec![]);
-    let output = render(Some(&root), vec![]);
-    for other in ["src/gone.rs", "src", "cargo test"] {
+    // Names are looked for on another thread, in turn: once the last is a link, all
+    // have been looked for.
+    let mut output = render(Some(&root), vec![]);
+    for _ in 0..500 {
+        if !link_points(&output, "README.md").is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        output = render(Some(&root), vec![]);
+    }
+    assert_eq!(link_points(&output, "README.md").len(), 1);
+    for other in ["src/gone.rs", "src", "cargo test", "away/secret.txt"] {
         assert!(link_points(&output, other).is_empty(), "{other}");
     }
     let points = link_points(&output, "src/main.rs:12");
@@ -248,5 +263,8 @@ fn file_names_in_a_reply_open_the_files_in_the_chats_folder() {
             ))
     );
     assert_eq!(crate::ui::content::file_links::take_opened(&context), None);
+    // A file link the reply wrote itself is no link at all.
+    assert!(link_points(&output, "this one").is_empty());
     std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(outside).unwrap();
 }

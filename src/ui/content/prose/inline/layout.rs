@@ -155,7 +155,7 @@ pub(super) fn tagged<'a>(tag: &'a Tag<'_>, style: InlineStyle<'a>) -> InlineStyl
             ..style
         },
         Tag::Link { dest_url, .. } => InlineStyle {
-            link: Some(dest_url),
+            link: (!crate::ui::content::file_links::is_file_link(dest_url)).then_some(dest_url),
             ..style
         },
         _ => style,
