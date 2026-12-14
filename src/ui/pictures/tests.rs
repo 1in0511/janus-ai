@@ -109,3 +109,47 @@ fn a_picture_larger_than_the_graphics_card_takes_is_scaled_down_to_fit() {
     let _ = context.run(Default::default(), |context| size = load(context));
     assert_eq!(size, Some(egui::vec2(2048., 4.)));
 }
+
+#[test]
+fn a_drawing_far_taller_than_wide_is_drawn_no_taller_than_a_texture() {
+    // Asked for as wide as a reply, it was drawn 1400 by billions of pixels, and taking
+    // that memory stopped the app.
+    assert!(bounded(SizeHint::Width(1400), 2048) == SizeHint::Size(1400, 2048));
+    assert!(bounded(SizeHint::Height(5000), 2048) == SizeHint::Size(2048, 2048));
+    let context = egui::Context::default();
+    install(&context);
+    let uri = "bytes://reply/tall.svg";
+    context.include_bytes(
+        uri,
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="100000000"><rect width="1" height="100000000" fill="red"/></svg>"#
+            .to_vec(),
+    );
+    let mut size = None;
+    let _ = context.run(
+        egui::RawInput {
+            max_texture_side: Some(2048),
+            ..Default::default()
+        },
+        |context| {
+            size = context
+                .try_load_texture(uri, Default::default(), SizeHint::Width(1400))
+                .ok()
+                .and_then(|poll| poll.size());
+        },
+    );
+    assert_eq!(size, Some(egui::vec2(1., 2048.)));
+    // One of usual shape is drawn as wide as asked.
+    let uri = "bytes://reply/wide.svg";
+    context.include_bytes(
+        uri,
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="red"/></svg>"#
+            .to_vec(),
+    );
+    let _ = context.run(Default::default(), |context| {
+        size = context
+            .try_load_texture(uri, Default::default(), SizeHint::Width(1400))
+            .ok()
+            .and_then(|poll| poll.size());
+    });
+    assert_eq!(size, Some(egui::vec2(1400., 1050.)));
+}

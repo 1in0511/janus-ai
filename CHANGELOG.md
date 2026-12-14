@@ -158,7 +158,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - Crashes that text from outside could cause, from an audit of what models, services and files can send:
   - A reply with a definition list inside a quote, as in `> Term` then `> : Definition`, closed the window whenever its chat was shown, and at every start if it was the chat left open. Definition lists are no longer read, since models hardly write them; should the Markdown reader still trip over a reply, it shows as plain text.
   - A reply with `<detailſ>`, its last letter a long s, closed the window the same way.
-  - A picture in a reply larger than the graphics card takes, such as a full-page screenshot, closed the window; it is scaled down to fit.
+  - A picture in a reply larger than the graphics card takes, such as a full-page screenshot, closed the window; it is scaled down to fit. A drawing (SVG) far taller than wide was drawn billions of pixels high and took more memory than there is; it is drawn no larger than a picture can be shown.
   - A service asking to wait far too long before trying again, as in `"retryDelay": "1e300s"`, left the model list loading and a connection test testing until Janus was restarted. Any background request that trips over a bug now ends with an error, and so does reading an attachment to preview it.
   - A Word heading style numbered past any real level was read without a crash.
 - Replies as drawn, from a review of the Markdown renderer:

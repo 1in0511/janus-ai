@@ -126,11 +126,11 @@ impl egui::load::TextureLoader for Fitted {
                 texture: SizedTexture::from_handle(handle),
             });
         }
-        let image = match context.try_load_image(uri, size_hint)? {
+        let side = context.input(|input| input.max_texture_side);
+        let image = match context.try_load_image(uri, bounded(size_hint, side))? {
             egui::load::ImagePoll::Pending { size } => return Ok(TexturePoll::Pending { size }),
             egui::load::ImagePoll::Ready { image } => image,
         };
-        let side = context.input(|input| input.max_texture_side);
         let image = if image.size.iter().any(|&length| length > side) {
             Arc::new(fit(&image, side).ok_or_else(|| {
                 egui::load::LoadError::Loading(t!("图片太大", "The picture is too large").into())
@@ -167,6 +167,21 @@ impl egui::load::TextureLoader for Fitted {
             .values()
             .map(egui::TextureHandle::byte_size)
             .sum()
+    }
+}
+
+/// `hint` with no side longer than `side`. A drawing (SVG) is drawn to fit the size asked
+/// for, keeping its shape: one a pixel wide and a hundred million high, asked for as wide
+/// as a reply, would be drawn billions of pixels high, more memory than there is, and the
+/// app would be stopped. Within `side` it is drawn a pixel wide and `side` high; others
+/// are drawn as before.
+fn bounded(hint: SizeHint, side: usize) -> SizeHint {
+    let side = u32::try_from(side).unwrap_or(u32::MAX);
+    match hint {
+        SizeHint::Width(width) => SizeHint::Size(width.min(side), side),
+        SizeHint::Height(height) => SizeHint::Size(side, height.min(side)),
+        SizeHint::Size(width, height) => SizeHint::Size(width.min(side), height.min(side)),
+        SizeHint::Scale(_) => hint,
     }
 }
 
