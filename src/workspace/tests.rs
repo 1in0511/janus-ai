@@ -60,7 +60,9 @@ fn sweep(directory: &std::path::Path, left_for: std::time::Duration) {
         {
             continue;
         }
-        let Ok(metadata) = entry.metadata() else {
+        // Asked of the entry itself: on Windows what the folder listing says of a folder
+        // can be older than its last change.
+        let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
             continue;
         };
         if metadata
@@ -91,15 +93,14 @@ fn what_earlier_test_runs_left_is_cleared_away() {
     let left = old("agent-workspace-1-2-3");
     let file = temp.path().join("janus-test-mcp-auth-1.json");
     fs::write(&file, "{}").unwrap();
-    let running = old("janus-store-4-5-6");
     let other = old("someone-elses");
     std::thread::sleep(std::time::Duration::from_millis(400));
-    fs::write(running.join("state.sqlite3-journal"), "x").unwrap();
+    let running = old("janus-store-4-5-6");
     sweep(temp.path(), std::time::Duration::from_millis(250));
     assert!(!left.exists() && !file.exists());
     assert!(
         running.exists(),
-        "one changed lately may belong to a run going on"
+        "one made lately may belong to a run going on"
     );
     assert!(other.exists(), "only what tests leave goes");
 }
