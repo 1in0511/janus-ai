@@ -165,6 +165,16 @@ fn office_files_are_kept_as_their_text() {
         kept.contains("[2.1 MB of base64 left out]") && kept.len() < 1000,
         "{kept}"
     );
+    // So is one larger than a text file may be, as its pictures made it.
+    let folder = store.path.parent().unwrap();
+    fs::create_dir_all(folder).unwrap();
+    let large = folder.join("plots.ipynb");
+    let plot = "iVBORw0KGgo".repeat(1_200_000);
+    fs::write(&large, crate::office::tests::notebook_with_plot(&plot)).unwrap();
+    let mut notebook = repository.add_file(&large).unwrap();
+    hydrate(&mut notebook).unwrap();
+    let kept = notebook.text().unwrap();
+    assert!(kept.contains("画图") && kept.len() < 1000, "{kept}");
     let damaged = repository.add_bytes("broken.xlsx", b"PK\x03\x04 cut short");
     assert!(damaged.unwrap_err().starts_with("broken.xlsx："));
     // Word, Excel and PowerPoint 97–2003 files are read; a damaged one says so.

@@ -6,6 +6,20 @@ use std::{
 };
 use yaml_rust::YamlLoader;
 
+/// Whether YAML text has an alias, a reference back to an anchored value; text that
+/// does not parse is refused for that elsewhere.
+pub(super) fn refers_back(text: &str) -> bool {
+    struct Aliases(bool);
+    impl yaml_rust::parser::EventReceiver for Aliases {
+        fn on_event(&mut self, event: yaml_rust::Event) {
+            self.0 |= matches!(event, yaml_rust::Event::Alias(_));
+        }
+    }
+    let mut aliases = Aliases(false);
+    let _ = yaml_rust::parser::Parser::new(text.chars()).load(&mut aliases, true);
+    aliases.0
+}
+
 #[derive(Clone)]
 pub(crate) struct Skill {
     pub id: String,
@@ -52,6 +66,15 @@ impl Skill {
             ))?;
         if end > 16_384 {
             return Err(t!("技能元数据超过 16 KiB", "The skill metadata exceeds 16 KiB").into());
+        }
+        // yaml-rust copies an anchored value for each alias to it, so a few hundred bytes of
+        // aliases to aliases, in a repository's skill, would grow into gigabytes.
+        if refers_back(&front[..end]) {
+            return Err(t!(
+                "技能元数据不能使用 YAML 锚点引用",
+                "The skill metadata can't use YAML aliases"
+            )
+            .into());
         }
         let metadata = YamlLoader::load_from_str(&front[..end]).map_err(|_| {
             t!(

@@ -19,6 +19,38 @@ mod open;
 mod ppt;
 mod rtf;
 mod tar;
+/// Text as Excel keeps it, with characters XML cannot hold, as a carriage return,
+/// written `_x000D_`, and an underscore that starts such a code written `_x005F_`.
+fn excel_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("_x") {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("_x") {
+        out.push_str(&rest[..at]);
+        let code = &rest[at..];
+        let escaped = code
+            .get(2..6)
+            .filter(|_| code.as_bytes().get(6) == Some(&b'_'))
+            .filter(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .and_then(char::from_u32);
+        match escaped {
+            Some(character) => {
+                out.push(character);
+                rest = &code[7..];
+            }
+            None => {
+                out.push_str("_x");
+                rest = &code[2..];
+            }
+        }
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
 #[cfg(test)]
 pub(crate) mod tests;
 mod xls;
@@ -75,6 +107,10 @@ impl Kind {
             Kind::Tar => tar::header(bytes),
             Kind::Gzip => bytes.starts_with(b"\x1f\x8b"),
             Kind::Email => mail::message_like(bytes),
+            // Office keeps one saved with a password in the older kind of file.
+            Kind::Word | Kind::Excel | Kind::PowerPoint => {
+                bytes.starts_with(b"PK\x03\x04") || compound::compound(bytes)
+            }
             _ => bytes.starts_with(b"PK\x03\x04"),
         }
     }
@@ -250,6 +286,25 @@ fn read(kind: Kind, bytes: &[u8], limit: usize) -> Result<String, String> {
             }
             Err(ppt::Problem::Unreadable) => None,
         },
+        // Saved with a password, Office keeps the file inside the older kind of file;
+        // and some sites give older files the newer names.
+        Kind::Word | Kind::Excel | Kind::PowerPoint if compound::compound(bytes) => {
+            if compound::Compound::open(bytes)
+                .is_some_and(|file| file.stream("EncryptionInfo").is_some())
+            {
+                return Err(t!(
+                    "这个 Office 文件有密码保护，无法读取",
+                    "This Office file is protected with a password and cannot be read"
+                )
+                .into());
+            }
+            let older = match kind {
+                Kind::Word => Kind::Doc,
+                Kind::Excel => Kind::Xls,
+                _ => Kind::Ppt,
+            };
+            return text(older, bytes, limit);
+        }
         Kind::Email => mail::eml(bytes, budget).or_else(|| web_page(bytes, budget)),
         Kind::Outlook => mail::msg(bytes, budget),
         Kind::Zip => bundle::zip(bytes, budget),
@@ -504,6 +559,9 @@ fn paragraphs<'a>(
     // Word writes each text box twice, as DrawingML and as a VML fallback for old
     // readers; only the first is read.
     let mut fallback = 0usize;
+    // Text moved with changes tracked stays where it was too, as runs that read as any
+    // other; only where it went is read.
+    let mut moved = 0usize;
     for token in tokens {
         match &token {
             Token::Open { name, empty, .. } if local(name) == "Fallback" => {
@@ -514,7 +572,15 @@ fn paragraphs<'a>(
                 fallback = fallback.saturating_sub(1);
                 continue;
             }
-            _ if fallback > 0 => continue,
+            Token::Open { name, empty, .. } if local(name) == "moveFrom" => {
+                moved += usize::from(!empty);
+                continue;
+            }
+            Token::Close(name) if local(name) == "moveFrom" => {
+                moved = moved.saturating_sub(1);
+                continue;
+            }
+            _ if fallback > 0 || moved > 0 => continue,
             _ => {}
         }
         match token {
@@ -642,7 +708,7 @@ fn shared_strings(archive: &Archive, budget: usize) -> Vec<String> {
                 _ => {}
             },
             Token::Close(name) => match local(name) {
-                "si" => strings.push(std::mem::take(&mut current)),
+                "si" => strings.push(excel_text(&std::mem::take(&mut current)).into_owned()),
                 "t" => text = false,
                 "rPh" => phonetic = false,
                 _ => {}
@@ -809,9 +875,16 @@ fn excel(archive: &Archive, budget: usize) -> Option<String> {
                             "b" => if value.trim() == "1" { "TRUE" } else { "FALSE" }.into(),
                             "" | "n" => {
                                 let number = std::mem::take(&mut value);
-                                dates.show(style, &number).unwrap_or(number)
+                                match dates.show(style, &number) {
+                                    Some(shown) => shown,
+                                    // As Excel shows it in General format: 0.1 + 0.2
+                                    // is kept as 0.30000000000000004.
+                                    None => {
+                                        number.trim().parse().map(xls::number).unwrap_or(number)
+                                    }
+                                }
                             }
-                            _ => std::mem::take(&mut value),
+                            _ => excel_text(&std::mem::take(&mut value)).into_owned(),
                         };
                         let place = place.unwrap_or(row.1.len());
                         held += shown.len() + 1;

@@ -51,6 +51,37 @@ fn skills_load_yaml_metadata_progressively_and_confine_resources() {
 }
 
 #[test]
+fn a_skill_whose_metadata_refers_back_to_itself_is_refused_without_growing() {
+    let root = crate::workspace::fixture();
+    let skill = root.join(".claude/skills/laughs");
+    fs::create_dir_all(&skill).unwrap();
+    // Nine levels of nine aliases each would copy 9^9 values.
+    let mut front = String::from("name: laughs\ndescription: Fine.\na: &a [l,l,l,l,l,l,l,l,l]\n");
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    for pair in names.windows(2) {
+        let (before, name) = (pair[0], pair[1]);
+        let refs = vec![format!("*{before}"); 9].join(",");
+        front.push_str(&format!("{name}: &{name} [{refs}]\n"));
+    }
+    fs::write(skill.join("SKILL.md"), format!("---\n{front}---\nBody\n")).unwrap();
+    let started = std::time::Instant::now();
+    let error = Skill::read(&skill.join("SKILL.md")).err().unwrap();
+    assert!(error.contains("锚点"), "{error}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    // An anchor alone, with nothing referring back to it, is still fine.
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: laughs\ndescription: &d Fine.\n---\nBody\n",
+    )
+    .unwrap();
+    assert_eq!(
+        Skill::read(&skill.join("SKILL.md")).unwrap().description,
+        "Fine."
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn agents_instructions_follow_scope_and_local_override_precedence() {
     let root = crate::workspace::fixture();
     fs::create_dir_all(root.join("src/nested")).unwrap();
@@ -227,4 +258,14 @@ fn agents_instructions_follow_links_inside_their_scope_and_refuse_links_out_of_i
     );
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(outside).unwrap();
+}
+
+#[test]
+fn yaml_that_refers_back_to_an_anchor_is_told_apart() {
+    assert!(skills::refers_back("a: &a 1\nb: *a\n"));
+    assert!(skills::refers_back("a: &a [x]\nb: [*a, *a]\n"));
+    assert!(!skills::refers_back("a: &a 1\nb: 2\n"));
+    assert!(!skills::refers_back(
+        "description: Uses * and & in R&D *notes*\n"
+    ));
 }

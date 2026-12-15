@@ -126,6 +126,7 @@ fn pages_text(
             Problem::NoText
         }
     };
+    let mut cut_short = false;
     for (index, page) in pages.iter().enumerate() {
         let before = reader.unmapped;
         let text = reader.page(page, limit.saturating_sub(out.len()).saturating_add(64));
@@ -136,6 +137,7 @@ fn pages_text(
         }
         piece.push_str(match (text.is_empty(), reader.unmapped > before) {
             (false, _) => &text,
+            (true, _) if reader.stopped => "(not read)",
             (true, true) => "(the text on this page uses fonts that cannot be decoded)",
             (true, false) => "(no text on this page)",
         });
@@ -154,6 +156,16 @@ fn pages_text(
             return if found { Ok(out) } else { Err(missing(reader)) };
         }
         out.push_str(&piece);
+        // The pages after it would each read as having no text.
+        if reader.stopped && index + 1 < pages.len() {
+            cut_short = true;
+            out.push_str(&format!(
+                "[The pages draw more than Janus reads from one file, so it stopped on page {} of {}; the rest of the PDF is left out.]\n\n",
+                index + 1,
+                pages.len()
+            ));
+            break;
+        }
     }
     // What was typed into a form is not drawn on its pages until a viewer draws it.
     let fields = document.form_fields();
@@ -180,7 +192,7 @@ fn pages_text(
             reader.unmapped
         ));
     }
-    if document.spent() {
+    if document.spent() && !cut_short {
         out.push_str("\n\n[The PDF holds more than Janus decodes from one file; some text near the end may be missing.]");
     }
     Ok(out)

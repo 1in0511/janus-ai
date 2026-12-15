@@ -73,11 +73,13 @@ fn word_documents_keep_headings_lists_and_tables() {
         <w:p><w:pPr><w:pStyle w:val="1"/><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>
           <w:r><w:t xml:space="preserve">概要 </w:t></w:r><w:r><w:t>&amp; 目标</w:t></w:r></w:p>
         <w:p><w:r><w:t>Revenue rose</w:t></w:r><w:r><w:tab/><w:t>12%</w:t></w:r>
-          <w:del><w:r><w:delText>deleted</w:delText></w:r></w:del><w:r><w:br/><w:t>next line</w:t></w:r></w:p>
+          <w:del><w:r><w:delText>deleted</w:delText></w:r></w:del><w:r><w:br/><w:t>next line</w:t></w:r>
+          <w:moveFrom w:id="1"><w:r><w:t>moved away</w:t></w:r></w:moveFrom></w:p>
         <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>First point</w:t></w:r></w:p>
         <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Region</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Sales</w:t></w:r></w:p></w:tc></w:tr>
         <w:tr><w:tc><w:p><w:r><w:t>East</w:t></w:r></w:p><w:p><w:r><w:t>coast</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>&#x31;&#50;0</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
-        <w:p><w:r><w:t>The end</w:t></w:r></w:p>
+        <w:p><w:r><w:rPr><w:moveFrom w:id="2"/></w:rPr><w:t>The end</w:t></w:r>
+          <w:moveTo w:id="1"><w:r><w:t>, moved away</w:t></w:r></w:moveTo></w:p>
         </w:body></w:document>"#
     );
     let file = zip(
@@ -91,8 +93,33 @@ fn word_documents_keep_headings_lists_and_tables() {
     assert_eq!(
         text(Kind::Word, &file, usize::MAX).unwrap(),
         "# 季度报告\n## 概要 & 目标\nRevenue rose\t12%\nnext line\n- First point\n\
-         | Region | Sales |\n| East coast | 120 |\n\nThe end"
+         | Region | Sales |\n| East coast | 120 |\n\nThe end, moved away"
     );
+}
+
+#[test]
+fn parts_named_with_other_letter_case_or_backslashes_are_found() {
+    let document = format!(
+        r#"<w:document {W}><w:body><w:p><w:r><w:t>Found</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    let file = zip(&[("Word\\Document.xml", &document)], &[]);
+    assert_eq!(text(Kind::Word, &file, usize::MAX).unwrap(), "Found");
+    let file = zip(
+        &[
+            (
+                "xl/workbook.xml",
+                r#"<workbook><sheets><sheet name="One" sheetId="1"/></sheets></workbook>"#,
+            ),
+            ("xl/SharedStrings.xml", "<sst><si><t>Shared</t></si></sst>"),
+            (
+                "xl\\worksheets\\sheet1.xml",
+                r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>"#,
+            ),
+        ],
+        &[],
+    );
+    let text = text(Kind::Excel, &file, usize::MAX).unwrap();
+    assert!(text.ends_with("1,Shared"), "{text}");
 }
 
 #[test]
@@ -127,12 +154,12 @@ fn workbooks_give_each_sheet_as_numbered_rows() {
         <Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet2.xml"/>
         <Relationship Id="rId2" Type="worksheet" Target="/xl/worksheets/sheet1.xml"/></Relationships>"#;
     let strings = r#"<sst><si><t>Region</t></si><si><r><t>Sa</t></r><r><t>les</t></r></si>
-        <si><t>東京</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh></si><si><t>a, "b"</t></si></sst>"#;
+        <si><t>東京</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh></si><si><t>a, "b"</t></si><si><t>A_x0042_C _x005F_x0041_ _x12</t></si></sst>"#;
     let sheet = r#"<worksheet><sheetData>
         <row r="1" spans="1:3"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
         <row r="3"><c r="A3" t="s"><v>2</v></c><c r="B3"><f>SUM(1,2)</f><v>3</v></c><c r="C3" t="b"><v>1</v></c><c r="D3" s="1"/></row>
         <row r="4"><c r="C4" t="inlineStr"><is><t>inline</t></is></c><c r="AA4" t="s"><v>3</v></c></row>
-        <row r="5"><c r="A5" s="1"><v>45366</v></c><c r="B5" s="2"><v>0.5625</v></c><c r="C5" s="3"><v>45366.5625</v></c><c r="D5" s="4"><v>12.5</v></c></row>
+        <row r="5"><c r="A5" s="1"><v>45366</v></c><c r="B5" s="2"><v>0.5625</v></c><c r="C5" s="3"><v>45366.5625</v></c><c r="D5" s="4"><v>12.5</v></c><c r="E5"><v>0.30000000000000004</v></c><c r="F5" t="s"><v>4</v></c></row>
         </sheetData></worksheet>"#;
     // Style 1 a date by its own format code, 2 a time and 3 a date and time by Excel's
     // built-in ones, 4 a plain number.
@@ -159,7 +186,7 @@ fn workbooks_give_each_sheet_as_numbered_rows() {
         text,
         format!(
             "## Sheet: Sales & costs\nRow,{}\n1,Region,Sales\n3,東京,3,TRUE\n4,,,inline{commas}\"a, \"\"b\"\"\"\n\
-             5,2024-03-15,13:30,2024-03-15 13:30,12.5\n\n\
+             5,2024-03-15,13:30,2024-03-15 13:30,12.5,0.3,ABC _x0041_ _x12\n\n\
              ## Sheet: Empty\n(empty)",
             (0..27).map(column_name).collect::<Vec<_>>().join(",")
         )
@@ -765,6 +792,9 @@ fn rtf_files_give_their_text_in_each_font_s_code_page() {
 \\trowd\\cellx1000\\cellx2000 a\\cell b\\cell\\row\r\n\
 \\u8364?x\\par\r\n}";
     assert_eq!(read(wordpad), "中文 ok\n\nlink\na | b |\n€x");
+    // Characters beyond U+FFFF come in two halves, as Word and TextEdit write them.
+    let emoji = b"{\\rtf1\\ansi\\uc1 a\\u-10179?\\u-8704?b \\uc0\\u55362 \\u57271 c}";
+    assert_eq!(read(emoji), "a\u{1F600}b \u{20BB7}c");
     assert!(text(kind("plain.rtf").unwrap(), b"just text", usize::MAX).is_err());
 }
 
@@ -1154,6 +1184,19 @@ fn excel_97_workbooks_give_their_sheets() {
     );
     // A workbook saved with a password says so.
     assert!(read(&excel_97(true)).unwrap_err().contains("密码"));
+    // Given the newer name, it is read all the same; a newer file saved with a password
+    // comes in the older kind of file, and says so.
+    let renamed = text(kind("报表.xlsx").unwrap(), &workbook, usize::MAX);
+    assert_eq!(renamed, read(&workbook));
+    assert!(kind("报表.xlsx").unwrap().holds(&workbook));
+    let locked = compound_file(&[
+        ("EncryptionInfo", vec![4, 0, 4, 0]),
+        ("EncryptedPackage", vec![0; 64]),
+    ]);
+    for name in ["a.docx", "a.xlsx", "a.pptx"] {
+        let error = text(kind(name).unwrap(), &locked, usize::MAX).unwrap_err();
+        assert!(error.contains("密码"), "{name}: {error}");
+    }
     // Damaged ones never panic.
     for cut in (0..workbook.len()).step_by(61) {
         let _ = read(&workbook[..cut]);

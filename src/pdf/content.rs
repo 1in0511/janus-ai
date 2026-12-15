@@ -86,6 +86,8 @@ pub(super) struct Reader<'d> {
     allowed: usize,
     /// Codes shown with no text to give, as with a font that has no ToUnicode map.
     pub unmapped: usize,
+    /// Whether a limit above stopped the reading, so what follows is not read.
+    pub stopped: bool,
 }
 
 impl<'d> Reader<'d> {
@@ -100,6 +102,7 @@ impl<'d> Reader<'d> {
             bytes: MAX_CONTENT_BYTES,
             allowed: MAX_CONTENT_BYTES,
             unmapped: 0,
+            stopped: false,
         }
     }
 
@@ -143,12 +146,17 @@ impl<'d> Reader<'d> {
     }
 
     fn run(&mut self, run: &mut Run, data: &[u8], resources: &Dict, depth: usize) {
+        self.stopped |= data.len() > self.bytes;
         let data = &data[..data.len().min(self.bytes)];
         self.bytes -= data.len();
         let mut parser = Parser::new(data, 0);
         let mut operands: Vec<Object> = Vec::new();
         while let Some(object) = parser.object() {
-            if self.work == 0 || run.out.len() > run.limit {
+            if self.work == 0 {
+                self.stopped = true;
+                return;
+            }
+            if run.out.len() > run.limit {
                 return;
             }
             self.work -= 1;
@@ -216,8 +224,7 @@ impl<'d> Reader<'d> {
                         run.state = state;
                     }
                 }
-                b"Do" if depth < MAX_FORM_DEPTH && self.calls > 0 => {
-                    self.calls -= 1;
+                b"Do" if depth < MAX_FORM_DEPTH => {
                     if let Some(name) = operands.first().and_then(Object::name) {
                         self.form(run, resources, name, depth);
                     }
@@ -243,6 +250,12 @@ impl<'d> Reader<'d> {
         if document.get(dict, b"Subtype").name() != Some(b"Form") {
             return;
         }
+        // Pictures drawn are not counted: only forms hold text to read again.
+        if self.calls == 0 {
+            self.stopped = true;
+            return;
+        }
+        self.calls -= 1;
         let data = match entry {
             Object::Ref(number) => match self.forms.get(number) {
                 Some(data) => data.clone(),

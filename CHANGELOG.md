@@ -176,6 +176,14 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A skill in a repository whose metadata repeats a YAML alias inside aliases no longer makes Janus use up its memory as the workspace opens; such metadata is refused.
+- A PDF whose pages draw more than Janus reads from one file says on which page it stopped, instead of saying every later page has no text; drawing pictures no longer counts toward that limit.
+- Emoji and rarer Chinese characters in RTF files, which RTF writes in two halves, are kept.
+- Word: text moved with changes tracked is read once, where it went, rather than also where it was.
+- Excel: numbers show as Excel shows them, 0.3 rather than 0.30000000000000004, and characters Excel writes as `_x000D_` are read as themselves.
+- A Word, Excel or PowerPoint file saved with a password says so, and an older file given the newer name is read, instead of both being called an unsupported type.
+- Jupyter notebooks larger than 10 MB because of their plots are read, with the plots left out as for smaller ones.
+- Office files whose parts are named with other letter case or backslashes, as some tools write them, are read.
 - Imported chats can't undo file changes through an earlier version of a reply either; only the reply shown was kept from it, and a step of an earlier version saved as running no longer looks like it still is.
 - Importing all chats keeps a branch that had not gone on from where it was made; it was taken for a copy of the chat it came from and left out, with its draft.
 - Undoing a chat's deletion brings back a message being edited in it, and files still being read for it, which are waited for again or join its draft if they were read meanwhile.

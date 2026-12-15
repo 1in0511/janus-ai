@@ -59,7 +59,11 @@ impl Repository {
                 "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif"
             )
         });
-        let limit = if crate::office::kind(name).is_some() || picture {
+        // A notebook mostly of pictures is far smaller once they are left out below.
+        let limit = if crate::office::kind(name).is_some()
+            || picture
+            || crate::office::notebook::notebook(name)
+        {
             MAX_DOCUMENT_BYTES
         } else {
             MAX_FILE_BYTES
@@ -110,7 +114,7 @@ impl Repository {
             // A notebook is kept without the base64 of its pictures, which would fill a
             // model's window and which it could not see.
             None if crate::office::notebook::notebook(name)
-                && bytes.len() <= MAX_FILE_BYTES
+                && bytes.len() <= MAX_DOCUMENT_BYTES
                 && std::str::from_utf8(bytes).is_ok() =>
             {
                 text = crate::office::notebook::compact(

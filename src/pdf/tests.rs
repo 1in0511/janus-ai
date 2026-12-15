@@ -249,6 +249,42 @@ fn pages_are_marked_and_text_past_the_limit_is_left_out() {
 }
 
 #[test]
+fn pages_past_what_janus_reads_are_not_said_to_have_no_text() {
+    let mut first = b"BT /F1 12 Tf 0 0 Td (First page) Tj ET ".to_vec();
+    first.extend(b"0 0 m ".repeat(300));
+    let mut objects = vec![
+        object("<< /Type /Catalog /Pages 2 0 R >>"),
+        object(
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 \
+             /Resources << /Font << /F1 9 0 R >> >> >>",
+        ),
+    ];
+    for content in [6, 7, 8] {
+        objects.push(object(&format!(
+            "<< /Type /Page /Parent 2 0 R /Contents {content} 0 R >>"
+        )));
+    }
+    objects.push(stream("", &first));
+    objects.push(stream("", b"BT /F1 12 Tf 0 0 Td (Second page) Tj ET"));
+    objects.push(stream("", b"BT /F1 12 Tf 0 0 Td (Third page) Tj ET"));
+    objects.push(object(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ));
+    let file = pdf(&objects);
+    let (text, _) = super::text_within(&file, ALL, first.len() + 5);
+    let text = text.unwrap();
+    assert_eq!(
+        text,
+        "[Page 1]\nFirst page\n\n[Page 2]\n(not read)\n\n\
+         [The pages draw more than Janus reads from one file, so it stopped on page 2 of 3; \
+         the rest of the PDF is left out.]"
+    );
+    // With room for all of it, every page is read.
+    let (text, _) = super::text_within(&file, ALL, ALL);
+    assert!(text.unwrap().ends_with("[Page 3]\nThird page"));
+}
+
+#[test]
 fn files_that_are_not_readable_say_why() {
     assert_eq!(text(b"hello", ALL), Err(Problem::NotPdf));
     let scanned = page(b"q 612 0 0 792 0 0 cm /Im1 Do Q", "", &[]);

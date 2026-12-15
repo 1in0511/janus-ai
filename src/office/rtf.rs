@@ -64,6 +64,9 @@ pub(super) fn text(data: &[u8], budget: usize) -> Option<String> {
     let mut default_page = "cp1252";
     let mut fresh = false;
     let mut skipping = 0usize;
+    // The first half of a character beyond U+FFFF, as an emoji, which RTF writes as
+    // two UTF-16 halves.
+    let mut high: Option<u32> = None;
     let mut at = 0;
     // `\'hh` bytes are read in the font's code page once the text around them is. A
     // font that names none, or Windows-1252, takes the document's where the bytes are
@@ -227,7 +230,18 @@ pub(super) fn text(data: &[u8], budget: usize) -> Option<String> {
                         flush(&mut pending, &mut out, page, default_page);
                         let value = number.unwrap_or(0);
                         let value = if value < 0 { value + 65536 } else { value };
-                        if let Some(c) = u32::try_from(value).ok().and_then(char::from_u32) {
+                        let value = u32::try_from(value).unwrap_or(0);
+                        let c = match (high.take(), value) {
+                            (Some(high), 0xDC00..=0xDFFF) => {
+                                char::from_u32(0x10000 + ((high - 0xD800) << 10) + (value - 0xDC00))
+                            }
+                            (_, 0xD800..=0xDBFF) => {
+                                high = Some(value);
+                                None
+                            }
+                            _ => char::from_u32(value),
+                        };
+                        if let Some(c) = c {
                             out.push(c);
                         }
                         skipping = state.fallback;

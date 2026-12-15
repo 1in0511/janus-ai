@@ -11,6 +11,9 @@ pub(crate) struct Archive<'a> {
     entries: Vec<Entry>,
     /// Each name's first entry, so finding one does not walk tens of thousands.
     index: HashMap<String, usize>,
+    /// The same by names in lower case, for a file that names a part
+    /// `xl/SharedStrings.xml` where others write `xl/sharedStrings.xml`.
+    folded: HashMap<String, usize>,
     inflated: Cell<usize>,
 }
 
@@ -48,6 +51,7 @@ impl<'a> Archive<'a> {
         let mut at = u32_at(data, end + 16)? as usize;
         let mut entries = Vec::with_capacity(count);
         let mut index = HashMap::with_capacity(count);
+        let mut folded = HashMap::with_capacity(count);
         // Entries that point at data another one has are left out: many names for one
         // file would have it read again for each.
         let mut offsets = std::collections::HashSet::with_capacity(count);
@@ -69,6 +73,8 @@ impl<'a> Archive<'a> {
                     .unwrap_or_else(|| String::from_utf8_lossy(name).into_owned()),
                 Err(_) => String::from_utf8_lossy(name).into_owned(),
             };
+            // Some tools on Windows write `xl\worksheets\sheet1.xml`.
+            let name = name.replace('\\', "/");
             let offset = u32_at(data, at + 42)? as usize;
             let entry = Entry {
                 name,
@@ -83,12 +89,16 @@ impl<'a> Archive<'a> {
                 continue;
             }
             index.insert(entry.name.clone(), entries.len());
+            folded
+                .entry(entry.name.to_lowercase())
+                .or_insert(entries.len());
             entries.push(entry);
         }
         Some(Self {
             data,
             entries,
             index,
+            folded,
             inflated: Cell::new(0),
         })
     }
@@ -98,7 +108,15 @@ impl<'a> Archive<'a> {
     }
 
     pub(crate) fn contains(&self, name: &str) -> bool {
-        self.index.contains_key(name)
+        self.find(name).is_some()
+    }
+
+    /// The entry named `name`, or failing that one named so but for letter case.
+    fn find(&self, name: &str) -> Option<usize> {
+        self.index
+            .get(name)
+            .or_else(|| self.folded.get(&name.to_lowercase()))
+            .copied()
     }
 
     /// Each entry's name, the size it says it inflates to, and whether it is encrypted.
@@ -115,7 +133,7 @@ impl<'a> Archive<'a> {
 
     /// An entry's bytes, at most `limit` of them.
     pub(crate) fn read_up_to(&self, name: &str, limit: u64) -> Option<Vec<u8>> {
-        let entry = &self.entries[*self.index.get(name)?];
+        let entry = &self.entries[self.find(name)?];
         if entry.encrypted {
             return None;
         }

@@ -200,7 +200,7 @@ fn rk(value: u32) -> f64 {
 }
 
 /// A number as Excel shows it in General format, to 15 significant digits.
-fn number(value: f64) -> String {
+pub(super) fn number(value: f64) -> String {
     if !value.is_finite() {
         return "#NUM!".into();
     }
