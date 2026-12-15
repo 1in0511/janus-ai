@@ -33,10 +33,20 @@ fn prepare_groups<'a>(
     let limit = (settings.context_window() as usize).clamp(8 * 1024, MAX_TEXT_BYTES);
     let mut has_pdf = false;
     let count = groups.len();
+    // A chat with pictures in it can go on with a model the catalog says reads no
+    // pictures: those sent before go as a note, so the service does not refuse the chat.
+    let blind = settings.model_images(&settings.model) == Some(false);
     for (index, files) in groups.iter_mut().enumerate() {
         crate::storage::attachments::check_count(&[], files)?;
         let earlier = index + 1 < count;
         for file in files.iter_mut() {
+            if earlier && blind && file.is_image() {
+                *file = text_attachment(
+                    file,
+                    "(A picture was sent here; this model cannot see pictures.)".as_bytes(),
+                );
+                continue;
+            }
             match crate::storage::attachments::hydrate(file) {
                 Ok(()) => {}
                 // One sent before and gone since, or left out of a backup, goes as a note,

@@ -252,22 +252,13 @@ impl Chat {
                 .flat_map(|t| &t.steps)
                 .filter(|s| s.kind == StepKind::Tool && s.status == StepStatus::Completed)
             {
-                let Ok(value) = serde_json::from_str::<serde_json::Value>(&step.output) else {
-                    continue;
-                };
-                if value
-                    .get("questions")
-                    .is_some_and(serde_json::Value::is_array)
-                    && value
-                        .get("answers")
-                        .is_some_and(serde_json::Value::is_array)
-                {
+                if let Some(content) = crate::domain::transcript::answers_note(&step.output) {
                     messages.push(Message {
                         replay: None,
                         attachments: Vec::new(),
                         reasoning_content: None,
                         role: Role::User,
-                        content: format!("My answers to your earlier questions: {value}"),
+                        content,
                     });
                 }
             }

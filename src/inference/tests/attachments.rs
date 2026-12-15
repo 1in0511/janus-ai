@@ -436,3 +436,37 @@ fn text_too_long_for_the_window_goes_as_its_start_and_end() {
     assert_eq!(pair[0], "the config");
     assert!(pair[1].contains("left out by Janus"));
 }
+
+#[test]
+fn pictures_sent_before_go_as_a_note_to_a_model_that_reads_none() {
+    use crate::domain::model::{ContextSource, ModelContext};
+    let message = |content: &str, attachments: Vec<Attachment>| Message {
+        replay: None,
+        role: Role::User,
+        content: content.into(),
+        reasoning_content: None,
+        attachments,
+    };
+    let picture =
+        crate::workspace::tools::image::tests::encoded(40, 30, false, image::ImageFormat::Png);
+    let chat = vec![
+        message("look", vec![attachment("photo.png", "image/png", &picture)]),
+        message("and now?", Vec::new()),
+    ];
+    let mut settings = support::codec_settings(Api::Chat);
+    settings.model = "text-only".into();
+    for (images, kept) in [(Some(false), false), (Some(true), true), (None, true)] {
+        let mut context = ModelContext::new(128000, None, ContextSource::ModelsDev).unwrap();
+        context.images = images;
+        settings.model_contexts.insert("text-only".into(), context);
+        let mut messages = chat.clone();
+        crate::inference::prepare_attachments(&settings, &mut messages).unwrap();
+        let body = request_body(&settings, &messages, Api::Chat).to_string();
+        assert_eq!(body.contains("image_url"), kept, "{images:?}: {body}");
+        assert_eq!(
+            body.contains("this model cannot see pictures"),
+            !kept,
+            "{images:?}"
+        );
+    }
+}

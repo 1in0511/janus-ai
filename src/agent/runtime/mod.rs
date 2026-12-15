@@ -172,18 +172,28 @@ impl Session<'_> {
 /// Earlier tool rounds go out as the text around them when a request offers no tools, as
 /// when a chat's MCP servers are off or unavailable: some services refuse tool calls and
 /// results in a request that defines no tools. A reply that was split around its rounds
-/// goes back together.
+/// goes back together. What the user answered to the model's questions stays, as words
+/// of theirs after the round that asked.
 fn without_tool_rounds(messages: Vec<Message>) -> Vec<Message> {
     let mut out: Vec<Message> = Vec::with_capacity(messages.len());
-    // A reply whose rounds said nothing, and that stopped before it did, is no message:
-    // services refuse empty text.
-    let messages = messages.into_iter().filter(|message| {
-        message.role != Role::Assistant
-            || !message.content.trim().is_empty()
-            || !message.attachments.is_empty()
-    });
     for mut message in messages {
-        message.replay = None;
+        let answered: Vec<Message> = message
+            .replay
+            .take()
+            .into_iter()
+            .flat_map(|replay| replay.results)
+            .filter_map(|result| crate::domain::transcript::answers_note(&result))
+            .map(|content| Message::text(Role::User, content))
+            .collect();
+        // A reply whose rounds said nothing, and that stopped before it did, is no
+        // message: services refuse empty text.
+        if message.role == Role::Assistant
+            && message.content.trim().is_empty()
+            && message.attachments.is_empty()
+        {
+            out.extend(answered);
+            continue;
+        }
         match out.last_mut() {
             Some(last)
                 if message.role == Role::Assistant
@@ -205,6 +215,7 @@ fn without_tool_rounds(messages: Vec<Message>) -> Vec<Message> {
             }
             _ => out.push(message),
         }
+        out.extend(answered);
     }
     out
 }

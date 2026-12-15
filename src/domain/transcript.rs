@@ -20,6 +20,15 @@ pub(crate) struct RecordedTurn {
     pub reasoning: Option<String>,
 }
 
+/// What the user answered to the model's questions, as words of theirs, where a tool
+/// result holds the answers: a request that leaves the tool round out keeps them.
+pub(crate) fn answers_note(output: &str) -> Option<String> {
+    let value = serde_json::from_str::<Value>(output).ok()?;
+    let listed = |key: &str| value.get(key).is_some_and(Value::is_array);
+    (listed("questions") && listed("answers"))
+        .then(|| format!("My answers to your earlier questions: {value}"))
+}
+
 #[derive(Clone, Debug, Hash)]
 pub(crate) struct Replay {
     pub turn: RecordedTurn,

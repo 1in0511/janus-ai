@@ -176,6 +176,8 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A chat with pictures in it can go on with a model that reads no pictures: those sent before go as a note. They went again, and the service refused every later message in the chat.
+- A chat whose workspace was removed keeps what you answered to the model's questions; with no MCP tools on, the answers were left out of later requests.
 - A message queued in a chat goes to that chat's model and service when its reply ends, even with another chat open meanwhile; it went to the open chat's, sending the conversation to a service it had not been sent to. The links it reads are searched for with its own model too.
 - Writing a reply again with another model and continuing in a new chat uses that model in the new chat; it went back to the earlier model, and the original chat kept the one picked.
 - Undoing a reply in a chat, or in a copy of it continued in a new chat, is recorded in both, so neither offers the undo again or leaves its next request unaware that the files went back.

@@ -407,6 +407,55 @@ fn without_tools_earlier_rounds_go_out_as_their_text() {
 }
 
 #[test]
+fn without_tools_the_answers_to_the_model_s_questions_stay() {
+    let asked = |text: &str| Message {
+        replay: Some(Replay {
+            turn: RecordedTurn {
+                origin: None,
+                text: text.into(),
+                calls: vec![RecordedCall {
+                    index: 0,
+                    id: "c".into(),
+                    name: "ask_user".into(),
+                    arguments: "{}".into(),
+                }],
+                output: Vec::new(),
+                reasoning: None,
+            },
+            results: vec![r#"{"questions":["Which city?"],"answers":["Paris"]}"#.into()],
+        }),
+        ..Message::text(Role::Assistant, text)
+    };
+    let messages = vec![
+        Message::text(Role::User, "plan a trip"),
+        asked("One question first."),
+        Message::text(Role::Assistant, "Paris it is."),
+        Message::text(Role::User, "and a second one"),
+        // A round that asked and said nothing.
+        asked(""),
+        Message::text(Role::Assistant, "Done."),
+    ];
+    let plain = super::super::without_tool_rounds(messages);
+    let said: Vec<(Role, &str)> = plain
+        .iter()
+        .map(|m| (m.role.clone(), m.content.as_str()))
+        .collect();
+    let answer = r#"My answers to your earlier questions: {"answers":["Paris"],"questions":["Which city?"]}"#;
+    assert_eq!(
+        said,
+        [
+            (Role::User, "plan a trip"),
+            (Role::Assistant, "One question first."),
+            (Role::User, answer),
+            (Role::Assistant, "Paris it is."),
+            (Role::User, "and a second one"),
+            (Role::User, answer),
+            (Role::Assistant, "Done."),
+        ]
+    );
+}
+
+#[test]
 fn only_a_refusal_of_tools_themselves_drops_them() {
     let http = |status: u16, detail: &str| {
         format!(
