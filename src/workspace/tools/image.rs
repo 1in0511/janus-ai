@@ -26,8 +26,7 @@ pub(super) fn view(workspace: &Workspace, args: &Value) -> Result<(Value, Attach
     let relative = super::string(args, "path")?;
     let dir = workspace.dir()?;
     let path = workspace.locate(&dir, relative, false)?;
-    let file = dir
-        .open(&path)
+    let file = crate::workspace::open_to_read(&dir, &path)
         .map_err(|error| denied(&error, t!("无法打开文件", "Cannot open the file")))?;
     let metadata = file
         .metadata()

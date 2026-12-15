@@ -1483,3 +1483,27 @@ fn text_written_with_its_line_breaks_escaped_twice_is_pointed_out() {
         .is_some()
     );
 }
+
+#[test]
+fn an_edit_of_every_match_that_would_pass_the_limit_is_refused() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    fs::write(root.join("many.txt"), "a".repeat(300_000)).unwrap();
+    for name in ["edit_file", "apply_patch"] {
+        let edit =
+            json!({"path":"many.txt","old_text":"a","new_text":"bbbbbbbb","replace_all":true});
+        let args = if name == "edit_file" {
+            edit
+        } else {
+            json!({"edits":[edit]})
+        };
+        let result = workspace.execute(name, &args.to_string());
+        assert!(
+            result.output.contains("超过 1 MiB"),
+            "{name}: {}",
+            result.output
+        );
+    }
+    assert_eq!(fs::read(root.join("many.txt")).unwrap().len(), 300_000);
+    fs::remove_dir_all(root).unwrap();
+}

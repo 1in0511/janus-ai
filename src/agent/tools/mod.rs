@@ -80,6 +80,8 @@ struct Inner {
     images: std::sync::atomic::AtomicBool,
     /// The request whose calls the user allowed all at once.
     trusted_request: Mutex<Option<u64>>,
+    /// Held while a call waits for the user's go-ahead.
+    asking: tokio::sync::Mutex<()>,
     /// The tools the user allowed for the rest of the chat, by name.
     trusted_tools: Mutex<std::collections::HashSet<String>>,
     /// Whether a process was started in Windows PowerShell, outside any sandbox; input
@@ -182,6 +184,7 @@ impl SessionTools {
             approval: Mutex::default(),
             images: Default::default(),
             trusted_request: Mutex::default(),
+            asking: tokio::sync::Mutex::default(),
             trusted_tools: Mutex::default(),
             native_process: Default::default(),
             closed: watch::channel(false).0,
@@ -358,10 +361,11 @@ impl SessionTools {
     /// page on this computer or the local network asks as a command does.
     pub(crate) fn asks(&self, name: &str, arguments: &str, request: Option<u64>) -> bool {
         let args = crate::workspace::tools::arguments(arguments).unwrap_or_default();
-        self.asks_for(name, &args, request)
+        self.asks_for(name, local_page(name, &args), request)
     }
-    fn asks_for(&self, name: &str, args: &Value, request: Option<u64>) -> bool {
-        match local_page(name, args) {
+    /// `local`: whether the call reads a page on this computer or the local network.
+    fn asks_for(&self, name: &str, local: bool, request: Option<u64>) -> bool {
+        match local {
             // Each such page is its own: one allowed says nothing of the next.
             true => *self.0.approval.locked() != Approval::Never && !self.trusted_request(request),
             false => self.needs_approval(name, request),
@@ -372,9 +376,17 @@ impl SessionTools {
         &self,
         name: &str,
         args: &Value,
+        local: bool,
         interaction: Option<&Interaction>,
     ) -> Result<(), String> {
-        if !self.asks_for(name, args, interaction.map(|i| i.request)) {
+        let request = interaction.map(|i| i.request);
+        if !self.asks_for(name, local, request) {
+            return Ok(());
+        }
+        // One question at a time: pages read side by side may each ask, and a chat shows
+        // one question. One allowed for the request meanwhile lets the next go on.
+        let _asking = self.0.asking.lock().await;
+        if !self.asks_for(name, local, request) {
             return Ok(());
         }
         let i = interaction.ok_or(t!(
@@ -399,7 +411,7 @@ impl SessionTools {
         // model reads could name any other.
         let options: Vec<&str> = if self.unsandboxed(name) {
             vec![allow, decline]
-        } else if local_page(name, args) {
+        } else if local {
             vec![allow, for_request, decline]
         } else {
             vec![allow, for_request, for_chat, decline]
@@ -753,7 +765,12 @@ impl SessionTools {
         } else if let Some(tool) = self.remote(name) {
             catalog::fit(&tool.definition["parameters"], &mut args);
         }
-        if local_page(name, &args) && self.0.disabled.locked().contains("terminal") {
+        // A name may look like one on the internet and lead here all the same.
+        let local = local_page(name, &args)
+            || name == "fetch_url"
+                && crate::workspace::tools::leads_inside(args["url"].as_str().unwrap_or_default())
+                    .await;
+        if local && self.0.disabled.locked().contains("terminal") {
             return ToolResult::new(
                 Err(t!(
                     "这个对话里命令已关闭；本机或局域网上的地址按命令对待，同样不能访问",
@@ -763,7 +780,7 @@ impl SessionTools {
                 Vec::new(),
             );
         }
-        if let Err(error) = self.approve(name, &args, interaction).await {
+        if let Err(error) = self.approve(name, &args, local, interaction).await {
             return ToolResult::new(Err(error), Vec::new());
         }
         if name == "start_process" && self.native_commands() {
@@ -815,6 +832,9 @@ impl SessionTools {
             Err(error) => return ToolResult::new(Err(error), Vec::new()),
             Ok(Some(report)) => return ToolResult::new(Ok(report), Vec::new()),
             Ok(None) => {}
+        }
+        if name == "fetch_url" {
+            args[crate::workspace::tools::INSIDE] = local.into();
         }
         if from_text && let Some(edits) = args["edits"].as_array_mut() {
             for edit in edits {

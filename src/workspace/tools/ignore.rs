@@ -105,7 +105,7 @@ impl Ignored {
     /// The rules of the `.gitignore` at `file`; none when there is none, or it has none.
     fn load(dir: &Dir, file: &Path) -> Option<Self> {
         let mut text = String::new();
-        dir.open(file)
+        crate::workspace::open_to_read(dir, file)
             .ok()
             .filter(|file| file.metadata().is_ok_and(|m| m.is_file()))?
             .take(MAX_BYTES)

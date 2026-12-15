@@ -155,8 +155,8 @@ pub(super) fn show(
             egui::Checkbox::new(&mut online, t!("命令可以联网", "Commands can use the network")),
         )
         .on_hover_text(t!(
-            "关闭后，模型运行的命令只能访问本机（localhost），不能下载或安装依赖。读取网页工具和 MCP 服务器不受影响。",
-            "When off, commands the model runs reach only this computer (localhost) and cannot download or install anything. The web page tool and MCP servers are not affected."
+            "关闭后，模型运行的命令只能访问本机（localhost），不能直接下载或安装依赖。在 macOS 上，本机运行的代理也在 localhost，命令经它仍能联网。读取网页工具和 MCP 服务器不受影响。",
+            "When off, commands the model runs reach only this computer (localhost) and cannot download or install anything directly. On macOS a proxy running on this computer is on localhost too, and a command can reach the network through it. The web page tool and MCP servers are not affected."
         ))
         .on_disabled_hover_text(t!(
             "不使用 WSL 时，命令总能联网。",

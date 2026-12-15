@@ -631,6 +631,20 @@ fn names_that_turn_out_local_are_refused_where_a_page_could_use_them() {
                 .is_ok()
         );
     }
+    // A name looked up before its call was allowed, which led to the internet then,
+    // leads nowhere else when the page is read; one that led inside, asked for as such,
+    // still does.
+    let wiki = Url::parse("https://wiki.example.org/").unwrap();
+    assert!(
+        Settled::looked_up(&wiki, Some(false))
+            .settle("wiki.example.org", &at(&["10.1.2.3"]))
+            .is_err()
+    );
+    assert!(
+        Settled::looked_up(&wiki, Some(true))
+            .settle("wiki.example.org", &at(&["10.1.2.3"]))
+            .is_ok()
+    );
     // Through the resolver, as a connection asks it.
     let refused = crate::agent::run_request(async {
         Ok(

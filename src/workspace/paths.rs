@@ -4,6 +4,26 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+/// `path` in `dir`, opened to read without waiting: a named pipe a command left where a
+/// file was opens at once, to be told apart by its type, instead of waiting until
+/// something writes to it.
+pub(crate) fn open_to_read(dir: &Dir, path: &Path) -> io::Result<cap_std::fs::File> {
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    cap_std::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    dir.open_with(path, &options)
+}
+
+/// As `open_to_read`, for a path outside any workspace.
+pub(crate) fn open_any_to_read(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    options.open(path)
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Workspace {
     pub root: PathBuf,
@@ -298,6 +318,21 @@ impl Workspace {
     /// plain relative path that the caller uses through the handle, which stays confined
     /// whatever changes in between.
     fn canonical(&self, dir: &Dir, path: &Path) -> io::Result<PathBuf> {
+        // A named pipe or device is itself, under its resolved folder: resolving a name
+        // opens it, and a pipe opens only once something writes to it.
+        let special = dir.symlink_metadata(here(path)).is_ok_and(|metadata| {
+            let kind = metadata.file_type();
+            !kind.is_dir() && !kind.is_file() && !kind.is_symlink()
+        });
+        if special && let Some(name) = path.file_name() {
+            return match path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+            {
+                Some(parent) => Ok(self.canonical(dir, parent)?.join(name)),
+                None => Ok(PathBuf::from(name)),
+            };
+        }
         dir.canonicalize(here(path)).or_else(|error| {
             if !error.to_string().contains("outside of the filesystem") {
                 return Err(error);

@@ -10,7 +10,7 @@ mod transfer;
 mod undo;
 mod web;
 pub(crate) use web::{
-    Page, html_text, public, read_page,
+    Page, html_text, leads_inside, public, read_page,
     search::{Found, find},
 };
 
@@ -18,6 +18,12 @@ pub(crate) use web::{
 #[cfg(test)]
 pub(crate) fn web_search_endpoint() -> &'static std::sync::Mutex<Option<String>> {
     &web::search::TEST_ENDPOINT
+}
+
+/// Names and the address each leads to, for tests to look up without the network.
+#[cfg(test)]
+pub(crate) fn test_hosts() -> &'static std::sync::Mutex<Vec<(String, std::net::IpAddr)>> {
+    &web::TEST_HOSTS
 }
 
 use super::Workspace;
@@ -168,6 +174,10 @@ pub(super) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, String>
 /// Marks an edit made from a patch given as text, after its arguments were checked: its
 /// text is whole lines, which match only where a line starts.
 pub(crate) const WHOLE_LINES: &str = "janus_whole_lines";
+
+/// Marks a page to fetch, after its call was allowed, with whether its name led to this
+/// computer or the local network when it was looked up for that.
+pub(crate) const INSIDE: &str = "janus_inside";
 
 pub(super) fn flag(value: &Value, key: &str) -> bool {
     value.get(key).and_then(boolean).unwrap_or(false)

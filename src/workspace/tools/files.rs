@@ -50,7 +50,7 @@ fn binary(head: &[u8]) -> bool {
 /// over.
 pub(super) fn starts_binary(dir: &Dir, path: &Path) -> bool {
     let mut head = Vec::new();
-    dir.open(path)
+    crate::workspace::open_to_read(dir, path)
         .and_then(|file| file.take(HEAD_BYTES).read_to_end(&mut head))
         .is_ok_and(|_| binary(&head))
 }
@@ -58,8 +58,7 @@ pub(super) fn starts_binary(dir: &Dir, path: &Path) -> bool {
 /// A text file in the workspace, at most 50 MiB; one that starts as binary data is
 /// refused without being read whole.
 fn read_long(dir: &Dir, path: &Path) -> Result<Vec<u8>, String> {
-    let mut file = dir
-        .open(path)
+    let mut file = crate::workspace::open_to_read(dir, path)
         .map_err(|error| denied(&error, t!("无法打开文件", "Cannot open the file")))?;
     let too_long = || {
         t!(
@@ -103,8 +102,7 @@ fn decoded(bytes: Vec<u8>) -> Result<String, String> {
 
 /// A regular file in the workspace, at most 1 MiB.
 fn read_small(dir: &Dir, path: &Path) -> Result<Vec<u8>, String> {
-    let file = dir
-        .open(path)
+    let file = crate::workspace::open_to_read(dir, path)
         .map_err(|error| denied(&error, t!("无法打开文件", "Cannot open the file")))?;
     if !file
         .metadata()
@@ -155,8 +153,7 @@ const MAX_DOCUMENT_TEXT: usize = 8 * 1024 * 1024;
 
 /// A PDF or Office file in the workspace, to be read as its text.
 fn read_document(dir: &Dir, path: &Path) -> Result<Vec<u8>, String> {
-    let file = dir
-        .open(path)
+    let file = crate::workspace::open_to_read(dir, path)
         .map_err(|error| denied(&error, t!("无法打开文件", "Cannot open the file")))?;
     let mut bytes = Vec::new();
     file.take(MAX_DOCUMENT_BYTES + 1)
@@ -331,7 +328,7 @@ fn crlf_bytes(bytes: &[u8]) -> bool {
 /// The first 64 KiB of a file, empty if it cannot be read.
 fn read_head(dir: &Dir, path: &Path) -> Vec<u8> {
     let mut head = Vec::new();
-    if let Ok(file) = dir.open(path) {
+    if let Ok(file) = crate::workspace::open_to_read(dir, path) {
         let _ = file.take(64 * 1024).read_to_end(&mut head);
     }
     head
@@ -401,9 +398,13 @@ pub(super) fn edited_by(before: &str, args: &Value, by_number: bool) -> Result<S
         flag(args, super::WHOLE_LINES),
     )?;
     if after.len() > MAX_FILE_BYTES {
-        return Err(t!("修改后的文件超过 1 MiB", "The modified file exceeds 1 MiB").into());
+        return Err(too_large_after());
     }
     Ok(after)
+}
+
+fn too_large_after() -> String {
+    t!("修改后的文件超过 1 MiB", "The modified file exceeds 1 MiB").into()
 }
 
 /// `text` edited by `edit` without its byte order mark, which read_file does not show,
@@ -542,6 +543,11 @@ fn exact_edit(
                 after.push_str(&before[copied..at]);
                 after.push_str(new);
                 copied = at + old.len();
+                // Said before it is built whole: a short text put for each of many
+                // matches can come to far more than memory holds.
+                if after.len() > MAX_FILE_BYTES {
+                    return Err(too_large_after());
+                }
             }
             after.push_str(&before[copied..]);
             Ok(Some((after, found[0])))
@@ -695,6 +701,9 @@ fn loose_edit(before: &str, old: &str, new: &str, all: bool) -> Result<Option<St
         after.push_str(&before[copied..lines[start].0]);
         after.push_str(&ending_of(before, lines[start], new));
         copied = if whole { last.2 } else { last.1 };
+        if after.len() > MAX_FILE_BYTES {
+            return Err(too_large_after());
+        }
     }
     after.push_str(&before[copied..]);
     Ok(Some(after))
@@ -903,17 +912,19 @@ pub(super) fn execute(
             .symlink_metadata(&path)
             .map_err(|_| t!("无法读取文件信息", "Cannot read the file information"))?;
         let link = is_entry_link(&metadata);
-        if !metadata.is_file() && !link {
+        if metadata.is_dir() && !link {
             return Err(t!(
                 "请使用 delete_directory 删除目录",
                 "Use delete_directory to delete a directory"
             )
             .into());
         }
-        let before = (!link).then(|| read_text(&dir, &path).ok()).flatten();
+        // A named pipe a command left has nothing in it to keep.
+        let file = metadata.is_file();
+        let before = file.then(|| read_text(&dir, &path).ok()).flatten();
         // What undo cannot put back is copied first, to be had for a while.
         let mut keeper = super::kept::Keeper::new(&workspace.root);
-        if before.is_none() && !link {
+        if before.is_none() && file {
             keeper.keep(&dir, &path);
         }
         // A Windows directory symlink is removed as a directory.

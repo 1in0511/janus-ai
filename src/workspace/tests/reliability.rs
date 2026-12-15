@@ -251,3 +251,62 @@ fn a_grandchild_in_the_same_group_is_stopped_with_its_command() {
     assert!(!root.join("grandchild-marker").exists());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_named_pipe_in_the_workspace_holds_up_no_tool() {
+    // A command can leave a named pipe where a file is read; opening one to read waits
+    // until something writes to it, and nothing will.
+    let root = fixture();
+    fs::create_dir_all(root.join("src")).unwrap();
+    for name in [
+        "AGENTS.md",
+        "src/AGENTS.md",
+        "pipe.txt",
+        "pipe.png",
+        ".gitignore",
+    ] {
+        let made = std::process::Command::new("mkfifo")
+            .arg(root.join(name))
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+    fs::write(root.join("src/a.txt"), "alpha\n").unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    let folder = root.clone();
+    std::thread::spawn(move || {
+        let workspace = Workspace::open(&folder).unwrap();
+        let mut said = Vec::new();
+        said.push(format!("{:?}", workspace.project_instructions("src")));
+        for (name, args) in [
+            (
+                "apply_patch",
+                json!({"edits":[{"path":"pipe.txt","old_text":"a","new_text":"b"}]}),
+            ),
+            (
+                "edit_file",
+                json!({"path":"pipe.txt","old_text":"a","new_text":"b"}),
+            ),
+            ("view_image", json!({"path":"pipe.png"})),
+            ("search_files", json!({"pattern":"alpha"})),
+            ("delete_file", json!({"path":"pipe.txt"})),
+            ("read_file", json!({"path":"pipe.png"})),
+        ] {
+            said.push(workspace.execute(name, &args.to_string()).output);
+        }
+        let _ = done.send(said);
+    });
+    let said = finished
+        .recv_timeout(Duration::from_secs(20))
+        .expect("a tool waited on a named pipe");
+    // The rules that can be read are read; a pipe is no file to change or view.
+    assert!(said[0].starts_with("Ok"), "{}", said[0]);
+    for refused in &said[1..4] {
+        assert!(refused.contains("error"), "{refused}");
+    }
+    // The search still finds what is there, and the pipe can be deleted.
+    assert!(said[4].contains("src/a.txt"), "{}", said[4]);
+    assert!(!root.join("pipe.txt").exists(), "{}", said[5]);
+    assert!(said[6].contains("error"), "{}", said[6]);
+    fs::remove_dir_all(root).unwrap();
+}

@@ -1218,3 +1218,75 @@ async fn a_server_tool_allowed_for_the_chat_is_no_word_on_another_offered_under_
     crate::agent::mcp::stop_root(&root);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn a_name_that_leads_to_the_local_network_is_asked_for_as_a_local_page_once_at_a_time() {
+    use crate::domain::{
+        question::{Answer, QuestionReply},
+        settings::Approval,
+    };
+    crate::workspace::tools::test_hosts()
+        .lock()
+        .unwrap()
+        .push(("intranet.janus-fixture.test".into(), [10, 0, 0, 5].into()));
+    let page = json!({"url": "http://intranet.janus-fixture.test/admin"}).to_string();
+    let fixture = Fixture::new();
+    // Read as on the internet by its name, it would neither ask nor be refused with
+    // commands off.
+    fixture.session.set_approval(Approval::Commands);
+    assert!(!fixture.session.asks("fetch_url", &page, Some(1)));
+    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+    let interaction = Interaction {
+        chat: 1,
+        request: 1,
+        emit: Arc::new(move |event| {
+            if let Event::Question { prompt, reply, .. } = event {
+                send.send((prompt, reply)).unwrap();
+            }
+        }),
+    };
+    // Two such pages side by side ask one at a time; allowed for the request, the
+    // second asks no more.
+    let both = async {
+        tokio::join!(
+            fixture
+                .session
+                .execute("fetch_url", &page, Some(&interaction), |_| {}),
+            fixture
+                .session
+                .execute("fetch_url", &page, Some(&interaction), |_| {}),
+            async {
+                let (prompt, reply) = receive.recv().await.unwrap();
+                let options = prompt.questions[0].options.clone();
+                reply
+                    .send(QuestionReply {
+                        skipped: false,
+                        answers: vec![Answer {
+                            id: prompt.questions[0].id.clone(),
+                            selected: vec![options[1].clone()],
+                            text: String::new(),
+                        }],
+                    })
+                    .unwrap();
+                options
+            },
+        )
+    };
+    let (first, second, asked) = tokio::time::timeout(std::time::Duration::from_secs(20), both)
+        .await
+        .expect("each page was asked for and answered");
+    assert_eq!(asked, ["允许", "本次请求中都允许", "拒绝"]);
+    assert!(receive.try_recv().is_err());
+    for result in [first, second] {
+        assert!(!result.output.contains("确认已取消"), "{}", result.output);
+    }
+    // With commands off, it is refused as a command is.
+    fixture
+        .session
+        .set_disabled(&["terminal".to_owned()].into());
+    let refused = fixture
+        .session
+        .execute("fetch_url", &page, Some(&interaction), |_| {})
+        .await;
+    assert!(refused.output.contains("命令已关闭"), "{}", refused.output);
+}

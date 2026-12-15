@@ -176,6 +176,10 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A named pipe a command leaves in the workspace, as `AGENTS.md` or a file the model then edits, views or reads, no longer holds up that request and every later one; it is told apart as no regular file, and `delete_file` removes it.
+- `edit_file` and `apply_patch` with `replace_all` stop as soon as the result passes 1 MiB, instead of first building a result that could take more memory than the computer has.
+- A page whose name looks like one on the internet but leads to this computer or the local network is treated as a local page: it is asked for under Ask before running, refused while commands are off, and read only from where the name led when it was asked for. Pages read side by side ask one at a time, where the second question used to cancel the first.
+- The “Commands can use the network” setting says that on macOS a proxy running on this computer stays reachable, as the README does.
 - A workspace chat whose first request is refused as too long by the service goes once more with less of the earlier exchanges, and the count is corrected for the next request; before, it failed the same way each time it was sent again.
 - A file attached to an earlier request in a workspace chat is read again when the model recalls it after Janus restarts, instead of being found empty; a file that is gone says so.
 - In a workspace chat, a streamed reply that holds only thinking or blank lines is treated as no reply and asked again, as an empty one already was, instead of ending the request with nothing said.

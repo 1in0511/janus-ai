@@ -158,7 +158,7 @@ impl<'a> Keeper<'a> {
         let Some(relative) = relative(path) else {
             return Ok(false);
         };
-        let mut source = dir.open(path)?;
+        let mut source = crate::workspace::open_to_read(dir, path)?;
         let size = source.metadata()?.len();
         self.write(&relative, size, &mut source)
     }

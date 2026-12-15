@@ -15,7 +15,7 @@ fn open_inside(
     base: &std::path::Path,
     path: &std::path::Path,
 ) -> std::io::Result<cap_std::fs::File> {
-    dir.open(path).or_else(|error| {
+    crate::workspace::open_to_read(dir, path).or_else(|error| {
         if error.kind() == std::io::ErrorKind::NotFound
             || !dir.symlink_metadata(path).is_ok_and(|m| m.is_symlink())
         {
@@ -28,7 +28,7 @@ fn open_inside(
                 .map(std::path::Path::to_path_buf)
         });
         match inside {
-            Some(relative) => dir.open(relative),
+            Some(relative) => crate::workspace::open_to_read(dir, &relative),
             None => Err(error),
         }
     })

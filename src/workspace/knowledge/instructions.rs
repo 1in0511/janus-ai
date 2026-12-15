@@ -50,7 +50,8 @@ fn append(directory: &Path, text: &mut String, anywhere: bool) -> Result<(), Str
         let shown = directory.join(name).display().to_string();
         let unreadable = || -> String { tf!("无法读取 {}", "Cannot read {}", shown) };
         let opened = if anywhere {
-            std::fs::File::open(directory.join(name)).map(cap_std::fs::File::from_std)
+            crate::workspace::open_any_to_read(&directory.join(name))
+                .map(cap_std::fs::File::from_std)
         } else {
             super::open_inside(&dir, directory, Path::new(name))
         };

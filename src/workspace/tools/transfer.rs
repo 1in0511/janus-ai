@@ -128,8 +128,7 @@ pub(super) fn execute(
         )
         .into());
     }
-    let mut input = dir
-        .open(&from)
+    let mut input = crate::workspace::open_to_read(&dir, &from)
         .map_err(|error| denied(&error, t!("无法读取源文件", "Cannot read the source file")))?
         .take(64 * MAX_FILE_BYTES as u64 + 1);
     let mut output = dir

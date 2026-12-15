@@ -130,9 +130,12 @@ async fn fetch_from(
     }
     remember(url.as_str(), None);
     // A page on the internet may not send the request on to this computer or the local
-    // network; one there already, such as a development server, may.
-    let client = if public_only || public(&url) {
-        client_with(network, &url, public_redirects(), Some(Settled::new(&url)))?
+    // network; one there already, such as a development server, may. Where the name was
+    // looked up before the call was allowed, it is read only from where it led then.
+    let inside = args[super::INSIDE].as_bool();
+    let client = if public_only || public(&url) && inside != Some(true) {
+        let settled = Settled::looked_up(&url, inside);
+        client_with(network, &url, public_redirects(), Some(settled))?
     } else {
         client(network, &url)?
     };
@@ -413,6 +416,45 @@ fn looks_like_html(text: &str) -> bool {
     head.contains("<html") || head.contains("<!doctype html")
 }
 
+/// Whether `url`, named as a host on the internet, leads to this computer or the local
+/// network, as a name an office or an attacker points at a private address does. A name
+/// that cannot be looked up now counts as on the internet, and its page is then read
+/// only from there.
+/// Names and the address each leads to, for tests to look up without the network.
+#[cfg(test)]
+pub(super) static TEST_HOSTS: std::sync::Mutex<Vec<(String, std::net::IpAddr)>> =
+    std::sync::Mutex::new(Vec::new());
+
+pub(crate) async fn leads_inside(url: &str) -> bool {
+    let Some(url) = Url::parse(url.trim()).ok().filter(public) else {
+        return false;
+    };
+    let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
+        return false;
+    };
+    let host = host.trim_matches(['[', ']']).to_owned();
+    #[cfg(test)]
+    if let Some((_, address)) = TEST_HOSTS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(name, _)| *name == host)
+    {
+        return !public_address(*address);
+    }
+    let looked_up = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await;
+    match looked_up {
+        Ok(Ok(addresses)) => addresses
+            .into_iter()
+            .any(|address| !public_address(address.ip())),
+        _ => false,
+    }
+}
+
 fn client(network: &NetworkSettings, url: &Url) -> Result<reqwest::Client, String> {
     client_with(network, url, reqwest::redirect::Policy::limited(5), None)
 }
@@ -562,6 +604,13 @@ impl Settled {
             host: url.host_str().unwrap_or_default().to_owned(),
             local: Default::default(),
         }
+    }
+    /// As `new`, for a name already looked up: one that led to the internet then may
+    /// lead nowhere else now.
+    fn looked_up(url: &Url, inside: Option<bool>) -> Self {
+        let settled = Self::new(url);
+        *settled.local.lock().unwrap_or_else(|e| e.into_inner()) = inside;
+        settled
     }
     fn settle(&self, name: &str, addresses: &[std::net::SocketAddr]) -> Result<(), LocalAddress> {
         let local = addresses
