@@ -606,7 +606,11 @@ async fn attempt_turn(
         return Err(ended_early());
     }
     let turn = checked(decoder.into_turn(answer))?;
-    if !received && turn.calls.is_empty() {
+    // Thinking that streamed as text and was then taken out of it, or only blank lines,
+    // is no reply either, where the turn may go once more: shown, it is replaced. A
+    // turn that cannot keeps it, and shows nothing as the reply.
+    let blank = limits.restart && turn.text.trim().is_empty();
+    if (!received || blank) && turn.calls.is_empty() {
         // As Gemini sometimes answers tool results: asking again usually gets a reply.
         return Err(super::recovery::Failure::unusable(t!(
             "模型未返回文本回复",

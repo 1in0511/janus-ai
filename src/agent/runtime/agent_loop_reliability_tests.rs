@@ -950,6 +950,31 @@ fn a_local_server_with_a_short_context_is_named_and_the_window_setting_shown() {
 }
 
 #[test]
+fn a_first_round_refused_as_too_long_goes_once_more_with_less_of_the_earlier_replies() {
+    // The service counts more than estimated before any tool has run: the first round
+    // has no rounds of its own to fold, so the earlier exchanges it shows are cut down.
+    let long = "earlier reply line\n".repeat(1500);
+    let transcript = vec![
+        Message::text(Role::User, "first"),
+        Message::text(Role::Assistant, long.clone()),
+        Message::text(Role::User, "second"),
+        Message::text(Role::Assistant, long),
+        Message::text(Role::User, "看看这个项目"),
+    ];
+    let refused = r#"400:{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error","n_prompt_tokens":9120,"n_ctx":4096}}"#;
+    let (result, bodies) = drive_with(|_| {}, vec![refused.to_string(), answer("ok")], transcript);
+    assert_eq!(result.unwrap(), "ok");
+    assert_eq!(bodies.len(), 2);
+    let size = |body: &Value| body.to_string().len();
+    assert!(
+        size(&bodies[1]) < size(&bodies[0]),
+        "{} vs {}",
+        size(&bodies[1]),
+        size(&bodies[0])
+    );
+}
+
+#[test]
 fn a_tool_name_written_with_a_namespace_runs_the_tool_meant_and_an_unknown_one_is_pointed_at_it() {
     // Some servers pass a namespace or a format's markers on with the name; some models
     // call the tools of the agent they were trained on.

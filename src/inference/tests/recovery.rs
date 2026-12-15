@@ -650,6 +650,32 @@ fn an_empty_answer_is_asked_for_once_more_and_used_up_quota_not_at_all() {
     ]);
     assert_eq!(result.unwrap().text, "done");
     assert_eq!(requests, 3);
+    // A streamed reply that was only thinking, whose opening tag the model's template
+    // wrote, taken out of its text once it closed, or only blank lines, is no reply: a
+    // workspace round asks again, taking back what it showed. A chat that keeps what it
+    // showed keeps the turn, whose reply is blank: asked again, it would show twice.
+    for streamed in [
+        "data: {\"choices\":[{\"delta\":{\"content\":\"pondering\\n</think>\\n\\n\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"\\n\\n\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+    ] {
+        let (mut settings, server) = scripted_service(vec![
+            ("200 OK", "text/event-stream", streamed),
+            ("200 OK", "application/json", DONE),
+        ]);
+        settings.model = "retry-fixture".into();
+        let turn = run_request(super::super::request_round(
+            &settings,
+            || crate::inference::request_body(&settings, &[]),
+            |_| {},
+            |_| {},
+        ))
+        .unwrap();
+        assert_eq!(turn.text, "done", "{streamed}");
+        assert_eq!(server.join().unwrap().len(), 2);
+        let (result, requests) = ask(vec![("200 OK", "text/event-stream", streamed)]);
+        assert_eq!(result.unwrap().text.trim(), "", "{streamed}");
+        assert_eq!(requests, 1);
+    }
     // A reply with nothing in it at all is said to be empty, not cut off.
     let (result, requests) = ask(vec![
         ("200 OK", "application/json", ""),

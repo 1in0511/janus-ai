@@ -226,7 +226,7 @@ fn earlier(
     sent: &[Attachment],
 ) -> Prior {
     for file in sent {
-        if let Some(text) = inference::attachment_text(file) {
+        if let Some(text) = earlier_text(file) {
             request.push_str(&format!(
                 "\n[The text of {}: recall request:{index}/tool:{}]",
                 file.name,
@@ -239,6 +239,20 @@ fn earlier(
         request,
         reply,
         tools,
+    }
+}
+
+/// The text of a file sent with an earlier request. The chat keeps its files on disk and
+/// reads them only to send them, so text and PDFs are read here; one gone since says so,
+/// as it would if it were sent again.
+fn earlier_text(file: &Attachment) -> Option<String> {
+    if file.data.is_some() || !(file.is_text() || file.is_pdf()) {
+        return inference::attachment_text(file);
+    }
+    let mut read = file.clone();
+    match crate::storage::attachments::hydrate(&mut read) {
+        Ok(()) => inference::attachment_text(&read),
+        Err(error) => Some(format!("(This attachment is no longer available: {error})")),
     }
 }
 
@@ -1388,8 +1402,8 @@ pub(super) async fn run(
     let mut scale = super::super::context::calibration(settings);
     for round in 1..=MAX_ROUNDS {
         let last = round == MAX_ROUNDS;
-        let body_for = |rounds: &[Round], folding: Folding| {
-            let mut messages = render(&frame, rounds, folding);
+        let body_for = |frame: &Frame, rounds: &[Round], folding: Folding| {
+            let mut messages = render(frame, rounds, folding);
             if last {
                 messages.push(Message::text(Role::User, WRAP_UP));
             } else if round == MAX_ROUNDS - 1 {
@@ -1407,7 +1421,7 @@ pub(super) async fn run(
         // The check uses the same calibration as `scale`.
         let fits = |body: &Value| super::super::context::validate_packet(settings, body);
         folding = fold(fixed, &rounds, folding, (budget as f64 * scale) as usize);
-        let (mut body, mut count) = body_for(&rounds, folding);
+        let (mut body, mut count) = body_for(&frame, &rounds, folding);
         let mut estimate = match fits(&body) {
             Ok(estimate) => estimate,
             // Fold further, step by step, then clip the latest round's results harder,
@@ -1418,7 +1432,7 @@ pub(super) async fn run(
                     None if rounds.last_mut().is_some_and(Round::shrink) => {}
                     None => return Err(error),
                 }
-                (body, count) = body_for(&rounds, folding);
+                (body, count) = body_for(&frame, &rounds, folding);
                 match fits(&body) {
                     Ok(estimate) => break estimate,
                     Err(next) => error = next,
@@ -1432,14 +1446,16 @@ pub(super) async fn run(
                    "budget":budget,"scale":scale,"frame_bytes":body.to_string().len()})
         });
         reporter.model_started(round);
-        let mut result = stream_round(settings, &body, reporter, reply, !rounds.is_empty()).await;
+        let mut result = stream_round(settings, &body, reporter, reply, true, &|calls| {
+            resolve_names(tools, calls)
+        })
+        .await;
         // The service counted more than estimated, as a lockfile or minified code after
         // a frame of prose can make it: from now on a quarter more is counted, and the
         // round goes once more folded further, and the latest clipped, to fit.
         if result
             .as_ref()
             .is_err_and(|error| error.contains(inference::CONTEXT_LIMIT_TAG))
-            && !rounds.is_empty()
         {
             // Never fewer than estimated: a count learned from other text, such as
             // Chinese, says too little about this one.
@@ -1447,15 +1463,29 @@ pub(super) async fn run(
             super::super::context::calibrate(settings, estimate, counted + counted / 4);
             scale = super::super::context::calibration(settings);
             // At least one step: the same frame would only be refused again.
-            let refit = loop {
-                match fold_further(&rounds, folding) {
-                    Some(next) => folding = next,
-                    None if rounds.last_mut().is_some_and(Round::shrink) => {}
-                    None => break None,
+            let refit = if rounds.is_empty() {
+                // The first round has nothing of its own to fold: the earlier requests
+                // and replies it shows take a quarter of what they took, if that is less.
+                let before = body.to_string().len();
+                frame.recent_bytes = (frame.recent_bytes / 4).max(MIN_SHARE_BYTES);
+                frame.index_bytes = (frame.index_bytes / 4).max(MIN_SHARE_BYTES);
+                (body, count) = body_for(&frame, &rounds, folding);
+                if body.to_string().len() < before {
+                    fits(&body).ok()
+                } else {
+                    None
                 }
-                (body, count) = body_for(&rounds, folding);
-                if let Ok(estimate) = fits(&body) {
-                    break Some(estimate);
+            } else {
+                loop {
+                    match fold_further(&rounds, folding) {
+                        Some(next) => folding = next,
+                        None if rounds.last_mut().is_some_and(Round::shrink) => {}
+                        None => break None,
+                    }
+                    (body, count) = body_for(&frame, &rounds, folding);
+                    if let Ok(estimate) = fits(&body) {
+                        break Some(estimate);
+                    }
                 }
             };
             if let Some(refit) = refit {
@@ -1464,7 +1494,10 @@ pub(super) async fn run(
                     || json!({"event":"loop_refit","round":round,"messages":count,"scale":scale}),
                 );
                 reporter.model_started(round);
-                result = stream_round(settings, &body, reporter, reply, false).await;
+                result = stream_round(settings, &body, reporter, reply, false, &|calls| {
+                    resolve_names(tools, calls)
+                })
+                .await;
             }
         }
         let mut turn = result.map_err(|error| {
@@ -1502,14 +1535,6 @@ pub(super) async fn run(
                 usage: super::super::context::turn_usage(settings, &turn, estimate, false),
             });
         }
-        tools.resolve_names(&mut turn.calls);
-        // `recall` is this loop's own tool, which the session's tools do not know of.
-        for call in &mut turn.calls {
-            use crate::agent::tools::catalog::{bare, key};
-            if call.name != "recall" && key(bare(&call.name)) == "recall" {
-                call.name = "recall".into();
-            }
-        }
         if turn.calls.is_empty() {
             if let Err(error) = turn.validate_tool_text() {
                 // Tool markup printed as prose is not a reply; it leaves nothing behind.
@@ -1524,10 +1549,7 @@ pub(super) async fn run(
         if last {
             // The wrap-up round still asked for tools. Its calls are not run; whatever
             // it said, already shown, is the reply.
-            reporter.calls_not_run(t!(
-                "已到本次请求的轮数上限，这次调用没有执行",
-                "The request reached its round limit, so this call did not run"
-            ));
+            reporter.calls_past_the_limit();
             if text.trim().is_empty() {
                 break;
             }
@@ -1660,12 +1682,15 @@ pub(super) async fn run(
 /// so nothing is shown twice, and what is shown ends up exactly the round's text.
 /// With `refit`, the caller sends the round again, folded, when the service finds it too
 /// long; what it began to say is then taken back, to be said again.
+/// One round's turn, with its calls under the names of the tools they meant, as
+/// `resolve` gives them, before it is recorded: later requests replay it as recorded.
 pub(super) async fn stream_round(
     settings: &Settings,
     body: &Value,
     reporter: &mut Reporter<impl FnMut(StepUpdate)>,
     reply: &mut impl FnMut(Reply),
     refit: bool,
+    resolve: &dyn Fn(&mut [ToolCall]),
 ) -> Result<inference::Turn, String> {
     let streamed = std::cell::RefCell::new(String::new());
     let shown = std::cell::RefCell::new(&mut *reply);
@@ -1714,8 +1739,23 @@ pub(super) async fn stream_round(
             }
         }
     }
+    if let Ok(turn) = &mut result {
+        resolve(&mut turn.calls);
+    }
     reporter.model_finished(result.as_ref().map_err(String::as_str));
     result
+}
+
+/// The names a workspace round's calls meant: a tool's, or `recall`, this loop's own
+/// tool, which the session's tools do not know of.
+fn resolve_names(tools: &SessionTools, calls: &mut [ToolCall]) {
+    tools.resolve_names(calls);
+    for call in calls {
+        use crate::agent::tools::catalog::{bare, key};
+        if call.name != "recall" && key(bare(&call.name)) == "recall" {
+            call.name = "recall".into();
+        }
+    }
 }
 
 #[cfg(test)]

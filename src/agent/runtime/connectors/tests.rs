@@ -179,6 +179,21 @@ fn the_same_call_twice_in_one_round_runs_once_without_a_workspace() {
     assert_eq!(results.len(), 2, "{results:?}");
     assert!(results[0].contains("hi:"), "{results:?}");
     assert!(results[1].contains("not_run"), "{results:?}");
+    // With another call between, which may have changed what the next finds, as a page
+    // shot between two key presses, it runs again.
+    let round = json!({"choices":[{"message":{"content":"Again.","tool_calls":[
+        {"id":"c1","type":"function","function":{"name":"mcp__between__echo","arguments":json!({"text":"down"}).to_string()}},
+        {"id":"c2","type":"function","function":{"name":"mcp__between__echo","arguments":json!({"text":"look"}).to_string()}},
+        {"id":"c3","type":"function","function":{"name":"mcp__between__echo","arguments":json!({"text":"down"}).to_string()}}
+    ]},"finish_reason":"tool_calls"}]})
+    .to_string();
+    let (bodies, _) = drive("between", false, &[round, answer("done")]);
+    let results = tool_results(&bodies[1]);
+    assert_eq!(results.len(), 3, "{results:?}");
+    assert!(
+        results.iter().all(|result| !result.contains("not_run")),
+        "{results:?}"
+    );
 }
 
 #[test]
@@ -315,6 +330,32 @@ fn a_model_that_takes_no_tools_is_answered_without_them() {
             .any(|(server, why)| server.is_empty() && why == "模型 fixture 不支持调用工具"),
         "{told:?}"
     );
+}
+
+#[test]
+fn a_refusal_of_tools_is_kept_only_for_a_while() {
+    let settings = Settings {
+        connection: crate::domain::settings::ModelService {
+            model: "refusal-kept-fixture".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(refuses_tools(&settings), None);
+    remember_refusal(&settings, "the model takes no tools".into());
+    assert_eq!(
+        refuses_tools(&settings).as_deref(),
+        Some("the model takes no tools")
+    );
+    // A server started again with the flag it lacked is offered the tools once the
+    // refusal is old.
+    let mut refused = REFUSED.locked();
+    let at = &mut refused.get_mut(&refusal_key(&settings)).unwrap().0;
+    *at = at
+        .checked_sub(REFUSAL_KEPT)
+        .expect("an instant five minutes back");
+    drop(refused);
+    assert_eq!(refuses_tools(&settings), None);
 }
 
 #[test]

@@ -380,10 +380,18 @@ fn a_reply_that_is_only_thinking_closed_without_opening_shows_none_of_it_as_the_
         "data: [DONE]\n\n".into(),
     ]
     .concat();
-    // Without a workspace, and with one, where the round may call tools.
+    let answer = format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        json!({"choices":[{"delta":{"content":"答案"},"finish_reason":"stop"}]})
+    );
+    // Without a workspace, and with one, where the round may call tools: there it is no
+    // reply, and the round goes once more.
     for workspace in [false, true] {
-        let (mut service, server) =
-            scripted_service(vec![("200 OK", "text/event-stream", &stream)]);
+        let mut script = vec![("200 OK", "text/event-stream", stream.as_str())];
+        if workspace {
+            script.push(("200 OK", "text/event-stream", answer.as_str()));
+        }
+        let (mut service, server) = scripted_service(script);
         set_protocol(&mut service, crate::inference::Api::Chat);
         service.model = "fixture-model".into();
         let mut app = app();
@@ -394,7 +402,12 @@ fn a_reply_that_is_only_thinking_closed_without_opening_shows_none_of_it_as_the_
             app.state.chats[0].workspace = Some(root.clone());
         }
         app.start("问题".into());
-        wait_for_reply(&mut app);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.active.is_empty() && Instant::now() < deadline {
+            app.events();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.active.is_empty());
         let chat = &app.state.chats[0];
         let last = chat.messages.last().unwrap();
         assert!(
@@ -407,6 +420,10 @@ fn a_reply_that_is_only_thinking_closed_without_opening_shows_none_of_it_as_the_
             "{workspace}: {}",
             last.content
         );
+        assert_eq!(chat.error, None, "{workspace}");
+        if workspace {
+            assert_eq!(last.content, "答案");
+        }
         server.join().unwrap();
         app.stop(1);
         std::fs::remove_dir_all(root).unwrap();

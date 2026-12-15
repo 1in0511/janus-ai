@@ -46,6 +46,21 @@ fn drive_model(
     transcript: Vec<Message>,
     files: &[(&str, &str)],
 ) -> (Result<String, String>, Vec<Value>) {
+    let (result, sent, _) = drive_recorded(model, script, transcript, files);
+    (result, sent)
+}
+
+/// As `drive_model`, with the steps the run recorded.
+fn drive_recorded(
+    model: &str,
+    script: Vec<String>,
+    transcript: Vec<Message>,
+    files: &[(&str, &str)],
+) -> (
+    Result<String, String>,
+    Vec<Value>,
+    Vec<crate::domain::execution::Step>,
+) {
     let root = tempfile::tempdir().unwrap();
     for (name, content) in files {
         std::fs::write(root.path().join(name), content).unwrap();
@@ -64,6 +79,7 @@ fn drive_model(
         .enable_all()
         .build()
         .unwrap();
+    let mut steps = Vec::new();
     let result = runtime.block_on(async {
         tools.prepare().await?;
         let prepared = crate::agent::context::prepare_messages(
@@ -72,7 +88,7 @@ fn drive_model(
             Some(&workspace),
             Some(&tools),
         )?;
-        let mut reporter = Reporter::new(|_| {});
+        let mut reporter = Reporter::new(|step| step.record(&mut steps));
         let mut out = String::new();
         run(
             &settings,
@@ -91,7 +107,7 @@ fn drive_model(
         .await
         .map(|()| out)
     });
-    (result, bodies(&server.join().unwrap()))
+    (result, bodies(&server.join().unwrap()), steps)
 }
 
 fn messages_of(body: &Value) -> Vec<Value> {
@@ -1223,6 +1239,38 @@ fn calls_a_failed_model_call_announced_are_closed_as_not_run() {
 }
 
 #[test]
+fn calls_past_the_round_limit_are_recorded_as_not_run() {
+    use crate::domain::execution::{Step, StepStatus};
+    use crate::inference::TurnProgress;
+    let mut steps: Vec<Step> = Vec::new();
+    let mut reporter = Reporter::new(|step| step.record(&mut steps));
+    reporter.model_started(1);
+    let asked = ToolCall {
+        index: 0,
+        id: "c".into(),
+        name: "read_file".into(),
+        arguments: r#"{"path":"a.txt"}"#.into(),
+    };
+    reporter.progress(TurnProgress::ToolPreparing(asked.clone()));
+    let turn = crate::inference::Turn {
+        calls: vec![asked],
+        ..Default::default()
+    };
+    reporter.model_finished(Ok(&turn));
+    reporter.calls_past_the_limit();
+    drop(reporter);
+    // A later request tells the model the call did not run, not that it may have been
+    // cut off after doing something.
+    let tool = steps
+        .iter()
+        .rfind(|step| step.id.starts_with("tool:"))
+        .unwrap();
+    assert_eq!(tool.status, StepStatus::Failed);
+    assert!(tool.result_confirmed);
+    assert!(tool.output.contains("not_run"), "{}", tool.output);
+}
+
+#[test]
 fn a_quiet_process_polled_round_after_round_is_not_called_a_repeat() {
     let poll = ToolCall {
         index: 0,
@@ -1322,14 +1370,18 @@ fn folded_calls_name_their_page_query_or_file() {
 /// that continues it, but its text stays one `recall` or search away.
 #[test]
 fn the_files_of_an_earlier_request_stay_within_recall() {
+    // Kept on disk, as a chat keeps them, and read only when needed.
+    let folder = crate::workspace::fixture();
+    let kept = folder.join("spec-file");
+    std::fs::write(&kept, "The server listens on 8123").unwrap();
     let mut first = Message::text(Role::User, "implement the spec\n\n[Sent files: spec.txt]");
     first.attachments.push(Attachment {
         id: "spec".into(),
         name: "spec.txt".into(),
         media_type: "text/plain".into(),
         byte_len: 26,
-        path: None,
-        data: Some(std::sync::Arc::from(&b"The server listens on 8123"[..])),
+        path: Some(std::sync::Arc::new(kept)),
+        data: None,
     });
     let transcript = vec![
         first,
@@ -1357,6 +1409,7 @@ fn the_files_of_an_earlier_request_stay_within_recall() {
     assert!(!first_request.contains("listens on"), "{first_request}");
     let found: Value = serde_json::from_str(&tool_results(&sent[1]).pop().unwrap()).unwrap();
     assert_eq!(found["matches"][0]["ref"], "request:0/tool:0", "{found}");
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// Requests that only say to go on leave the task they go on with in full, its lists
@@ -1452,4 +1505,32 @@ fn a_call_cut_off_by_the_output_limit_is_told_to_write_in_parts_without_asking_a
             && (results[1].contains("输出上限") || results[1].contains("output limit")),
         "{results:?}"
     );
+}
+
+#[test]
+fn a_round_is_recorded_with_the_names_its_calls_meant() {
+    // Later requests replay the recorded rounds: a name the model wrote around a tool's
+    // own is kept as the tool's, as the call ran.
+    let script = vec![
+        call("functions.ReadFile", json!({"path":"a.txt"})),
+        call("functions.Recall", json!({"ref":"tool:0"})),
+        answer("ok"),
+    ];
+    let (result, _, steps) = drive_recorded(
+        "fixture",
+        script,
+        vec![Message::text(Role::User, "read")],
+        &[("a.txt", "x\n")],
+    );
+    assert_eq!(result.unwrap(), "ok");
+    let recorded = |id: &str| {
+        let step = steps.iter().rfind(|step| step.id == id).unwrap();
+        let turn = step.turn.as_ref().unwrap();
+        turn.calls
+            .iter()
+            .map(|call| call.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(recorded("model:1"), ["read_file"]);
+    assert_eq!(recorded("model:2"), ["recall"]);
 }

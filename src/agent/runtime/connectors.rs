@@ -38,7 +38,9 @@ pub(super) async fn run(
     reporter: &mut Reporter<impl FnMut(StepUpdate)>,
     reply: &mut impl FnMut(Reply),
 ) -> Result<Outcome, String> {
-    if refuses_tools(settings) {
+    // Each request that goes without the tools says why, as the first did.
+    if let Some(why) = refuses_tools(settings) {
+        crate::agent::mcp::went_without_tools(&tools.mcp_root(), why);
         return Ok(Outcome::NoTools);
     }
     let specs: Vec<Value> = tools
@@ -70,7 +72,7 @@ pub(super) async fn run(
             None
         };
         let mut refitted = false;
-        let (mut turn, estimate) = loop {
+        let (turn, estimate) = loop {
             let (body, estimate) = loop {
                 let mut body = match closing {
                     Some(note) => {
@@ -95,13 +97,17 @@ pub(super) async fn run(
                 }
             };
             reporter.model_started(round);
-            match stream_round(settings, &body, reporter, reply, !refitted).await {
+            match stream_round(settings, &body, reporter, reply, !refitted, &|calls| {
+                tools.resolve_names(calls)
+            })
+            .await
+            {
                 Ok(turn) => break (turn, estimate),
                 // A model that takes no tools says so at once; the request goes again without.
                 Err(error) if round == 1 && tools_refused(&error) => {
-                    remember_refusal(settings);
                     crate::trace::event(|| json!({"event":"tools_refused","error":error}));
-                    // Said once: later requests to the model go without the tools at once.
+                    // Later requests to the model go without the tools at once, for a
+                    // while: a server started again with the flag it lacked takes them.
                     let model = &settings.model;
                     let why = match server_flag_hint(&error) {
                         Some(hint) => tf!(
@@ -113,6 +119,7 @@ pub(super) async fn run(
                             "the model {model} does not take tools"
                         ),
                     };
+                    remember_refusal(settings, why.clone());
                     crate::agent::mcp::went_without_tools(&tools.mcp_root(), why);
                     return Ok(Outcome::NoTools);
                 }
@@ -142,7 +149,6 @@ pub(super) async fn run(
                 usage: super::super::context::turn_usage(settings, &turn, estimate, false),
             });
         }
-        tools.resolve_names(&mut turn.calls);
         if turn.calls.is_empty() {
             if let Err(error) = turn.validate_tool_text() {
                 // Tool markup printed as prose is not a reply; it leaves nothing behind.
@@ -156,10 +162,7 @@ pub(super) async fn run(
         if last {
             // The last round still asked for tools. Its calls are not run; whatever it
             // said, already shown, is the reply.
-            reporter.calls_not_run(t!(
-                "已到本次请求的轮数上限，这次调用没有执行",
-                "The request reached its round limit, so this call did not run"
-            ));
+            reporter.calls_past_the_limit();
             if turn.text.trim().is_empty() {
                 break;
             }
@@ -168,11 +171,10 @@ pub(super) async fn run(
         let mut results = Vec::new();
         let mut images = Vec::new();
         for (position, call) in turn.calls.iter().enumerate() {
-            // The same call twice in one round runs once, as with a workspace.
-            if turn.calls[..position]
-                .iter()
-                .any(|earlier| same_call(earlier, call))
-            {
+            // The same call twice in a row runs once, as with a workspace, where any
+            // MCP call between may change what the next finds: a key pressed, a page
+            // shot, and the key pressed again runs it twice.
+            if position > 0 && same_call(&turn.calls[position - 1], call) {
                 reporter.tool_started(call);
                 let output = json!({
                     "not_run": "The same call ran earlier in this round; its result is that one's."
@@ -247,20 +249,32 @@ pub(super) async fn run(
     ))
 }
 
-/// Models that refused tools in this run of Janus, by service address and model.
-static REFUSED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+/// How long a model that refused tools is asked without them before it is offered them
+/// again.
+const REFUSAL_KEPT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Models that refused tools lately, by service address and model: when, and why.
+type Refusals = std::collections::HashMap<String, (std::time::Instant, String)>;
+static REFUSED: std::sync::LazyLock<std::sync::Mutex<Refusals>> =
     std::sync::LazyLock::new(Default::default);
 
 fn refusal_key(settings: &Settings) -> String {
     format!("{} {}", settings.connection.base_url, settings.model)
 }
 
-fn refuses_tools(settings: &Settings) -> bool {
-    REFUSED.locked().contains(&refusal_key(settings))
+/// Why the model refused tools, while that is recent.
+fn refuses_tools(settings: &Settings) -> Option<String> {
+    let mut refused = REFUSED.locked();
+    refused.retain(|_, (at, _)| at.elapsed() < REFUSAL_KEPT);
+    refused
+        .get(&refusal_key(settings))
+        .map(|(_, why)| why.clone())
 }
 
-fn remember_refusal(settings: &Settings) {
-    REFUSED.locked().insert(refusal_key(settings));
+fn remember_refusal(settings: &Settings, why: String) {
+    REFUSED
+        .locked()
+        .insert(refusal_key(settings), (std::time::Instant::now(), why));
 }
 
 /// Whether a service refused the request because the model takes no tools, as Ollama

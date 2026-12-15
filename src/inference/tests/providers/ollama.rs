@@ -107,3 +107,13 @@ fn ollama_byte_fragmentation_keeps_thinking_out_of_text_and_requires_done() {
         Some("输入 12 tokens · 输出 5 tokens")
     );
 }
+
+#[test]
+fn ollama_says_how_much_of_the_prompt_its_cache_held() {
+    let mut decoder = Decoder::new(Api::Ollama);
+    let source = "{\"message\":{\"content\":\"ok\"},\"done\":true,\"prompt_eval_count\":900,\"prompt_eval_cached_count\":850,\"eval_count\":5}\n";
+    let text: String = decoder.feed(source.as_bytes()).unwrap().concat();
+    let turn = decoder.into_turn(text).validate().unwrap();
+    assert_eq!(turn.usage.input_tokens(), Some(900));
+    assert_eq!(turn.usage.cached_tokens(), Some(850));
+}

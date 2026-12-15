@@ -51,7 +51,8 @@ fn call_id(service: &str) -> String {
 fn usage(api: Api, value: &Value) -> Value {
     match api {
         Api::Ollama => {
-            json!({"prompt_tokens":value["prompt_eval_count"],"completion_tokens":value["eval_count"]})
+            // Since Ollama 0.33.3 the prompt's count names the part its cache held.
+            json!({"prompt_tokens":value["prompt_eval_count"],"prompt_tokens_details":{"cached_tokens":value["prompt_eval_cached_count"]},"completion_tokens":value["eval_count"]})
         }
         Api::Gemini => {
             let u = &value["usageMetadata"];

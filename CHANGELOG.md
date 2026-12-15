@@ -176,6 +176,14 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A workspace chat whose first request is refused as too long by the service goes once more with less of the earlier exchanges, and the count is corrected for the next request; before, it failed the same way each time it was sent again.
+- A file attached to an earlier request in a workspace chat is read again when the model recalls it after Janus restarts, instead of being found empty; a file that is gone says so.
+- In a workspace chat, a streamed reply that holds only thinking or blank lines is treated as no reply and asked again, as an empty one already was, instead of ending the request with nothing said.
+- A model that refused tools is offered them again after five minutes, so a server restarted with the setting it lacked takes them without restarting Janus, and each request that goes without them says why.
+- In a chat with connectors, a call repeated with another between them, such as pressing a key, taking a screenshot and pressing it again, runs each time; only the same call twice in a row runs once.
+- Calls a request makes after reaching its round limit are kept as not run, so a later request does not take them for calls that may have been cut off partway.
+- A tool call the model named with a namespace or another case is kept under the tool's own name, so later requests replay it as it ran.
+- Ollama's count of prompt tokens served from its cache is shown with the usage.
 - A history file gone or found empty while its attachment files are still there is no longer read as a fresh start, which swept every attachment away on the next start; it is told as the missing file with daily copies beside it is, and can be set aside with its files kept. A history too big for daily copies, or on a disk too full for them, was not covered before.
 - Importing a ChatGPT, Claude or Janus file of more than 10,000 chats brings in the newest 10,000 and says how many older ones stayed out, instead of importing nothing.
 - A message in a Claude export with more than 8 attachments keeps the rest as text in the message instead of leaving them out without a word.

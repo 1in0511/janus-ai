@@ -209,12 +209,33 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
     /// Closes the tool calls the current model call announced that never ran, saying
     /// why. Left running, they would read as stopped by the user once the request ends.
     pub(crate) fn calls_not_run(&mut self, detail: &str) {
+        self.close_previews(detail, None);
+    }
+
+    /// The calls of the round the request's round limit stopped, which did not run: so
+    /// recorded, that a later request tells the model they did not run rather than that
+    /// they may have been cut off after doing something.
+    pub(crate) fn calls_past_the_limit(&mut self) {
+        self.close_previews(
+            t!(
+                "已到本次请求的轮数上限，这次调用没有执行",
+                "The request reached its round limit, so this call did not run"
+            ),
+            Some("The request reached its round limit before this call, so it did not run."),
+        );
+    }
+
+    fn close_previews(&mut self, detail: &str, not_run: Option<&str>) {
         let prefix = format!("{}:", self.model_id.replacen("model:", "tool:", 1));
         for step in self.steps.values_mut() {
             let preview = step.id.strip_prefix(&prefix).is_some_and(|index| {
                 !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
             });
             if preview && step.status == StepStatus::Running {
+                if let Some(not_run) = not_run {
+                    step.output = serde_json::json!({ "not_run": not_run }).to_string();
+                    step.result_confirmed = true;
+                }
                 step.finish(StepStatus::Failed, detail);
                 (self.emit)(step.clone().into());
             }
