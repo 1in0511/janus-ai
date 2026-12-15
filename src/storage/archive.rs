@@ -186,8 +186,9 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 pub(crate) fn import_into(path: &Path, database: &Path) -> Result<ImportedChats, String> {
-    let mut file =
-        fs::File::open(path).map_err(|_| t!("无法打开对话文件", "Could not open the chat file"))?;
+    // A named pipe picked by mistake is read as empty rather than waited on.
+    let mut file = crate::workspace::open_any_to_read(path)
+        .map_err(|_| t!("无法打开对话文件", "Could not open the chat file"))?;
     let mut start = [0; 4];
     let zipped = file.read_exact(&mut start).is_ok() && start == *b"PK\x03\x04";
     // An export's ZIP file holds every picture of the account; only its

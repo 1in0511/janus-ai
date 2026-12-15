@@ -27,7 +27,8 @@ pub(crate) fn import(path: &Path) -> Result<Settings, String> {
         )
         .into()
     };
-    let file = std::fs::File::open(path)
+    // A named pipe picked by mistake is read as empty rather than waited on.
+    let file = crate::workspace::open_any_to_read(path)
         .map_err(|_| t!("无法打开设置文件", "Could not open the settings file"))?;
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1)
@@ -174,6 +175,29 @@ mod tests {
         bytes.extend(std::fs::read(&path).unwrap());
         std::fs::write(&path, bytes).unwrap();
         assert_eq!(import(&path).unwrap().instructions, "Answer briefly.");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Picked in a file dialog by mistake, a named pipe is refused without
+    /// waiting for something to write to it.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_picked_to_import_is_not_waited_on() {
+        let folder = folder();
+        let pipe = folder.join("pipe");
+        let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (send, answer) = std::sync::mpsc::channel();
+        let database = folder.join("state.sqlite3");
+        std::thread::spawn(move || {
+            let settings = import(&pipe).err();
+            let chats = crate::storage::archive::import_into(&pipe, &database).err();
+            let _ = send.send((settings, chats));
+        });
+        let (settings, chats) = answer
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("refused at once");
+        assert!(settings.is_some() && chats.is_some());
         std::fs::remove_dir_all(folder).unwrap();
     }
 
