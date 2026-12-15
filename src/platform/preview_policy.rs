@@ -17,9 +17,50 @@ pub(crate) fn sandbox_html(request: &PreviewRequest) -> String {
     )
 }
 
+/// The most a page given to WebView2 as text can be (it refuses past 2 MB, counted
+/// in UTF-16), with room for the policy and title.
+#[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
+pub(crate) const MAX_PAGE_BYTES: usize = 900 * 1024;
+
+/// The page a wry preview loads: the request's under the policy, or, past `limit`
+/// bytes, a note that sends the user to the browser. A page refused outright would
+/// leave the last one shown.
+#[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
+pub(crate) fn page_within(request: &PreviewRequest, limit: usize) -> String {
+    let page = sandbox_html(request);
+    if page.len() <= limit {
+        return page;
+    }
+    let note = t!(
+        "这个页面无法在这里预览，可以点“浏览器”打开它。",
+        "This page can't be previewed here; use Browser to open it."
+    );
+    sandbox_html(&PreviewRequest {
+        title: request.title.clone(),
+        html: format!("<p style=\"font:14px system-ui,sans-serif;margin:16px\">{note}</p>"),
+        region: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_too_large_to_load_is_a_note_instead() {
+        let request = |html: String| PreviewRequest {
+            title: "page".into(),
+            html,
+            region: None,
+        };
+        let small = request("<p>hello</p>".into());
+        assert_eq!(page_within(&small, MAX_PAGE_BYTES), sandbox_html(&small));
+        let large = request(format!("<p>{}</p>", "x".repeat(MAX_PAGE_BYTES)));
+        let page = page_within(&large, MAX_PAGE_BYTES);
+        assert!(page.len() < 4096, "{}", page.len());
+        assert!(page.contains("无法在这里预览"), "{page}");
+        assert!(page.contains("Content-Security-Policy"));
+    }
 
     #[test]
     fn the_policy_comes_first_and_the_title_cannot_close_it() {

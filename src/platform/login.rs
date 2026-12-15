@@ -142,15 +142,10 @@ fn read() -> Option<HashMap<String, String>> {
 
 #[cfg(unix)]
 fn read_from(shell: &str) -> Option<HashMap<String, String>> {
-    use std::{io::Read, os::unix::process::CommandExt};
-    let marker = "__JANUS_ENV__";
     let name = std::path::Path::new(shell)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    // Nushell has an `env` of its own; `^` runs the program.
-    let env = if name == "nu" { "^env" } else { "env" };
-    let print = format!("printf '{marker}'; {env} -0; printf '{marker}'");
     let arguments: &[&str] = match name {
         // csh and tcsh take -l only alone; -c reads their rc files.
         "csh" | "tcsh" => &["-c"],
@@ -158,6 +153,36 @@ fn read_from(shell: &str) -> Option<HashMap<String, String>> {
         "pwsh" | "pwsh-preview" => &["-l", "-c"],
         _ => &["-i", "-l", "-c"],
     };
+    match read_with(shell, name, arguments) {
+        Ended::Read(environment) => Some(environment),
+        // An interactive start-up that hands over to another program, as `exec tmux` or
+        // `exec fish` in .zshrc does, ends without a word; the login files alone still
+        // set PATH, Homebrew's included.
+        Ended::Unread if arguments[0] == "-i" => match read_with(shell, name, &["-l", "-c"]) {
+            Ended::Read(environment) => Some(environment),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// How reading a shell's environment ended.
+#[cfg(unix)]
+enum Ended {
+    Read(HashMap<String, String>),
+    /// The shell ended, or printed, with no environment.
+    Unread,
+    /// It was still starting when given up on.
+    TimedOut,
+}
+
+#[cfg(unix)]
+fn read_with(shell: &str, name: &str, arguments: &[&str]) -> Ended {
+    use std::{io::Read, os::unix::process::CommandExt};
+    let marker = "__JANUS_ENV__";
+    // Nushell has an `env` of its own; `^` runs the program.
+    let env = if name == "nu" { "^env" } else { "env" };
+    let print = format!("printf '{marker}'; {env} -0; printf '{marker}'");
     let mut command = std::process::Command::new(shell);
     command
         .args(arguments)
@@ -174,8 +199,12 @@ fn read_from(shell: &str) -> Option<HashMap<String, String>> {
             Ok(())
         });
     }
-    let mut child = command.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
+    let Ok(mut child) = command.spawn() else {
+        return Ended::Unread;
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        return Ended::Unread;
+    };
     let (send, receive) = std::sync::mpsc::channel();
     let _ = std::thread::Builder::new()
         .name("login-environment-reader".into())
@@ -200,12 +229,18 @@ fn read_from(shell: &str) -> Option<HashMap<String, String>> {
         libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
     }
     let _ = child.wait();
-    let text = text?;
+    let Some(text) = text else {
+        return Ended::TimedOut;
+    };
     // A shell that failed before printing the environment, or printed none, is not
     // taken as one with no variables at all.
-    (text.matches(marker).count() >= 2)
+    match (text.matches(marker).count() >= 2)
         .then(|| parse(&text, marker))
         .filter(|environment| environment.contains_key("PATH"))
+    {
+        Some(environment) => Ended::Read(environment),
+        None => Ended::Unread,
+    }
 }
 
 #[cfg(not(unix))]
@@ -243,6 +278,26 @@ mod tests {
         assert!(environment.contains_key("PATH"), "{environment:?}");
         // A shell that prints nothing is not taken for an empty environment.
         assert!(super::read_from("/usr/bin/true").is_none());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_shell_whose_interactive_start_up_hands_over_is_read_as_a_login_shell() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("janus-test-login-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // As a .zshrc that does `exec tmux` ends at once with no terminal.
+        let shell = folder.join("handing-sh");
+        std::fs::write(
+            &shell,
+            "#!/bin/sh\ncase \"$1\" in -i) exit 1;; esac\nexec /bin/sh \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let environment = super::read_from(shell.to_str().unwrap());
+        std::fs::remove_dir_all(&folder).unwrap();
+        let environment = environment.expect("the login files' environment");
+        assert!(environment.contains_key("PATH"), "{environment:?}");
     }
 
     #[test]

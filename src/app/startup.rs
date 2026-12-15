@@ -68,6 +68,8 @@ impl JanusApp {
             context.request_repaint();
         });
         let settings_draft = state.settings.clone();
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        crate::platform::dialogs::open_over(cc);
         let mut app = Self {
             #[cfg(target_os = "macos")]
             resize_repaint: Some(crate::platform::macos::ResizeRepaint::new(cc)?),

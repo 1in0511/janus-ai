@@ -176,6 +176,12 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Importing settings keeps each service's chosen model, the models it lists and their reasoning efforts as the file has them; they were cleared, or replaced by this computer's, when a service here had the same number.
+- A settings file saved again by an editor with a byte order mark is read; one from a newer Janus, or damaged, says so instead of "not a settings file".
+- Janus says why it cannot start when its data folder cannot be made or locked, as on a read-only or network volume; it closed without a word.
+- The PATH and variables from your login files are read when your interactive shell start-up hands over to another program, as `exec tmux` in `.zshrc` does; MCP servers and tools then could not find their programs.
+- File dialogs on Windows and Linux open over Janus's window, so one cannot fall behind it.
+- On Windows and Linux, an HTML or SVG preview too large to show inside Janus says so and points to the browser; it could leave the previous preview shown, or turn previews off.
 - A chat with pictures in it can go on with a model that reads no pictures: those sent before go as a note. They went again, and the service refused every later message in the chat.
 - A chat whose workspace was removed keeps what you answered to the model's questions; with no MCP tools on, the answers were left out of later requests.
 - A message queued in a chat goes to that chat's model and service when its reply ends, even with another chat open meanwhile; it went to the open chat's, sending the conversation to a service it had not been sent to. The links it reads are searched for with its own model too.

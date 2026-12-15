@@ -218,6 +218,13 @@ impl JanusApp {
     }
 
     pub(super) fn save_settings(&mut self) {
+        self.store_settings(false);
+    }
+
+    /// Saves the draft. Each service's models and reasoning, which the app keeps current
+    /// while the draft waits, carry over to it, unless the draft was read from a file:
+    /// its services' are what the user brought, however their ids match these.
+    pub(super) fn store_settings(&mut self, imported: bool) {
         if self.settings_changed_at.take().is_none() {
             return;
         }
@@ -242,7 +249,10 @@ impl JanusApp {
         let mut next = self.settings_draft.clone();
         next.chat_model.clone_from(&self.state.settings.chat_model);
         next.normalize();
-        for service in std::iter::once(&mut next.connection).chain(&mut next.other_services) {
+        for service in std::iter::once(&mut next.connection)
+            .chain(&mut next.other_services)
+            .filter(|_| !imported)
+        {
             if let Some(previous) = self
                 .state
                 .settings

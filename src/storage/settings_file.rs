@@ -36,7 +36,9 @@ pub(crate) fn import(path: &Path) -> Result<Settings, String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(not_settings());
     }
-    let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| not_settings())?;
+    // Saved again by an editor or PowerShell 5, the file may start with a byte order mark.
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let mut value: Value = serde_json::from_slice(text).map_err(|_| not_settings())?;
     if value["format"] != FORMAT {
         return Err(not_settings());
     }
@@ -47,8 +49,22 @@ pub(crate) fn import(path: &Path) -> Result<Settings, String> {
             "The settings file comes from a newer Janus (format {version}); update Janus first"
         ));
     }
+    // A newer Janus may name a service type or choice this one does not know, in a file
+    // of the same format.
     let mut settings: Settings =
-        serde_json::from_value(value["settings"].take()).map_err(|_| not_settings())?;
+        serde_json::from_value(value["settings"].take()).map_err(|error| {
+            if error.to_string().starts_with("unknown variant") {
+                tf!(
+                    "设置文件来自更新版本的 Janus，这个版本读不了（{error}），请先升级",
+                    "The settings file comes from a newer Janus, which this one cannot read ({error}); update Janus first"
+                )
+            } else {
+                tf!(
+                    "Janus 设置文件已损坏：{error}",
+                    "The Janus settings file is damaged: {error}"
+                )
+            }
+        })?;
     // A file edited by hand may give two services one id; each keeps its own.
     let mut seen = HashSet::new();
     let mut next = settings
@@ -129,11 +145,35 @@ mod tests {
                 r#"{"format":"janus-settings","version":2,"settings":{}}"#,
                 "更新版本",
             ),
+            (
+                r#"{"format":"janus-settings","version":1,"settings":{"provider":"future-cloud"}}"#,
+                "更新版本",
+            ),
+            (
+                r#"{"format":"janus-settings","version":1,"settings":{"other_services":7}}"#,
+                "设置文件已损坏",
+            ),
         ] {
             std::fs::write(&path, text).unwrap();
             let error = import(&path).err().unwrap();
             assert!(error.contains(expected), "{text}: {error}");
         }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_saved_again_with_a_byte_order_mark_is_read() {
+        let folder = folder();
+        let path = folder.join("Janus-settings.json");
+        let settings = Settings {
+            instructions: "Answer briefly.".into(),
+            ..Default::default()
+        };
+        export(&path, &settings).unwrap();
+        let mut bytes = b"\xEF\xBB\xBF".to_vec();
+        bytes.extend(std::fs::read(&path).unwrap());
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(import(&path).unwrap().instructions, "Answer briefly.");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

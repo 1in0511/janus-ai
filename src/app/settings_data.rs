@@ -254,7 +254,7 @@ impl JanusApp {
             self.settings_draft.localize_default_names();
         }
         self.settings_changed_at = Some(std::time::Instant::now());
-        self.save_settings();
+        self.store_settings(true);
         if !self.toast.as_ref().is_some_and(|toast| toast.error) {
             self.show_toast(t!("设置已导入", "Settings imported"), false);
         }

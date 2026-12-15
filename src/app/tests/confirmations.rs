@@ -1063,6 +1063,14 @@ fn imported_settings_replace_the_current_ones_once_confirmed() {
     // Nothing listens there, so listing its models fails at once.
     source.state.settings.connection.base_url = "http://127.0.0.1:9/v1".into();
     source.state.settings.connection.api_key = "other-key".into();
+    // The service's models and their efforts come along, though this app has a service
+    // of the same number with other details.
+    source.state.settings.connection.model = "their-model".into();
+    source.state.settings.connection.known_models = vec!["their-model".into()];
+    source.state.settings.connection.reasoning.insert(
+        "their-model".into(),
+        crate::domain::settings::ReasoningEffort::High,
+    );
     source.state.settings.prompts = vec![crate::domain::settings::SavedPrompt {
         name: "review".into(),
         prompt: "Review this".into(),
@@ -1116,6 +1124,12 @@ fn imported_settings_replace_the_current_ones_once_confirmed() {
     app.confirm_pending();
     assert_eq!(app.state.settings.instructions, "Edited before export");
     assert_eq!(app.state.settings.api_key, "other-key");
+    assert_eq!(app.state.settings.connection.model, "their-model");
+    assert_eq!(app.state.settings.connection.known_models, ["their-model"]);
+    assert_eq!(
+        app.state.settings.connection.reasoning.get("their-model"),
+        Some(&crate::domain::settings::ReasoningEffort::High)
+    );
     assert_eq!(app.state.settings.prompts.len(), 1);
     assert!(app.settings_draft == app.state.settings);
     assert_eq!(app.state.chats[0].draft, "保留的对话草稿");

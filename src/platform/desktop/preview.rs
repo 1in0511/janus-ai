@@ -1,4 +1,4 @@
-use crate::platform::preview_policy::sandbox_html;
+use crate::platform::preview_policy::{MAX_PAGE_BYTES, page_within};
 use crate::ui::content::PreviewRequest;
 use eframe::egui;
 use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
@@ -77,7 +77,15 @@ impl InlinePreview {
         if let Some(view) = &self.view {
             let _ = view.set_bounds(bounds);
             let _ = view.set_visible(true);
-            if self.html != request.html && view.load_html(&sandbox_html(request)).is_ok() {
+            // A page refused, as WebView2 refuses one too large, is said so in its place
+            // rather than tried again each frame over the one shown before.
+            if self.html != request.html {
+                if view
+                    .load_html(&page_within(request, MAX_PAGE_BYTES))
+                    .is_err()
+                {
+                    let _ = view.load_html(&page_within(request, 0));
+                }
                 self.html.clone_from(&request.html);
             }
         } else {
@@ -126,7 +134,7 @@ fn create(
     Ok(WebViewBuilder::new()
         .with_incognito(true)
         .with_bounds(bounds)
-        .with_html(sandbox_html(request))
+        .with_html(page_within(request, MAX_PAGE_BYTES))
         .with_navigation_handler(|url| url == "about:blank")
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .build_as_child(parent)?)

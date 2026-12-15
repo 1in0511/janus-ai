@@ -32,9 +32,27 @@ fn main() -> eframe::Result<()> {
     let folder = platform::open_folder::requested(std::env::args_os().skip(1));
     // One instance per data directory: a dev build with its own JANUS_DATA_DIR runs
     // beside the installed app, and never touches the installed app's directory.
-    let Some(_instance) = platform::single_instance::acquire(&janus::paths::data_directory())
-        .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?
-    else {
+    let smoke = std::env::args_os().skip(1).any(|arg| arg == "--smoke-ui");
+    // A data folder that cannot be made or locked, on a read-only or network volume,
+    // says so as a failed start does: launched from Finder or a menu, a message on
+    // standard error is never seen.
+    let instance = match platform::single_instance::acquire(&janus::paths::data_directory()) {
+        Ok(instance) => instance,
+        Err(error) => {
+            let folder = janus::paths::data_directory();
+            let folder = folder.display();
+            let error = eframe::Error::AppCreation(
+                tf!(
+                    "无法使用数据文件夹 {folder}：{error}",
+                    "Could not use the data folder {folder}: {error}"
+                )
+                .into(),
+            );
+            failed_to_start(&error, smoke);
+            return Err(error);
+        }
+    };
+    let Some(_instance) = instance else {
         // `janus <folder>` while Janus runs opens it there.
         let mut running = t!("Janus 已在运行。", "Janus is already running.").to_owned();
         if let Some(folder) = &folder {
@@ -65,7 +83,6 @@ fn main() -> eframe::Result<()> {
         platform::dialogs::alert(ui::identity::NAME, &running);
         return Ok(());
     };
-    let smoke = std::env::args_os().skip(1).any(|arg| arg == "--smoke-ui");
     if !smoke {
         platform::login::warm();
         platform::editors::warm();
@@ -124,19 +141,24 @@ fn main() -> eframe::Result<()> {
         }),
     );
     if let Err(error) = &result {
-        let error = error.to_string();
-        let message = match crash::startup_failed(&error) {
-            Ok(path) => tf!(
-                "{}\n\n详情已保存到 {}",
-                "{}\n\nThe details were saved to {}",
-                error,
-                path.display()
-            ),
-            Err(_) => error,
-        };
-        if !smoke {
-            platform::dialogs::alert(t!("Janus 无法启动", "Janus could not start"), &message);
-        }
+        failed_to_start(error, smoke);
     }
     result
+}
+
+/// Notes why Janus could not start, and tells the user where the details are.
+fn failed_to_start(error: &eframe::Error, smoke: bool) {
+    let error = error.to_string();
+    let message = match crash::startup_failed(&error) {
+        Ok(path) => tf!(
+            "{}\n\n详情已保存到 {}",
+            "{}\n\nThe details were saved to {}",
+            error,
+            path.display()
+        ),
+        Err(_) => error,
+    };
+    if !smoke {
+        platform::dialogs::alert(t!("Janus 无法启动", "Janus could not start"), &message);
+    }
 }
