@@ -11,6 +11,8 @@ pub(crate) enum Event {
         result: Result<Vec<crate::domain::attachment::Attachment>, String>,
         /// Text pasted to go as a file: put back in the message field if it cannot.
         pasted: Vec<String>,
+        /// Each file that could not be added with the others, and why.
+        skipped: Vec<String>,
     },
     /// The pages a message links to, read before it is sent.
     LinksRead {

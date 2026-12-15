@@ -1419,16 +1419,24 @@ fn continuing_in_one_chat_keeps_an_edit_open_in_another() {
     let mut app = app();
     exchanges(&mut app, 1);
     app.state.chats.push(crate::domain::Chat::new(2));
-    app.editing = Some(crate::ui::components::message_editor::MessageEdit {
-        chat: 2,
-        position: 0,
-        content: "draft".into(),
-        focus: false,
-    });
+    app.editing.insert(
+        2,
+        crate::ui::components::message_editor::MessageEdit {
+            chat: 2,
+            position: 0,
+            content: "draft".into(),
+            focus: false,
+        },
+    );
     app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
     app.continue_reply();
     assert_eq!(app.state.chats[0].messages[2].content, "继续");
-    assert!(app.editing.as_ref().is_some_and(|edit| edit.chat == 2));
+    assert!(
+        app.editing
+            .values()
+            .next()
+            .is_some_and(|edit| edit.chat == 2)
+    );
     app.stop(1);
 }
 

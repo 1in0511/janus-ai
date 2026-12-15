@@ -598,7 +598,7 @@ impl JanusApp {
                         None => self.chat_models.remove(&chat),
                     };
                 }
-                self.editing = None;
+                self.editing.remove(&chat);
                 self.restart_message(position, &content);
             }
         }

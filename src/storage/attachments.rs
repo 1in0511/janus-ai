@@ -37,19 +37,21 @@ impl Repository {
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or(t!("无法读取文件名", "Could not read the file name"))?;
-        let file =
-            fs::File::open(path).map_err(|_| tf!("无法打开 {name}", "Could not open {name}"))?;
-        if !file
-            .metadata()
-            .map_err(|_| t!("无法读取文件信息", "Could not read the file info"))?
-            .is_file()
-        {
+        // Looked at before it is opened: opening a named pipe waits for a writer.
+        let metadata =
+            fs::metadata(path).map_err(|_| tf!("无法打开 {name}", "Could not open {name}"))?;
+        if metadata.is_dir() {
             return Err(t!(
                 "请选择文件，不能添加文件夹",
                 "Choose a file; folders can't be added"
             )
             .into());
         }
+        if !metadata.is_file() {
+            return Err(tf!("{name} 不是普通文件", "{name} is not a regular file"));
+        }
+        let file =
+            fs::File::open(path).map_err(|_| tf!("无法打开 {name}", "Could not open {name}"))?;
         // A camera's photo may run past the size kept, and is made smaller below.
         let picture = name.rsplit_once('.').is_some_and(|(_, extension)| {
             matches!(

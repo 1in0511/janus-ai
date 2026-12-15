@@ -181,12 +181,15 @@ fn a_message_can_wait_for_the_reply_and_goes_out_when_it_finishes() {
     app.state.selected = Some(2);
     app.focus_input = false;
     // An earlier message being edited stays open when it goes.
-    app.editing = Some(crate::ui::components::message_editor::MessageEdit {
-        chat: 1,
-        position: 0,
-        content: "Original, reworded".into(),
-        focus: false,
-    });
+    app.editing.insert(
+        1,
+        crate::ui::components::message_editor::MessageEdit {
+            chat: 1,
+            position: 0,
+            content: "Original, reworded".into(),
+            focus: false,
+        },
+    );
     (app.emit)(Event::Delta {
         chat: 1,
         request: 9,
@@ -201,7 +204,10 @@ fn a_message_can_wait_for_the_reply_and_goes_out_when_it_finishes() {
     assert!(app.send_after.is_empty());
     assert_eq!(app.active[&1].request, 10);
     assert_eq!(
-        app.editing.as_ref().map(|edit| edit.content.as_str()),
+        app.editing
+            .values()
+            .next()
+            .map(|edit| edit.content.as_str()),
         Some("Original, reworded")
     );
     assert!(
@@ -376,7 +382,7 @@ fn a_waiting_message_goes_once_the_attachments_added_meanwhile_are_in() {
     app.events();
     assert!(!app.active.contains_key(&1));
     assert!(app.send_after.contains(&1));
-    app.attachments_added(1, 0, Ok(Vec::new()), Vec::new());
+    app.attachments_added(1, 0, Ok(Vec::new()), Vec::new(), Vec::new());
     assert!(app.send_after.is_empty());
     assert_eq!(app.active[&1].request, 10);
     assert_eq!(
@@ -872,6 +878,63 @@ fn files_dropped_while_pages_are_read_are_added_after() {
 }
 
 #[test]
+fn files_dropped_together_are_added_but_the_one_that_cannot_be_is_named() {
+    let mut app = app();
+    let directory = attach_store(&mut app);
+    std::fs::create_dir_all(&directory).unwrap();
+    let note = directory.join("note.txt");
+    std::fs::write(&note, "hello").unwrap();
+    let animation = directory.join("anim.gif");
+    std::fs::write(
+        &animation,
+        b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00;",
+    )
+    .unwrap();
+    let context = egui::Context::default();
+    let drop = |app: &mut JanusApp, paths: &[&std::path::Path]| {
+        app.toast = None;
+        let dropped_files = paths
+            .iter()
+            .map(|path| egui::DroppedFile {
+                path: Some(path.to_path_buf()),
+                ..Default::default()
+            })
+            .collect();
+        let _ = context.run(
+            egui::RawInput {
+                dropped_files,
+                ..Default::default()
+            },
+            |context| app.dropped_attachments(context),
+        );
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.attachments_loading.contains(&1) && std::time::Instant::now() < until {
+            app.events();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.toast
+            .take()
+            .map(|toast| toast.message)
+            .unwrap_or_default()
+    };
+    let why = drop(&mut app, &[&note, &animation]);
+    let names: Vec<_> = app.state.chats[0]
+        .draft_attachments
+        .iter()
+        .map(|attachment| attachment.name.as_str())
+        .collect();
+    assert_eq!(names, ["note.txt"]);
+    assert!(why.starts_with("anim.gif："), "{why}");
+
+    // Alone, it is still named, and nothing is added.
+    app.state.chats[0].draft_attachments.clear();
+    let why = drop(&mut app, &[&animation]);
+    assert!(app.state.chats[0].draft_attachments.is_empty());
+    assert!(why.starts_with("anim.gif："), "{why}");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn interrupting_a_reply_with_a_message_that_links_a_page_stops_the_reply_first() {
     let page = "<html><head><title>Release notes</title></head>\
         <body><main><p>Cargo learned a new trick.</p></main></body></html>";
@@ -1147,7 +1210,7 @@ fn files_read_for_a_chat_before_it_was_deleted_do_not_end_the_wait_for_later_one
     // Others dropped since are read as a second load, which sending waits for.
     app.attachments_loading.insert(1);
     app.attachment_loads.insert(1, 2);
-    app.attachments_added(1, 1, Ok(Vec::new()), vec!["first".into()]);
+    app.attachments_added(1, 1, Ok(Vec::new()), vec!["first".into()], Vec::new());
     assert!(app.attachments_loading.contains(&1), "the wait goes on");
     let draft = app
         .state
@@ -1161,7 +1224,7 @@ fn files_read_for_a_chat_before_it_was_deleted_do_not_end_the_wait_for_later_one
         !draft.contains("first"),
         "nothing of the earlier load comes back"
     );
-    app.attachments_added(1, 2, Ok(Vec::new()), Vec::new());
+    app.attachments_added(1, 2, Ok(Vec::new()), Vec::new(), Vec::new());
     assert!(!app.attachments_loading.contains(&1));
 }
 

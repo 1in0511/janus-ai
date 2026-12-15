@@ -1,4 +1,4 @@
-use crate::domain::question::{Answer, QuestionPrompt, QuestionReply};
+use crate::domain::question::{Answer, MAX_ANSWER_CHARS, QuestionPrompt, QuestionReply};
 use crate::ui::{atoms::BottomSheet, layout::scroll, theme};
 use eframe::egui::{self, Align, Frame, Layout, Margin, ScrollArea, TextEdit};
 
@@ -59,11 +59,24 @@ pub(crate) fn show(context: &egui::Context, id: egui::Id, form: &mut QuestionFor
         ui.label(egui::RichText::new(title).strong());
         ui.add_space(16.);
         let header_height = ui.cursor().top() - start;
+        let footer_height = if !prompt.approval && filled(answers) {
+            let note = ui.fonts(|fonts| {
+                fonts.layout(
+                    left_out(),
+                    egui::TextStyle::Small.resolve(ui.style()),
+                    egui::Color32::PLACEHOLDER,
+                    ui.available_width(),
+                )
+            });
+            52. + note.size().y + ui.spacing().item_spacing.y
+        } else {
+            52.
+        };
         scroll::show(
             ui,
             "questions",
             ScrollArea::vertical()
-                .max_height((max_height - header_height - 52.).max(0.))
+                .max_height((max_height - header_height - footer_height).max(0.))
                 .auto_shrink([false, true]),
             |ui| {
                 if prompt.approval {
@@ -174,13 +187,27 @@ fn fields(ui: &mut egui::Ui, prompt: &QuestionPrompt, answers: &mut [Answer]) {
                                 )
                             })
                             .frame(false)
-                            .char_limit(16000)
+                            .char_limit(MAX_ANSWER_CHARS)
                             .desired_rows(2)
                             .desired_width(f32::INFINITY),
                     );
                 });
         });
     }
+}
+
+fn left_out() -> String {
+    tf!(
+        "回答最多 {MAX_ANSWER_CHARS} 个字符，超出的部分没有放进来。",
+        "Answers hold up to {MAX_ANSWER_CHARS} characters; the rest was left out."
+    )
+}
+
+/// Whether an answer holds all the field keeps.
+fn filled(answers: &[Answer]) -> bool {
+    answers
+        .iter()
+        .any(|answer| answer.text.chars().count() >= MAX_ANSWER_CHARS)
 }
 
 fn footer(ui: &mut egui::Ui, prompt: &QuestionPrompt, answers: &[Answer]) -> Action {
@@ -191,6 +218,18 @@ fn footer(ui: &mut egui::Ui, prompt: &QuestionPrompt, answers: &[Answer]) -> Act
             skipped: false,
         })
         .is_ok();
+    // The field keeps no more, and what was pasted past it is left out: said here,
+    // where it shows however long the answer is.
+    if filled(answers) {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(left_out())
+                    .small()
+                    .color(theme::palette(ui.ctx()).muted),
+            )
+            .wrap(),
+        );
+    }
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if ui
             .add_enabled(

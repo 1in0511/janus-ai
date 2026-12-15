@@ -232,3 +232,35 @@ fn every_approval_choice_fits_in_the_narrowest_window() {
     }
     crate::i18n::english_on_this_thread(false);
 }
+
+#[test]
+fn an_answer_pasted_past_the_limit_says_the_rest_was_left_out() {
+    let mut harness = Harness::new(
+        json!({"questions":[{"id":"log", "question":"Paste the log?", "options":[]}]}),
+        egui::vec2(320., 360.),
+    );
+    let output = harness.settle();
+    let note = "回答最多 16000 个字符，超出的部分没有放进来。";
+    let notes = |output: &egui::FullOutput| {
+        output
+            .shapes
+            .iter()
+            .filter(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == note))
+            .count()
+    };
+    assert_eq!(notes(&output), 0);
+    harness.frame(click(text_rect(&output, "填写回答").center()));
+    harness.frame(vec![Event::Paste("x".repeat(20_000))]);
+    let output = harness.frame(vec![]).0;
+    assert_eq!(
+        harness.form.answers[0].text.chars().count(),
+        MAX_ANSWER_CHARS
+    );
+    assert_eq!(notes(&output), 1);
+    // However long the answer, the sheet stays in the window with its buttons.
+    let output = harness.settle();
+    let rect = harness.rect();
+    assert!(rect.top() >= 15. && rect.bottom() <= 345., "{rect:?}");
+    assert!(rect.contains_rect(text_rect(&output, "提交回答")));
+    assert!(rect.contains_rect(text_rect(&output, note)));
+}

@@ -176,6 +176,11 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- On Windows, a V typed into a Chinese or Korean input method no longer attaches what is on the clipboard: its key coming up looked like the paste shortcut.
+- Each chat keeps its own message being edited: pressing Up in an empty message box, or editing in another chat, no longer throws away the changes.
+- Files dropped together are added without the one that cannot be, which is named; a single unsupported file used to keep all of them out, with an error that did not say which.
+- A named pipe dropped or pasted as a file is refused at once instead of leaving the message box waiting for it for good.
+- An answer pasted past 16,000 characters says the rest was left out, instead of being cut without notice.
 - Links in a message, and search results, are not read when their name leads to this computer or the local network, as a NAS's or a tailnet's can however public it looks; such a page went to the model unasked.
 - A chat named before its first message keeps the name; sending the message replaced it with the message's opening words, then with a title from the model.
 - A link closed by curly quotes, as input methods and smart quotes write them, is read without the quote.

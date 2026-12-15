@@ -133,7 +133,8 @@ pub(crate) struct JanusApp {
     environment_key: Option<(crate::domain::settings::Provider, &'static str)>,
     background_requests: Vec<BackgroundRequest>,
     focus_input: bool,
-    editing: Option<MessageEdit>,
+    /// The message being edited in each chat, which waits there while another is shown.
+    editing: HashMap<u64, MessageEdit>,
     /// A chat's instructions being edited, as typed so far.
     chat_instructions: Option<(u64, String)>,
     /// The attachment shown over the window, after a click on its card.

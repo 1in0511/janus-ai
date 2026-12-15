@@ -20,7 +20,8 @@ impl JanusApp {
                     load,
                     result,
                     pasted,
-                } => self.attachments_added(chat, load, result, pasted),
+                    skipped,
+                } => self.attachments_added(chat, load, result, pasted, skipped),
                 Event::LinksRead {
                     chat,
                     links,

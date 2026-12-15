@@ -22,6 +22,9 @@ pub(crate) struct QuestionPrompt {
     pub approval: bool,
 }
 
+/// The longest written answer, in characters as the answer field counts them.
+pub(crate) const MAX_ANSWER_CHARS: usize = 16_000;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Answer {
     pub id: String,
@@ -84,8 +87,7 @@ impl QuestionPrompt {
                 || (!q.multiple && answer.selected.len() > 1)
                 || answer.selected.iter().any(|s| !q.options.contains(s))
                 || answer.selected.iter().collect::<HashSet<_>>().len() != answer.selected.len()
-                // Characters, as the answer field counts them.
-                || answer.text.chars().count() > 16000
+                || answer.text.chars().count() > MAX_ANSWER_CHARS
                 || (answer.selected.is_empty() && answer.text.trim().is_empty())
             {
                 return Err(t!(

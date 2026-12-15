@@ -118,7 +118,7 @@ impl JanusApp {
             environment_key: None,
             background_requests: Vec::new(),
             focus_input: true,
-            editing: None,
+            editing: Default::default(),
             rename: None,
             chat_instructions: None,
             attachment_preview: None,

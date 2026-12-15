@@ -183,6 +183,15 @@ impl JanusApp {
                 .collect();
             let repository = Repository::new(&database);
             let mut added = Vec::new();
+            // A file that cannot be added is named, and the others are added without it.
+            let mut skipped = Vec::new();
+            let mut skip = |name: &str, error: String| {
+                skipped.push(if error.contains(name) {
+                    error
+                } else {
+                    tf!("{name}：{error}", "{name}: {error}")
+                });
+            };
             // A file that trips a bug in a reader still ends the wait for it.
             let result = crate::crash::guarded(
                 || {
@@ -195,8 +204,23 @@ impl JanusApp {
                     }
                     for input in inputs {
                         let attachment = match input {
-                            Input::File(path) => repository.add_file(&path)?,
-                            Input::Bytes(name, bytes) => repository.add_bytes(&name, &bytes)?,
+                            Input::File(path) => match repository.add_file(&path) {
+                                Ok(attachment) => attachment,
+                                Err(error) => {
+                                    let name = path.file_name().unwrap_or(path.as_os_str());
+                                    skip(&name.to_string_lossy(), error);
+                                    continue;
+                                }
+                            },
+                            Input::Bytes(name, bytes) => {
+                                match repository.add_bytes(&name, &bytes) {
+                                    Ok(attachment) => attachment,
+                                    Err(error) => {
+                                        skip(&name, error);
+                                        continue;
+                                    }
+                                }
+                            }
                             Input::Pasted(text) => repository.add_bytes(
                                 t!("粘贴的文本.txt", "Pasted text.txt"),
                                 attachments::plain(&text).as_bytes(),
@@ -242,6 +266,13 @@ impl JanusApp {
                 },
                 || Err(crate::crash::internal_error()),
             );
+            // With nothing added, why is the error, and pasted text goes back.
+            let result = match result {
+                Ok(()) if added.is_empty() && !skipped.is_empty() => {
+                    Err(std::mem::take(&mut skipped).join("\n"))
+                }
+                result => result,
+            };
             if result.is_err() {
                 for attachment in &added {
                     if let Some(path) = &attachment.path {
@@ -254,6 +285,7 @@ impl JanusApp {
                 load,
                 result: result.map(|_| added),
                 pasted,
+                skipped,
             });
         });
     }
@@ -271,6 +303,7 @@ impl JanusApp {
         load: u64,
         result: Result<Vec<Attachment>, String>,
         pasted: Vec<String>,
+        skipped: Vec<String>,
     ) {
         // Files read for the chat before it was deleted and brought back, while it reads
         // others now: they go with the deleted draft, and the wait goes on for the others.
@@ -286,7 +319,11 @@ impl JanusApp {
         }
         self.attachment_loads.remove(&id);
         self.attachments_loading.remove(&id);
-        if !self.add_loaded(id, result) && !pasted.is_empty() {
+        let loaded = self.add_loaded(id, result);
+        if loaded && !skipped.is_empty() {
+            self.show_toast(skipped.join("\n"), true);
+        }
+        if !loaded && !pasted.is_empty() {
             self.return_pasted(id, pasted);
             let why = self
                 .toast

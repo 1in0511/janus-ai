@@ -63,7 +63,7 @@ fn app() -> JanusApp {
         environment_key: None,
         background_requests: Vec::new(),
         focus_input: false,
-        editing: None,
+        editing: HashMap::new(),
         rename: None,
         chat_instructions: None,
         attachment_preview: None,

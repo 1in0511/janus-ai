@@ -20,7 +20,14 @@ fn cancelling_an_inline_edit_preserves_history_and_sidebar_titles_are_left_align
         &context,
         vec![egui::Event::Text(" changed".into())],
     );
-    assert!(app.editing.as_ref().unwrap().content.contains("changed"));
+    assert!(
+        app.editing
+            .values()
+            .next()
+            .unwrap()
+            .content
+            .contains("changed")
+    );
     assert_eq!(
         serde_json::to_string(&app.state.chats[0]).unwrap(),
         original
@@ -62,7 +69,7 @@ fn cancelling_an_inline_edit_preserves_history_and_sidebar_titles_are_left_align
             },
         ],
     );
-    assert!(app.editing.is_none());
+    assert!(app.editing.is_empty());
     assert_eq!(
         serde_json::to_string(&app.state.chats[0]).unwrap(),
         original
@@ -131,7 +138,7 @@ fn edited_messages_use_the_preserved_context_and_ignore_the_cancelled_reply() {
     app.edit_message(2);
     app.restart_message(2, "edited second question");
     assert!(cancelled.try_recv().is_ok());
-    assert!(app.editing.is_none());
+    assert!(app.editing.is_empty());
     assert_eq!(app.active[&1].request, 10);
     (app.emit)(Event::Delta {
         chat: 1,
@@ -198,12 +205,15 @@ fn incomplete_configuration_preserves_the_original_messages_and_edit() {
     app.state.chats[0].messages.last_mut().unwrap().content = "original answer".into();
     app.state.chats[0].finish(None);
     app.edit_message(0);
-    app.editing.as_mut().unwrap().content = "edited question".into();
+    app.editing.values_mut().next().unwrap().content = "edited question".into();
     let original = serde_json::to_string(&app.state.chats[0]).unwrap();
     app.state.settings.base_url.clear();
     assert!(app.prepare_restart(0, "edited question").is_none());
     assert!(app.page == Page::Settings);
-    assert_eq!(app.editing.as_ref().unwrap().content, "edited question");
+    assert_eq!(
+        app.editing.values().next().unwrap().content,
+        "edited question"
+    );
     assert_eq!(
         serde_json::to_string(&app.state.chats[0]).unwrap(),
         original
@@ -213,7 +223,7 @@ fn incomplete_configuration_preserves_the_original_messages_and_edit() {
     app.state.settings.model.clear();
     assert!(app.prepare_restart(0, "edited question").is_none());
     assert!(app.model_menu_requested);
-    assert!(app.editing.is_some());
+    assert!(!app.editing.is_empty());
     assert_eq!(
         serde_json::to_string(&app.state.chats[0]).unwrap(),
         original
@@ -494,4 +504,43 @@ fn what_a_reply_sent_just_before_quitting_is_kept_and_a_queued_message_waits() {
     );
     assert!(app.active.is_empty(), "nothing new goes out as Janus quits");
     assert_eq!(chat.draft, "and then?");
+}
+
+#[test]
+fn an_edit_in_progress_survives_being_asked_for_again_and_edits_in_other_chats() {
+    let mut app = app();
+    for id in [1, 2] {
+        if id == 2 {
+            app.state.chats.push(crate::domain::Chat::new(2));
+            app.state.selected = Some(2);
+        }
+        let index = app.current_index().unwrap();
+        app.state.chats[index].begin(format!("question {id}"));
+        app.state.chats[index].messages.last_mut().unwrap().content = "answer".into();
+        app.state.chats[index].finish(None);
+    }
+    app.state.selected = Some(1);
+    app.edit_message(0);
+    app.editing.get_mut(&1).unwrap().content = "question 1, reworded".into();
+    app.editing.get_mut(&1).unwrap().focus = false;
+    // Up again in the empty field, or Edit on the same message, comes back to it.
+    app.edit_message(0);
+    let edit = &app.editing[&1];
+    assert_eq!(
+        (edit.content.as_str(), edit.focus),
+        ("question 1, reworded", true)
+    );
+
+    // Editing in another chat leaves this one's edit waiting.
+    app.state.selected = Some(2);
+    app.edit_message(0);
+    assert_eq!(app.editing[&2].content, "question 2");
+    assert_eq!(app.editing[&1].content, "question 1, reworded");
+    app.focus_current_input();
+    assert!(app.editing[&2].focus);
+
+    // Another message in the same chat starts from what it says.
+    app.state.selected = Some(1);
+    app.edit_message(1);
+    assert_eq!(app.editing[&1].content, "answer");
 }

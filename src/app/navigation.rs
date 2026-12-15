@@ -73,11 +73,7 @@ impl JanusApp {
 
     pub(super) fn focus_current_input(&mut self) {
         self.focus_input = true;
-        if let Some(edit) = self
-            .editing
-            .as_mut()
-            .filter(|edit| Some(edit.chat) == self.state.selected)
-        {
+        if let Some(edit) = self.state.selected.and_then(|id| self.editing.get_mut(&id)) {
             edit.focus = true;
             self.focus_input = false;
         }
@@ -184,9 +180,7 @@ impl JanusApp {
     /// Takes a chat out of the list, ending what it had going, with the place it had.
     fn take_chat(&mut self, id: u64) -> Option<(usize, Chat)> {
         let index = self.state.chats.iter().position(|chat| chat.id == id)?;
-        if self.editing.as_ref().is_some_and(|edit| edit.chat == id) {
-            self.editing = None;
-        }
+        self.editing.remove(&id);
         self.stop(id);
         if let Some(tools) = self.tool_sessions.remove(&id) {
             self.release_tools(&tools);

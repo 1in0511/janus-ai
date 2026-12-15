@@ -38,12 +38,12 @@ impl JanusApp {
             self.marked.clear();
         } else if self.page != Page::Chat {
             self.close_preferences();
-        } else if self
-            .editing
-            .as_ref()
-            .is_some_and(|edit| Some(edit.chat) == self.state.selected)
+        } else if let Some(id) = self
+            .state
+            .selected
+            .filter(|id| self.editing.contains_key(id))
         {
-            self.editing = None;
+            self.editing.remove(&id);
             self.focus_input = true;
         } else if let Some(id) = self
             .state

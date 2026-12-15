@@ -23,8 +23,8 @@ impl JanusApp {
                 .find(|chat| chat.id == id)
                 .map(|chat| chat.messages.len())
                 != started;
-            if sent && self.editing.as_ref().is_some_and(|edit| edit.chat == id) {
-                self.editing = None;
+            if sent {
+                self.editing.remove(&id);
             }
         }
     }
@@ -128,9 +128,7 @@ impl JanusApp {
         chat.begin_command(t!("继续", "Continue").into(), None);
         chat.draft_attachments = attachments;
         // An edit open in another chat stays open there.
-        if self.editing.as_ref().is_some_and(|edit| edit.chat == id) {
-            self.editing = None;
-        }
+        self.editing.remove(&id);
         self.start_request(id);
     }
 
@@ -287,12 +285,21 @@ impl JanusApp {
         else {
             return;
         };
-        self.editing = Some(MessageEdit {
-            chat: chat.id,
-            position,
-            content: message.content.clone(),
-            focus: true,
-        });
+        // Asked again for the message already being edited, the editor takes the
+        // cursor back with what was typed in it.
+        let content = match self.editing.get(&chat.id) {
+            Some(edit) if edit.position == position => edit.content.clone(),
+            _ => message.content.clone(),
+        };
+        self.editing.insert(
+            chat.id,
+            MessageEdit {
+                chat: chat.id,
+                position,
+                content,
+                focus: true,
+            },
+        );
         self.focus_input = false;
     }
 
@@ -316,9 +323,7 @@ impl JanusApp {
         self.stop(id);
         self.state.chats[index].restart_from(position, content)?;
         self.stop_unnamed_processes(id);
-        if self.editing.as_ref().is_some_and(|edit| edit.chat == id) {
-            self.editing = None;
-        }
+        self.editing.remove(&id);
         self.dirty = true;
         Some(id)
     }

@@ -317,3 +317,36 @@ fn a_picture_over_ten_megabytes_is_kept_smaller_instead_of_refused() {
     assert_eq!(width.max(height), 1568);
     fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn a_folder_or_a_named_pipe_is_refused_without_waiting_on_it() {
+    let store = store();
+    let folder = store.path.parent().unwrap().to_path_buf();
+    fs::create_dir_all(&folder).unwrap();
+    let repository = Repository::new(&store.path);
+    let error = repository.add_file(&folder).unwrap_err();
+    assert!(error.contains("文件夹"), "{error}");
+    let missing = repository.add_file(&folder.join("gone.txt")).unwrap_err();
+    assert!(missing.contains("gone.txt"), "{missing}");
+
+    // Opening a pipe would wait for something to write to it.
+    #[cfg(unix)]
+    {
+        let pipe = folder.join("pipe");
+        let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (send, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(Repository::new(&store.path).add_file(&pipe));
+        });
+        let error = answer
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("refused at once")
+            .unwrap_err();
+        assert!(
+            error.contains("pipe") && error.contains("普通文件"),
+            "{error}"
+        );
+    }
+    fs::remove_dir_all(folder).unwrap();
+}

@@ -641,6 +641,7 @@ impl JanusApp {
             Some(tools) if self.active.contains_key(&id) => tools.mcp_starting(),
             _ => Vec::new(),
         };
+        let mut editing = self.editing.remove(&id);
         let action = ui
             .add_enabled_ui(!self.questions.contains_key(&id), |ui| {
                 conversation::show(
@@ -648,7 +649,7 @@ impl JanusApp {
                     conversation::Conversation {
                         chat,
                         reply_request: self.active.get(&id).map(|job| job.request),
-                        editing: &mut self.editing,
+                        editing: &mut editing,
                         preview: &mut self.pending_preview,
                         terminals: &terminals,
                         find: &mut self.find,
@@ -659,6 +660,9 @@ impl JanusApp {
                 )
             })
             .inner;
+        if let Some(edit) = editing {
+            self.editing.insert(id, edit);
+        }
         match action {
             conversation::Action::None => return,
             conversation::Action::StopProcess(session) => {
@@ -670,14 +674,13 @@ impl JanusApp {
             }
             conversation::Action::Edit(position) => self.edit_message(position),
             conversation::Action::CancelEdit => {
-                self.editing = None;
+                self.editing.remove(&id);
                 self.focus_input = true;
             }
             conversation::Action::SubmitEdit => {
                 if let Some((position, content)) = self
                     .editing
-                    .as_ref()
-                    .filter(|edit| edit.chat == id)
+                    .get(&id)
                     .map(|edit| (edit.position, edit.content.clone()))
                 {
                     let chat = &mut self.state.chats[index];
@@ -691,7 +694,7 @@ impl JanusApp {
                             return;
                         }
                         self.dirty |= chat.edit_reply(position, &content);
-                        self.editing = None;
+                        self.editing.remove(&id);
                         self.focus_input = true;
                     } else {
                         self.request_restart(position, content, true, None);

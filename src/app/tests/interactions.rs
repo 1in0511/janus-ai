@@ -869,19 +869,23 @@ fn up_arrow_in_an_empty_composer_edits_the_last_message_sent() {
         .rposition(|message| message.content == "second question")
         .unwrap();
     frame(&mut app, Some(egui::Key::ArrowUp));
-    let editing = app.editing.as_ref().expect("editing the last message");
+    let editing = app
+        .editing
+        .values()
+        .next()
+        .expect("editing the last message");
     assert_eq!(
         (editing.position, editing.content.as_str()),
         (last, "second question")
     );
 
     // With text in the field, the arrow moves the cursor as usual.
-    app.editing = None;
+    app.editing.clear();
     app.state.chats[0].draft = "typing".into();
     app.focus_input = true;
     frame(&mut app, None);
     frame(&mut app, Some(egui::Key::ArrowUp));
-    assert!(app.editing.is_none());
+    assert!(app.editing.is_empty());
 }
 
 #[test]
@@ -1551,7 +1555,7 @@ fn a_reply_can_be_edited_in_place_without_asking_the_model_again() {
     assert_eq!(buttons.len(), 2, "one per reply");
     // The earlier reply, not only the last one.
     frame(&mut app, press(buttons[0]));
-    let edit = app.editing.as_ref().expect("editing the reply");
+    let edit = app.editing.values().next().expect("editing the reply");
     assert_eq!(
         (edit.position, edit.content.as_str()),
         (1, "Once upon a time.")
@@ -1569,7 +1573,7 @@ fn a_reply_can_be_edited_in_place_without_asking_the_model_again() {
         "Once upon a time. There was a dragon."
     );
     assert_eq!(chat.messages[3].content, "The end.");
-    assert!(app.editing.is_none());
+    assert!(app.editing.is_empty());
     assert!(app.active.is_empty(), "no request was sent");
     assert!(app.background_requests.is_empty());
     assert!(app.dirty);
