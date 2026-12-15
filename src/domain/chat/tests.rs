@@ -384,6 +384,26 @@ fn chats_match_their_title_or_messages_ignoring_letter_case() {
     }
     assert!(super::contains_ignoring_case("abc", ""));
     assert!(!super::contains_ignoring_case("ab", "abc"));
+    // Letters with case beyond English, a character at a time.
+    for (haystack, needle) in [
+        ("Élan vital", "élan"),
+        ("Привет, мир", "привет"),
+        ("ΣΟΦΙΑ", "σοφια"),
+        ("ＡＢＣ 全角", "ａｂｃ"),
+        ("STRAẞE", "straße"),
+    ] {
+        assert!(super::contains_ignoring_case(haystack, needle), "{needle}");
+    }
+    assert!(!super::contains_ignoring_case("Привет", "пока"));
+    assert!(!super::contains_ignoring_case("Пр", "привет"));
+    // A letter whose other case takes more bytes is found where it is: the ohm sign,
+    // whose lower case is omega's.
+    let text = "1 \u{2126}hm";
+    assert_eq!(
+        super::find_ignoring_case(text, "Ωhm", 0),
+        Some(2..text.len())
+    );
+    assert_eq!(super::find_ignoring_case("ébé", "É", 2), Some(3..5));
 }
 
 #[test]

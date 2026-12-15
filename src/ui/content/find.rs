@@ -29,21 +29,11 @@ pub(crate) fn occurrences<'a>(
     haystack: &'a str,
     needle: &'a str,
 ) -> impl Iterator<Item = Range<usize>> + 'a {
-    let (haystack, needle) = (haystack.as_bytes(), needle.as_bytes());
     let mut start = 0;
     std::iter::from_fn(move || {
-        if needle.is_empty() {
-            return None;
-        }
-        while start + needle.len() <= haystack.len() {
-            let at = start;
-            if haystack[at..at + needle.len()].eq_ignore_ascii_case(needle) {
-                start = at + needle.len();
-                return Some(at..start);
-            }
-            start += 1;
-        }
-        None
+        let found = crate::domain::find_ignoring_case(haystack, needle, start)?;
+        start = found.end;
+        Some(found)
     })
 }
 
@@ -141,5 +131,6 @@ mod tests {
         assert_eq!(occurrences("abc", "").count(), 0);
         assert_eq!(character_ranges("时长 1h30m 时长", "时长"), [0..2, 9..11]);
         assert_eq!(character_ranges("abab", "ab"), [0..2, 2..4]);
+        assert_eq!(character_ranges("Привет, привет", "ПРИВЕТ"), [0..6, 8..14]);
     }
 }

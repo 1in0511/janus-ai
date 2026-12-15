@@ -1,12 +1,25 @@
 use super::JanusApp;
-use crate::domain::Chat;
-use std::time::{Duration, Instant};
+use crate::{domain::Chat, ui::components::message_editor::MessageEdit};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 /// Chats just deleted, which the notice saying so can put back until `until`: each
 /// with its place in the list when it was taken out, in the order they were.
 pub(super) struct Deleted {
     pub chats: Vec<(usize, Chat)>,
     pub until: Instant,
+    /// What each had going outside it, given back with it.
+    pub kept: HashMap<u64, Kept>,
+}
+
+/// What a deleted chat had going besides what it holds.
+pub(super) struct Kept {
+    /// The message being edited in it.
+    pub edit: Option<MessageEdit>,
+    /// The files being read for its draft, which join it once read.
+    pub load: Option<u64>,
 }
 
 impl JanusApp {
@@ -146,9 +159,11 @@ impl JanusApp {
 
     pub(super) fn delete_chats(&mut self, ids: &[u64]) {
         let mut deleted = Vec::new();
+        let mut kept = HashMap::new();
         for &id in ids {
-            if let Some(chat) = self.take_chat(id) {
-                deleted.push(chat);
+            if let Some((place, chat, going)) = self.take_chat(id) {
+                deleted.push((place, chat));
+                kept.insert(id, going);
             }
         }
         if deleted.is_empty() {
@@ -161,12 +176,14 @@ impl JanusApp {
             // Undo still brings back every one.
             Some(earlier) if earlier.until > Instant::now() => {
                 earlier.chats.extend(deleted);
+                earlier.kept.extend(kept);
                 earlier.until = until;
             }
             _ => {
                 self.deleted = Some(Deleted {
                     chats: deleted,
                     until,
+                    kept,
                 })
             }
         }
@@ -177,10 +194,14 @@ impl JanusApp {
         self.dirty = true;
     }
 
-    /// Takes a chat out of the list, ending what it had going, with the place it had.
-    fn take_chat(&mut self, id: u64) -> Option<(usize, Chat)> {
+    /// Takes a chat out of the list, ending what it had going, with the place it had
+    /// and what Undo would give back.
+    fn take_chat(&mut self, id: u64) -> Option<(usize, Chat, Kept)> {
         let index = self.state.chats.iter().position(|chat| chat.id == id)?;
-        self.editing.remove(&id);
+        let kept = Kept {
+            edit: self.editing.remove(&id),
+            load: self.attachment_loads.remove(&id),
+        };
         self.stop(id);
         if let Some(tools) = self.tool_sessions.remove(&id) {
             self.release_tools(&tools);
@@ -189,18 +210,28 @@ impl JanusApp {
         // in memory until quitting.
         self.waiting_inputs.remove(&id);
         self.attachments_loading.remove(&id);
-        self.attachment_loads.remove(&id);
         self.links_reading.remove(&id);
         self.links_read.remove(&id);
-        Some((index, self.state.chats.remove(index)))
+        Some((index, self.state.chats.remove(index), kept))
     }
 
     /// Puts back the chats deleted last, while their notice is still up, each in its
     /// place, and opens the first.
     pub(super) fn undo_delete(&mut self) {
-        let Some(Deleted { chats, .. }) = self.deleted.take() else {
+        let Some(Deleted { chats, kept, .. }) = self.deleted.take() else {
             return;
         };
+        // An edit comes back as it was left, and files still being read are waited for
+        // again, so the message does not go without them.
+        for (id, kept) in kept {
+            if let Some(edit) = kept.edit {
+                self.editing.insert(id, edit);
+            }
+            if let Some(load) = kept.load {
+                self.attachment_loads.insert(id, load);
+                self.attachments_loading.insert(id);
+            }
+        }
         let first = chats.first().map(|(_, chat)| chat.id);
         // Last taken out, first put back: each goes where it was when it was taken.
         for (index, chat) in chats.into_iter().rev() {

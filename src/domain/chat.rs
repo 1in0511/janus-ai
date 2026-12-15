@@ -709,15 +709,48 @@ mod tests;
 mod undo;
 pub(crate) use undo::{UNDO_STEP, UndoReach};
 
-/// Substring search that ignores ASCII letter case without copying the text; other
-/// scripts, such as Chinese, have no case to ignore.
+/// Substring search that ignores letter case without copying the text.
 pub(crate) fn contains_ignoring_case(haystack: &str, needle: &str) -> bool {
-    let needle = needle.as_bytes();
+    needle.is_empty() || find_ignoring_case(haystack, needle, 0).is_some()
+}
+
+/// Where `needle` first occurs in `haystack` from byte `from` on, letter case aside:
+/// the bytes of `haystack` it takes, which may be more or fewer than the needle's.
+pub(crate) fn find_ignoring_case(
+    haystack: &str,
+    needle: &str,
+    from: usize,
+) -> Option<std::ops::Range<usize>> {
+    let rest = haystack.get(from..)?;
     if needle.is_empty() {
-        return true;
+        return None;
     }
-    haystack
-        .as_bytes()
-        .windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle))
+    // Letters in English and characters without case, such as Chinese, are compared
+    // byte by byte, which is fast enough for thousands of chats at each key typed.
+    if needle
+        .chars()
+        .all(|c| c.is_ascii() || !(c.is_lowercase() || c.is_uppercase()))
+    {
+        let bytes = needle.as_bytes();
+        return rest
+            .as_bytes()
+            .windows(bytes.len())
+            .position(|window| window.eq_ignore_ascii_case(bytes))
+            .map(|at| from + at..from + at + bytes.len());
+    }
+    // Others, as accented, Greek, Cyrillic or full-width letters, one character at
+    // a time.
+    let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
+    rest.char_indices().find_map(|(at, _)| {
+        let mut taken = rest[at..].char_indices();
+        let mut end = at;
+        for wanted in needle.chars() {
+            let (offset, found) = taken.next()?;
+            if !same(found, wanted) {
+                return None;
+            }
+            end = at + offset + found.len_utf8();
+        }
+        Some(from + at..from + end)
+    })
 }

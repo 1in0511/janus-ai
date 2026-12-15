@@ -197,18 +197,9 @@ impl JanusApp {
             if let Some(place) = DIGITS
                 .iter()
                 .position(|key| context.input_mut(|i| i.consume_key(Modifiers::COMMAND, *key)))
+                && let Some(&id) = self.listed().get(place)
             {
-                let matches = self.search_matches();
-                let id = crate::ui::layout::sidebar::listed(
-                    &self.state.chats,
-                    matches.as_deref(),
-                    self.state.settings.preferences.chats_by_folder,
-                )
-                .get(place)
-                .map(|chat| chat.id);
-                if let Some(id) = id {
-                    self.select_chat(id);
-                }
+                self.select_chat(id);
             }
             // Ctrl+Tab and Ctrl+Shift+Tab go to the next and the previous chat, as tabs
             // in a browser. Shift first: the shorter pattern matches with it held too.
@@ -485,18 +476,28 @@ impl JanusApp {
 }
 
 impl JanusApp {
-    /// Opens the chat `step` places after the open one in the sidebar's order, going
-    /// round from either end; from outside the list, the first or the last one.
-    fn step_chat(&mut self, step: isize) {
-        let matches = self.search_matches();
-        let listed: Vec<u64> = crate::ui::layout::sidebar::listed(
+    /// The chats in the order the sidebar lists them, as the shortcuts that go through
+    /// them count: with the sidebar hidden, a search left in it narrows nothing.
+    fn listed(&mut self) -> Vec<u64> {
+        let matches = self
+            .state
+            .sidebar_open
+            .then(|| self.search_matches())
+            .flatten();
+        crate::ui::layout::sidebar::listed(
             &self.state.chats,
             matches.as_deref(),
             self.state.settings.preferences.chats_by_folder,
         )
         .iter()
         .map(|chat| chat.id)
-        .collect();
+        .collect()
+    }
+
+    /// Opens the chat `step` places after the open one in the sidebar's order, going
+    /// round from either end; from outside the list, the first or the last one.
+    fn step_chat(&mut self, step: isize) {
+        let listed = self.listed();
         if listed.is_empty() {
             return;
         }

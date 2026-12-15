@@ -269,6 +269,8 @@ impl JanusApp {
         let crate::storage::archive::ImportedChats { chats, older } = imported;
         // A chat whose messages are all in one already here, as when a backup is imported
         // twice or after its chats went on, is not added again; nor one a file holds twice.
+        // A shorter one beside it in the file is a branch made from it, and is kept.
+        let before = self.state.chats.len();
         let mut here: std::collections::HashMap<u64, Vec<usize>> = Default::default();
         for (index, chat) in self.state.chats.iter().enumerate() {
             if let Some(first) = opening(chat) {
@@ -282,10 +284,11 @@ impl JanusApp {
             chat.mend();
             if let Some(first) = opening(&chat) {
                 let candidates = here.entry(first).or_default();
-                if candidates
-                    .iter()
-                    .any(|&index| holds(&self.state.chats[index], &chat))
-                {
+                if candidates.iter().any(|&index| {
+                    let held = &self.state.chats[index];
+                    holds(held, &chat)
+                        && (index < before || held.messages.len() == chat.messages.len())
+                }) {
                     skipped += 1;
                     continue;
                 }
@@ -303,13 +306,11 @@ impl JanusApp {
             chat.id = self.next_chat;
             self.next_chat += 1;
             // Imported text is history, never a live command or terminal session.
-            chat.finish_steps(
-                crate::domain::execution::StepStatus::Stopped,
-                t!(
-                    "从备份导入，执行已停止",
-                    "Imported from a backup; execution stopped"
-                ),
+            let stopped = t!(
+                "从备份导入，执行已停止",
+                "Imported from a backup; execution stopped"
             );
+            chat.finish_steps(crate::domain::execution::StepStatus::Stopped, stopped);
             for trace in &mut chat.traces {
                 self.next_request += 1;
                 trace.request = self.next_request;
@@ -318,8 +319,22 @@ impl JanusApp {
             // A folder named in a file is not one the user chose here: the chat asks for
             // its workspace again, and the file changes it records are never undone.
             chat.workspace = None;
-            for step in chat.traces.iter_mut().flat_map(|trace| &mut trace.steps) {
+            // The steps of earlier replies too, which come back with their reply.
+            let earlier = chat
+                .versions
+                .values_mut()
+                .flat_map(|versions| &mut versions.others)
+                .flat_map(|reply| &mut reply.steps);
+            for step in chat
+                .traces
+                .iter_mut()
+                .flat_map(|trace| &mut trace.steps)
+                .chain(earlier)
+            {
                 step.imported = true;
+                if step.status == crate::domain::execution::StepStatus::Running {
+                    step.finish(crate::domain::execution::StepStatus::Stopped, stopped);
+                }
             }
             if chat.title.chars().count() > 200 {
                 chat.title = chat.title.chars().take(200).collect();

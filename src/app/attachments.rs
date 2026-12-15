@@ -305,6 +305,34 @@ impl JanusApp {
         pasted: Vec<String>,
         skipped: Vec<String>,
     ) {
+        // Read for a chat deleted since, which Undo can still bring back: they join its
+        // draft there.
+        if let Some(deleted) = &mut self.deleted
+            && let Some(kept) = deleted
+                .kept
+                .get_mut(&id)
+                .filter(|kept| kept.load == Some(load))
+        {
+            kept.load = None;
+            let chat = deleted
+                .chats
+                .iter_mut()
+                .map(|(_, chat)| chat)
+                .find(|chat| chat.id == id);
+            match (result, chat) {
+                (Ok(added), Some(chat))
+                    if attachments::check_count(&chat.draft_attachments, &added).is_ok() =>
+                {
+                    chat.draft_attachments.extend(added);
+                }
+                (Ok(added), _) => super::links::discard(&added),
+                // As when it was not deleted, pasted text that could not be a file
+                // goes back in the message.
+                (Err(_), Some(chat)) => chat.draft.extend(pasted),
+                (Err(_), None) => {}
+            }
+            return;
+        }
         // Files read for the chat before it was deleted and brought back, while it reads
         // others now: they go with the deleted draft, and the wait goes on for the others.
         if self

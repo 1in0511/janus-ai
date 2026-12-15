@@ -935,6 +935,73 @@ fn files_dropped_together_are_added_but_the_one_that_cannot_be_is_named() {
 }
 
 #[test]
+fn a_chat_brought_back_after_deleting_it_has_its_edit_and_the_files_being_read() {
+    let mut app = app();
+    let directory = attach_store(&mut app);
+    std::fs::create_dir_all(&directory).unwrap();
+    let note = directory.join("note.txt");
+    std::fs::write(&note, "hello").unwrap();
+    app.state.chats[0].begin("question".into());
+    app.state.chats[0].messages.last_mut().unwrap().content = "answer".into();
+    app.state.chats[0].finish(None);
+    let context = egui::Context::default();
+    let drop = |app: &mut JanusApp| {
+        app.state.selected = Some(1);
+        let _ = context.run(
+            egui::RawInput {
+                dropped_files: vec![egui::DroppedFile {
+                    path: Some(note.clone()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            |context| app.dropped_attachments(context),
+        );
+        assert!(app.attachments_loading.contains(&1));
+    };
+    let wait = |app: &mut JanusApp, done: &dyn Fn(&JanusApp) -> bool| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done(app) && std::time::Instant::now() < until {
+            app.events();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let names = |app: &JanusApp| -> Vec<String> {
+        app.state.chats[0]
+            .draft_attachments
+            .iter()
+            .map(|attachment| attachment.name.clone())
+            .collect()
+    };
+    app.edit_message(0);
+    app.editing.get_mut(&1).unwrap().content = "question, reworded".into();
+
+    // Brought back before the file is read: the message waits for it again.
+    drop(&mut app);
+    app.delete_chat(1);
+    app.undo_delete();
+    assert_eq!(app.editing[&1].content, "question, reworded");
+    assert!(app.attachments_loading.contains(&1));
+    wait(&mut app, &|app| !app.attachments_loading.contains(&1));
+    assert_eq!(names(&app), ["note.txt"]);
+
+    // Read while the chat is deleted, the file joins its draft there.
+    app.state.chats[0].draft_attachments.clear();
+    drop(&mut app);
+    app.delete_chat(1);
+    wait(&mut app, &|app| {
+        app.deleted
+            .as_ref()
+            .is_some_and(|deleted| deleted.kept[&1].load.is_none())
+    });
+    app.undo_delete();
+    assert!(!app.attachments_loading.contains(&1));
+    assert_eq!(names(&app), ["note.txt"]);
+    assert_eq!(app.editing[&1].content, "question, reworded");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn interrupting_a_reply_with_a_message_that_links_a_page_stops_the_reply_first() {
     let page = "<html><head><title>Release notes</title></head>\
         <body><main><p>Cargo learned a new trick.</p></main></body></html>";

@@ -823,6 +823,17 @@ fn keys_open_chats_in_the_sidebar_order_and_a_backslash_hides_the_list() {
     assert_eq!(app.state.selected, Some(4));
     press_with(&mut app, previous, egui::Key::Tab);
     assert_eq!(app.state.selected, Some(3));
+    // A search narrows them to what the sidebar shows; hidden with it, it narrows
+    // nothing.
+    app.search = "Older".into();
+    press(&mut app, egui::Key::Num1);
+    assert_eq!(app.state.selected, Some(3));
+    press(&mut app, egui::Key::Backslash);
+    assert!(!app.state.sidebar_open);
+    press(&mut app, egui::Key::Num1);
+    assert_eq!(app.state.selected, Some(4));
+    press_with(&mut app, next, egui::Key::Tab);
+    assert_eq!(app.state.selected, Some(2));
 }
 
 #[test]

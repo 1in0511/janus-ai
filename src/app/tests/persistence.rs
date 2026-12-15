@@ -89,20 +89,42 @@ fn an_imported_chat_gets_no_folder_and_none_of_its_recorded_changes_are_undone()
         before: Some("<plist/>".into()),
         after: String::new(),
     }];
-    chat.update_step(1, step);
+    chat.update_step(1, step.clone());
     chat.messages.last_mut().unwrap().content = "done".into();
     chat.finish(None);
     chat.title = "备".repeat(5000);
+    // An earlier reply to the message, with a step the file says is still running.
+    step.status = crate::domain::execution::StepStatus::Running;
+    chat.versions.insert(
+        0,
+        crate::domain::ReplyVersions {
+            others: vec![crate::domain::ReplyVersion {
+                content: "earlier".into(),
+                reasoning: None,
+                steps: vec![step],
+            }],
+            shown: 1,
+        },
+    );
     let position = chat.messages.len() - 1;
     assert!(chat.can_undo(position));
     app.import_chats(vec![chat]);
-    let imported = app.state.chats.last().unwrap();
+    let imported = app.state.chats.last_mut().unwrap();
     assert_eq!(imported.workspace, None);
     assert!(!imported.can_undo(position));
     assert!(imported.file_changes(position).is_empty());
     // Still shown as what the reply did.
     assert_eq!(imported.traces[0].steps[0].changes.len(), 1);
     assert_eq!(imported.title.chars().count(), 200);
+    // Nor are those of the earlier reply, once it is shown, which ran no longer.
+    imported.workspace = Some(std::env::temp_dir());
+    assert!(imported.show_reply(0, 0));
+    assert_eq!(imported.messages[position].content, "earlier");
+    assert!(!imported.can_undo(position));
+    assert_eq!(
+        imported.traces[0].steps[0].status,
+        crate::domain::execution::StepStatus::Stopped
+    );
 }
 
 #[test]
@@ -186,12 +208,24 @@ fn chats_already_here_are_not_imported_again() {
     other.messages[0].role = crate::domain::Role::Assistant;
     app.import_chats(vec![other]);
     assert_eq!(app.state.chats.len(), 5);
+    // A branch made from a chat comes beside it in the file, and both are added.
+    app.import_chats(vec![
+        said(&["branched", "from here", "and on"]),
+        said(&["branched", "from here"]),
+    ]);
+    assert_eq!(app.state.chats.len(), 7);
+    // Imported again, neither is.
+    app.import_chats(vec![
+        said(&["branched", "from here", "and on"]),
+        said(&["branched", "from here"]),
+    ]);
+    assert_eq!(app.state.chats.len(), 7);
     // A file of more chats than one import takes says how many older ones stayed out.
     app.import(crate::storage::archive::ImportedChats {
         chats: vec![said(&["newest"])],
         older: 3,
     });
-    assert_eq!(app.state.chats.len(), 6);
+    assert_eq!(app.state.chats.len(), 8);
     assert!(
         toast(&app).contains("更早的 3 个对话没有导入"),
         "{}",
@@ -220,7 +254,7 @@ fn chats_already_here_are_not_imported_again() {
         },
     );
     app.import_chats(vec![card, attached, retried]);
-    assert_eq!(app.state.chats.len(), 9);
+    assert_eq!(app.state.chats.len(), 11);
 }
 
 #[test]

@@ -176,6 +176,11 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Imported chats can't undo file changes through an earlier version of a reply either; only the reply shown was kept from it, and a step of an earlier version saved as running no longer looks like it still is.
+- Importing all chats keeps a branch that had not gone on from where it was made; it was taken for a copy of the chat it came from and left out, with its draft.
+- Undoing a chat's deletion brings back a message being edited in it, and files still being read for it, which are waited for again or join its draft if they were read meanwhile.
+- With the sidebar hidden, Cmd/Ctrl+1…9 and Ctrl+Tab go through every chat instead of only those a search left in it matched.
+- Sidebar search and find in a chat ignore letter case in every script, as in "Привет" or "Élan", not only in English letters.
 - On Windows, a V typed into a Chinese or Korean input method no longer attaches what is on the clipboard: its key coming up looked like the paste shortcut.
 - Each chat keeps its own message being edited: pressing Up in an empty message box, or editing in another chat, no longer throws away the changes.
 - Files dropped together are added without the one that cannot be, which is named; a single unsupported file used to keep all of them out, with an error that did not say which.

@@ -18,7 +18,7 @@ pub(crate) mod transcript;
 #[cfg(test)]
 pub(crate) use chat::versions::ReplyVersion;
 pub(crate) use chat::{
-    Chat, CommandInvocation, Message, Role, UNDO_STEP, UndoReach, tidy_title,
+    Chat, CommandInvocation, Message, Role, UNDO_STEP, UndoReach, find_ignoring_case, tidy_title,
     versions::ReplyVersions,
 };
 pub(crate) use session::SavedState;
