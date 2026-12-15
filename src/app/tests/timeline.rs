@@ -167,3 +167,35 @@ fn a_request_waiting_for_an_mcp_server_to_start_says_which() {
     crate::agent::mcp::stop_root(&tools.mcp_root());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_request_that_goes_without_an_mcp_server_says_why() {
+    let mut app = app();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let root = crate::workspace::fixture();
+    app.state.chats[0].set_workspace(Some(root.clone()));
+    let tools = crate::agent::SessionTools::new(crate::workspace::Workspace::open(&root).unwrap());
+    let mut broken = crate::agent::mcp::tests::fake("broken");
+    broken.command = "janus-no-such-program".into();
+    tools.set_mcp(&[broken]);
+    app.tool_sessions.insert(1, tools.clone());
+    let told = |app: &mut JanusApp| {
+        app.toast = None;
+        let _ = context.run(egui::RawInput::default(), |context| app.toast(context, 1.));
+        app.toast.as_ref().map(|toast| toast.message.clone())
+    };
+    assert_eq!(told(&mut app), None);
+    crate::agent::run_request(tools.prepare()).unwrap();
+    let message = told(&mut app).expect("the request went without it");
+    assert!(
+        message.starts_with("这次请求没有用上 MCP 服务器 broken：") && message.contains("设置"),
+        "{message}"
+    );
+    assert_eq!(told(&mut app), None, "told once");
+    // The next request goes without it for the same reason: that is not said again.
+    crate::agent::run_request(tools.prepare()).unwrap();
+    assert_eq!(told(&mut app), None);
+    crate::agent::mcp::stop_root(&tools.mcp_root());
+    let _ = std::fs::remove_dir_all(&root);
+}

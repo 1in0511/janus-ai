@@ -1052,6 +1052,7 @@ fn fresh_shared() -> Shared {
         worked: AtomicBool::new(false),
         outwaited: AtomicBool::new(false),
         failed_at: Mutex::default(),
+        told: Mutex::default(),
         tools: Mutex::default(),
         stale: AtomicBool::new(false),
         closed: watch::channel(false).0,

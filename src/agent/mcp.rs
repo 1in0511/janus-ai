@@ -94,6 +94,9 @@ struct Shared {
     outwaited: AtomicBool,
     /// When it last failed.
     failed_at: Mutex<Option<Instant>>,
+    /// Why the last request that went without it did: the next one going without it for
+    /// the same reason is not told of again.
+    told: Mutex<Option<String>>,
     tools: Mutex<Vec<Value>>,
     /// Set when the server says its tools changed; they are listed again before the next request.
     stale: AtomicBool,
@@ -175,6 +178,13 @@ pub(crate) async fn connect(
             crate::trace::event(
                 || json!({"event":"mcp_unavailable","server":server.config.name,"error":error}),
             );
+            if server.shared.told.locked().replace(error.clone()) != Some(error.clone()) {
+                let mut without = WENT_WITHOUT.locked();
+                let told = without.entry(root.to_path_buf()).or_default();
+                if told.len() < MAX_TOLD {
+                    told.push((server.config.name.clone(), error));
+                }
+            }
             continue;
         }
         let listed = server.shared.tools.locked().clone();
@@ -450,6 +460,20 @@ fn stop(matches: impl Fn(&Path, &McpServer) -> bool) {
         }
         !stopping
     });
+}
+
+/// The servers requests in a folder went without, by name and why, until the app takes
+/// them to say so: the model is only offered the tools it has, and would otherwise just
+/// say it has none for the task.
+static WENT_WITHOUT: LazyLock<Mutex<HashMap<PathBuf, Vec<Reason>>>> =
+    LazyLock::new(Default::default);
+/// A server's name, and why a request went without it.
+type Reason = (String, String);
+const MAX_TOLD: usize = 8;
+
+/// The servers requests in `root` went without since last asked, by name and why.
+pub(crate) fn went_without(root: &Path) -> Vec<Reason> {
+    WENT_WITHOUT.locked().remove(root).unwrap_or_default()
 }
 
 /// The servers a request in `root` waits for, by name: those still starting that have
@@ -756,6 +780,7 @@ fn launch(config: McpServer, address: String, rooted: bool, serve: Serve) -> Arc
         worked: AtomicBool::new(false),
         outwaited: AtomicBool::new(false),
         failed_at: Mutex::default(),
+        told: Mutex::default(),
         tools: Mutex::default(),
         stale: AtomicBool::new(false),
         closed: watch::channel(false).0,

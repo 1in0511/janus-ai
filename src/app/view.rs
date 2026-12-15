@@ -834,6 +834,14 @@ impl JanusApp {
     }
 
     pub(super) fn toast(&mut self, context: &egui::Context, openness: f32) {
+        let without: Vec<(String, String)> = self
+            .tool_sessions
+            .values()
+            .flat_map(|tools| crate::agent::mcp::went_without(&tools.mcp_root()))
+            .collect();
+        if let Some(message) = went_without(&without) {
+            self.show_toast(message, true);
+        }
         if let Some(asked) = crate::ui::components::execution_log::take_file_ask(context) {
             self.file_asked(context, asked);
         }
@@ -887,4 +895,32 @@ pub(super) struct WorkspaceFiles {
     files: Vec<String>,
     /// A newer list, being made.
     pending: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+}
+
+/// What to say of the MCP servers a request went without, by name and why: the model
+/// was offered none of their tools.
+fn went_without(servers: &[(String, String)]) -> Option<String> {
+    match servers {
+        [] => None,
+        [(server, why)] => {
+            let mut why = why.trim().trim_end_matches(['.', '。']).to_owned();
+            if let Some((cut, _)) = why.char_indices().nth(160) {
+                why.truncate(cut);
+                why.push('…');
+            }
+            Some(tf!(
+                "这次请求没有用上 MCP 服务器 {server}：{why}。可在设置 → 工作区与工具中查看",
+                "This request went without the MCP server {server}: {why}. See Settings → Workspace and tools"
+            ))
+        }
+        _ => {
+            let mut names: Vec<&str> = servers.iter().map(|(name, _)| name.as_str()).collect();
+            names.dedup();
+            let servers = names.join(t!("、", ", "));
+            Some(tf!(
+                "这次请求没有用上 MCP 服务器 {servers}，原因见设置 → 工作区与工具",
+                "This request went without the MCP servers {servers}; Settings → Workspace and tools says why"
+            ))
+        }
+    }
 }

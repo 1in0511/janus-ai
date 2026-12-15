@@ -10,12 +10,25 @@ pub(crate) struct Toast {
 
 impl Toast {
     pub(crate) fn new(message: impl Into<String>, error: bool) -> Self {
+        let message = message.into();
         Self {
-            message: message.into(),
+            expires_at: Instant::now() + shown_for(&message),
+            message,
             error,
-            expires_at: Instant::now() + Duration::from_millis(2200),
         }
     }
+}
+
+/// How long a toast stays: long enough to read, so one that says why something failed
+/// stays longer than "Saved". A Chinese character is read about as slowly as a short
+/// English word, three letters or so.
+fn shown_for(message: &str) -> Duration {
+    let length: u64 = message
+        .chars()
+        .map(|c| if c.is_ascii() { 1 } else { 3 })
+        .sum();
+    let beyond = length.saturating_sub(30);
+    Duration::from_millis((2200 + beyond * 60).min(8000))
 }
 
 /// Asks for a toast from where the app is out of reach, as content drawn in a reply is;
@@ -150,5 +163,13 @@ mod tests {
             ("The code could not be saved", true)
         );
         assert!(take_posted(&context).is_none());
+    }
+
+    #[test]
+    fn a_longer_toast_stays_long_enough_to_read() {
+        assert_eq!(shown_for("已保存"), Duration::from_millis(2200));
+        let reason = "这次请求没有用上 MCP 服务器 playwright：找不到命令 npx，请先安装 Node.js";
+        assert!(shown_for(reason) > Duration::from_secs(4));
+        assert_eq!(shown_for(&"x".repeat(2000)), Duration::from_secs(8));
     }
 }
