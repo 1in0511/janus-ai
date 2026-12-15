@@ -105,8 +105,20 @@ fn newest_button<R>(ui: &egui::Ui, chat: u64, scrolled: &egui::scroll_area::Scro
         .inner;
     if clicked {
         scroll::request_bottom(ui, ("messages", chat));
+        hold_for_find(ui, chat, false);
         ui.ctx().request_repaint();
     }
+}
+
+/// Whether the find bar went to a match the reader is looking at, which new output must
+/// not pull the view away from, until they send a message or go back to the newest.
+fn hold_for_find(ui: &egui::Ui, chat: u64, hold: bool) {
+    ui.data_mut(|data| data.insert_temp(egui::Id::new(("find-holds-view", chat)), hold));
+}
+
+fn held_for_find(ui: &egui::Ui, chat: u64) -> bool {
+    ui.data(|data| data.get_temp::<bool>(egui::Id::new(("find-holds-view", chat))))
+        .unwrap_or(false)
 }
 
 /// Marks the message the find bar is on, from `top` to the cursor, and scrolls to it.
@@ -156,6 +168,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
         if previous != Some(request) {
             ui.data_mut(|data| data.insert_temp(key, request));
             scroll::request_bottom(ui, ("messages", id));
+            hold_for_find(ui, id, false);
         }
     }
     let mut traces_by_message: std::collections::HashMap<usize, Vec<_>> =
@@ -169,6 +182,12 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
     let target = find::show(ui, ui.max_rect(), chat, props.find);
     if let Some(target) = target.as_ref().filter(|target| target.scroll) {
         history::reveal(ui, chat, target.position);
+        hold_for_find(ui, id, true);
+    }
+    let held = target.is_some() && held_for_find(ui, id);
+    // Opened on the match the find bar is on, or else on the newest message.
+    if target.is_none() {
+        scroll::open_at_bottom(ui, ("messages", id));
     }
     let mut retry = false;
     let mut resume = false;
@@ -189,15 +208,24 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
         ScrollArea::vertical()
             .auto_shrink([false, false])
             // While the find bar shows a message, new output must not pull the view away.
-            .stick_to_bottom(theme::preferences(ui.ctx()).follow_output && target.is_none()),
+            .stick_to_bottom(theme::preferences(ui.ctx()).follow_output && !held),
         |ui| {
             Frame::NONE
                 .inner_margin(Margin::symmetric(24, 0))
                 .show(ui, |ui| {
                     centered(ui, theme::CONTENT_WIDTH, |ui| {
                         ui.add_space(20.);
-                        let start = history::start(ui, chat);
+                        let (start, kept) = history::start(ui, chat);
                         for (position, message) in chat.messages.iter().enumerate().skip(start) {
+                            // Earlier messages were just loaded above this one, which
+                            // stays at the top of the view instead of moving down.
+                            if kept == Some(position) {
+                                ui.scroll_to_rect_animation(
+                                    egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1., 1.)),
+                                    Some(egui::Align::Min),
+                                    egui::style::ScrollAnimation::none(),
+                                );
+                            }
                             let traces = traces_by_message
                                 .get(&position)
                                 .map(Vec::as_slice)

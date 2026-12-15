@@ -622,6 +622,7 @@ impl JanusApp {
         let Some(index) = self.current_index() else {
             return;
         };
+        // Another chat may have been picked in the sidebar since the frame began.
         if self
             .find
             .as_ref()

@@ -195,3 +195,53 @@ fn opening_a_chat_from_the_search_finds_the_text_in_it() {
     assert!(app.find.as_ref().is_some_and(|find| find.chat == 2));
     assert!(text_at(&output, "1/1").is_some());
 }
+
+#[test]
+fn a_find_bar_left_on_another_chat_does_not_take_escape_or_mark_settings() {
+    let mut app = app();
+    app.state.chats[0]
+        .messages
+        .push(Message::text(Role::User, "Where is the needle?"));
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let frame = |app: &mut JanusApp, events: Vec<egui::Event>| {
+        context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 650.),
+                )),
+                events,
+                time: Some(context.input(|input| input.time) + 1. / 60.),
+                ..Default::default()
+            },
+            |context| app.draw(context),
+        )
+    };
+    let marked = |context: &egui::Context| {
+        context.data(|data| {
+            data.get_temp::<std::sync::Arc<str>>(egui::Id::new("find-in-chat-needle"))
+                .is_some()
+        })
+    };
+    app.find = Some(crate::ui::pages::conversation::Find::searching(
+        app.state.chats[0].id,
+        "needle",
+    ));
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+    assert!(marked(&context), "the word is marked in the chat");
+    // Settings mark nothing, and the bar is back with the chat.
+    app.open_settings();
+    frame(&mut app, vec![]);
+    assert!(!marked(&context));
+    assert!(app.find.is_some());
+    app.close_preferences();
+    frame(&mut app, vec![]);
+    assert!(marked(&context));
+    // A new chat has no bar for Escape to close.
+    frame(&mut app, vec![key(egui::Key::N, Modifiers::COMMAND)]);
+    assert_ne!(app.state.selected, Some(app.state.chats[0].id));
+    assert!(app.find.is_none());
+    assert!(!marked(&context));
+}

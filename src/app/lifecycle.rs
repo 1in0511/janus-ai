@@ -230,6 +230,19 @@ impl JanusApp {
                 )
             });
         }
+        // The find bar belongs to the chat it was opened on: another chat, such as a new
+        // one showing the welcome page, has none for Escape to close. Away from the chat
+        // page, nothing is marked as found.
+        if self
+            .find
+            .as_ref()
+            .is_some_and(|find| Some(find.chat) != self.state.selected)
+        {
+            self.find = None;
+        }
+        if self.find.is_none() || self.page != Page::Chat {
+            crate::ui::content::find::set(context, None);
+        }
         if question_open {
             // The question sheet stays until it is answered or skipped.
             context.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));

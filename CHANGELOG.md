@@ -176,6 +176,11 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A message sent while the find bar is on a match is followed again as its reply comes in, and so is the chat once "Back to the newest message" is clicked.
+- With "Follow the latest output" off, a chat opens on its newest message instead of forty messages back.
+- "Load earlier messages" keeps the message being read at the top of the view instead of leaving the reader at the oldest message just loaded.
+- A find bar left on another chat no longer takes the Escape meant for what is in front, and Settings no longer mark the word it was looking for.
+- A page of history never starts on a reply without its question, so retrying that reply keeps the question in view.
 - "Copy reply" and a chat saved as a web page now read as the reply shows: prices such as `$50-$100`, bold Chinese such as `**注意：**请先`, `\[ … \]` formulas and folded sections written without blank lines are no longer lost or garbled.
 - A picture a reply names by a relative path, such as `chart.png` the model saved, loads from the chat's folder instead of from wherever Janus was started.
 - A web page reply whose stylesheet has a blank line between indented rules is shown as one page with Preview again, and a script file without an extension is shown as code instead of as Markdown.

@@ -40,6 +40,34 @@ pub(crate) fn request_bottom(ui: &Ui, salt: impl Hash) {
     ui.data_mut(|data| data.insert_temp(id.with("scroll-bottom"), true));
 }
 
+/// Asks a view not shown before to open at its bottom, as a chat opens on its newest
+/// message whether or not new output is followed. It asks over its first few frames:
+/// the bottom is found from the size the content had the frame before, which the first
+/// frame does not know and the next few still settle.
+pub(crate) fn open_at_bottom(ui: &Ui, salt: impl Hash) {
+    const SETTLING: u8 = 3;
+    let id = ui.make_persistent_id(egui::Id::new(salt));
+    let shown_before = egui::scroll_area::State::load(ui.ctx(), id).is_some();
+    // Scrolled by the reader meanwhile, the view stays where they took it.
+    let wheel = ui.input(|input| input.raw_scroll_delta != egui::Vec2::ZERO);
+    ui.data_mut(|data| {
+        let opening = id.with("opening");
+        let scrolled = wheel || data.get_temp::<f32>(id.with("native-offset")).is_some();
+        let left = data
+            .get_temp::<u8>(opening)
+            .unwrap_or(if shown_before { 0 } else { SETTLING });
+        let left = if scrolled { 0 } else { left };
+        // The first frame is drawn again at the bottom before it is shown; the next
+        // ones, which may hold a click, keep to it as the content settles.
+        if left == SETTLING {
+            data.insert_temp(id.with("scroll-bottom"), true);
+        } else if left > 0 {
+            data.insert_temp(id.with("scroll-settle"), true);
+        }
+        data.insert_temp(opening, left.saturating_sub(1));
+    });
+}
+
 pub(crate) fn show<R>(
     ui: &mut Ui,
     salt: impl Hash,
@@ -58,8 +86,12 @@ pub(crate) fn show<R>(
         }
         state.store(ui.ctx(), id);
     }
+    let settle = ui.data_mut(|data| {
+        data.remove_temp::<bool>(id.with("scroll-settle"))
+            .unwrap_or(false)
+    });
     let area = area.id_salt(salt);
-    let area = if bottom {
+    let area = if bottom || settle {
         area.stick_to_bottom(true).animated(false)
     } else {
         area

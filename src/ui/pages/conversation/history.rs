@@ -6,7 +6,9 @@ const PAGE: usize = 40;
 
 // Keep the newest turns cheap on the first visit, without discarding old context.
 // This state belongs to each conversation and survives switching to another one.
-pub(super) fn start(ui: &mut egui::Ui, chat: &Chat) -> usize {
+// With it comes the message that was first before earlier ones were just loaded above
+// it, which the view keeps the reader on.
+pub(super) fn start(ui: &mut egui::Ui, chat: &Chat) -> (usize, Option<usize>) {
     let key = egui::Id::new(("history-start", chat.id));
     let mut start = ui
         .ctx()
@@ -17,19 +19,38 @@ pub(super) fn start(ui: &mut egui::Ui, chat: &Chat) -> usize {
     if chat.messages.len() <= PAGE {
         start = 0;
     }
+    start = with_question(chat, start);
+    // Held for a few frames: rows loaded above are measured as they are drawn, which
+    // moves the kept one down until they all are.
+    const SETTLING: u8 = 3;
+    let kept_key = egui::Id::new(("history-kept", chat.id));
     if start > 0 {
         let response = ui.small_button(tf!(
             "加载较早的消息（还有 {start} 条）",
             "Load earlier messages ({start} more)"
         ));
         if response.clicked() {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(kept_key, (start, SETTLING)));
             start = start.saturating_sub(PAGE);
             ui.ctx().request_repaint();
         }
         ui.add_space(12.);
     }
-    ui.ctx().data_mut(|data| data.insert_temp(key, start));
-    start
+    let kept = ui.ctx().data_mut(|data| {
+        data.insert_temp(key, start);
+        let (position, left) = data.get_temp::<(usize, u8)>(kept_key)?;
+        if left > 1 {
+            data.insert_temp(kept_key, (position, left - 1));
+        } else {
+            data.remove::<(usize, u8)>(kept_key);
+        }
+        Some(position)
+    });
+    if kept.is_some() {
+        ui.ctx().request_repaint();
+    }
+    (start, kept)
 }
 
 /// Makes sure the page of history shown reaches back to `position`.
@@ -40,9 +61,25 @@ pub(super) fn reveal(ui: &egui::Ui, chat: &Chat, position: usize) {
             .get_temp::<usize>(key)
             .unwrap_or_else(|| chat.messages.len().saturating_sub(PAGE));
         if start > position {
-            data.insert_temp(key, position);
+            data.insert_temp(key, with_question(chat, position));
         }
     });
+}
+
+/// `start`, or the question before it when it is a reply: a page shown from a reply
+/// hides what it answers, and a retry of it the question asked again. A chat with a
+/// question left without a reply, as one whose request failed, has replies at the
+/// places questions usually are.
+fn with_question(chat: &Chat, start: usize) -> usize {
+    let from = start.saturating_sub(PAGE);
+    chat.messages
+        .get(from..=start)
+        .and_then(|shown| {
+            shown
+                .iter()
+                .rposition(|message| message.role == crate::domain::Role::User)
+        })
+        .map_or(start, |question| from + question)
 }
 
 /// What tells a message's text apart from what it was when its height was measured:
@@ -195,7 +232,7 @@ mod tests {
             },
             |context| {
                 egui::CentralPanel::default().show(context, |ui| {
-                    start_index = start(ui, chat);
+                    start_index = start(ui, chat).0;
                 });
             },
         );
@@ -242,6 +279,22 @@ mod tests {
         assert_eq!(page(&context, &chat, vec![]).0, 20);
         chat.restart_from(0, "edited").unwrap();
         assert_eq!(page(&context, &chat, vec![]).0, 0);
+        // A question left without a reply puts a reply where the page would start: it
+        // starts at the reply's question instead.
+        let mut chat = Chat::new(3);
+        for _ in 0..30 {
+            chat.messages
+                .push(crate::domain::Message::text(crate::domain::Role::User, "q"));
+            chat.messages.push(crate::domain::Message::text(
+                crate::domain::Role::Assistant,
+                "a",
+            ));
+        }
+        chat.messages.push(crate::domain::Message::text(
+            crate::domain::Role::User,
+            "failed",
+        ));
+        assert_eq!(page(&context, &chat, vec![]).0, 20);
     }
 
     fn rows(context: &egui::Context, chat: &Chat, width: f32) -> (f32, Vec<usize>) {
