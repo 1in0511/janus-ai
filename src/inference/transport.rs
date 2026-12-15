@@ -444,11 +444,19 @@ pub(super) async fn read_reply(mut response: reqwest::Response) -> super::recove
         }
         bytes.extend_from_slice(&chunk);
     }
+    // Nothing at all is no reply cut off partway: asked for once more, as an empty
+    // answer is.
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Err(super::recovery::Failure::unusable(t!(
+            "服务返回了空的回复",
+            "The service sent back an empty reply"
+        )));
+    }
     serde_json::from_slice(&bytes).map_err(|error| {
         if error.is_eof() {
             super::recovery::Failure::transient(t!(
-                "模型的回复没有传完，连接提前结束了",
-                "The model's reply stopped partway: the connection ended early"
+                "服务的回复没有传完，连接提前结束了",
+                "The service's reply stopped partway: the connection ended early"
             ))
         } else {
             t!(

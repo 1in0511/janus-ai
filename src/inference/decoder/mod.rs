@@ -168,6 +168,12 @@ impl Decoder {
         Ok(output)
     }
 
+    /// Whether the event that failed to be read stops partway, as one the connection cut
+    /// off does, rather than being whole but unreadable.
+    pub(super) fn cut_off(&self) -> bool {
+        self.framer.cut
+    }
+
     /// A whole reply's text, with thinking written at its start taken out.
     pub(super) fn split_complete(&mut self, text: String) -> String {
         let mut output = Vec::new();

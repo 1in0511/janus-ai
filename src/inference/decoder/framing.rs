@@ -16,6 +16,9 @@ pub(super) struct Framer {
     /// many pieces is searched once rather than from its start for every piece.
     searched: usize,
     data: Vec<String>,
+    /// The last event could not be read because it stops partway, as one the connection
+    /// cut off does.
+    pub(super) cut: bool,
 }
 
 impl Framer {
@@ -61,7 +64,8 @@ impl Framer {
                 .trim_end_matches(['\r', '\n']);
             if ndjson {
                 if !line.trim().is_empty() {
-                    let value = serde_json::from_str(line).map_err(|_| {
+                    let value = serde_json::from_str(line).map_err(|error| {
+                        self.cut = error.is_eof();
                         t!(
                             "无法解析 Ollama 流事件",
                             "Could not parse the Ollama stream event"
@@ -82,7 +86,8 @@ impl Framer {
                 if event.trim().is_empty() {
                     continue;
                 }
-                let value = serde_json::from_str(&event).map_err(|_| {
+                let value = serde_json::from_str(&event).map_err(|error| {
+                    self.cut = error.is_eof();
                     let shown: String = event.trim().chars().take(200).collect();
                     tf!(
                         "无法解析模型流事件：{}",

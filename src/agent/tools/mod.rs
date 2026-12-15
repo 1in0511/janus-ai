@@ -227,9 +227,11 @@ impl SessionTools {
             (cut_off, narrowed)
         };
         // Tools turned off, as read-only mode does, are asked about again once they are
-        // back: what was allowed before was allowed for the chat as it was then.
+        // back: what was allowed before was allowed for the chat, or the request, as it
+        // was then.
         if narrowed {
             self.0.trusted_tools.locked().clear();
+            *self.0.trusted_request.locked() = None;
         }
         if cut_off {
             self.stop_processes();

@@ -14,7 +14,7 @@ use crate::domain::{
 use janus::core::Lock;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
@@ -1068,7 +1068,9 @@ async fn pump(
                 }
                 continue;
             }
-            if !answers(&message) {
+            // A log line in JSON may hold an `id` and an `error` of its own: an id that
+            // came back as text is taken only from a JSON-RPC message.
+            if !answers(&message) || !message["id"].is_number() && message["jsonrpc"] != "2.0" {
                 continue;
             }
             let Some(reply) = request_number(&message["id"]).and_then(|id| pending.remove(&id))
@@ -1395,40 +1397,92 @@ fn definition(name: &str, server: &str, tool: &Value) -> Value {
 /// The input schema, as an object schema without what some providers refuse: one tool
 /// they refuse fails every request that offers it.
 fn parameters(schema: &Value) -> Value {
+    let mut schema = Value::Object(flattened(schema, schema, 0));
+    with_items(&mut schema);
+    schema
+}
+
+/// A schema as one object schema. Claude takes no choice of shapes at the top, as a
+/// union written with zod makes: the fields of every shape are offered together, and
+/// those every shape needs are required. `root` is the whole schema, where a `$ref`
+/// points.
+fn flattened(schema: &Value, root: &Value, depth: usize) -> Map<String, Value> {
+    // A `$ref` that leads back to itself is cut off.
+    if depth > 16 {
+        return Map::new();
+    }
+    let schema = looked_up(schema, root);
+    if schema.get("$ref").is_some() && schema != looked_up(&schema, root) {
+        return flattened(&schema, root, depth + 1);
+    }
     let mut schema = match schema {
-        Value::Object(map) => map.clone(),
+        Value::Object(map) => map,
         _ => Map::new(),
     };
     schema.remove("$schema");
     schema.remove("$id");
-    // Claude takes no choice of shapes at the top, as a union written with zod makes:
-    // the fields of every shape are offered together, those all shapes need required.
     for key in ["anyOf", "oneOf", "allOf"] {
         let Some(Value::Array(shapes)) = schema.remove(key) else {
             continue;
         };
-        let mut properties = match schema.remove("properties") {
-            Some(Value::Object(properties)) => properties,
-            _ => Map::new(),
+        let all = key == "allOf";
+        // Every definition a field is given, as shapes of a union each say what their
+        // own tag may be.
+        let mut fields: BTreeMap<String, Vec<Value>> = match schema.remove("properties") {
+            Some(Value::Object(properties)) => properties
+                .into_iter()
+                .map(|(name, field)| (name, vec![field]))
+                .collect(),
+            _ => BTreeMap::new(),
         };
         let mut required: Vec<Value> = match schema.remove("required") {
             Some(Value::Array(required)) => required,
             _ => Vec::new(),
         };
+        let mut everywhere: Option<Vec<Value>> = None;
         for shape in &shapes {
-            for (name, field) in shape["properties"].as_object().into_iter().flatten() {
-                properties
-                    .entry(name.clone())
-                    .or_insert_with(|| field.clone());
+            let shape = flattened(shape, root, depth + 1);
+            for (name, field) in shape
+                .get("properties")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+            {
+                let given = fields.entry(name.clone()).or_default();
+                // Shapes that all apply keep the first word on a field.
+                if given.is_empty() || !all && !given.iter().any(|other| bare(other) == bare(field))
+                {
+                    given.push(field.clone());
+                }
             }
-            if key == "allOf" {
-                for name in shape["required"].as_array().into_iter().flatten() {
-                    if !required.contains(name) {
-                        required.push(name.clone());
+            let needs = match shape.get("required") {
+                Some(Value::Array(needs)) => needs.clone(),
+                _ => Vec::new(),
+            };
+            everywhere = Some(match (all, everywhere) {
+                (true, _) | (false, None) => needs,
+                (false, Some(before)) => before
+                    .into_iter()
+                    .filter(|name| needs.contains(name))
+                    .collect(),
+            });
+            if all {
+                for name in everywhere.take().into_iter().flatten() {
+                    if !required.contains(&name) {
+                        required.push(name);
                     }
                 }
             }
         }
+        for name in everywhere.into_iter().flatten() {
+            if !required.contains(&name) {
+                required.push(name);
+            }
+        }
+        let properties = fields
+            .into_iter()
+            .map(|(name, given)| (name, either(given)))
+            .collect();
         schema.insert("properties".into(), Value::Object(properties));
         if !required.is_empty() {
             schema.insert("required".into(), Value::Array(required));
@@ -1438,9 +1492,83 @@ fn parameters(schema: &Value) -> Value {
     schema
         .entry("properties")
         .or_insert_with(|| Value::Object(Map::new()));
-    let mut schema = Value::Object(schema);
-    with_items(&mut schema);
     schema
+}
+
+/// A shape that points elsewhere in the schema with `$ref`, as what it points to, with
+/// what the shape says beside the `$ref`.
+fn looked_up(shape: &Value, root: &Value) -> Value {
+    let Some(target) = shape["$ref"]
+        .as_str()
+        .and_then(|reference| reference.strip_prefix('#'))
+        .and_then(|pointer| root.pointer(pointer))
+    else {
+        return shape.clone();
+    };
+    let mut whole = target.clone();
+    if let (Value::Object(whole), Value::Object(own)) = (&mut whole, shape) {
+        for (key, value) in own {
+            if key != "$ref" {
+                whole.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    whole
+}
+
+/// A field's definition without the words about it, to tell whether two say the same.
+fn bare(field: &Value) -> Value {
+    let mut field = field.clone();
+    if let Value::Object(map) = &mut field {
+        map.remove("description");
+        map.remove("title");
+    }
+    field
+}
+
+/// A field the shapes of a union define differently, as one taking what any of them
+/// takes: the tags each shape names are joined into one list.
+fn either(mut given: Vec<Value>) -> Value {
+    if given.len() == 1 {
+        return given.remove(0);
+    }
+    let mut values: Vec<Value> = Vec::new();
+    for field in &given {
+        let Some(map) = field.as_object() else {
+            return json!({"anyOf": given});
+        };
+        let named = match (map.get("const"), map.get("enum")) {
+            (Some(value), None) => vec![value.clone()],
+            (None, Some(Value::Array(listed))) => listed.clone(),
+            _ => return json!({"anyOf": given}),
+        };
+        let plain = map.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "const" | "enum" | "type" | "description" | "title"
+            )
+        });
+        if !plain {
+            return json!({"anyOf": given});
+        }
+        for value in named {
+            if !values.contains(&value) {
+                values.push(value);
+            }
+        }
+    }
+    let mut joined = Map::new();
+    if let Some(kind) = given[0]
+        .get("type")
+        .filter(|kind| given.iter().all(|field| field.get("type") == Some(*kind)))
+    {
+        joined.insert("type".into(), kind.clone());
+    }
+    if let Some(description) = given.iter().find_map(|field| field.get("description")) {
+        joined.insert("description".into(), description.clone());
+    }
+    joined.insert("enum".into(), Value::Array(values));
+    Value::Object(joined)
 }
 
 /// Gives every list in a schema the `items` OpenAI requires: any value, where none was
@@ -1456,7 +1584,21 @@ fn with_items(value: &mut Value) {
             if list && !map.contains_key("items") {
                 map.insert("items".into(), json!({}));
             }
-            map.values_mut().for_each(with_items);
+            for (key, inner) in map.iter_mut() {
+                match key.as_str() {
+                    // Values, not schemas: a default that looks like a list schema is
+                    // still the value given.
+                    "default" | "const" | "enum" | "examples" | "example" => {}
+                    // Schemas by name, where a field may be called `default` too.
+                    "properties" | "patternProperties" | "$defs" | "definitions"
+                    | "dependentSchemas" => {
+                        if let Value::Object(named) = inner {
+                            named.values_mut().for_each(with_items);
+                        }
+                    }
+                    _ => with_items(inner),
+                }
+            }
         }
         Value::Array(values) => values.iter_mut().for_each(with_items),
         _ => {}

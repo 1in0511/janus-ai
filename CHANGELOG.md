@@ -176,6 +176,12 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- An MCP tool whose input is one of several shapes, as a union written with zod gives, is offered with every value its tag may take and the fields every shape needs marked required, rather than only the first shape's tag; shapes named with `$ref`, and choices within a shape, keep their fields, and a default or example that looks like a list is no longer changed.
+- A reply whose tool arguments came back garbled is still used, its calls marked, when the try after it fails or there is none left, instead of the request ending with an error.
+- A service that asked for a long wait before its next try is asked again once that wait is over, should the other services for the model refuse, rather than the request ending with the last refusal.
+- An error a service wrote as plain text at the very end of a reply is shown as it is, instead of as a connection that ended early and was tried again; an empty reply is said to be empty.
+- Turning tools off, as read-only mode does, also takes back "Allow for this request", so calls once tools are back ask again.
+- A JSON log line a local MCP server prints, with an `id` and an `error` of its own, is no longer taken for the answer to a request.
 - A remote MCP server's open stream, where it says its tools changed, is opened again after a failed try (no connection, the server restarting or still holding the last stream) instead of being given up until the session ends.
 - A server set up without a transport that turns out to speak neither is reported with what it first answered, as `HTTP 404: …`, beside why the older transport failed, rather than only the latter.
 - A command's output cut to its start and end no longer loses its end when the cut falls inside a colour or link sequence, and `ESC ( B` and other two-character sequences, as `tput sgr0` writes, leave no letter behind.

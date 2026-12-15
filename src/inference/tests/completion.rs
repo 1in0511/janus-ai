@@ -174,6 +174,19 @@ fn stream_closed_before_a_terminal_marker_does_not_execute_prepared_tools() {
 }
 
 #[test]
+fn a_last_event_that_is_whole_but_unreadable_is_said_as_it_is() {
+    // An error a gateway writes as plain text as the stream ends is not a connection cut
+    // off, which another try would be made for.
+    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: upstream overloaded, try later";
+    let (mut settings, server) = scripted_service(vec![("200 OK", "text/event-stream", body)]);
+    settings.model = "chat-eof-fixture".into();
+    let error = run_request(stream_chat(&settings, &[], |_| {}, |_| {})).unwrap_err();
+    assert!(error.contains("upstream overloaded"), "{error}");
+    assert!(!error.contains("连接提前结束"), "{error}");
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
 fn an_address_that_answers_with_a_web_page_is_named_and_not_retried() {
     let page = "<!doctype html><html><head>\n<TITLE>  Example   Gateway </TITLE></head><body><h1>Welcome</h1></body></html>";
     for streaming in [true, false] {

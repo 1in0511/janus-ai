@@ -983,17 +983,66 @@ fn input_schemas_are_offered_in_a_shape_every_model_service_takes() {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "anyOf": [
             {"type": "object", "properties": {"kind": {"const": "file"}, "path": {"type": "string"}}, "required": ["kind", "path"]},
-            {"type": "object", "properties": {"kind": {"const": "url"}, "url": {"type": "string"}, "tags": {"type": "array"}}},
+            {"$ref": "#/$defs/link"},
         ],
+        "$defs": {"link": {"type": "object", "properties": {"kind": {"const": "url"}, "url": {"type": "string"}, "tags": {"type": "array"}}, "required": ["kind"]}},
     });
     let offered = parameters(&schema);
     assert_eq!(offered["type"], "object");
     assert!(offered.get("anyOf").is_none() && offered.get("$schema").is_none());
     let fields: Vec<&String> = offered["properties"].as_object().unwrap().keys().collect();
     assert_eq!(fields, ["kind", "path", "tags", "url"]);
-    // Either shape may be given, so neither's fields are required.
-    assert!(offered.get("required").is_none(), "{offered}");
+    // Either shape may be given, so only what both need is required, and the tag takes
+    // what either shape names.
+    assert_eq!(offered["required"], json!(["kind"]), "{offered}");
+    assert_eq!(
+        offered["properties"]["kind"],
+        json!({"enum": ["file", "url"]})
+    );
     assert_eq!(offered["properties"]["tags"]["items"], json!({}));
+    // A field the shapes define differently takes either definition; one they define
+    // alike, worded differently, stays one.
+    let offered = parameters(&json!({"oneOf": [
+        {"properties": {"value": {"type": "string"}, "note": {"type": "string", "description": "A"}}},
+        {"properties": {"value": {"type": "integer"}, "note": {"type": "string", "description": "B"}}},
+    ]}));
+    assert_eq!(
+        offered["properties"]["value"],
+        json!({"anyOf": [{"type": "string"}, {"type": "integer"}]})
+    );
+    assert_eq!(
+        offered["properties"]["note"],
+        json!({"type": "string", "description": "A"})
+    );
+    // Shapes named elsewhere, and choices within a shape, keep their fields.
+    let offered = parameters(&json!({
+        "$ref": "#/definitions/request",
+        "definitions": {
+            "request": {"allOf": [{"$ref": "#/definitions/base"}, {"anyOf": [
+                {"properties": {"page": {"type": "integer"}}, "required": ["page"]},
+                {"properties": {"cursor": {"type": "string"}}, "required": ["cursor"]},
+            ]}]},
+            "base": {"properties": {"query": {"type": "string"}}, "required": ["query"]},
+        },
+    }));
+    let fields: Vec<&String> = offered["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(fields, ["cursor", "page", "query"], "{offered}");
+    assert_eq!(offered["required"], json!(["query"]));
+    // A value given as a default is left as it was, while a field called `default`
+    // still gets its `items`.
+    let offered = parameters(&json!({"properties": {
+        "shape": {"type": "object", "default": {"type": "array"}, "enum": [{"type": "array"}]},
+        "default": {"type": "array"},
+    }}));
+    assert_eq!(
+        offered["properties"]["shape"]["default"],
+        json!({"type": "array"})
+    );
+    assert_eq!(
+        offered["properties"]["shape"]["enum"],
+        json!([{"type": "array"}])
+    );
+    assert_eq!(offered["properties"]["default"]["items"], json!({}));
     // Shapes that all apply keep what each requires.
     let offered = parameters(&json!({
         "type": "object",
@@ -1465,7 +1514,14 @@ fn a_log_line_in_json_with_an_id_is_not_taken_for_the_answer() {
 #[test]
 fn an_answer_whose_id_came_back_as_text_or_a_decimal_is_still_taken() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-    for written in [json!("7"), json!(7.0)] {
+    // A log line in JSON before the answer, with an id and an error of its own, is not
+    // taken for it.
+    let log = json!({"level": "error", "id": "7", "error": "a log line"});
+    for (written, before) in [
+        (json!("7"), None),
+        (json!(7.0), None),
+        (json!(7), Some(log)),
+    ] {
         let shared = fresh_shared();
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (reader, writer) = tokio::io::split(ours);
@@ -1485,8 +1541,9 @@ fn an_answer_whose_id_came_back_as_text_or_a_decimal_is_still_taken() {
             let server = async move {
                 let mut lines = tokio::io::BufReader::new(their_reader).lines();
                 lines.next_line().await.unwrap().unwrap();
+                let before = before.map(|log| format!("{log}\n")).unwrap_or_default();
                 their_writer
-                    .write_all(format!("{line}\n").as_bytes())
+                    .write_all(format!("{before}{line}\n").as_bytes())
                     .await
                     .unwrap();
                 std::future::pending::<()>().await;

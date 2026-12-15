@@ -256,6 +256,41 @@ fn a_service_that_asks_for_a_long_wait_gives_way_to_the_next_that_serves_the_mod
 }
 
 #[test]
+fn a_service_left_for_a_long_wait_is_come_back_to_when_the_next_one_refuses() {
+    let (mut settings, limited) = scripted_service(vec![
+        (
+            "429 Too Many Requests",
+            "application/json\r\nRetry-After: 1",
+            r#"{"error":{"message":"Rate limit reached for requests"}}"#,
+        ),
+        ("200 OK", "application/json", DONE),
+    ]);
+    let (mut fallback, refusing) = scripted_service(vec![(
+        "401 Unauthorized",
+        "application/json",
+        r#"{"error":{"message":"invalid key"}}"#,
+    )]);
+    settings.model = "elsewhere-fixture".into();
+    fallback.id = 2;
+    fallback.model = settings.model.clone();
+    settings.other_services.push(fallback.connection);
+    let started = std::time::Instant::now();
+    let turn = run_request(super::super::request_turn(
+        &settings,
+        || crate::inference::request_body(&settings, &[]),
+        |_| {},
+        |_| {},
+    ))
+    .unwrap();
+    assert_eq!(turn.text, "done");
+    assert_eq!(turn.service_id, Some(settings.id));
+    // The wait it asked for was kept.
+    assert!(started.elapsed() >= Duration::from_millis(900));
+    assert_eq!(limited.join().unwrap().len(), 2);
+    assert_eq!(refusing.join().unwrap().len(), 1);
+}
+
+#[test]
 fn a_reply_the_connection_cuts_off_partway_is_asked_for_again() {
     for (content_type, cut) in [
         (
@@ -615,6 +650,17 @@ fn an_empty_answer_is_asked_for_once_more_and_used_up_quota_not_at_all() {
     ]);
     assert_eq!(result.unwrap().text, "done");
     assert_eq!(requests, 3);
+    // A reply with nothing in it at all is said to be empty, not cut off.
+    let (result, requests) = ask(vec![
+        ("200 OK", "application/json", ""),
+        ("200 OK", "application/json", " "),
+    ]);
+    let error = result.err().unwrap();
+    assert!(
+        error.contains("空的回复") && !error.contains("没有传完"),
+        "{error}"
+    );
+    assert_eq!(requests, 2);
     // Out of credit: said at once.
     let (result, requests) = ask(vec![(
         "429 Too Many Requests",
@@ -670,4 +716,26 @@ fn an_empty_answer_is_asked_for_once_more_and_used_up_quota_not_at_all() {
             .contains("print("),
         "{arguments}"
     );
+    // Garbled on the last try there is, or before a try that fails outright: the marked
+    // turn is still used.
+    let busy = (
+        "503 Service Unavailable",
+        "application/json",
+        r#"{"error":{"message":"busy"}}"#,
+    );
+    let mut script = vec![busy; super::super::recovery::ATTEMPTS - 1];
+    script.push(("200 OK", "application/json", garbled));
+    let (result, requests) = ask(script);
+    assert!(result.is_ok_and(|turn| turn.calls.len() == 1));
+    assert_eq!(requests, super::super::recovery::ATTEMPTS);
+    let (result, requests) = ask(vec![
+        ("200 OK", "application/json", garbled),
+        (
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"bad field"}}"#,
+        ),
+    ]);
+    assert!(result.is_ok_and(|turn| turn.calls.len() == 1));
+    assert_eq!(requests, 2);
 }

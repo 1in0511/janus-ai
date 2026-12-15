@@ -106,13 +106,35 @@ async fn recover(
             .map(|service| settings.routed_to(service, &settings.model)),
     );
     routes.sort_by_key(|route| !super::recovery::available(route));
+    // A service left for a long wait it asked for is come back to once that wait is
+    // over, should every other one fail.
+    let mut routes: Vec<(Settings, Option<tokio::time::Instant>)> =
+        routes.into_iter().map(|route| (route, None)).collect();
     let started = tokio::time::Instant::now();
     let visible = std::sync::atomic::AtomicBool::new(false);
     let mut last = String::new();
     let mut first = String::new();
     let mut retries = 0;
-    for (route_index, route) in routes.iter().enumerate() {
+    // A turn whose garbled tool arguments are marked, used should no later try go
+    // through.
+    let mut kept: Option<(Turn, Settings)> = None;
+    let mut route_index = 0;
+    while let Some((route, back_at)) = routes.get(route_index).cloned() {
+        let route = &route;
         let final_route = route_index + 1 == routes.len();
+        route_index += 1;
+        if let Some(back_at) = back_at {
+            let wait = back_at.saturating_duration_since(tokio::time::Instant::now());
+            if wait >= limits.total.saturating_sub(started.elapsed()) {
+                break;
+            }
+            retries += 1;
+            progress(TurnProgress::Retrying {
+                attempt: retries,
+                delay: wait,
+            });
+            tokio::time::sleep(wait).await;
+        }
         let tries = if final_route {
             super::recovery::ATTEMPTS
         } else {
@@ -124,11 +146,14 @@ async fn recover(
         for attempt in 0..tries {
             let remaining = limits.total.saturating_sub(started.elapsed());
             if remaining.is_zero() {
-                return Err(t!(
-                    "模型请求恢复已达到总时限",
-                    "Model request recovery hit the total time limit"
-                )
-                .into());
+                return given_up(
+                    kept,
+                    t!(
+                        "模型请求恢复已达到总时限",
+                        "Model request recovery hit the total time limit"
+                    )
+                    .into(),
+                );
             }
             let result = tokio::time::timeout(
                 remaining,
@@ -177,6 +202,13 @@ async fn recover(
                     if error.unusable {
                         unusable += 1;
                     }
+                    let fresh = error.fallback.is_some();
+                    if let Some(super::recovery::Fallback(turn)) = error.fallback {
+                        let mut turn = *turn;
+                        turn.service_id = Some(route.id);
+                        turn.origin = Some(super::protocol::origin(route));
+                        kept = Some((turn, route.clone()));
+                    }
                     // A key, balance or model this service refuses: the next service that
                     // serves the model is asked straight away, where there is one.
                     let elsewhere = !error.retryable && error.elsewhere && !final_route;
@@ -184,14 +216,12 @@ async fn recover(
                         || shown && !limits.restart
                         || error.unusable && unusable >= UNUSABLE_TRIES
                     {
-                        if let Some(super::recovery::Fallback(turn)) = error.fallback {
-                            super::recovery::success(route);
-                            let mut turn = *turn;
-                            turn.service_id = Some(route.id);
-                            turn.origin = Some(super::protocol::origin(route));
-                            return Ok(turn);
+                        // Text this try showed stays, and a turn kept from before it
+                        // would not match it.
+                        if shown && !limits.restart && !fresh {
+                            return Err(last);
                         }
-                        return Err(last);
+                        return given_up(kept, last);
                     }
                     if !error.unusable {
                         super::recovery::failed(route);
@@ -222,7 +252,10 @@ async fn recover(
                         .is_some_and(|wait| wait > super::recovery::QUICK_WAIT);
                     let switch = !final_route && again_here && (long_wait || delay >= left);
                     if !switch && delay >= left {
-                        return Err(last);
+                        return given_up(kept, last);
+                    }
+                    if switch && long_wait && back_at.is_none() && delay < left {
+                        routes.push((route.clone(), Some(tokio::time::Instant::now() + delay)));
                     }
                     let delay = if switch { Duration::ZERO } else { delay };
                     retries += 1;
@@ -246,12 +279,27 @@ async fn recover(
         }
     }
     if first == last {
-        Err(last)
+        given_up(kept, last)
     } else {
-        Err(tf!(
-            "{first}（自动恢复未成功：{last}）",
-            "{first} (automatic recovery failed: {last})"
-        ))
+        given_up(
+            kept,
+            tf!(
+                "{first}（自动恢复未成功：{last}）",
+                "{first} (automatic recovery failed: {last})"
+            ),
+        )
+    }
+}
+
+/// What a request ends with once no try went through: a turn kept from a try whose tool
+/// arguments came back garbled, marked so the model is told of them, else the error.
+fn given_up(kept: Option<(Turn, Settings)>, error: String) -> Result<Turn> {
+    match kept {
+        Some((turn, route)) => {
+            super::recovery::success(&route);
+            Ok(turn)
+        }
+        None => Err(error),
     }
 }
 
@@ -525,9 +573,12 @@ async fn attempt_turn(
     }
     if !decoder.done {
         // An event cut off by the connection closing reads as broken: the connection
-        // ended early, which another try may get past.
-        let Ok(texts) = decoder.feed(b"\n\n") else {
-            return Err(ended_early());
+        // ended early, which another try may get past. One that is whole but unreadable,
+        // as an error the service wrote as plain text, is said as it is.
+        let texts = match decoder.feed(b"\n\n") {
+            Ok(texts) => texts,
+            Err(_) if decoder.cut_off() => return Err(ended_early()),
+            Err(error) => return Err(error_detail(&error, &Secrets::of(settings)).into()),
         };
         for text in texts {
             received = true;
