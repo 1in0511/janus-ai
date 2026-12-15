@@ -179,6 +179,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A message sent while the find bar is on a match is followed again as its reply comes in, and so is the chat once "Back to the newest message" is clicked.
 - With "Follow the latest output" off, a chat opens on its newest message instead of forty messages back.
 - "Load earlier messages" keeps the message being read at the top of the view instead of leaving the reader at the oldest message just loaded.
+- A folded section whose hidden text the find bar matches opens while the search goes on, so the match it counts can be seen; closed by hand, it stays closed for that search.
 - A find bar left on another chat no longer takes the Escape meant for what is in front, and Settings no longer mark the word it was looking for.
 - A page of history never starts on a reply without its question, so retrying that reply keeps the question in view.
 - "Copy reply" and a chat saved as a web page now read as the reply shows: prices such as `$50-$100`, bold Chinese such as `**注意：**请先`, `\[ … \]` formulas and folded sections written without blank lines are no longer lost or garbled.

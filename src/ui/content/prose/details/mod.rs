@@ -30,13 +30,26 @@ pub(super) fn show(
     } else {
         title.trim()
     };
-    let openness = atoms::openness(ui, id, open);
-    if atoms::tool_group_header(ui, title, open, openness).clicked() {
-        open = !open;
+    // A closed section holding what the find bar looks for opens while it looks, so the
+    // match it counts can be seen; closed again by hand, it stays closed for that search.
+    let closed_for = id.with("closed-during-find");
+    let mut found = crate::ui::content::find::held_in(ui.ctx(), || tree::text(&node.children))
+        .filter(|needle| {
+            ui.data(|data| data.get_temp::<std::sync::Arc<str>>(closed_for))
+                .as_deref()
+                != Some(&**needle)
+        });
+    let shown = open || found.is_some();
+    let openness = atoms::openness(ui, id, shown);
+    if atoms::tool_group_header(ui, title, shown, openness).clicked() {
+        if let Some(needle) = found.take().filter(|_| shown) {
+            ui.data_mut(|data| data.insert_temp(closed_for, needle));
+        }
+        open = !shown;
         ui.data_mut(|data| data.insert_temp(id, open));
         ui.ctx().request_repaint();
     }
-    atoms::animated_body(ui, id, openness, open, |ui| {
+    atoms::animated_body(ui, id, openness, open || found.is_some(), |ui| {
         Frame::NONE
             .inner_margin(Margin {
                 left: 18,

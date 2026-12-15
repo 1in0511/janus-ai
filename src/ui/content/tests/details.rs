@@ -43,6 +43,31 @@ fn html_details_toggle_markdown_body_and_collapse_without_reserved_space() {
 }
 
 #[test]
+fn a_closed_section_opens_while_the_find_bar_looks_for_its_text() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let source = "<details>\n<summary>Steps</summary>\n\nRun the needle test.\n</details>\n\nAfter";
+    assert!(!text(&settle(&context, source)).contains("needle"));
+    crate::ui::content::find::set(&context, Some("NEEDLE"));
+    let found = settle(&context, source);
+    assert!(
+        text(&found).contains("Run the needle test."),
+        "{}",
+        text(&found)
+    );
+    // Closed by hand, it stays closed for that search, and opens for the next.
+    frame(&context, source, click(position(&found, "Steps")));
+    assert!(!text(&settle(&context, source)).contains("needle"));
+    crate::ui::content::find::set(&context, Some("test"));
+    assert!(text(&settle(&context, source)).contains("needle"));
+    // Once the search ends, it is as it was.
+    crate::ui::content::find::set(&context, None);
+    assert!(!text(&settle(&context, source)).contains("needle"));
+    crate::ui::content::find::set(&context, Some("other"));
+    assert!(!text(&settle(&context, source)).contains("needle"));
+}
+
+#[test]
 fn nested_open_panels_code_examples_and_stream_growth_keep_their_state() {
     let context = egui::Context::default();
     crate::ui::theme::apply(&context);

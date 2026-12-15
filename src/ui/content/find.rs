@@ -24,6 +24,14 @@ fn needle(context: &egui::Context) -> Option<Arc<str>> {
     context.data(|data| data.get_temp::<Arc<str>>(key()))
 }
 
+/// What the find bar looks for, when `text` holds it; `text` is made only while it
+/// looks for something.
+pub(crate) fn held_in(context: &egui::Context, text: impl FnOnce() -> String) -> Option<Arc<str>> {
+    let needle = needle(context)?;
+    let holds = occurrences(&text(), &needle).next().is_some();
+    holds.then_some(needle)
+}
+
 /// Byte ranges where `needle` occurs in `haystack`, letter case aside, without overlaps.
 pub(crate) fn occurrences<'a>(
     haystack: &'a str,
