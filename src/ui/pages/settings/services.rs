@@ -84,7 +84,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
         ui.data_mut(|data| data.insert_temp(id, left));
     }
     ui.label(
-        RichText::new(t!("选择服务商会填入官方地址并清空旧密钥（选回即可恢复）；地址可改为区域端点或代理。", "Choosing a provider fills in its official URL and clears the API key (choose the earlier one to restore it). The URL can be changed to a regional endpoint or proxy.")).weak(),
+        RichText::new(t!("选择服务商会填入官方地址并清空旧密钥；地址可改为区域端点或代理。", "Choosing a provider fills in its official URL and clears the current API key. The URL can be changed to a regional endpoint or proxy.")).weak(),
     );
     if !draft.enabled {
         action.edited |= ui
