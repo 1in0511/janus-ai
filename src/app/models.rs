@@ -34,7 +34,11 @@ impl JanusApp {
             for target in
                 std::iter::once(&mut settings.connection).chain(&mut settings.other_services)
             {
-                if target.id == service && target.base_url == from && target.api_key == key {
+                // Requests send the key cleaned; Settings keeps it as typed.
+                if target.id == service
+                    && target.base_url == from
+                    && crate::domain::settings::clean_key(&target.api_key) == key
+                {
                     target.base_url = to.clone();
                     moved = true;
                 }

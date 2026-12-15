@@ -336,13 +336,16 @@ fn a_service_whose_key_worked_in_the_providers_other_region_moves_there_and_says
     let other = "https://api.moonshot.cn/v1";
     app.state.settings.connection.provider = crate::domain::settings::Provider::Moonshot;
     app.state.settings.connection.base_url = usual.into();
+    app.state.settings.connection.api_key = "their-key".into();
     app.open_settings();
+    // The key was pasted with a line break, which requests leave out.
+    app.settings_draft.api_key = "their-key\n".into();
     let service = app.state.settings.id;
     (app.emit)(Event::ServiceMoved {
         service,
         from: usual.into(),
         to: other.into(),
-        key: String::new(),
+        key: "their-key".into(),
     });
     app.events();
     assert_eq!(app.state.settings.base_url, other);
@@ -359,6 +362,8 @@ fn a_service_whose_key_worked_in_the_providers_other_region_moves_there_and_says
     let gateway = "https://gateway.example.com/v1";
     app.settings_draft.base_url = gateway.into();
     app.state.settings.connection.base_url = gateway.into();
+    app.settings_draft.api_key = String::new();
+    app.state.settings.connection.api_key = String::new();
     for (service, from) in [(service, usual), (service + 1000, gateway)] {
         (app.emit)(Event::ServiceMoved {
             service,

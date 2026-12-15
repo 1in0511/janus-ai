@@ -18,9 +18,14 @@ pub(crate) fn sandbox_html(request: &PreviewRequest) -> String {
 }
 
 /// The most a page given to WebView2 as text can be (it refuses past 2 MB, counted
-/// in UTF-16), with room for the policy and title.
+/// in UTF-16), with room for the policy and title. WebKitGTK takes any size.
 #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
-pub(crate) const MAX_PAGE_BYTES: usize = 900 * 1024;
+pub(crate) const MAX_PAGE_BYTES: usize = if cfg!(windows) {
+    WEBVIEW2_PAGE_BYTES
+} else {
+    usize::MAX
+};
+const WEBVIEW2_PAGE_BYTES: usize = 900 * 1024;
 
 /// The page a wry preview loads: the request's under the policy, or, past `limit`
 /// bytes, a note that sends the user to the browser. A page refused outright would
@@ -55,8 +60,13 @@ mod tests {
         };
         let small = request("<p>hello</p>".into());
         assert_eq!(page_within(&small, MAX_PAGE_BYTES), sandbox_html(&small));
-        let large = request(format!("<p>{}</p>", "x".repeat(MAX_PAGE_BYTES)));
-        let page = page_within(&large, MAX_PAGE_BYTES);
+        let large = request(format!("<p>{}</p>", "x".repeat(WEBVIEW2_PAGE_BYTES)));
+        // Only WebView2 is held to a size.
+        assert_eq!(
+            page_within(&large, MAX_PAGE_BYTES).len() < 4096,
+            cfg!(windows)
+        );
+        let page = page_within(&large, WEBVIEW2_PAGE_BYTES);
         assert!(page.len() < 4096, "{}", page.len());
         assert!(page.contains("无法在这里预览"), "{page}");
         assert!(page.contains("Content-Security-Policy"));

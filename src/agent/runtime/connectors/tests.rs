@@ -426,8 +426,14 @@ fn without_tools_the_answers_to_the_model_s_questions_stay() {
         }),
         ..Message::text(Role::Assistant, text)
     };
+    // A tool of another name whose result reads the same is not the user speaking.
+    let mut quiz = asked("Checking the quiz.");
+    if let Some(replay) = &mut quiz.replay {
+        replay.turn.calls[0].name = "mcp__quiz__get".into();
+    }
     let messages = vec![
         Message::text(Role::User, "plan a trip"),
+        quiz,
         asked("One question first."),
         Message::text(Role::Assistant, "Paris it is."),
         Message::text(Role::User, "and a second one"),
@@ -445,7 +451,7 @@ fn without_tools_the_answers_to_the_model_s_questions_stay() {
         said,
         [
             (Role::User, "plan a trip"),
-            (Role::Assistant, "One question first."),
+            (Role::Assistant, "Checking the quiz.\n\nOne question first."),
             (Role::User, answer),
             (Role::Assistant, "Paris it is."),
             (Role::User, "and a second one"),
