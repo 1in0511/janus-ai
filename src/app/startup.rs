@@ -68,6 +68,7 @@ impl JanusApp {
             context.request_repaint();
         });
         let settings_draft = state.settings.clone();
+        crate::ui::pictures::use_network(&state.settings.network);
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         crate::platform::dialogs::open_over(cc);
         let mut app = Self {

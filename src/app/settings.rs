@@ -321,6 +321,7 @@ impl JanusApp {
                     service.api_key.clone_from(&typed.api_key);
                 }
             }
+            crate::ui::pictures::use_network(&next.network);
             self.state.settings = next;
             self.refresh_tool_groups();
             if discovery_changed {

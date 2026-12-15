@@ -427,6 +427,38 @@ fn pages_read_for_a_message_do_not_follow_redirects_to_the_local_network() {
 }
 
 #[test]
+fn a_picture_in_a_reply_is_read_through_the_proxy_and_not_sent_to_the_local_network() {
+    let picture = b"\x89PNG picture bytes".to_vec();
+    // The proxy answers for a name that leads nowhere without it.
+    let proxy = serve_bytes(vec![
+        ("200 OK", "image/png", picture.clone()),
+        (
+            "302 Found",
+            "text/html\r\nLocation: http://192.168.1.1/admin",
+            Vec::new(),
+        ),
+    ]);
+    let network = NetworkSettings {
+        mode: ProxyMode::Custom,
+        scope: crate::domain::settings::ProxyScope::Both,
+        proxy_url: proxy,
+        ..Default::default()
+    };
+    let read = crate::agent::run_request(super::read_picture(
+        &network,
+        "http://pictures.example/cat.png",
+    ))
+    .unwrap();
+    assert_eq!(read, (picture, Some("image/png".into())));
+    let error = crate::agent::run_request(super::read_picture(
+        &network,
+        "http://pictures.example/moved.png",
+    ))
+    .unwrap_err();
+    assert!(error.contains("内网"), "{error}");
+}
+
+#[test]
 fn scripts_and_styles_never_hide_the_page_however_their_code_reads() {
     let html = "<html><head><script>for(i=0;i<n;i++){x()}</script></head><body>\
         <p>Visible one</p><SCRIPT type=\"module\">var s = 'it\\'s'; if (a<b && c>d) {}</Script>\

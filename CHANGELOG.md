@@ -176,6 +176,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A picture from the web in a reply, once you choose to load it, goes through the proxy and certificates set in Janus, as web pages do; it went direct, so it failed behind a proxy. A redirect can no longer send it on to this computer or the local network.
 - Importing settings keeps each service's chosen model, the models it lists and their reasoning efforts as the file has them; they were cleared, or replaced by this computer's, when a service here had the same number.
 - A settings file saved again by an editor with a byte order mark is read; one from a newer Janus, or damaged, says so instead of "not a settings file".
 - Janus says why it cannot start when its data folder cannot be made or locked, as on a read-only or network volume; it closed without a word.

@@ -19,6 +19,9 @@ fn context() -> egui::Context {
     let context = egui::Context::default();
     crate::ui::theme::apply(&context);
     egui_extras::install_image_loaders(&context);
+    context.add_bytes_loader(std::sync::Arc::new(
+        crate::ui::pictures::WebPictures::default(),
+    ));
     context
 }
 

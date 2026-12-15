@@ -6,6 +6,7 @@
 //! not drawn for `KEEP_FOR` are forgotten; drawn again, they load again.
 use eframe::egui;
 use egui::load::{SizeHint, SizedTexture, TextureLoadResult, TexturePoll};
+use janus::core::Lock;
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -102,6 +103,7 @@ pub(crate) fn release_unseen(context: &egui::Context) {
 /// egui's loaders for pictures, with textures that fit the graphics card.
 pub(crate) fn install(context: &egui::Context) {
     egui_extras::install_image_loaders(context);
+    context.add_bytes_loader(Arc::new(WebPictures::default()));
     // Tried before egui's own, which is never reached.
     context.add_texture_loader(Arc::new(Fitted::default()));
     context.add_image_loader(Arc::new(Thumbnails::default()));
@@ -394,3 +396,86 @@ fn fit(image: &egui::ColorImage, side: usize) -> Option<egui::ColorImage> {
 
 #[cfg(test)]
 mod tests;
+
+/// The network settings pictures on the web are read with; the app sets them as it
+/// starts and as they are saved.
+static NETWORK: Mutex<Option<crate::domain::settings::NetworkSettings>> = Mutex::new(None);
+
+pub(crate) fn use_network(network: &crate::domain::settings::NetworkSettings) {
+    *NETWORK.locked() = Some(network.clone());
+}
+
+type WebPicture = std::task::Poll<Result<(Arc<[u8]>, Option<String>), String>>;
+
+/// Pictures on the web a reply shows, once the user chose to load them: read as web
+/// pages are, through the proxy and certificates set in Janus, and never sent on to this
+/// computer or the local network by a redirect.
+#[derive(Default)]
+pub(crate) struct WebPictures {
+    read: Arc<Mutex<HashMap<String, WebPicture>>>,
+}
+
+impl egui::load::BytesLoader for WebPictures {
+    fn id(&self) -> &str {
+        egui::generate_loader_id!(WebPictures)
+    }
+
+    fn load(&self, context: &egui::Context, uri: &str) -> egui::load::BytesLoadResult {
+        use egui::load::{Bytes, BytesPoll, LoadError};
+        use std::task::Poll;
+        if !uri.starts_with("http://") && !uri.starts_with("https://") {
+            return Err(LoadError::NotSupported);
+        }
+        let mut read = self.read.locked();
+        match read.get(uri) {
+            Some(Poll::Ready(Ok((bytes, mime)))) => {
+                return Ok(BytesPoll::Ready {
+                    size: None,
+                    bytes: Bytes::Shared(bytes.clone()),
+                    mime: mime.clone(),
+                });
+            }
+            Some(Poll::Ready(Err(error))) => return Err(LoadError::Loading(error.clone())),
+            Some(Poll::Pending) => return Ok(BytesPoll::Pending { size: None }),
+            None => {}
+        }
+        read.insert(uri.to_owned(), Poll::Pending);
+        drop(read);
+        let network = NETWORK.locked().clone().unwrap_or_default();
+        let (uri, read, context) = (uri.to_owned(), self.read.clone(), context.clone());
+        let _ = std::thread::Builder::new()
+            .name("web-picture".into())
+            .spawn(move || {
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| error.to_string())
+                    .and_then(|runtime| {
+                        runtime.block_on(crate::workspace::tools::read_picture(&network, &uri))
+                    })
+                    .map(|(bytes, mime)| (Arc::from(bytes), mime));
+                read.locked().insert(uri, Poll::Ready(result));
+                context.request_repaint();
+            });
+        Ok(BytesPoll::Pending { size: None })
+    }
+
+    fn forget(&self, uri: &str) {
+        self.read.locked().remove(uri);
+    }
+
+    fn forget_all(&self) {
+        self.read.locked().clear();
+    }
+
+    fn byte_size(&self) -> usize {
+        self.read
+            .locked()
+            .values()
+            .map(|picture| match picture {
+                std::task::Poll::Ready(Ok((bytes, _))) => bytes.len(),
+                _ => 0,
+            })
+            .sum()
+    }
+}

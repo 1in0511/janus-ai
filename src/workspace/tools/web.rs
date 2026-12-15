@@ -355,6 +355,59 @@ pub(crate) async fn read_page(network: &NetworkSettings, url: &str) -> Result<Pa
     })
 }
 
+/// The most a picture a reply shows from the web is read, as one on this computer.
+const PICTURE_BYTES: usize = 20 << 20;
+
+/// A picture a reply shows from `url`, which the user chose to load: read as pages are,
+/// through the proxy and certificates set for tools, and sent on by a redirect only to
+/// the internet unless it is on this computer or the local network itself. Its bytes,
+/// and the type the server names.
+pub(crate) async fn read_picture(
+    network: &NetworkSettings,
+    url: &str,
+) -> Result<(Vec<u8>, Option<String>), String> {
+    let url = Url::parse(url)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .ok_or(t!("图片地址无效", "The picture's address is not valid"))?;
+    let client = if public(&url) {
+        client_with(
+            network,
+            &url,
+            public_redirects(),
+            Some(Settled::looked_up(&url, None)),
+        )?
+    } else {
+        client(network, &url)?
+    };
+    let mut response = client
+        .get(url)
+        .header(reqwest::header::ACCEPT, "image/*, */*;q=0.5")
+        .send()
+        .await
+        .map_err(|error| describe(&error))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(tf!(
+            "服务器返回了 HTTP {status}",
+            "The server returned HTTP {status}"
+        ));
+    }
+    let kind = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|kind| kind.to_str().ok())
+        .map(str::to_owned);
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| describe(&error))? {
+        if body.len() + chunk.len() > PICTURE_BYTES {
+            return Err(t!("图片超过 20 MB", "The picture is over 20 MB").into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok((body, kind))
+}
+
 /// The body as text in the charset it is in: a byte-order mark's, else the one the
 /// server names, else one a `<meta>` names near the start of the page, else UTF-8 (or,
 /// when it is not valid UTF-8 and nothing was named, GBK, Big5, Shift-JIS, EUC-KR or
