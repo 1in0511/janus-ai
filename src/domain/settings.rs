@@ -443,8 +443,11 @@ impl Settings {
     /// language, after it changed.
     pub(crate) fn localize_default_names(&mut self) {
         for service in std::iter::once(&mut self.connection).chain(&mut self.other_services) {
+            let id = service.id;
             if ["默认服务", "Default service"].contains(&service.name.as_str()) {
                 service.name = t!("默认服务", "Default service").into();
+            } else if [format!("服务 {id}"), format!("Service {id}")].contains(&service.name) {
+                service.name = tf!("服务 {id}", "Service {id}");
             }
         }
     }

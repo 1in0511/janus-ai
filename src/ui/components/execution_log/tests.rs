@@ -205,6 +205,15 @@ fn the_group_summary_counts_in_words_and_skips_empty_counts() {
         summary(&[tool.clone(), model.clone(), model.clone()]),
         "1 次工具调用，2 次模型响应"
     );
+    // A step stopped before it finished is not counted as done.
+    let mut stopped = tool.clone();
+    stopped.status = StepStatus::Stopped;
+    let mut failed = tool.clone();
+    failed.status = StepStatus::Failed;
+    assert_eq!(
+        summary(&[failed, stopped.clone(), stopped]),
+        "3 次工具调用 · 1 项失败 · 2 项已停止"
+    );
     crate::i18n::english_on_this_thread(true);
     let english = [
         summary(std::slice::from_ref(&tool)),

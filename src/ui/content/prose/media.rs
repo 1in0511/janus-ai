@@ -33,7 +33,8 @@ pub(super) fn image(ui: &mut egui::Ui, node: &Node<'_>, style: InlineStyle<'_>) 
         return;
     };
     let alt = tree::text(&node.children);
-    let source = match source(dest_url) {
+    let folder = crate::ui::content::file_links::folder(ui.ctx());
+    let source = match source(dest_url, folder.as_deref()) {
         Source::Ready(source) => Some(source),
         Source::Remote { url, .. } if ui.data_mut(|data| remote_images(data).contains(&url)) => {
             Some(egui::ImageSource::Uri(url.into()))
@@ -158,7 +159,9 @@ fn remote_images(data: &mut egui::util::IdTypeMap) -> &mut HashSet<String> {
     data.get_temp_mut_or_default(egui::Id::new(REMOTE_IMAGES))
 }
 
-fn source(url: &str) -> Source {
+/// Where the picture at `url` comes from. A relative path is a file in the chat's
+/// folder, where the model saves what it draws, and none when the chat has no folder.
+fn source(url: &str, folder: Option<&Path>) -> Source {
     if let Some(data) = url.strip_prefix("data:") {
         return embedded(url, data).map_or(Source::Unavailable, Source::Ready);
     }
@@ -178,7 +181,14 @@ fn source(url: &str) -> Source {
             .and_then(|path| local_file(&path)),
         // A one-letter scheme is a Windows drive, as in C:\image.png.
         Ok(parsed) if parsed.scheme().len() > 1 => None,
-        _ => local_file(Path::new(url)),
+        _ => {
+            let path = Path::new(url);
+            if path.is_absolute() {
+                local_file(path)
+            } else {
+                folder.and_then(|folder| local_file(&folder.join(path)))
+            }
+        }
     };
     local.map_or(Source::Unavailable, Source::Ready)
 }

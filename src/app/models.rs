@@ -34,9 +34,10 @@ impl JanusApp {
             for target in
                 std::iter::once(&mut settings.connection).chain(&mut settings.other_services)
             {
-                // Requests send the key cleaned; Settings keeps it as typed.
+                // Requests send the key cleaned and the address trimmed; Settings keeps
+                // both as typed, such as a slash at the end of the address.
                 if target.id == service
-                    && target.base_url == from
+                    && same_address(&target.base_url, from)
                     && crate::domain::settings::clean_key(&target.api_key) == key
                 {
                     target.base_url = to.clone();
@@ -183,4 +184,9 @@ fn first_chat_model(models: &[String]) -> String {
         .or(models.first())
         .cloned()
         .unwrap_or_default()
+}
+
+fn same_address(one: &str, other: &str) -> bool {
+    let [one, other] = [one, other].map(|address| address.trim().trim_end_matches('/'));
+    one == other
 }

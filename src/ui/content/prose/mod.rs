@@ -23,6 +23,34 @@ pub fn show(ui: &mut egui::Ui, source: &str) {
     show_streamed(ui, source, None, &mut None);
 }
 
+/// The Markdown events `source` is drawn from, in order, each folded section as its
+/// title and then its body: what a reply copied as HTML is written from, so it reads as
+/// shown, with Chinese emphasis, prices, `\[…\]` formulas and sections written without
+/// blank lines read as they are here.
+pub(super) fn shown_events(source: &str) -> Vec<Event<'static>> {
+    fn walk(nodes: Vec<Node<'static>>, out: &mut Vec<Event<'static>>) {
+        for node in nodes {
+            if let Some(details) = node.details {
+                walk(details.summary, out);
+                walk(node.children, out);
+                continue;
+            }
+            match node.event {
+                Event::Start(tag) => {
+                    let end = tag.to_end();
+                    out.push(Event::Start(tag));
+                    walk(node.children, out);
+                    out.push(Event::End(end));
+                }
+                event => out.push(event),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(parsed(source), &mut out);
+    out
+}
+
 /// `source` as the text it shows, one line per block.
 pub(super) fn shown_text(source: &str) -> String {
     fn walk(nodes: &[Node<'_>], out: &mut String) {

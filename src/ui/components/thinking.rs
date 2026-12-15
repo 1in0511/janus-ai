@@ -20,8 +20,12 @@ fn label(step: &Step) -> String {
         return t!("正在思考", "Thinking").into();
     }
     match step.status {
-        StepStatus::Failed => t!("思考中断", "Thinking interrupted").into(),
-        StepStatus::Stopped => t!("思考已停止", "Thinking stopped").into(),
+        StepStatus::Failed if !step.thought_through() => {
+            t!("思考中断", "Thinking interrupted").into()
+        }
+        StepStatus::Stopped if !step.thought_through() => {
+            t!("思考已停止", "Thinking stopped").into()
+        }
         _ => {
             let elapsed = step.thinking_elapsed_ms();
             if elapsed < 1000 {
@@ -120,5 +124,29 @@ pub(super) fn show(
     ui.data_mut(|data| data.insert_temp(id, state));
     if text_opacity < 1. {
         ui.ctx().request_repaint_after(Duration::from_millis(16));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::execution::StepKind;
+
+    #[test]
+    fn thinking_over_before_the_reply_was_stopped_says_how_long_it_took() {
+        let mut step = Step::new("model".into(), StepKind::Model, "Model".into());
+        step.started_at -= 20_000;
+        step.thinking_finished_at = Some(step.started_at + 12_000);
+        step.finish(StepStatus::Stopped, "");
+        assert_eq!(label(&step), "思考了 12 秒");
+        step.status = StepStatus::Failed;
+        assert_eq!(label(&step), "思考了 12 秒");
+        // Cut off while thinking, it says so.
+        let mut step = Step::new("model".into(), StepKind::Model, "Model".into());
+        step.started_at -= 20_000;
+        step.finish(StepStatus::Stopped, "");
+        assert_eq!(label(&step), "思考已停止");
+        step.status = StepStatus::Failed;
+        assert_eq!(label(&step), "思考中断");
     }
 }

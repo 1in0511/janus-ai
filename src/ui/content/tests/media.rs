@@ -173,6 +173,18 @@ fn local_images_load_only_regular_files_within_the_size_limit() {
         &format!("Here it is.\n\n![图片](<{drawn_url}>)\n\n"),
     );
 
+    // A relative path is the chat folder's file, and none without a folder.
+    std::fs::copy(&path, root.join("chart.png")).unwrap();
+    let in_folder = context();
+    crate::ui::content::file_links::set_folder(&in_folder, Some(&root));
+    loaded(&in_folder, "![Chart](chart.png)");
+    let elsewhere = context();
+    for _ in 0..2 {
+        let (output, _) = frame(&elsewhere, "![Chart](chart.png)", vec![]);
+        assert!(image_rect(&output).is_none());
+        assert!(shows_text(&output, "图片：Chart"));
+    }
+
     let large = root.join("large.png");
     std::fs::File::create(&large)
         .unwrap()

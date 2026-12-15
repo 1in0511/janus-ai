@@ -198,6 +198,12 @@ fn sse_address(url: &str) -> bool {
     reqwest::Url::parse(url).is_ok_and(|url| url.path().trim_end_matches('/').ends_with("/sse"))
 }
 
+/// Whether both lists hold the same servers, in whatever order: the configuration
+/// text lists them by name, and settings saved before may keep them in another.
+pub(crate) fn same(one: &[McpServer], other: &[McpServer]) -> bool {
+    one.len() == other.len() && one.iter().all(|server| other.contains(server))
+}
+
 /// The servers in the form `parse` reads, for editing.
 pub(crate) fn render(servers: &[McpServer]) -> String {
     let mut map = Map::new();

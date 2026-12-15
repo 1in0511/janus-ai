@@ -122,13 +122,25 @@ fn services_named_by_default_follow_the_interface_language() {
         name: "My gateway".into(),
         ..Default::default()
     });
+    // So are services added later and named by their number, unless the number is
+    // another service's.
+    settings.add_service();
+    let id = settings.id;
+    settings.other_services.push(ModelService {
+        id: id + 1,
+        name: format!("服务 {id}"),
+        ..Default::default()
+    });
     crate::i18n::english_on_this_thread(true);
     settings.localize_default_names();
     crate::i18n::english_on_this_thread(false);
-    assert_eq!(settings.connection.name, "Default service");
     assert_eq!(settings.other_services[0].name, "My gateway");
+    assert_eq!(settings.other_services[1].name, "Default service");
+    assert_eq!(settings.connection.name, format!("Service {id}"));
+    assert_eq!(settings.other_services[2].name, format!("服务 {id}"));
     settings.localize_default_names();
-    assert_eq!(settings.connection.name, "默认服务");
+    assert_eq!(settings.other_services[1].name, "默认服务");
+    assert_eq!(settings.connection.name, format!("服务 {id}"));
 }
 
 #[test]

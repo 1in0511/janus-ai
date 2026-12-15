@@ -728,6 +728,21 @@ fn common_servers_are_added_with_one_click_once_edits_are_applied() {
     // The configuration text shows it, ready to edit.
     assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
         egui::Shape::Text(text) if text.galley.job.text.contains("@playwright/mcp"))));
+    // One named before it is added too, with no edits left to apply, and so is one
+    // after both in settings saved with another order.
+    let adds = all(&output, "添加");
+    let (_, changed) = frame(&mut draft, click(adds[0]));
+    assert!(changed);
+    assert_eq!(draft.mcp_servers.len(), 2);
+    assert_eq!(draft.mcp_servers[0].name, "context7");
+    draft.mcp_servers.reverse();
+    frame(&mut draft, vec![]);
+    let (output, _) = frame(&mut draft, vec![]);
+    assert!(all(&output, "应用").is_empty());
+    let adds = all(&output, "添加");
+    assert_eq!(adds.len(), presets.len() - 2);
+    let (_, changed) = frame(&mut draft, click(adds[0]));
+    assert!(changed && draft.mcp_servers.len() == 3);
 }
 
 #[test]
@@ -819,4 +834,34 @@ fn the_certificate_file_is_checked_off_the_interface_s_thread_and_again_once_cha
     };
     assert_eq!(check(&missing), None);
     assert!(settled(&missing).unwrap_err().contains("missing.pem"));
+}
+
+#[test]
+fn a_provider_picked_by_mistake_loses_nothing_once_the_earlier_one_is_picked_again() {
+    use crate::domain::settings::Provider;
+    let mut left = Default::default();
+    let mut service = Settings::default().connection;
+    service.provider = Provider::Anthropic;
+    service.name = "Gateway".into();
+    service.base_url = "https://gateway.example.com/v1".into();
+    service.api_key = "gateway-key".into();
+    service.headers = "{\"X-Team\": \"one\"}".into();
+    service.custom_models = "team-model".into();
+    let before = service.clone();
+    for (picked, previous) in [
+        (Provider::OpenAi, Provider::Anthropic),
+        (Provider::DeepSeek, Provider::OpenAi),
+    ] {
+        service.provider = picked;
+        services::provider_picked(&mut left, &mut service, previous);
+        assert!(service.api_key.is_empty() && service.custom_models.is_empty());
+        assert_eq!(service.base_url, picked.base_url());
+    }
+    service.provider = Provider::Anthropic;
+    services::provider_picked(&mut left, &mut service, Provider::DeepSeek);
+    assert!(service == before);
+    // What was typed for the provider left in between comes back too.
+    service.provider = Provider::OpenAi;
+    services::provider_picked(&mut left, &mut service, Provider::Anthropic);
+    assert_eq!(service.base_url, Provider::OpenAi.base_url());
 }

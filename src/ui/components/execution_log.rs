@@ -26,6 +26,11 @@ fn summary(steps: &[Step]) -> String {
         .iter()
         .filter(|step| step.status == StepStatus::Failed)
         .count();
+    // A tool stopped before it finished; a reply stopped says so below it.
+    let stopped = steps
+        .iter()
+        .filter(|step| step.kind == StepKind::Tool && step.status == StepStatus::Stopped)
+        .count();
     let mut counts = Vec::new();
     if tools > 0 {
         counts.push(if tools == 1 {
@@ -44,7 +49,11 @@ fn summary(steps: &[Step]) -> String {
     let mut label = counts.join(t!("，", ", "));
     if failed > 0 {
         label.push_str(&tf!(" · {failed} 项失败", " · {failed} failed"));
-    } else if steps.iter().any(|step| step.status == StepStatus::Running) {
+    }
+    if stopped > 0 {
+        label.push_str(&tf!(" · {stopped} 项已停止", " · {stopped} stopped"));
+    }
+    if failed + stopped == 0 && steps.iter().any(|step| step.status == StepStatus::Running) {
         label.push_str(t!(" · 执行中", " · running"));
     }
     label
@@ -79,6 +88,7 @@ fn show_step(ui: &mut egui::Ui, step: &Step, preview: &mut Option<content::Previ
                     open,
                     running: step.status == StepStatus::Running,
                     failed: step.status == StepStatus::Failed,
+                    stopped: step.status == StepStatus::Stopped,
                 },
             )
         })

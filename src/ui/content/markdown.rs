@@ -54,9 +54,16 @@ pub(super) fn html(text: &str) -> String {
     .into_owned()
 }
 
+/// Whether `markdown` holds a fenced block of code. Indented lines after a blank one,
+/// as in a page's stylesheet or a script's function, are code of the page or script
+/// itself, not a block Markdown was written with.
 pub(super) fn has_code(markdown: &str) -> bool {
-    Parser::new_ext(markdown, options())
-        .any(|event| matches!(event, Event::Start(Tag::CodeBlock(_))))
+    Parser::new_ext(markdown, options()).any(|event| {
+        matches!(
+            event,
+            Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(_)))
+        )
+    })
 }
 
 /// The text a reply shows, as the find bar looks for it: without Markdown's marks, link

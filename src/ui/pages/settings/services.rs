@@ -77,10 +77,14 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
         |ui, provider, label| atoms::BrandOption::provider(ui.ctx(), label, provider),
     );
     if previous_provider != draft.provider {
-        draft.connection.provider_changed(previous_provider);
+        // Scoped to this service, and to none added in the place of a removed one.
+        let id = ui.id().with("providers-left");
+        let mut left: Left = ui.data(|data| data.get_temp(id)).unwrap_or_default();
+        provider_picked(&mut left, &mut draft.connection, previous_provider);
+        ui.data_mut(|data| data.insert_temp(id, left));
     }
     ui.label(
-        RichText::new(t!("选择服务商会填入官方地址并清空旧密钥；地址可改为区域端点或代理。", "Choosing a provider fills in its official URL and clears the current API key. The URL can be changed to a regional endpoint or proxy.")).weak(),
+        RichText::new(t!("选择服务商会填入官方地址并清空旧密钥（选回即可恢复）；地址可改为区域端点或代理。", "Choosing a provider fills in its official URL and clears the API key (choose the earlier one to restore it). The URL can be changed to a regional endpoint or proxy.")).weak(),
     );
     if !draft.enabled {
         action.edited |= ui
@@ -139,7 +143,8 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
     }
     ui.label(RichText::new(t!("密钥保存在本机配置中，本地免密服务可留空。", "The API key is stored in local settings. Leave it empty for local services without one.")).weak());
     ui.add_space(8.);
-    ui.horizontal(|ui| {
+    // Wrapped: what the address lacks can be a long sentence.
+    ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(
                 *status != ConnectionStatus::Testing && draft.connection.configured(),
@@ -150,7 +155,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
             action.test_connection = true;
         }
         if !draft.connection.configured() {
-            ui.label(RichText::new(t!("先填写 API 根地址", "Enter the API base URL first")).weak());
+            ui.label(RichText::new(unusable_address(&draft.base_url)).weak());
         }
         if !action.edited {
             match status {
@@ -424,6 +429,44 @@ struct CertificateCheck {
 
 /// The certificate settings as they stand, looked at again when the path changes and
 /// every two seconds; the file is read again only when it has changed.
+/// The service as it was for each provider picked before, so a provider picked by
+/// mistake loses nothing: picking the earlier one again brings back its address, key,
+/// headers and models.
+type Left = std::collections::HashMap<Provider, crate::domain::settings::ModelService>;
+
+pub(super) fn provider_picked(
+    left: &mut Left,
+    service: &mut crate::domain::settings::ModelService,
+    previous: Provider,
+) {
+    let mut before = service.clone();
+    before.provider = previous;
+    left.insert(previous, before);
+    match left.remove(&service.provider) {
+        Some(earlier) => *service = earlier,
+        None => service.provider_changed(previous),
+    }
+}
+
+/// Why the address typed can't be tried yet, such as `localhost:11434` or
+/// `api.example.com/v1` typed without the `https://` requests need.
+fn unusable_address(typed: &str) -> String {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        t!("先填写 API 根地址", "Enter the API base URL first").into()
+    } else if !typed.contains("://") {
+        t!(
+            "API 根地址要以 http:// 或 https:// 开头",
+            "The API base URL must start with http:// or https://"
+        )
+        .into()
+    } else {
+        crate::inference::endpoint(typed, "models")
+            .err()
+            .unwrap_or_default()
+    }
+}
+
 pub(super) fn checked_certificates(
     ui: &egui::Ui,
     network: &crate::domain::settings::NetworkSettings,

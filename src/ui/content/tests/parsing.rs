@@ -189,3 +189,32 @@ fn a_long_block_keeps_its_highlighting_after_frames_without_it() {
     frame(&context, "Other text", vec![]);
     assert_eq!(first, colors(&frame(&context, &source, vec![]).0));
 }
+
+#[test]
+fn a_file_moved_shows_where_from_and_where_to_together() {
+    let context = egui::Context::default();
+    let payload = serde_json::json!({"source": "old/dir", "destination": "new/dir"}).to_string();
+    let mut render = |ui: &mut egui::Ui, preview: &mut Option<PreviewRequest>| {
+        parameters(ui, &payload, None, preview);
+    };
+    content_frame(&context, vec![], &mut render);
+    let (output, _) = content_frame(&context, vec![], &mut render);
+    let texts: Vec<&str> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("\"source\": \"old/dir\"") && text.contains("new/dir")),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.trim() == "old/dir"),
+        "{texts:?}"
+    );
+}

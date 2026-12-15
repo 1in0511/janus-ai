@@ -4,8 +4,8 @@
 //! the reply holds are all escaped; links keep web and mail addresses only, and pictures
 //! go as links to them, so pasting loads nothing on its own.
 
-use super::markdown::{options, shown_as_code};
-use pulldown_cmark::{Alignment, BlockQuoteKind, Event, LinkType, Parser, Tag, TagEnd};
+use super::markdown::shown_as_code;
+use pulldown_cmark::{Alignment, BlockQuoteKind, Event, LinkType, Tag, TagEnd};
 
 /// The reply as HTML, or none when Janus shows it as code (a JSON document, a page of
 /// markup), which pastes best as the text it is.
@@ -14,7 +14,7 @@ pub(crate) fn html(markdown: &str) -> Option<String> {
         return None;
     }
     let mut writer = Writer::default();
-    for event in Parser::new_ext(markdown, options()) {
+    for event in super::prose::shown_events(markdown) {
         writer.event(event);
     }
     // What a formula on lines of its own leaves where it took a paragraph apart.

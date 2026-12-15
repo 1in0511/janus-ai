@@ -65,12 +65,43 @@ fn a_folded_section_copies_its_title_and_body_without_its_frame() {
     let copied = html("<details>\n<summary>Steps</summary>\n\nRun **it**.\n\n</details>\n")
         .expect("prose copies as HTML");
     assert_eq!(copied, "<p>Steps</p>\n<p>Run <strong>it</strong>.</p>\n");
+    // Written without blank lines, as Janus reads it too.
+    let copied = html("<details>\n<summary>Steps</summary>\nRun **it**.\n</details>\n")
+        .expect("prose copies as HTML");
+    assert_eq!(copied, "<p>Steps</p>\n<p>Run <strong>it</strong>.</p>\n");
+}
+
+#[test]
+fn prices_chinese_emphasis_and_bracketed_formulas_copy_as_shown() {
+    assert_eq!(
+        html("价格 $50-$100/月\n").unwrap(),
+        "<p>价格 $50-$100/月</p>\n"
+    );
+    assert_eq!(
+        html("**注意：**请先备份\n").unwrap(),
+        "<p><strong>注意：</strong>请先备份</p>\n"
+    );
+    assert_eq!(
+        html("\\[ a \\\\ b \\]\n").unwrap(),
+        "<pre><code>a \\\\ b</code></pre>\n"
+    );
 }
 
 #[test]
 fn a_reply_shown_as_code_copies_as_its_text_alone() {
     assert_eq!(html("{\"a\": [1, 2]}"), None);
     assert_eq!(html("<html><body><p>Page</p></body></html>"), None);
+    // A page whose stylesheet has a blank line between its indented rules is a page
+    // still, and so is one with no blank line.
+    let page = "<!DOCTYPE html>\n<html>\n<head>\n    <style>\n        body { margin: 0; }\n\n        \
+        .card { padding: 8px; }\n    </style>\n</head>\n<body></body>\n</html>\n";
+    assert_eq!(html(page), None);
+    // A script read from a file without an extension is code, a fence is Markdown.
+    let script = "def main():\n    x = 1\n\n    return x\n";
+    assert!(!super::super::markdown::has_code(script));
+    assert!(super::super::markdown::has_code(&format!(
+        "Run:\n\n```\n{script}```\n"
+    )));
 }
 
 #[test]

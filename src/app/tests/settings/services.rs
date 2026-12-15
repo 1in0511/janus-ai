@@ -89,6 +89,25 @@ fn a_key_pasted_into_the_first_service_goes_to_the_provider_s_own_address() {
     assert_eq!(app.settings_draft.base_url, "https://api.openai.com/v1");
     let output = frame(&mut app, Vec::new());
     assert!(find(&output, "先填写 API 根地址").is_none());
+    // An address typed without its scheme says what it lacks.
+    for typed in ["api.deepseek.com/v1", "localhost:11434"] {
+        app.settings_draft.base_url = typed.into();
+        let output = frame(&mut app, Vec::new());
+        assert!(find(&output, "先填写 API 根地址").is_none());
+        assert!(
+            find(&output, "API 根地址要以 http:// 或 https:// 开头").is_some(),
+            "{typed}"
+        );
+    }
+    app.settings_draft.base_url = "ftp://example.com".into();
+    let output = frame(&mut app, Vec::new());
+    assert!(
+        find(
+            &output,
+            "API 根地址需为 HTTP(S) 地址，不包含账号、查询参数或片段"
+        )
+        .is_some()
+    );
 }
 
 #[test]
@@ -357,6 +376,21 @@ fn a_service_whose_key_worked_in_the_providers_other_region_moves_there_and_says
         "{}",
         toast.message
     );
+    // The address field keeps the slash typed at its end, which requests leave out:
+    // the address that was tried is still the one saved and the one in the field.
+    let typed = "https://api.moonshot.cn/";
+    app.settings_draft.base_url = typed.into();
+    app.state.settings.connection.base_url = typed.trim_end_matches('/').into();
+    (app.emit)(Event::ServiceMoved {
+        service,
+        from: typed.into(),
+        to: other.into(),
+        key: "their-key".into(),
+    });
+    app.events();
+    assert_eq!(app.state.settings.base_url, other);
+    assert_eq!(app.settings_draft.base_url, other);
+    assert!(app.toast.take().is_some());
     // An address changed meanwhile stays as it is, and so does every service but the
     // one that was tried.
     let gateway = "https://gateway.example.com/v1";

@@ -10,6 +10,8 @@ pub(crate) struct ToolRow<'a> {
     pub open: bool,
     pub running: bool,
     pub failed: bool,
+    /// Stopped before it finished: its icon is the stop mark.
+    pub stopped: bool,
 }
 
 fn chevron(ui: &egui::Ui, center: egui::Pos2, openness: f32, color: Color32) {
@@ -137,7 +139,11 @@ pub(crate) fn tool_row(ui: &mut egui::Ui, props: ToolRow<'_>) -> Response {
         } else {
             draw_icon_sized(
                 ui,
-                props.icon,
+                if props.stopped {
+                    Icon::Stop
+                } else {
+                    props.icon
+                },
                 center,
                 muted.gamma_multiply(1. - reveal),
                 13.,

@@ -317,10 +317,25 @@ impl Step {
     }
 
     pub(crate) fn finish(&mut self, status: StepStatus, detail: impl Into<String>) {
-        self.finish_thinking();
+        // At the same moment, so thinking cut off by the end tells apart from thinking
+        // that was over before the reply was stopped or failed.
+        let now = timestamp();
+        if self.kind == StepKind::Model && self.thinking_finished_at.is_none() {
+            self.thinking_finished_at = Some(now);
+        }
         self.status = status;
         self.detail = detail.into();
-        self.finished_at = Some(timestamp());
+        self.finished_at = Some(now);
+    }
+
+    /// Whether the thinking ended before the step did, as when the reply that came
+    /// after it was stopped. Steps saved before both were read at once may be a
+    /// millisecond apart.
+    pub(crate) fn thought_through(&self) -> bool {
+        matches!(
+            (self.thinking_finished_at, self.finished_at),
+            (Some(thought), Some(finished)) if finished > thought + 1
+        )
     }
 
     pub(crate) fn elapsed_ms(&self) -> u64 {

@@ -220,7 +220,7 @@ fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
         Err(error) => {
             ui.colored_label(theme::palette(ui.ctx()).error_text(), error);
         }
-        Ok(servers) if servers != draft.mcp_servers => {
+        Ok(servers) if !mcp::same(&servers, &draft.mcp_servers) => {
             if ui.button(t!("应用", "Apply")).clicked() {
                 draft.mcp_servers = servers;
                 base = draft.mcp_servers.clone();
@@ -230,7 +230,8 @@ fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
         Ok(_) => {}
     }
     // Added to what is applied; edits not applied yet come first.
-    let pending = !matches!(mcp::parse(&text), Ok(servers) if servers == draft.mcp_servers);
+    let pending =
+        !matches!(mcp::parse(&text), Ok(servers) if mcp::same(&servers, &draft.mcp_servers));
     ui.add_enabled_ui(!pending, |ui| {
         egui::CollapsingHeader::new(t!("添加常用服务器", "Add a common server"))
             .id_salt("settings-mcp-presets")
@@ -252,6 +253,8 @@ fn mcp_servers(ui: &mut egui::Ui, draft: &mut Settings) -> bool {
                             .clicked()
                         {
                             draft.mcp_servers.push(server.clone());
+                            // In the order the configuration text lists them, by name.
+                            draft.mcp_servers.sort_by(|a, b| a.name.cmp(&b.name));
                             changed = true;
                         }
                         ui.label(RichText::new(&server.name).strong());

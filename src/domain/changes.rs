@@ -52,13 +52,27 @@ impl Diff {
             let start = source.len();
             source.push(prefix);
             source.push_str(change.value());
-            if !change.value().ends_with('\n') {
+            let unterminated = !change.value().ends_with('\n');
+            if unterminated {
                 source.push('\n');
             }
             lines.push(DiffLine {
                 range: start..source.len(),
                 kind,
             });
+            // The last line, removed or added only for its line break, would read the
+            // same on both sides: as in git, a note says which one has none.
+            if unterminated && kind != LineKind::Context {
+                let start = source.len();
+                source.push_str(t!(
+                    "\\ 文件末尾没有换行\n",
+                    "\\ No newline at end of file\n"
+                ));
+                lines.push(DiffLine {
+                    range: start..source.len(),
+                    kind: LineKind::Context,
+                });
+            }
         }
         Self {
             source,
@@ -73,6 +87,10 @@ impl Diff {
         let mut removed = 0;
         let mut offset = 0;
         let mut in_hunk = false;
+        // The hunk's lines still to come, old and new, as its header counts them: once
+        // both run out, a `---` line starts the next file's header even without a
+        // `diff` line before it. None when the header gives no counts.
+        let mut left: Option<(usize, usize)> = None;
         let lines = source
             .split_inclusive('\n')
             .map(|line| {
@@ -80,6 +98,7 @@ impl Diff {
                     in_hunk = false;
                 } else if line.starts_with("@@") {
                     in_hunk = true;
+                    left = hunk_lengths(line);
                 }
                 let header = !in_hunk && (line.starts_with("+++ ") || line.starts_with("--- "));
                 let kind = if line.starts_with('+') && !header {
@@ -91,6 +110,21 @@ impl Diff {
                 } else {
                     LineKind::Context
                 };
+                if in_hunk
+                    && !line.starts_with("@@")
+                    && let Some((old, new)) = &mut left
+                {
+                    match line.as_bytes().first() {
+                        Some(b'-') => *old = old.saturating_sub(1),
+                        Some(b'+') => *new = new.saturating_sub(1),
+                        Some(b'\\') => {}
+                        _ => {
+                            *old = old.saturating_sub(1);
+                            *new = new.saturating_sub(1);
+                        }
+                    }
+                    in_hunk = (*old, *new) != (0, 0);
+                }
                 let range = offset..offset + line.len();
                 offset += line.len();
                 DiffLine { range, kind }
@@ -103,6 +137,21 @@ impl Diff {
             removed,
         }
     }
+}
+
+/// The old and new line counts of a hunk header such as `@@ -1,3 +1,4 @@`, where a
+/// count left out is 1.
+fn hunk_lengths(header: &str) -> Option<(usize, usize)> {
+    let mut parts = header.strip_prefix("@@ ")?.split(' ');
+    let mut length = |sign: char| -> Option<usize> {
+        let range = parts.next()?.strip_prefix(sign)?;
+        match range.split_once(',') {
+            Some((_, length)) => length.parse().ok(),
+            None => range.parse::<usize>().ok().map(|_| 1),
+        }
+    };
+    let old = length('-')?;
+    Some((old, length('+')?))
 }
 
 #[cfg(test)]
@@ -137,6 +186,28 @@ mod tests {
         assert_eq!((unchanged.added, unchanged.removed), (0, 0));
         let newline = Diff::between("same", "same\n");
         assert_eq!((newline.added, newline.removed), (1, 1));
+        // Lines that differ only in the line break the old last one lacked say so.
+        let appended = Diff::between("a\nb", "a\nb\nc");
+        assert_eq!((appended.added, appended.removed), (2, 1));
+        let shown: Vec<_> = appended
+            .lines
+            .iter()
+            .map(|line| &appended.source[line.range.clone()])
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                " a\n",
+                "-b\n",
+                "\\ 文件末尾没有换行\n",
+                "+b\n",
+                "+c\n",
+                "\\ 文件末尾没有换行\n"
+            ]
+        );
+        assert_eq!(appended.lines[2].kind, LineKind::Context);
+        // Unchanged, a last line without one needs no note.
+        assert_eq!(Diff::between("a\nb", "x\nb").lines.len(), 3);
     }
 
     #[test]
@@ -149,5 +220,16 @@ mod tests {
         assert_eq!(diff.lines[4].kind, LineKind::Removed);
         assert_eq!(diff.lines[5].kind, LineKind::Added);
         assert_eq!(diff.lines[7].kind, LineKind::Context);
+        // A file's header right after the last hunk of the one before, with no `diff`
+        // line, is a header still, as the hunk's counts tell.
+        let diff = Diff::from_patch(
+            "--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n-x\n+y\n".into(),
+        );
+        assert_eq!((diff.added, diff.removed), (2, 2));
+        assert_eq!(diff.lines[6].kind, LineKind::Context);
+        assert_eq!(diff.lines[7].kind, LineKind::Context);
+        assert_eq!(diff.lines[9].kind, LineKind::Removed);
+        assert_eq!(hunk_lengths("@@ -3,0 +4,12 @@ fn main"), Some((0, 12)));
+        assert_eq!(hunk_lengths("@@ @@"), None);
     }
 }

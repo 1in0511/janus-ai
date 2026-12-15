@@ -176,6 +176,18 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- "Copy reply" and a chat saved as a web page now read as the reply shows: prices such as `$50-$100`, bold Chinese such as `**注意：**请先`, `\[ … \]` formulas and folded sections written without blank lines are no longer lost or garbled.
+- A picture a reply names by a relative path, such as `chart.png` the model saved, loads from the chat's folder instead of from wherever Janus was started.
+- A web page reply whose stylesheet has a blank line between indented rules is shown as one page with Preview again, and a script file without an extension is shown as code instead of as Markdown.
+- A `diff` block with a second file's header right after a hunk no longer colors that header as removed and added lines, and a last line changed only for its missing line break says so, as git does.
+- Thinking that was over before a reply was stopped or failed keeps saying how long it took instead of "Thinking stopped".
+- A tool call that was stopped shows the stop mark, and its group says how many were stopped instead of looking finished.
+- Details of moving or copying a file show the source path beside the destination instead of as a separate block of text.
+- The address that "Test connection" found working is saved when the address typed ended in a slash, instead of being lost on leaving Settings.
+- Adding a second common MCP server no longer shows an "Apply" button for edits never made, nor locks the other presets and tool switches.
+- An address typed without `http://` or `https://`, such as `localhost:11434`, says what it lacks instead of "Enter the API base URL first".
+- Picking another provider by mistake loses nothing: picking the earlier one again brings back its address, key, headers and custom models.
+- Services named by their number ("Service 2") follow the interface language like the default service does.
 - A skill in a repository whose metadata repeats a YAML alias inside aliases no longer makes Janus use up its memory as the workspace opens; such metadata is refused.
 - A PDF whose pages draw more than Janus reads from one file says on which page it stopped, instead of saying every later page has no text; drawing pictures no longer counts toward that limit.
 - Emoji and rarer Chinese characters in RTF files, which RTF writes in two halves, are kept.

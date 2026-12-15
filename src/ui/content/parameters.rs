@@ -118,6 +118,10 @@ pub(crate) fn parameters(
         "javascript",
         "text",
     ] {
+        // Beside a destination, as in moving or copying a file, a source is a path.
+        if key == "source" && object.contains_key("destination") {
+            continue;
+        }
         if let Some(source) = object.get(key).and_then(serde_json::Value::as_str) {
             sources.push((key, source));
             metadata.remove(key);

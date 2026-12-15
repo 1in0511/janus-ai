@@ -36,6 +36,11 @@ pub(crate) fn set_folder(context: &egui::Context, folder: Option<&Path>) {
     });
 }
 
+/// The folder of the chat whose replies are being drawn, if it has one.
+pub(crate) fn folder(context: &egui::Context) -> Option<Arc<Path>> {
+    context.data(|data| data.get_temp::<Arc<Path>>(folder_id()))
+}
+
 /// The file a click on a link asked to open, as the reply named it, once.
 pub(crate) fn take_opened(context: &egui::Context) -> Option<String> {
     context.data_mut(|data| {
@@ -48,7 +53,7 @@ pub(crate) fn take_opened(context: &egui::Context) -> Option<String> {
 /// The address `code` links to, when it names a file in the folder replies link to:
 /// a path relative to it, with a line and a column after it or not.
 pub(super) fn link(context: &egui::Context, code: &str) -> Option<String> {
-    let folder = context.data(|data| data.get_temp::<Arc<Path>>(folder_id()))?;
+    let folder = folder(context)?;
     let relative = relative_path(code)?;
     let found = context.data_mut(|data| {
         data.get_temp_mut_or_default::<Arc<Mutex<Found>>>(egui::Id::new("reply-file-found"))
