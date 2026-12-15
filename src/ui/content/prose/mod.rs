@@ -23,23 +23,60 @@ pub fn show(ui: &mut egui::Ui, source: &str) {
     show_streamed(ui, source, None, &mut None);
 }
 
+/// An inline formula as the reply wrote it: `\( … \)` is read as `${ … }$`, and the
+/// braces that keep it in one piece are not the reply's. TeX reads `{x}` as `x`.
+pub(in crate::ui::content) fn written_formula(text: &str) -> &str {
+    let Some(inner) = text
+        .strip_prefix('{')
+        .and_then(|text| text.strip_suffix('}'))
+    else {
+        return text;
+    };
+    let mut depth = 0usize;
+    let mut escaped = false;
+    for c in inner.chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '{' => depth += 1,
+            '}' if depth == 0 => return text,
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    if depth == 0 && !escaped {
+        inner.trim()
+    } else {
+        text
+    }
+}
+
 /// The Markdown events `source` is drawn from, in order, each folded section as its
 /// title and then its body: what a reply copied as HTML is written from, so it reads as
 /// shown, with Chinese emphasis, prices, `\[…\]` formulas and sections written without
 /// blank lines read as they are here.
 pub(super) fn shown_events(source: &str) -> Vec<Event<'static>> {
-    fn walk(nodes: Vec<Node<'static>>, out: &mut Vec<Event<'static>>) {
+    fn walk(nodes: Vec<Node<'static>>, out: &mut Vec<Event<'static>>, in_html: bool) {
         for node in nodes {
             if let Some(details) = node.details {
-                walk(details.summary, out);
-                walk(node.children, out);
+                // A section right after a line of HTML is read inside its block, whose
+                // text is copied as plain lines: the block is closed around it.
+                if in_html {
+                    out.push(Event::End(pulldown_cmark::TagEnd::HtmlBlock));
+                }
+                walk(details.summary, out, false);
+                walk(node.children, out, false);
+                if in_html {
+                    out.push(Event::Start(Tag::HtmlBlock));
+                }
                 continue;
             }
             match node.event {
                 Event::Start(tag) => {
                     let end = tag.to_end();
+                    let html = matches!(tag, Tag::HtmlBlock);
                     out.push(Event::Start(tag));
-                    walk(node.children, out);
+                    walk(node.children, out, html);
                     out.push(Event::End(end));
                 }
                 event => out.push(event),
@@ -47,7 +84,7 @@ pub(super) fn shown_events(source: &str) -> Vec<Event<'static>> {
         }
     }
     let mut out = Vec::new();
-    walk(parsed(source), &mut out);
+    walk(parsed(source), &mut out, false);
     out
 }
 

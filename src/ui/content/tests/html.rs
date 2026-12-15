@@ -69,6 +69,15 @@ fn a_folded_section_copies_its_title_and_body_without_its_frame() {
     let copied = html("<details>\n<summary>Steps</summary>\nRun **it**.\n</details>\n")
         .expect("prose copies as HTML");
     assert_eq!(copied, "<p>Steps</p>\n<p>Run <strong>it</strong>.</p>\n");
+    // Right after a line of HTML, which Markdown reads as one block with it.
+    let copied = html(
+        "Intro\n\n<hr>\n<details><summary>Steps</summary>\n\nRun `cargo build` first.\n\n</details>\n",
+    )
+    .expect("prose copies as HTML");
+    assert!(
+        copied.contains("<p>Steps</p>\n<p>Run <code>cargo build</code> first.</p>"),
+        "{copied}"
+    );
 }
 
 #[test]
@@ -121,6 +130,11 @@ fn line_breaks_badges_formulas_and_mail_addresses_copy_as_they_read() {
     assert_eq!(
         html("$$\nx^2\n$$\n").unwrap(),
         "<pre><code>x^2</code></pre>\n"
+    );
+    // As DeepSeek, Qwen and GPT write inline formulas.
+    assert_eq!(
+        html("see \\( a_1 \\) and \\({a} + {b}\\) here\n").unwrap(),
+        "<p>see <code>a_1</code> and <code>{a} + {b}</code> here</p>\n"
     );
     assert_eq!(
         html("Write to <help@example.com>.\n").unwrap(),

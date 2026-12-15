@@ -182,7 +182,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 - A find bar left on another chat no longer takes the Escape meant for what is in front, and Settings no longer mark the word it was looking for.
 - A page of history never starts on a reply without its question, so retrying that reply keeps the question in view.
 - "Copy reply" and a chat saved as a web page now read as the reply shows: prices such as `$50-$100`, bold Chinese such as `**注意：**请先`, `\[ … \]` formulas and folded sections written without blank lines are no longer lost or garbled.
-- A picture a reply names by a relative path, such as `chart.png` the model saved, loads from the chat's folder instead of from wherever Janus was started.
+- A picture a reply names by a relative path, such as `chart.png` the model saved or `sales%20chart.png` for `sales chart.png`, loads from the chat's folder instead of from wherever Janus was started.
 - A web page reply whose stylesheet has a blank line between indented rules is shown as one page with Preview again, and a script file without an extension is shown as code instead of as Markdown.
 - A `diff` block with a second file's header right after a hunk no longer colors that header as removed and added lines, and a last line changed only for its missing line break says so, as git does.
 - Thinking that was over before a reply was stopped or failed keeps saying how long it took instead of "Thinking stopped".

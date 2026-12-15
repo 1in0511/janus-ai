@@ -178,6 +178,8 @@ fn local_images_load_only_regular_files_within_the_size_limit() {
     let in_folder = context();
     crate::ui::content::file_links::set_folder(&in_folder, Some(&root));
     loaded(&in_folder, "![Chart](chart.png)");
+    // A space written as Markdown needs it.
+    loaded(&in_folder, "![Chart](markdown%20image.png)");
     let elsewhere = context();
     for _ in 0..2 {
         let (output, _) = frame(&elsewhere, "![Chart](chart.png)", vec![]);

@@ -182,12 +182,22 @@ fn source(url: &str, folder: Option<&Path>) -> Source {
         // A one-letter scheme is a Windows drive, as in C:\image.png.
         Ok(parsed) if parsed.scheme().len() > 1 => None,
         _ => {
-            let path = Path::new(url);
-            if path.is_absolute() {
-                local_file(path)
-            } else {
-                folder.and_then(|folder| local_file(&folder.join(path)))
-            }
+            let found = |url: &str| {
+                let path = Path::new(url);
+                // Rooted, as `/image.png` is, though on Windows it names no drive.
+                if path.has_root() {
+                    local_file(path)
+                } else {
+                    folder.and_then(|folder| local_file(&folder.join(path)))
+                }
+            };
+            // Markdown writes a space in a path as `%20`.
+            found(url).or_else(|| {
+                let decoded = percent_encoding::percent_decode_str(url)
+                    .decode_utf8()
+                    .ok()?;
+                (decoded != url).then(|| found(&decoded)).flatten()
+            })
         }
     };
     local.map_or(Source::Unavailable, Source::Ready)

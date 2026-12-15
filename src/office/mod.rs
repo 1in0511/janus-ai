@@ -19,6 +19,23 @@ mod open;
 mod ppt;
 mod rtf;
 mod tar;
+
+/// A number cell as Excel shows it in General format where the file keeps the noise of
+/// floating point, as 0.1 + 0.2 is kept as 0.30000000000000004; any other as written,
+/// so an ID of 18 digits keeps its last ones and 6.02E+23 keeps its exponent.
+fn general(number: String) -> String {
+    let text = number.trim();
+    let digits = text.bytes().filter(u8::is_ascii_digit).count();
+    if text.contains('.')
+        && !text.contains(['e', 'E'])
+        && digits > 15
+        && let Ok(value) = text.parse::<f64>()
+    {
+        return xls::number(value);
+    }
+    number
+}
+
 /// Text as Excel keeps it, with characters XML cannot hold, as a carriage return,
 /// written `_x000D_`, and an underscore that starts such a code written `_x005F_`.
 fn excel_text(text: &str) -> std::borrow::Cow<'_, str> {
@@ -877,11 +894,7 @@ fn excel(archive: &Archive, budget: usize) -> Option<String> {
                                 let number = std::mem::take(&mut value);
                                 match dates.show(style, &number) {
                                     Some(shown) => shown,
-                                    // As Excel shows it in General format: 0.1 + 0.2
-                                    // is kept as 0.30000000000000004.
-                                    None => {
-                                        number.trim().parse().map(xls::number).unwrap_or(number)
-                                    }
+                                    None => general(number),
                                 }
                             }
                             _ => excel_text(&std::mem::take(&mut value)).into_owned(),

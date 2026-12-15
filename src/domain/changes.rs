@@ -91,16 +91,29 @@ impl Diff {
         // both run out, a `---` line starts the next file's header even without a
         // `diff` line before it. None when the header gives no counts.
         let mut left: Option<(usize, usize)> = None;
-        let lines = source
-            .split_inclusive('\n')
-            .map(|line| {
+        let parts: Vec<&str> = source.split_inclusive('\n').collect();
+        let mut named_old = false;
+        let lines = parts
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
                 if line.starts_with("diff ") {
                     in_hunk = false;
                 } else if line.starts_with("@@") {
                     in_hunk = true;
                     left = hunk_lengths(line);
                 }
-                let header = !in_hunk && (line.starts_with("+++ ") || line.starts_with("--- "));
+                // A file's header names it twice, `---` and then `+++`: either alone,
+                // past a hunk whose header counted too few lines, was taken out or put in.
+                let header = !in_hunk
+                    && if line.starts_with("--- ") {
+                        parts
+                            .get(index + 1)
+                            .is_some_and(|next| next.starts_with("+++ "))
+                    } else {
+                        named_old && line.starts_with("+++ ")
+                    };
+                named_old = header && line.starts_with("--- ");
                 let kind = if line.starts_with('+') && !header {
                     added += 1;
                     LineKind::Added
@@ -229,6 +242,15 @@ mod tests {
         assert_eq!(diff.lines[6].kind, LineKind::Context);
         assert_eq!(diff.lines[7].kind, LineKind::Context);
         assert_eq!(diff.lines[9].kind, LineKind::Removed);
+        // A hunk with more lines than its header counts: a SQL comment taken out and a
+        // line put in that start as a header would are what they are.
+        let diff = Diff::from_patch(
+            "--- a/q.sql\n+++ b/q.sql\n@@ -1 +1 @@\n-a\n+b\n--- old note\n x\n+++ new note\n"
+                .into(),
+        );
+        assert_eq!((diff.added, diff.removed), (2, 2));
+        assert_eq!(diff.lines[5].kind, LineKind::Removed);
+        assert_eq!(diff.lines[7].kind, LineKind::Added);
         assert_eq!(hunk_lengths("@@ -3,0 +4,12 @@ fn main"), Some((0, 12)));
         assert_eq!(hunk_lengths("@@ @@"), None);
     }

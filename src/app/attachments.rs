@@ -324,11 +324,15 @@ impl JanusApp {
                     if attachments::check_count(&chat.draft_attachments, &added).is_ok() =>
                 {
                     chat.draft_attachments.extend(added);
+                    chat.touch();
                 }
                 (Ok(added), _) => super::links::discard(&added),
                 // As when it was not deleted, pasted text that could not be a file
                 // goes back in the message.
-                (Err(_), Some(chat)) => chat.draft.extend(pasted),
+                (Err(_), Some(chat)) => {
+                    chat.draft.extend(pasted);
+                    chat.touch();
+                }
                 (Err(_), None) => {}
             }
             return;

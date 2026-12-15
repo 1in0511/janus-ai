@@ -250,9 +250,10 @@ impl<'d> Reader<'d> {
         if document.get(dict, b"Subtype").name() != Some(b"Form") {
             return;
         }
-        // Pictures drawn are not counted: only forms hold text to read again.
+        // Pictures drawn are not counted: only forms hold text to read again. Past the
+        // limit forms are left out and the pages go on: drawn over and over, as the
+        // markers of a chart are, they seldom hold text.
         if self.calls == 0 {
-            self.stopped = true;
             return;
         }
         self.calls -= 1;

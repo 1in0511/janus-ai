@@ -1296,6 +1296,43 @@ fn files_read_for_a_chat_before_it_was_deleted_do_not_end_the_wait_for_later_one
 }
 
 #[test]
+fn files_read_while_their_chat_is_deleted_are_saved_once_it_is_brought_back() {
+    let mut app = app();
+    app.attachments_loading.insert(1);
+    app.attachment_loads.insert(1, 1);
+    app.delete_chat(1);
+    let revision = |app: &super::JanusApp| {
+        let deleted = app
+            .deleted
+            .as_ref()
+            .expect("the chat waits to be brought back");
+        deleted
+            .chats
+            .iter()
+            .find(|(_, chat)| chat.id == 1)
+            .unwrap()
+            .1
+            .revision()
+    };
+    let before = revision(&app);
+    let file = crate::domain::attachment::Attachment {
+        id: "note".into(),
+        name: "note.txt".into(),
+        media_type: "text/plain".into(),
+        byte_len: 5,
+        path: None,
+        data: Some(std::sync::Arc::from(b"hello".as_slice())),
+    };
+    app.attachments_added(1, 1, Ok(vec![file]), Vec::new(), Vec::new());
+    // A chat is written again only when its revision moved, so the file would be
+    // missing after a restart had it not.
+    assert_ne!(revision(&app), before);
+    app.undo_delete();
+    let chat = app.state.chats.iter().find(|chat| chat.id == 1).unwrap();
+    assert_eq!(chat.draft_attachments.len(), 1);
+}
+
+#[test]
 fn an_attachment_card_clicked_opens_its_preview_and_escape_closes_it() {
     let mut app = app();
     let context = egui::Context::default();

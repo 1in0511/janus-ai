@@ -285,6 +285,28 @@ fn pages_past_what_janus_reads_are_not_said_to_have_no_text() {
 }
 
 #[test]
+fn a_form_drawn_past_the_limit_is_left_out_and_later_pages_are_read() {
+    // As a chart draws the same marker for each of its points.
+    let objects = vec![
+        object("<< /Type /Catalog /Pages 2 0 R >>"),
+        object(
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 \
+             /Resources << /Font << /F1 7 0 R >> /XObject << /Fm 8 0 R >> >> >>",
+        ),
+        object("<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>"),
+        object("<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>"),
+        stream("", &b"/Fm Do ".repeat(100_001)),
+        stream("", b"BT /F1 12 Tf 0 0 Td (Second page) Tj ET"),
+        object("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1]", b"0 0 m"),
+    ];
+    let (text, _) = super::text_within(&pdf(&objects), ALL, ALL);
+    let text = text.unwrap();
+    assert!(text.ends_with("[Page 2]\nSecond page"), "{text}");
+    assert!(!text.contains("stopped"), "{text}");
+}
+
+#[test]
 fn files_that_are_not_readable_say_why() {
     assert_eq!(text(b"hello", ALL), Err(Problem::NotPdf));
     let scanned = page(b"q 612 0 0 792 0 0 cm /Im1 Do Q", "", &[]);

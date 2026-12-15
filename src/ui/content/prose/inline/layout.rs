@@ -70,7 +70,7 @@ fn append_node(
             } else {
                 append_text(
                     ui,
-                    text,
+                    crate::ui::content::prose::written_formula(text),
                     InlineStyle {
                         code: true,
                         ..style

@@ -28,7 +28,8 @@ pub(super) fn kept(ui: &egui::Ui, before: &str, after: &str) -> Arc<Diff> {
     use std::hash::{Hash, Hasher};
     use std::sync::Mutex;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (before, after).hash(&mut hasher);
+    // The diff holds a note in the language Janus shows.
+    (before, after, crate::i18n::english()).hash(&mut hasher);
     let key = hasher.finish();
     let store = ui.ctx().data_mut(|data| {
         data.get_temp_mut_or_default::<Arc<Mutex<Kept>>>(egui::Id::new("kept-diffs"))
@@ -85,4 +86,28 @@ pub(super) fn diff_layout(ui: &egui::Ui, diff: &Diff) -> egui::text::LayoutJob {
         );
     }
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui;
+
+    #[test]
+    fn a_kept_diff_notes_a_missing_line_break_in_the_language_shown() {
+        let context = egui::Context::default();
+        let shown = |english| {
+            crate::i18n::english_on_this_thread(english);
+            let mut source = String::new();
+            let _ = context.run(egui::RawInput::default(), |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    source = super::kept(ui, "a", "b").source.clone();
+                });
+            });
+            source
+        };
+        assert!(shown(false).contains("文件末尾没有换行"));
+        // Switched to English, the same change is not shown from the Chinese copy.
+        assert!(shown(true).contains("No newline at end of file"));
+        crate::i18n::english_on_this_thread(false);
+    }
 }

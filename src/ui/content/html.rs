@@ -43,6 +43,12 @@ struct Writer {
 }
 
 impl Writer {
+    fn code(&mut self, text: &str) {
+        self.out.push_str("<code>");
+        self.out.push_str(&escape(text));
+        self.out.push_str("</code>");
+    }
+
     fn event(&mut self, event: Event<'_>) {
         if let Some(raw) = &mut self.raw {
             match event {
@@ -65,11 +71,8 @@ impl Writer {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
             Event::Text(text) => self.out.push_str(&escape(&text)),
-            Event::Code(text) | Event::InlineMath(text) => {
-                self.out.push_str("<code>");
-                self.out.push_str(&escape(&text));
-                self.out.push_str("</code>");
-            }
+            Event::Code(text) => self.code(&text),
+            Event::InlineMath(text) => self.code(super::prose::written_formula(&text)),
             // A block of its own, which a paragraph cannot hold: the one it is in is
             // closed around it.
             Event::DisplayMath(text) => {
