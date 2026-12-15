@@ -1028,6 +1028,38 @@ fn input_schemas_are_offered_in_a_shape_every_model_service_takes() {
     let fields: Vec<&String> = offered["properties"].as_object().unwrap().keys().collect();
     assert_eq!(fields, ["cursor", "page", "query"], "{offered}");
     assert_eq!(offered["required"], json!(["query"]));
+    // A shape leading back to one it is within adds nothing more, and shapes shared
+    // many times over are done with soon.
+    let offered = parameters(&json!({
+        "anyOf": [{"$ref": "#/$defs/a"}, {"properties": {"x": {"type": "string"}}}],
+        "$defs": {"a": {
+            "anyOf": [{"$ref": "#/$defs/a"}, {"$ref": "#"}],
+            "properties": {"y": {"type": "string"}},
+        }},
+    }));
+    let fields: Vec<&String> = offered["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(fields, ["x", "y"], "{offered}");
+    let mut defs = serde_json::Map::new();
+    for level in 0..40 {
+        let next = json!({"$ref": format!("#/$defs/d{}", level + 1)});
+        defs.insert(format!("d{level}"), json!({"anyOf": [next, next, next]}));
+    }
+    defs.insert(
+        "d40".into(),
+        json!({"properties": {"leaf": {"type": "string"}}}),
+    );
+    let started = std::time::Instant::now();
+    let offered = parameters(&json!({"anyOf": [{"$ref": "#/$defs/d0"}], "$defs": defs}));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(offered["type"], "object");
+    // A long chain of shapes, each naming the next, ends before the stack does.
+    let mut defs = serde_json::Map::new();
+    for level in 0..5000 {
+        let next = json!({"$ref": format!("#/$defs/c{}", level + 1)});
+        defs.insert(format!("c{level}"), json!({"allOf": [next]}));
+    }
+    let offered = parameters(&json!({"$ref": "#/$defs/c0", "$defs": defs}));
+    assert_eq!(offered["type"], "object");
     // A value given as a default is left as it was, while a field called `default`
     // still gets its `items`.
     let offered = parameters(&json!({"properties": {

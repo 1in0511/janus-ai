@@ -1397,7 +1397,11 @@ fn definition(name: &str, server: &str, tool: &Value) -> Value {
 /// The input schema, as an object schema without what some providers refuse: one tool
 /// they refuse fails every request that offers it.
 fn parameters(schema: &Value) -> Value {
-    let mut schema = Value::Object(flattened(schema, schema, 0));
+    let mut way = Way {
+        followed: Vec::new(),
+        left: 1024,
+    };
+    let mut schema = Value::Object(flattened(schema, schema, &mut way, 0));
     with_items(&mut schema);
     schema
 }
@@ -1406,17 +1410,27 @@ fn parameters(schema: &Value) -> Value {
 /// union written with zod makes: the fields of every shape are offered together, and
 /// those every shape needs are required. `root` is the whole schema, where a `$ref`
 /// points.
-fn flattened(schema: &Value, root: &Value, depth: usize) -> Map<String, Value> {
-    // A `$ref` that leads back to itself is cut off.
-    if depth > 16 {
+fn flattened(schema: &Value, root: &Value, way: &mut Way, depth: usize) -> Map<String, Value> {
+    // However deep the shapes go, the stack holds.
+    if way.left == 0 || depth > 32 {
         return Map::new();
     }
-    let schema = looked_up(schema, root);
-    if schema.get("$ref").is_some() && schema != looked_up(&schema, root) {
-        return flattened(&schema, root, depth + 1);
+    way.left -= 1;
+    if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+        let target = looked_up(schema, root);
+        if target != *schema {
+            // A shape that leads back to one it is within adds nothing.
+            if way.followed.iter().any(|seen| seen == reference) {
+                return Map::new();
+            }
+            way.followed.push(reference.to_owned());
+            let flat = flattened(&target, root, way, depth + 1);
+            way.followed.pop();
+            return flat;
+        }
     }
     let mut schema = match schema {
-        Value::Object(map) => map,
+        Value::Object(map) => map.clone(),
         _ => Map::new(),
     };
     schema.remove("$schema");
@@ -1441,7 +1455,7 @@ fn flattened(schema: &Value, root: &Value, depth: usize) -> Map<String, Value> {
         };
         let mut everywhere: Option<Vec<Value>> = None;
         for shape in &shapes {
-            let shape = flattened(shape, root, depth + 1);
+            let shape = flattened(shape, root, way, depth + 1);
             for (name, field) in shape
                 .get("properties")
                 .and_then(Value::as_object)
@@ -1493,6 +1507,14 @@ fn flattened(schema: &Value, root: &Value, depth: usize) -> Map<String, Value> {
         .entry("properties")
         .or_insert_with(|| Value::Object(Map::new()));
     schema
+}
+
+/// Where flattening has gone: the `$ref`s it is within, and how many more shapes it may
+/// read, so a schema whose shapes share and nest others many times over is done with
+/// soon.
+struct Way {
+    followed: Vec<String>,
+    left: usize,
 }
 
 /// A shape that points elsewhere in the schema with `$ref`, as what it points to, with
