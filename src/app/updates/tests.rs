@@ -62,7 +62,7 @@ fn release_versions_use_semver_precedence_and_exclude_unpublished_releases() {
         let body = serde_json::json!({"tag_name": tag, "draft": false, "prerelease": false});
         assert_eq!(response(200, &body.to_string()).unwrap(), expected);
     }
-    for (draft, prerelease) in [(true, false), (false, true)] {
+    for (draft, prerelease) in [(true, false), (false, true), (false, false)] {
         let body = serde_json::json!({"tag_name": "v99.0.0-beta.1", "draft": draft, "prerelease": prerelease});
         assert_eq!(
             response(200, &body.to_string()).unwrap(),

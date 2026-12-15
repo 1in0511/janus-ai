@@ -236,8 +236,13 @@ impl JanusApp {
                 } if generation == self.models_generation => {
                     self.contexts_received(service, contexts, updated_at);
                 }
-                Event::ServiceMoved { service, from, to } => {
-                    self.service_moved(service, &from, to);
+                Event::ServiceMoved {
+                    service,
+                    from,
+                    to,
+                    key,
+                } => {
+                    self.service_moved(service, &from, &key, to);
                 }
                 Event::LocalServer { server, models } if self.needs_service() => {
                     self.local_server = Some((server, models));

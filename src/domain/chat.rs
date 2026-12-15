@@ -277,7 +277,8 @@ impl Chat {
     pub(crate) fn begin_command(&mut self, content: String, command: Option<CommandInvocation>) {
         self.touch();
         self.context_usage = None;
-        if self.messages.is_empty() {
+        // A chat named before its first message keeps the name it was given.
+        if self.messages.is_empty() && untitled(&self.title) {
             self.title_generated = false;
             self.title = if content.is_empty() {
                 command
@@ -671,6 +672,10 @@ impl Chat {
         self.commands.retain(|index, _| *index < position);
         self.versions.retain(|index, _| *index < position);
         self.retain_traces(|trace| trace.message < position);
+        // A title made from the first message follows it when it is written again.
+        if position == 0 && !keep_title {
+            self.title = t!("新对话", "New chat").into();
+        }
         self.begin_command(content.to_owned(), command);
         self.draft_attachments = draft_attachments;
         if let Some(versions) = versions {
@@ -682,6 +687,12 @@ impl Chat {
         }
         Some(())
     }
+}
+
+/// Whether `title` is the one a chat starts with, in either language, as a chat made
+/// before the language changed keeps it.
+fn untitled(title: &str) -> bool {
+    title.trim().is_empty() || title == "新对话" || title == "New chat"
 }
 
 #[cfg(test)]

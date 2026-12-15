@@ -290,6 +290,7 @@ pub(super) fn links(text: &str) -> Vec<String> {
             .find(|c: char| {
                 c.is_whitespace()
                     || matches!(c, '<' | '>' | '"' | '\'' | '`' | '\u{3000}'..='\u{303f}')
+                    || matches!(c, '\u{2018}'..='\u{201f}')
                     || matches!(c, '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff20}')
             })
             .unwrap_or(tail.len());

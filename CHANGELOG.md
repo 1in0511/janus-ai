@@ -176,6 +176,11 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Links in a message, and search results, are not read when their name leads to this computer or the local network, as a NAS's or a tailnet's can however public it looks; such a page went to the model unasked.
+- A chat named before its first message keeps the name; sending the message replaced it with the message's opening words, then with a title from the model.
+- A link closed by curly quotes, as input methods and smart quotes write them, is read without the quote.
+- A key changed while the service was being checked keeps the service at its address; a check of the old key, which belonged to the provider's other region, could still move it there.
+- A release tagged as a release candidate is not offered as an update; skipping it hid the release that followed.
 - A certificate file that is a pipe or device is refused; set as the extra root certificates, it held the settings page and every request that trusted it. The file is now checked off the window's thread, so a path on a network share that is gone no longer freezes Settings while it is typed.
 - A picture from the web in a reply, once you choose to load it, goes through the proxy and certificates set in Janus, as web pages do; it went direct, so it failed behind a proxy. A redirect can no longer send it on to this computer or the local network.
 - Importing settings keeps each service's chosen model, the models it lists and their reasoning efforts as the file has them; they were cleared, or replaced by this computer's, when a service here had the same number.

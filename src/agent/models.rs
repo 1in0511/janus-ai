@@ -20,6 +20,7 @@ pub(crate) fn spawn_models_from(
                     service: settings.id,
                     from: settings.base_url.clone(),
                     to,
+                    key: settings.api_key.clone(),
                 });
             }
             let names = discovery.models;

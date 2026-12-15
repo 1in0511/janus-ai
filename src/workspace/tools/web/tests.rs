@@ -427,6 +427,20 @@ fn pages_read_for_a_message_do_not_follow_redirects_to_the_local_network() {
 }
 
 #[test]
+fn pages_read_for_a_message_are_not_read_from_a_name_that_leads_inside() {
+    let address = serve(vec![(
+        "200 OK",
+        "text/html",
+        "<p>router settings</p>".into(),
+    )]);
+    let url = address.replace("127.0.0.1", "localhost");
+    let error = crate::agent::run_request(read_page(&NetworkSettings::default(), &url))
+        .err()
+        .unwrap();
+    assert!(error.contains("内网"), "{error}");
+}
+
+#[test]
 fn a_picture_in_a_reply_is_read_through_the_proxy_and_not_sent_to_the_local_network() {
     let picture = b"\x89PNG picture bytes".to_vec();
     // The proxy answers for a name that leads nowhere without it.

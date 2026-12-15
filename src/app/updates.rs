@@ -325,6 +325,11 @@ async fn fetch(client: &Client, endpoint: &str) -> Result<UpdateStatus, String> 
         )
         .to_string()
     })?;
+    // A release candidate published without GitHub's pre-release mark is one too: as a
+    // skipped version keeps only its numbers, skipping it would hide the release itself.
+    if !latest.pre.is_empty() {
+        return Ok(UpdateStatus::Unpublished);
+    }
     let current = Version::parse(env!("CARGO_PKG_VERSION"))
         .expect("Cargo package version must be valid SemVer");
     if latest.cmp_precedence(&current).is_gt() {

@@ -154,6 +154,7 @@ pub(crate) fn spawn_connection_test(settings: Settings, generation: u64, emit: E
                     service: settings.id,
                     from: settings.base_url.clone(),
                     to,
+                    key: settings.api_key.clone(),
                 });
             }
             started.elapsed()

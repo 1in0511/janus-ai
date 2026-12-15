@@ -343,9 +343,11 @@ pub(crate) struct Page {
 }
 
 /// Reads the start of the page at `url` as text, as `fetch_url` does, following
-/// redirects only to public addresses.
+/// redirects only to public addresses. A name that leads to this computer or the local
+/// network, as a NAS's or a tailnet's can however public it looks, is not read: the
+/// page would go to the model unasked.
 pub(crate) async fn read_page(network: &NetworkSettings, url: &str) -> Result<Page, String> {
-    let output = fetch_from(network, &json!({ "url": url }), true).await?;
+    let output = fetch_from(network, &json!({ "url": url, super::INSIDE: false }), true).await?;
     let field = |key: &str| output[key].as_str().unwrap_or_default().to_owned();
     Ok(Page {
         title: field("title"),

@@ -579,6 +579,26 @@ fn a_suggested_title_survives_regenerating_the_first_reply_but_not_editing_it() 
 }
 
 #[test]
+fn a_chat_named_before_its_first_message_keeps_the_name() {
+    let mut chat = Chat::new(1);
+    chat.title = "Alice role-play".into();
+    chat.begin("You are Alice, a ship's cook.".into());
+    assert_eq!(chat.title, "Alice role-play");
+    chat.append_answer("Aye, what'll it be?");
+    chat.finish(None);
+    // The model is not asked for another.
+    assert_eq!(chat.title_request(), None);
+    // A chat still called as it started is named by its first message, in either
+    // language.
+    for start in ["新对话", "New chat"] {
+        let mut chat = Chat::new(2);
+        chat.title = start.into();
+        chat.begin("Rotate logs weekly?".into());
+        assert_eq!(chat.title, "Rotate logs weekly?");
+    }
+}
+
+#[test]
 fn only_a_reply_can_be_edited_in_place_and_never_to_nothing() {
     let mut chat = Chat::new(1);
     chat.begin("Question".into());

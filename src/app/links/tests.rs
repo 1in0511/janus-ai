@@ -20,6 +20,11 @@ fn links_are_found_in_prose_and_trimmed_of_the_sentence_around_them() {
         links("读一下https://example.com/中文路径，谢谢"),
         ["https://example.com/中文路径"]
     );
+    // Curly quotes, as input methods and smart quotes write them, are not the link's.
+    assert_eq!(
+        links("帮我看看“https://example.com/a”和‘https://example.com/b’"),
+        ["https://example.com/a", "https://example.com/b"]
+    );
 }
 
 #[test]

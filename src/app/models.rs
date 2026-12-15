@@ -26,14 +26,15 @@ impl JanusApp {
     }
 
     /// Moves the service to its provider's address in the other region, where its key
-    /// worked, unless its address was changed meanwhile.
-    pub(super) fn service_moved(&mut self, service: u64, from: &str, to: String) {
+    /// worked, unless its address or key was changed meanwhile: another key may belong
+    /// to the region it is in.
+    pub(super) fn service_moved(&mut self, service: u64, from: &str, key: &str, to: String) {
         let mut moved = false;
         for settings in [&mut self.state.settings, &mut self.settings_draft] {
             for target in
                 std::iter::once(&mut settings.connection).chain(&mut settings.other_services)
             {
-                if target.id == service && target.base_url == from {
+                if target.id == service && target.base_url == from && target.api_key == key {
                     target.base_url = to.clone();
                     moved = true;
                 }
