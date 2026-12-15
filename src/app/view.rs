@@ -899,7 +899,14 @@ pub(super) struct WorkspaceFiles {
 
 /// What to say of the MCP servers a request went without, by name and why: the model
 /// was offered none of their tools.
-fn went_without(servers: &[(String, String)]) -> Option<String> {
+pub(super) fn went_without(servers: &[(String, String)]) -> Option<String> {
+    if let Some((_, why)) = servers.iter().find(|(server, _)| server.is_empty()) {
+        let why = why.trim().trim_end_matches(['.', '。']);
+        return Some(tf!(
+            "这次请求没有用上 MCP 工具：{why}。",
+            "This request went without the MCP tools: {why}."
+        ));
+    }
     match servers {
         [] => None,
         [(server, why)] => {

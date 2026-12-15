@@ -196,6 +196,12 @@ fn a_request_that_goes_without_an_mcp_server_says_why() {
     // The next request goes without it for the same reason: that is not said again.
     crate::agent::run_request(tools.prepare()).unwrap();
     assert_eq!(told(&mut app), None);
+    // A model that takes no tools goes without all of them, whatever the servers did.
+    crate::agent::mcp::went_without_tools(&tools.mcp_root(), "模型 m 不支持调用工具".into());
+    assert_eq!(
+        told(&mut app).as_deref(),
+        Some("这次请求没有用上 MCP 工具：模型 m 不支持调用工具。")
+    );
     crate::agent::mcp::stop_root(&tools.mcp_root());
     let _ = std::fs::remove_dir_all(&root);
 }

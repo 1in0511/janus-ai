@@ -179,11 +179,7 @@ pub(crate) async fn connect(
                 || json!({"event":"mcp_unavailable","server":server.config.name,"error":error}),
             );
             if server.shared.told.locked().replace(error.clone()) != Some(error.clone()) {
-                let mut without = WENT_WITHOUT.locked();
-                let told = without.entry(root.to_path_buf()).or_default();
-                if told.len() < MAX_TOLD {
-                    told.push((server.config.name.clone(), error));
-                }
+                tell(root, server.config.name.clone(), error);
             }
             continue;
         }
@@ -471,9 +467,24 @@ static WENT_WITHOUT: LazyLock<Mutex<HashMap<PathBuf, Vec<Reason>>>> =
 type Reason = (String, String);
 const MAX_TOLD: usize = 8;
 
-/// The servers requests in `root` went without since last asked, by name and why.
+/// The servers requests in `root` went without since last asked, by name and why; an
+/// empty name stands for all of them.
 pub(crate) fn went_without(root: &Path) -> Vec<Reason> {
     WENT_WITHOUT.locked().remove(root).unwrap_or_default()
+}
+
+/// Has a request in `root` say it went without every MCP tool, and why: the model took
+/// none.
+pub(crate) fn went_without_tools(root: &Path, why: String) {
+    tell(root, String::new(), why);
+}
+
+fn tell(root: &Path, server: String, why: String) {
+    let mut without = WENT_WITHOUT.locked();
+    let told = without.entry(root.to_path_buf()).or_default();
+    if told.len() < MAX_TOLD {
+        told.push((server, why));
+    }
 }
 
 /// The servers a request in `root` waits for, by name: those still starting that have

@@ -101,6 +101,19 @@ pub(super) async fn run(
                 Err(error) if round == 1 && tools_refused(&error) => {
                     remember_refusal(settings);
                     crate::trace::event(|| json!({"event":"tools_refused","error":error}));
+                    // Said once: later requests to the model go without the tools at once.
+                    let model = &settings.model;
+                    let why = match server_flag_hint(&error) {
+                        Some(hint) => tf!(
+                            "服务没有让 {model} 调用工具。{hint}",
+                            "the service did not let {model} call tools. {hint}"
+                        ),
+                        None => tf!(
+                            "模型 {model} 不支持调用工具",
+                            "the model {model} does not take tools"
+                        ),
+                    };
+                    crate::agent::mcp::went_without_tools(&tools.mcp_root(), why);
                     return Ok(Outcome::NoTools);
                 }
                 // Longer than the service takes, as it counts (tool results of JSON or

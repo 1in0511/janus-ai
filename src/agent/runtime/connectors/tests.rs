@@ -308,6 +308,13 @@ fn a_model_that_takes_no_tools_is_answered_without_them() {
     assert_eq!(out.unwrap(), "plain answer");
     assert!(!tool_names(&bodies[0]).is_empty());
     assert!(bodies[1].get("tools").is_none(), "{}", bodies[1]);
+    // The chat says why its MCP tools went unused, as the model would not.
+    let told = mcp::went_without(std::path::Path::new(""));
+    assert!(
+        told.iter()
+            .any(|(server, why)| server.is_empty() && why == "模型 fixture 不支持调用工具"),
+        "{told:?}"
+    );
 }
 
 #[test]
