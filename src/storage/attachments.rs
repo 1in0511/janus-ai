@@ -199,6 +199,10 @@ impl Repository {
             let _ = fs::remove_file(&path);
             return Err(t!("附件保存失败", "Could not save the attachment").into());
         }
+        // The file's name lasts through a power cut as its bytes do, before a saved chat
+        // refers to it: ext4 and xfs write the folder apart from the file.
+        #[cfg(target_os = "linux")]
+        let _ = fs::File::open(&self.directory).and_then(|folder| folder.sync_all());
         Ok(Attachment {
             id,
             name: name.chars().take(255).collect(),

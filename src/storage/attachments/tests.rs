@@ -69,7 +69,7 @@ fn files_are_owned_and_survive_restart_retry_and_portable_export() {
     // A backup is portable: remove originals, then import into another data root.
     fs::remove_dir_all(store.path.with_file_name("attachments")).unwrap();
     let other = store.path.with_file_name("other").join("state.sqlite3");
-    let imported = archive::import_into(&export, &other).unwrap();
+    let imported = archive::import_into(&export, &other).unwrap().chats;
     let mut attachment = imported[0].messages[0].attachments[0].clone();
     hydrate(&mut attachment).unwrap();
     assert!(attachment.text().unwrap().contains("你好"));

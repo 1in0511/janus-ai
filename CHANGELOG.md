@@ -176,6 +176,13 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A history file gone or found empty while its attachment files are still there is no longer read as a fresh start, which swept every attachment away on the next start; it is told as the missing file with daily copies beside it is, and can be set aside with its files kept. A history too big for daily copies, or on a disk too full for them, was not covered before.
+- Importing a ChatGPT, Claude or Janus file of more than 10,000 chats brings in the newest 10,000 and says how many older ones stayed out, instead of importing nothing.
+- A message in a Claude export with more than 8 attachments keeps the rest as text in the message instead of leaving them out without a word.
+- The chats written to a file when saving fails as Janus quits are the newest ones that fit one file and one import, so a long history no longer leaves no file at all or one that cannot be imported.
+- A Janus chat file that cannot be read says whether it comes from a newer Janus or is damaged, instead of calling it no chat file at all.
+- Settings → Data says when there is no daily copy yet, as when the history is over 1 GiB or the disk is short of space.
+- On Linux, a new attachment's name is written to disk with its contents, so a power cut just after sending no longer leaves the message saying it is missing; a restore that fails puts the history's journal back along with it.
 - An MCP tool whose input is one of several shapes, as a union written with zod gives, is offered with every value its tag may take and the fields every shape needs marked required, rather than only the first shape's tag; shapes named with `$ref`, and choices within a shape, keep their fields, and a default or example that looks like a list is no longer changed.
 - A reply whose tool arguments came back garbled is still used, its calls marked, when the try after it fails or there is none left, instead of the request ending with an error.
 - A service that asked for a long wait before its next try is asked again once that wait is over, should the other services for the model refuse, rather than the request ending with the last refusal.

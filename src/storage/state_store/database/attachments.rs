@@ -51,6 +51,11 @@ pub(super) fn load(transaction: &Transaction<'_>, chat: &mut Chat, path: &Path) 
     Ok(())
 }
 
+/// Whether a file in the attachment directory is named like one Janus keeps there.
+pub(in crate::storage::state_store) fn attachment_file(name: &str) -> bool {
+    name.len() == 48 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Delete files in the attachment directory that no attachment row refers to: those of
 /// deleted chats, removed drafts and replaced messages. Runs only at startup, under the
 /// data directory's single-instance lock, so no file being added can be mistaken for an
@@ -79,8 +84,7 @@ pub(super) fn sweep(connection: &rusqlite::Connection, path: &Path) -> io::Resul
         let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let is_id = name.len() == 48 && name.bytes().all(|b| b.is_ascii_hexdigit());
-        if is_id && entry.file_type()?.is_file() && !referenced.contains(name) {
+        if attachment_file(name) && entry.file_type()?.is_file() && !referenced.contains(name) {
             std::fs::remove_file(entry.path())?;
             removed += 1;
         }

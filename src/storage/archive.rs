@@ -19,10 +19,20 @@ const MAX_ASSET_BYTES: usize = 160 * 1024 * 1024;
 /// ChatGPT and Claude exports.
 const MAX_FOREIGN_BYTES: u64 = 256 * 1024 * 1024;
 
-pub(crate) struct ImportedChats(pub Vec<Chat>);
+pub(crate) use foreign::MAX_CHATS;
+
+/// The chats a file holds, and how many older ones past what one import adds were left
+/// out.
+pub(crate) struct ImportedChats {
+    pub chats: Vec<Chat>,
+    pub older: usize,
+}
 impl std::fmt::Debug for ImportedChats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("ImportedChats").field(&self.0.len()).finish()
+        f.debug_struct("ImportedChats")
+            .field("chats", &self.chats.len())
+            .field("older", &self.older)
+            .finish()
     }
 }
 
@@ -32,6 +42,16 @@ struct Archive {
     chats: Vec<Chat>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     assets: BTreeMap<String, String>,
+}
+
+/// Whether `bytes` are a Janus chat file, read or not: an object with a version number
+/// at the top, as no ChatGPT or Claude export is.
+fn janus_file(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Head {
+        version: u32,
+    }
+    serde_json::from_slice::<Head>(bytes).is_ok_and(|head| head.version > 0)
 }
 
 /// Writes the chats and their attachments to `path`, and returns how many attachments
@@ -97,14 +117,35 @@ pub(crate) fn export(path: &Path, mut chats: Vec<Chat>) -> Result<usize, String>
     })
     .map_err(|_| t!("无法序列化对话", "Could not serialize the chats"))?;
     if data.len() as u64 > MAX_BYTES {
-        return Err(tf!(
-            "导出内容超过 {} MiB",
-            "The export exceeds {} MiB",
-            MAX_BYTES >> 20
-        ));
+        return Err(too_large());
     }
     write_private(path, &data)?;
     Ok(left_out.len())
+}
+
+fn too_large() -> String {
+    tf!(
+        "导出内容超过 {} MiB",
+        "The export exceeds {} MiB",
+        MAX_BYTES >> 20
+    )
+}
+
+/// [`export`] of the newest chats, as many as one file holds and one import takes: the
+/// chats kept when saving fails as Janus quits, where a history too long for one file
+/// still keeps what changed last. Returns how many older chats were left out.
+pub(crate) fn export_newest(path: &Path, mut chats: Vec<Chat>) -> Result<usize, String> {
+    let total = chats.len();
+    chats.sort_by_key(|chat| std::cmp::Reverse(chat.updated_at));
+    chats.truncate(MAX_CHATS);
+    loop {
+        match export(path, chats.clone()) {
+            Err(error) if error == too_large() && chats.len() > 1 => {
+                chats.truncate(chats.len() / 2);
+            }
+            result => return result.map(|_| total - chats.len()),
+        }
+    }
 }
 
 /// Writes `data` to `path`, readable only by the user, staged beside it so an existing
@@ -144,7 +185,7 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     result
 }
 
-pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, String> {
+pub(crate) fn import_into(path: &Path, database: &Path) -> Result<ImportedChats, String> {
     let mut file =
         fs::File::open(path).map_err(|_| t!("无法打开对话文件", "Could not open the chat file"))?;
     let mut start = [0; 4];
@@ -173,18 +214,35 @@ pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, Str
     };
     let repository = crate::storage::attachments::Repository::new(database);
     let parsed = (bytes.len() as u64 <= MAX_BYTES)
-        .then(|| serde_json::from_slice::<Archive>(&bytes).ok())
-        .flatten();
+        .then(|| serde_json::from_slice::<Archive>(&bytes))
+        .transpose();
     let mut archive = match parsed {
-        Some(archive) => archive,
-        None => {
-            return foreign::chats(&bytes, &repository).unwrap_or_else(|| {
-                Err(t!(
-                    "不是有效的 Janus 对话文件，也不是 ChatGPT 或 Claude 的导出",
-                    "Not a valid Janus chat file, nor a ChatGPT or Claude export"
+        Ok(Some(archive)) => archive,
+        // A Janus file this version cannot read is said as such, rather than as no
+        // chat file at all.
+        Err(error) if janus_file(&bytes) => {
+            return Err(if error.to_string().starts_with("unknown variant") {
+                tf!(
+                    "这个对话文件由更新版本的 Janus 导出，这个版本读不了（{error}），请升级 Janus 后再导入",
+                    "This chat file was exported by a newer version of Janus, which this one cannot read ({error}). Upgrade Janus to import it."
                 )
-                .into())
+            } else {
+                tf!(
+                    "Janus 对话文件已损坏：{error}",
+                    "The Janus chat file is damaged: {error}"
+                )
             });
+        }
+        _ => {
+            return foreign::chats(&bytes, &repository)
+                .map(|found| found.map(|(chats, older)| ImportedChats { chats, older }))
+                .unwrap_or_else(|| {
+                    Err(t!(
+                        "不是有效的 Janus 对话文件，也不是 ChatGPT 或 Claude 的导出",
+                        "Not a valid Janus chat file, nor a ChatGPT or Claude export"
+                    )
+                    .into())
+                });
         }
     };
     if archive.version != VERSION {
@@ -194,13 +252,9 @@ pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, Str
         )
         .into());
     }
-    if archive.chats.len() > foreign::MAX_CHATS {
-        return Err(tf!(
-            "一次最多导入 {} 个对话",
-            "You can import up to {} chats at once",
-            foreign::MAX_CHATS
-        ));
-    }
+    // A file of all of a long history, as the one left when saving fails at quit,
+    // brings its newest chats, which hold what changed last.
+    let older = foreign::keep_newest(&mut archive.chats);
     let mut imported = BTreeMap::new();
     for chat in &archive.chats {
         crate::storage::attachments::check_count(&[], &chat.draft_attachments)?;
@@ -235,7 +289,10 @@ pub(crate) fn import_into(path: &Path, database: &Path) -> Result<Vec<Chat>, Str
         imported.insert(attachment.id.clone(), owned.clone());
         *attachment = owned;
     }
-    Ok(archive.chats)
+    Ok(ImportedChats {
+        chats: archive.chats,
+        older,
+    })
 }
 
 fn all_attachments(
@@ -252,7 +309,7 @@ fn all_attachments(
 
 #[cfg(test)]
 fn import(path: &Path) -> Result<Vec<Chat>, String> {
-    import_into(path, &crate::storage::Store::default_path())
+    import_into(path, &crate::storage::Store::default_path()).map(|imported| imported.chats)
 }
 
 #[cfg(test)]
@@ -298,10 +355,50 @@ mod tests {
             *asset = "not base64 at all!".into();
         }
         fs::write(&path, archive.to_string()).unwrap();
-        let chats = import_into(&path, &directory.join("other").join("state.sqlite3")).unwrap();
+        let chats = import_into(&path, &directory.join("other").join("state.sqlite3"))
+            .unwrap()
+            .chats;
         let attachment = &chats[0].messages[0].attachments[0];
         assert_eq!(attachment.name, "notes.txt");
         assert!(attachment.path.is_none() && attachment.data.is_none());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_long_history_left_at_quit_keeps_its_newest_chats_and_a_damaged_file_says_so() {
+        let directory = std::env::temp_dir().join(format!(
+            "janus-backup-newest-{}",
+            crate::domain::execution::timestamp()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("unsaved.json");
+        let chats: Vec<Chat> = (0..MAX_CHATS as u64 + 7)
+            .map(|at| {
+                let mut chat = Chat::new(at + 1);
+                chat.begin(format!("question {at}"));
+                chat.updated_at = 1_000 + at;
+                chat
+            })
+            .collect();
+        assert_eq!(export_newest(&path, chats).unwrap(), 7);
+        let kept = import(&path).unwrap();
+        assert_eq!(kept.len(), MAX_CHATS);
+        assert!(kept.iter().all(|chat| chat.updated_at >= 1_007));
+        // A Janus file that cannot be read says what is wrong with it.
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replacen("\"user\"", "\"robot\"", 1)).unwrap();
+        let error = import(&path).err().unwrap();
+        assert!(error.contains("更新版本"), "{error}");
+        fs::write(
+            &path,
+            r#"{"version": 1, "chats": [{"id": "not a number"}]}"#,
+        )
+        .unwrap();
+        let error = import(&path).err().unwrap();
+        assert!(error.contains("已损坏"), "{error}");
+        fs::write(&path, r#"[{"neither": 1}]"#).unwrap();
+        let error = import(&path).err().unwrap();
+        assert!(error.contains("不是有效的"), "{error}");
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -332,7 +429,9 @@ mod tests {
             ),
         )
         .unwrap();
-        let chats = import_into(&path, &directory.join("state.sqlite3")).unwrap();
+        let chats = import_into(&path, &directory.join("state.sqlite3"))
+            .unwrap()
+            .chats;
         assert_eq!(chats[0].title, "Hello");
         assert_eq!(chats[0].messages[1].content, "Hello!");
         fs::write(&path, b"[1, 2]").unwrap();

@@ -195,6 +195,61 @@ fn all_settings_groups_fit_the_content_width_and_keep_data_actions_separate_from
 }
 
 #[test]
+fn a_history_with_no_daily_copy_says_so() {
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let mut draft = Settings::default();
+    context.data_mut(|data| data.insert_temp(egui::Id::new("settings-tab"), Tab::Data));
+    let mut drawn = |backups: usize| {
+        let info = DataInfo {
+            path: Some(std::env::temp_dir().join("state.sqlite3")),
+            database_bytes: 4096,
+            backups,
+            backup_bytes: 4096 * backups as u64,
+            image_bytes: 0,
+            conversations: 1,
+            busy: false,
+            kept_files: false,
+            usage: Vec::new(),
+        };
+        let output = context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(660., 900.),
+                )),
+                ..Default::default()
+            },
+            |context| {
+                show(
+                    context,
+                    &mut draft,
+                    &ConnectionStatus::Idle,
+                    None,
+                    &info,
+                    &UpdateStatus::Idle,
+                );
+            },
+        );
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(drawn(0).contains("还没有每日副本"), "{}", drawn(0));
+    let copied = drawn(2);
+    assert!(
+        !copied.contains("还没有每日副本") && copied.contains("备份：2 份"),
+        "{copied}"
+    );
+}
+
+#[test]
 fn a_new_version_shows_what_its_release_says_is_new() {
     let context = egui::Context::default();
     theme::apply(&context);

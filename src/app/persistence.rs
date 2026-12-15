@@ -148,8 +148,16 @@ impl JanusApp {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_millis());
         let path = folder.join(format!("{UNSAVED}{stamp}.new.json"));
-        match crate::storage::archive::export(&path, self.state.chats.clone()) {
-            Ok(_) => Some(path),
+        match crate::storage::archive::export_newest(&path, self.state.chats.clone()) {
+            Ok(older) => {
+                if older > 0 {
+                    eprintln!(
+                        "janus: {older} older chats were left out of {}",
+                        path.display()
+                    );
+                }
+                Some(path)
+            }
             Err(error) => {
                 eprintln!("janus: {error}");
                 None

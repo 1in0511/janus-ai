@@ -186,6 +186,17 @@ fn chats_already_here_are_not_imported_again() {
     other.messages[0].role = crate::domain::Role::Assistant;
     app.import_chats(vec![other]);
     assert_eq!(app.state.chats.len(), 5);
+    // A file of more chats than one import takes says how many older ones stayed out.
+    app.import(crate::storage::archive::ImportedChats {
+        chats: vec![said(&["newest"])],
+        older: 3,
+    });
+    assert_eq!(app.state.chats.len(), 6);
+    assert!(
+        toast(&app).contains("更早的 3 个对话没有导入"),
+        "{}",
+        toast(&app)
+    );
     // Nor is one whose role to play, attachments or earlier replies are not here.
     let mut card = said(&["hi"]);
     card.instructions = "You are a ship's cat.".into();
@@ -209,7 +220,7 @@ fn chats_already_here_are_not_imported_again() {
         },
     );
     app.import_chats(vec![card, attached, retried]);
-    assert_eq!(app.state.chats.len(), 8);
+    assert_eq!(app.state.chats.len(), 9);
 }
 
 #[test]
@@ -291,7 +302,9 @@ fn chats_a_quit_could_not_save_are_kept_in_a_file_the_next_start_points_out() {
     app.state.chats[0].finish(None);
     let kept = app.save_before_quit(&folder).expect("the chats are kept");
     let database = folder.join("import.sqlite3");
-    let chats = crate::storage::archive::import_into(&kept, &database).unwrap();
+    let chats = crate::storage::archive::import_into(&kept, &database)
+        .unwrap()
+        .chats;
     assert_eq!(chats[0].messages[0].content, "asked just before quitting");
 
     // The next start says where they are, once.

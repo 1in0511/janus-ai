@@ -395,6 +395,8 @@ pub(super) fn note_stamp(path: &Path, kept: &std::sync::atomic::AtomicU64) {
     kept.store(stamp(path), std::sync::atomic::Ordering::SeqCst);
 }
 
+pub(super) use attachments::attachment_file;
+
 /// Remove attachment files that no saved chat refers to any more.
 pub(super) fn sweep_attachments(path: &Path) -> io::Result<usize> {
     if blank(path)? {

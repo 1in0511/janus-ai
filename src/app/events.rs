@@ -48,7 +48,7 @@ impl JanusApp {
                 Event::DataImported { result } => {
                     self.data_busy = false;
                     match result {
-                        Ok(chats) => self.import_chats(chats.0),
+                        Ok(imported) => self.import(imported),
                         Err(error) => self.show_toast(error, true),
                     }
                 }

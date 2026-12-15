@@ -202,10 +202,7 @@ impl JanusApp {
                 std::thread::spawn(move || {
                     emit(Event::DataImported {
                         result: crate::crash::guarded(
-                            || {
-                                crate::storage::archive::import_into(&path, &database)
-                                    .map(crate::storage::archive::ImportedChats)
-                            },
+                            || crate::storage::archive::import_into(&path, &database),
                             || Err(crate::crash::internal_error()),
                         ),
                     })
@@ -263,7 +260,13 @@ impl JanusApp {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn import_chats(&mut self, chats: Vec<crate::domain::Chat>) {
+        self.import(crate::storage::archive::ImportedChats { chats, older: 0 });
+    }
+
+    pub(super) fn import(&mut self, imported: crate::storage::archive::ImportedChats) {
+        let crate::storage::archive::ImportedChats { chats, older } = imported;
         // A chat whose messages are all in one already here, as when a backup is imported
         // twice or after its chats went on, is not added again; nor one a file holds twice.
         let mut here: std::collections::HashMap<u64, Vec<usize>> = Default::default();
@@ -360,6 +363,14 @@ impl JanusApp {
             message.push_str(&tf!(
                 "；备份里没有其中 {missing} 个附件",
                 "; {attachments} missing from the backup"
+            ));
+        }
+        if older > 0 {
+            let most = crate::storage::archive::MAX_CHATS;
+            let chats = crate::i18n::count(older, "older chat", "older chats");
+            message.push_str(&tf!(
+                "；一次最多导入最新的 {most} 个，文件里更早的 {older} 个对话没有导入",
+                "; one import takes the newest {most}, so {chats} in the file were not imported"
             ));
         }
         self.show_toast(message, false);

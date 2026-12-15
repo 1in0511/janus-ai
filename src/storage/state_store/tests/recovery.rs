@@ -31,7 +31,9 @@ fn a_backup_holding_a_picture_an_older_janus_kept_whole_imports_it_smaller() {
         0
     );
 
-    let chats = crate::storage::archive::import_into(&backup, &store.path).unwrap();
+    let chats = crate::storage::archive::import_into(&backup, &store.path)
+        .unwrap()
+        .chats;
     let restored = &chats[0].messages[0].attachments[0];
     assert_eq!(restored.media_type, "image/jpeg");
     let mut restored = restored.clone();

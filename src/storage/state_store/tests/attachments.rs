@@ -47,6 +47,44 @@ fn loading_removes_attachment_files_no_chat_refers_to() {
 }
 
 #[test]
+fn a_history_gone_with_no_copies_but_its_attachments_left_is_not_a_fresh_start() {
+    // A history too big to copy each day, or on a disk too full for copies, has none:
+    // read as a fresh start once its file is gone or emptied, the next start would
+    // sweep every attachment away.
+    for emptied in [false, true] {
+        let store = store();
+        let repository = Repository::new(&store.path);
+        let sent = repository.add_bytes("sent.txt", b"sent").unwrap();
+        let mut state = fixture();
+        state.chats[0].messages[0].attachments.push(sent.clone());
+        store.save(&state).unwrap();
+        assert!(store.latest_backup().is_none());
+        if emptied {
+            fs::write(&store.path, b"").unwrap();
+        } else {
+            fs::remove_file(&store.path).unwrap();
+        }
+        let Err(error) = store.load() else {
+            panic!("a lost history read as a fresh start (emptied: {emptied})");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(error.to_string().contains("附件"), "{error}");
+        // Started afresh on purpose, the files are kept aside.
+        let aside = store.set_aside().unwrap();
+        let name = sent.path.as_ref().unwrap().file_name().unwrap();
+        assert!(aside.join("attachments").join(name).exists());
+        fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+    }
+    // Other files there, or none at all, are a fresh start as before.
+    let store = store();
+    let directory = store.path.with_file_name("attachments");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("notes.txt"), "keep").unwrap();
+    assert!(store.load().unwrap().chats.is_empty());
+    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn a_database_that_fails_to_load_sweeps_nothing() {
     let store = store();
     let repository = Repository::new(&store.path);

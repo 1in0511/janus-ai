@@ -38,6 +38,16 @@ pub(super) fn show(ui: &mut egui::Ui, info: &DataInfo) -> Option<DataAction> {
         let (backups, bytes) = (info.backups, size(info.backup_bytes));
         let copies = crate::i18n::count(backups, "backup", "backups");
         ui.label(tf!("备份：{backups} 份，{bytes}", "{copies}, {bytes}"));
+    } else if info.path.is_some() && info.database_bytes > 0 {
+        // A history with no copy cannot be put back from one: said, so a disk too full
+        // or a history too big for copies is not found out only when one is needed.
+        ui.label(
+            RichText::new(t!(
+                "还没有每日副本。副本在每天第一次启动时制作；数据文件超过 1 GiB 或磁盘空间不足时会跳过。",
+                "No daily copy yet. One is made on the first start each day, but skipped while the data file is over 1 GiB or the disk is short of space."
+            ))
+            .weak(),
+        );
     }
     if ui
         .add_enabled(

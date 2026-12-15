@@ -105,22 +105,26 @@ impl Store {
 
     pub(crate) fn load(&self) -> io::Result<SavedState> {
         self.wait()?;
-        // Only a database that once held something has daily copies: one gone or found
-        // empty beside them lost its data, and reading that as a fresh start would sweep
-        // its attachments away on the next start and save over its copies in a few days.
+        // Only a database that once held something has daily copies or attachment
+        // files: one gone or found empty beside them lost its data, and reading that as
+        // a fresh start would sweep its attachments away on the next start and save over
+        // its copies in a few days. A database too big to copy has attachments all the
+        // same.
         if !self.path.try_exists()? {
-            if self.latest_backup().is_some() {
-                return Err(io::Error::other(t!(
-                    "历史记录文件不见了，但数据目录里还有每日副本",
-                    "The history file is missing, but the data folder still has daily copies"
+            if let Some(left) = self.left_behind() {
+                return Err(io::Error::other(tf!(
+                    "历史记录文件不见了，但数据目录里还有{left}",
+                    "The history file is missing, but the data folder still has {left}"
                 )));
             }
             return Ok(SavedState::default());
         }
-        if database::blank(&self.path)? && self.latest_backup().is_some() {
-            return Err(io::Error::other(t!(
-                "历史记录文件是空的，但数据目录里还有每日副本",
-                "The history file is empty, but the data folder still has daily copies"
+        if database::blank(&self.path)?
+            && let Some(left) = self.left_behind()
+        {
+            return Err(io::Error::other(tf!(
+                "历史记录文件是空的，但数据目录里还有{left}",
+                "The history file is empty, but the data folder still has {left}"
             )));
         }
         let state = database::load(&self.path)?;
@@ -214,6 +218,23 @@ impl Store {
         }
         self.revisions.borrow_mut().clear();
         Ok(backup)
+    }
+
+    /// What a history that once held something leaves beside it: daily copies, or files
+    /// attached to its messages.
+    fn left_behind(&self) -> Option<&'static str> {
+        if self.latest_backup().is_some() {
+            return Some(t!("每日副本", "daily copies"));
+        }
+        let attached = fs::read_dir(self.path.with_file_name("attachments"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                database::attachment_file(&entry.file_name().to_string_lossy())
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+            });
+        attached.then(|| t!("消息的附件文件", "files attached to messages"))
     }
 
     /// The daily copy of the database in `backups/` beside it written last, if there is
@@ -317,9 +338,13 @@ impl Store {
             }
         };
         if let Err(error) = fs::rename(self.trial_path(), &self.path) {
-            // Put the damaged file back, so the notice and its buttons still apply.
+            // Put the damaged file back, with the journal that may roll back what a
+            // save cut short left in it, so the notice and its buttons still apply.
             if let Some(name) = self.path.file_name() {
                 let _ = fs::rename(aside.join(name), &self.path);
+                let mut journal = name.to_os_string();
+                journal.push("-journal");
+                let _ = fs::rename(aside.join(&journal), self.path.with_file_name(&journal));
             }
             self.discard_trial();
             return Err(error);
