@@ -17,6 +17,8 @@ mod windows;
 pub fn fixture() -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    SWEPT.call_once(|| sweep(&std::env::temp_dir(), LEFT_FOR));
     let directory = std::env::temp_dir().join(format!(
         "agent-workspace-{}-{}-{}",
         std::process::id(),
@@ -28,6 +30,78 @@ pub fn fixture() -> PathBuf {
     ));
     fs::create_dir_all(&directory).unwrap();
     directory.canonicalize().unwrap()
+}
+
+/// What test runs leave in the temp folder, by the start of its name.
+const LEFTOVERS: [&str; 7] = [
+    "agent-workspace-",
+    "agent-settings-",
+    "janus-store-",
+    "janus-test-",
+    "janus-foreign-",
+    "janus-not-a-folder-",
+    "janus-attachments-",
+];
+/// Older than any test run takes, so none still running loses its files.
+const LEFT_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Removes what earlier test runs left in `directory`, the temp folder, unchanged for
+/// `left_for`: a run leaves a few megabytes, and on Linux the temp folder is often kept
+/// in memory until the computer restarts.
+fn sweep(directory: &std::path::Path, left_for: std::time::Duration) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !LEFTOVERS
+            .iter()
+            .any(|start| name.to_string_lossy().starts_with(start))
+        {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata
+            .modified()
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_none_or(|age| age < left_for)
+        {
+            continue;
+        }
+        let _ = if metadata.is_dir() {
+            fs::remove_dir_all(entry.path())
+        } else {
+            fs::remove_file(entry.path())
+        };
+    }
+}
+
+#[test]
+fn what_earlier_test_runs_left_is_cleared_away() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = |name: &str| {
+        let path = temp.path().join(name);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("state.sqlite3"), "x").unwrap();
+        path
+    };
+    let left = old("agent-workspace-1-2-3");
+    let file = temp.path().join("janus-test-mcp-auth-1.json");
+    fs::write(&file, "{}").unwrap();
+    let running = old("janus-store-4-5-6");
+    let other = old("someone-elses");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    fs::write(running.join("state.sqlite3-journal"), "x").unwrap();
+    sweep(temp.path(), std::time::Duration::from_millis(250));
+    assert!(!left.exists() && !file.exists());
+    assert!(
+        running.exists(),
+        "one changed lately may belong to a run going on"
+    );
+    assert!(other.exists(), "only what tests leave goes");
 }
 
 #[test]
