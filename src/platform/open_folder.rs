@@ -318,6 +318,11 @@ mod tests {
         assert!(taken(&request, Duration::ZERO));
         let flag = Arc::downgrade(&inbox.ready);
         drop(inbox);
-        assert!(flag.upgrade().is_none());
+        // The listener holds the flag only while it looks, and lets it go at once.
+        let until = Instant::now() + Duration::from_secs(5);
+        while flag.strong_count() > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(flag.strong_count(), 0);
     }
 }
