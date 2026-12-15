@@ -110,6 +110,9 @@ pub(crate) struct JanusApp {
     recent_folders: Option<(u64, Vec<std::path::PathBuf>)>,
     /// Chats whose draft is sent as soon as the reply being written finishes.
     send_after: std::collections::HashSet<u64>,
+    /// What waits in a chat for the reply it stopped, by its request, to have ended:
+    /// files are put back only once the reply's last command can write no more.
+    after_stop: HashMap<u64, (u64, confirm::Pending)>,
     /// The model picked in each chat this session, which it goes back to when opened
     /// again, before anything was sent with it.
     chat_models: std::collections::HashMap<u64, String>,

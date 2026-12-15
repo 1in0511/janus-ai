@@ -1555,3 +1555,56 @@ fn a_reply_undone_in_a_copy_of_the_chat_is_undone_in_both() {
     assert_eq!(original.undone_files(reply), Some(vec!["notes.txt"]));
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[test]
+fn files_go_back_for_a_redone_exchange_only_once_its_reply_has_stopped() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    let mut app = app();
+    // Nothing listens here: the restarted request fails at once and is stopped below.
+    app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
+    let folder = crate::workspace::fixture();
+    std::fs::write(folder.join("notes.txt"), "keep\n").unwrap();
+    app.change_workspace(Some(&folder));
+    let folder = app.state.chats[0].workspace.clone().unwrap();
+    app.state.chats[0].begin("Clean up".into());
+    app.state.chats[0].start_trace(7);
+    let result = Workspace::open(&folder)
+        .unwrap()
+        .execute("delete_file", r#"{"path":"notes.txt"}"#);
+    let mut step = Step::new("tool:1:0".into(), StepKind::Tool, "删除文件".into());
+    step.output = result.output;
+    step.change = result.change;
+    step.finish(StepStatus::Completed, "完成");
+    app.state.chats[0].update_step(7, step);
+    // The reply is still being written when the message is edited.
+    let (cancel, mut cancelled) = oneshot::channel();
+    app.next_request = 8;
+    app.active.insert(1, Active::reply(7, cancel));
+    app.request_restart(0, "Clean up, but keep notes".into(), true, None);
+    assert!(matches!(
+        &app.confirm,
+        Some(Pending::Restart { later: 0, .. })
+    ));
+    app.confirm_pending();
+    // Stopped, it may still be ending a command: nothing goes back yet.
+    assert!(cancelled.try_recv().is_ok());
+    assert!(!folder.join("notes.txt").exists());
+    assert!(app.active.is_empty());
+    (app.emit)(Event::Finished {
+        chat: 1,
+        request: 7,
+        error: None,
+    });
+    app.events();
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
+        "keep\n"
+    );
+    assert_eq!(
+        app.state.chats[0].messages[0].content,
+        "Clean up, but keep notes"
+    );
+    assert!(app.active.contains_key(&1), "the exchange is written again");
+    app.stop(1);
+    let _ = std::fs::remove_dir_all(folder);
+}

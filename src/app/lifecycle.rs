@@ -110,6 +110,8 @@ impl JanusApp {
     /// its field rather than go out as Janus quits.
     pub(super) fn settle_before_quit(&mut self) {
         self.send_after.clear();
+        // Nor is an exchange written again for a reply stopped just now.
+        self.after_stop.clear();
         self.events();
     }
 

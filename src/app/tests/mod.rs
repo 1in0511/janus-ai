@@ -47,6 +47,7 @@ fn app() -> JanusApp {
         recent_folders: None,
         links_read: Default::default(),
         send_after: Default::default(),
+        after_stop: Default::default(),
         chat_models: Default::default(),
         models_loading: false,
         models_pending: Default::default(),

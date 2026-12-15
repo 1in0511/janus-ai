@@ -189,6 +189,20 @@ impl JanusApp {
                     self.call_attention(eframe::egui::UserAttentionType::Informational);
                     self.send_waiting(chat);
                 }
+                // A reply stopped to redo an exchange has ended: its files go back, and the
+                // exchange is written again, unless something else began there meanwhile.
+                Event::Finished { chat, request, .. }
+                    if self
+                        .after_stop
+                        .get(&chat)
+                        .is_some_and(|(stopped, _)| *stopped == request) =>
+                {
+                    if let Some((_, pending)) = self.after_stop.remove(&chat)
+                        && !self.active.contains_key(&chat)
+                    {
+                        self.confirmed(pending);
+                    }
+                }
                 Event::Titled {
                     chat,
                     expected,

@@ -494,7 +494,25 @@ impl JanusApp {
         }
     }
 
-    fn confirmed(&mut self, pending: Pending) {
+    pub(super) fn confirmed(&mut self, pending: Pending) {
+        // Files go back only once a reply still being written has stopped: a command it
+        // ran may write until then, after they were put back.
+        if let Pending::Restart {
+            chat,
+            later: 0,
+            changed,
+            ..
+        } = &pending
+            && !changed.is_empty()
+            && self.state.selected == Some(*chat)
+            && !self.workspace_busy(*chat)
+            && let Some(request) = self.active.get(chat).map(|job| job.request)
+        {
+            let chat = *chat;
+            self.stop(chat);
+            self.after_stop.insert(chat, (request, pending));
+            return;
+        }
         match pending {
             Pending::DeleteChat(id) => self.delete_chat(id),
             Pending::DeleteChats(ids) => self.delete_chats(&ids),

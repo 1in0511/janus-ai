@@ -38,6 +38,7 @@ impl JanusApp {
         if self.active.contains_key(&id)
             || self.attachments_loading.contains(&id)
             || self.confirm_holds(id)
+            || self.after_stop.contains_key(&id)
             || !self.send_after.remove(&id)
         {
             return;
@@ -169,6 +170,8 @@ impl JanusApp {
     }
 
     fn start_request(&mut self, id: u64) {
+        // Whatever waited for a stopped reply is passed over by the new one.
+        self.after_stop.remove(&id);
         let model = self.model_of(id);
         let Some(mut settings) = self.take_route_for(&model) else {
             return;
