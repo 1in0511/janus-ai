@@ -152,6 +152,11 @@ fn a_request_waiting_for_an_mcp_server_to_start_says_which() {
     loop {
         let output = chat_frame(&mut app, &context, Vec::new());
         if visible(&output, "正在等待 MCP 服务器 slow-to-start 启动…") {
+            // A chat whose tools leave MCP out waits for none.
+            tools.set_disabled(&["mcp".to_owned()].into());
+            let output = chat_frame(&mut app, &context, Vec::new());
+            assert!(visible(&output, "正在启动请求…"));
+            tools.set_disabled(&Default::default());
             break;
         }
         assert!(
@@ -196,6 +201,22 @@ fn a_request_that_goes_without_an_mcp_server_says_why() {
     // The next request goes without it for the same reason: that is not said again.
     crate::agent::run_request(tools.prepare()).unwrap();
     assert_eq!(told(&mut app), None);
+    // Told of twice, a server is named once, with the latest reason.
+    let said = |told: &[(&str, &str)]| {
+        let told: Vec<(String, String)> = told
+            .iter()
+            .map(|(server, why)| (server.to_string(), why.to_string()))
+            .collect();
+        crate::app::view::went_without(&told).unwrap()
+    };
+    assert_eq!(
+        said(&[("a", "服务器仍在启动"), ("a", "找不到命令 npx")]),
+        "这次请求没有用上 MCP 服务器 a：找不到命令 npx。可在设置 → 工作区与工具中查看"
+    );
+    assert_eq!(
+        said(&[("a", "x"), ("b", "y"), ("a", "z")]),
+        "这次请求没有用上 MCP 服务器 a、b，原因见设置 → 工作区与工具"
+    );
     // A model that takes no tools goes without all of them, whatever the servers did.
     crate::agent::mcp::went_without_tools(&tools.mcp_root(), "模型 m 不支持调用工具".into());
     assert_eq!(

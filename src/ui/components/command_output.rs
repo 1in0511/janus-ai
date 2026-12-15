@@ -116,6 +116,22 @@ mod tests {
             normalize("\u{1b}]8;;https://example.com\u{1b}\\package\u{1b}]8;;\u{1b}\\"),
             "package"
         );
+        // Sequences of two characters after the escape, as `tput sgr0` writes, leave
+        // nothing behind.
+        assert_eq!(normalize("a\u{1b}(Bb\u{1b})0c\u{1b}#8d"), "abcd");
+        // One cut short, as where long output was cut to its start and end, takes
+        // nothing after it with it.
+        let marker = "\n[… 999 bytes left out …]\nTAIL error\n";
+        assert_eq!(
+            normalize(&format!("line one\n\u{1b}]8;;http://e/x{marker}")),
+            format!("line one\n{marker}")
+        );
+        assert_eq!(
+            normalize(&format!("x\u{1b}[3{marker}")),
+            format!("x{marker}")
+        );
+        assert_eq!(normalize("x\u{1b}[3\u{1b}[0my"), "xy");
+        assert_eq!(normalize("a\u{1b}]0;title\u{1b}[1mb\u{1b}[0m"), "ab");
         let progress = (0..20)
             .map(|n| format!("Downloading package {n}\n"))
             .collect::<String>();

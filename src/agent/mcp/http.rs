@@ -56,9 +56,11 @@ struct Refused {
 /// How `serve` ended: for good, or handing the server on to the older transport.
 pub(super) enum Served {
     Ended(String),
+    /// To be tried on the older transport, with why this one would not do.
     Older(
         mpsc::UnboundedReceiver<Outgoing>,
         mpsc::UnboundedSender<Outgoing>,
+        String,
     ),
 }
 
@@ -251,7 +253,7 @@ pub(super) async fn serve(
         && super::sse::offered(&endpoint.access).await
     {
         crate::trace::event(|| json!({"event":"mcp_older_transport","server":config.name}));
-        return Served::Older(receiver, handshake);
+        return Served::Older(receiver, handshake, reason);
     }
     endpoint.close().await;
     Served::Ended(reason)
@@ -445,8 +447,10 @@ impl Endpoint {
 
     /// Listens on the stream a server may keep open for what it sends outside an answer:
     /// word that its tools changed, or a request of its own. A server that keeps none
-    /// says so, usually with 405; a stream that ends is opened again, less often each
-    /// time it ends soon. Each session is listened to on its own, until it is replaced.
+    /// says so, usually with 405; a stream that ends, or cannot be opened for now (no
+    /// connection, a server restarting, one still holding the last stream), is opened
+    /// again, less often each time that happens soon. Each session is listened to on
+    /// its own, until it is replaced.
     async fn listen(self: Arc<Self>) {
         let session = self.session.locked().clone();
         let mut quick_ends = 0;
@@ -471,21 +475,26 @@ impl Endpoint {
                     request
                 })
                 .await;
-            let Ok(response) = response else {
-                return;
-            };
-            if !response.status().is_success() || !is_events(&response) {
-                return;
-            }
-            let _ = events(response, |data| {
-                if let Ok(message) = serde_json::from_str(&data) {
-                    // Nothing is awaited on this stream: only what the server sends of
-                    // its own is taken.
-                    let _ = self.receive(message, &Value::Null);
+            match response {
+                Ok(response) if response.status().is_success() && is_events(&response) => {
+                    let _ = events(response, |data| {
+                        if let Ok(message) = serde_json::from_str(&data) {
+                            // Nothing is awaited on this stream: only what the server
+                            // sends of its own is taken.
+                            let _ = self.receive(message, &Value::Null);
+                        }
+                        None::<()>
+                    })
+                    .await;
                 }
-                None::<()>
-            })
-            .await;
+                Ok(response)
+                    if !response.status().is_server_error()
+                        && !matches!(response.status().as_u16(), 408 | 409 | 429) =>
+                {
+                    return;
+                }
+                _ => {}
+            }
             quick_ends = match opened.elapsed() < Duration::from_secs(60) {
                 true => quick_ends + 1,
                 false => 0,

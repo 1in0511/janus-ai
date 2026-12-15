@@ -176,6 +176,9 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A remote MCP server's open stream, where it says its tools changed, is opened again after a failed try (no connection, the server restarting or still holding the last stream) instead of being given up until the session ends.
+- A server set up without a transport that turns out to speak neither is reported with what it first answered, as `HTTP 404: …`, beside why the older transport failed, rather than only the latter.
+- A command's output cut to its start and end no longer loses its end when the cut falls inside a colour or link sequence, and `ESC ( B` and other two-character sequences, as `tput sgr0` writes, leave no letter behind.
 - Model requests, from a review of how Janus talks to model services:
   - Mistral's models, at Mistral or served by vLLM or NVIDIA NIM, refused a workspace request once a tool returned a picture, or once a long request was asked to wrap up: they take no user message straight after tool results.
   - A service speaking Claude's protocol whose tool call ids Claude would not take, as Kimi's does, was sent each call twice, one of them unanswered, and refused every round after the first tool call.

@@ -209,7 +209,6 @@ impl Events {
     }
 }
 
-/// The event stream.
 /// Whether the address offers the older transport's event stream; asked of a server set
 /// up without saying which transport it speaks, once the newer one was turned away.
 pub(super) async fn offered(access: &Access) -> bool {
@@ -226,6 +225,7 @@ pub(super) async fn offered(access: &Access) -> bool {
     })
 }
 
+/// The event stream.
 async fn open(access: &Access) -> Result<reqwest::Response, String> {
     let response = access
         .send(|headers| {

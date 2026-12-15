@@ -243,6 +243,21 @@ impl SessionTools {
     pub(crate) fn set_mcp(&self, servers: &[McpServer]) {
         *self.0.mcp.locked() = servers.to_vec();
     }
+    /// The MCP servers this session's request waits for while they start, by name.
+    pub(crate) fn mcp_starting(&self) -> Vec<String> {
+        if !self.group_allowed("mcp") {
+            return Vec::new();
+        }
+        let servers = self.0.mcp.locked().clone();
+        super::mcp::starting(&self.mcp_root())
+            .into_iter()
+            .filter(|name| {
+                servers
+                    .iter()
+                    .any(|server| !server.disabled && server.name == *name)
+            })
+            .collect()
+    }
     pub(crate) fn set_approval(&self, approval: Approval) {
         *self.0.approval.locked() = approval;
     }

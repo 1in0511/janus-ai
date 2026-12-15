@@ -156,4 +156,11 @@ fn tests_keep_away_from_the_everyday_history() {
     let everyday = janus::paths::default_data_directory();
     assert!(!Store::default_path().starts_with(&everyday));
     assert!(Store::default_path().starts_with(std::env::temp_dir()));
+    // And so do the snapshots and command caches kept for it.
+    let cache = Store::new(Store::default_path()).cache("sandbox", std::path::Path::new("/w"));
+    assert!(
+        cache.starts_with(std::env::temp_dir()),
+        "{}",
+        cache.display()
+    );
 }

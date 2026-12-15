@@ -396,5 +396,44 @@ fn a_server_on_the_older_transport_is_found_without_being_named() {
         std::thread::sleep(Duration::from_millis(10));
     }
     stop(|r, _| r == root);
+
+    // One that offers an event stream but does not speak the older transport either,
+    // as a newer server taking every method may, still says what it first answered.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buffer = [0; 4096];
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let count = stream.read(&mut buffer).unwrap_or(0);
+            let answer: &[u8] = match buffer[..count].starts_with(b"GET ") {
+                true => b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                false => b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot here!",
+            };
+            let _ = stream.write_all(answer);
+        }
+    });
+    let stateless = McpServer {
+        name: "stateless".into(),
+        url: format!("http://{address}/mcp"),
+        ..Default::default()
+    };
+    let none = run_request(async {
+        Ok::<_, String>(connect(&root, std::slice::from_ref(&stateless), &Default::default()).await)
+    })
+    .unwrap();
+    assert!(none.is_empty());
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !matches!(&states()["stateless"], State::Failed(reason) if reason.contains("HTTP 404: not here!") && reason.contains("SSE"))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            states()["stateless"]
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    stop(|r, _| r == root);
     let _ = std::fs::remove_dir_all(&root);
 }

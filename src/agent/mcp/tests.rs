@@ -549,6 +549,8 @@ fn fake_http() -> (String, Seen, Arc<AtomicBool>) {
         // stream it keeps open, that they changed.
         let mut lists = 0;
         let mut announced = false;
+        // The first stream asked for finds the server busy, as one restarting.
+        let mut listens = 0;
         while !finished.load(Ordering::Relaxed) {
             let mut stream = match listener.accept() {
                 Ok((stream, _)) => stream,
@@ -615,6 +617,15 @@ fn fake_http() -> (String, Seen, Arc<AtomicBool>) {
                         _ => "Bad Request: No valid session ID provided",
                     };
                     (refusal, "text/plain", "", said.to_owned())
+                }
+                ("GET", _) if listens == 0 => {
+                    listens += 1;
+                    (
+                        "503 Service Unavailable",
+                        "text/plain",
+                        "",
+                        "busy".to_owned(),
+                    )
                 }
                 ("GET", _) if announced => {
                     ("405 Method Not Allowed", "text/plain", "", String::new())
@@ -850,11 +861,23 @@ fn a_server_that_never_started_is_tried_again_only_after_a_while() {
     assert!(connect_once().is_empty());
     let first = server();
     assert!(matches!(*first.shared.state.borrow(), State::Failed(_)));
+    let told = went_without(&root);
+    assert!(
+        matches!(told.as_slice(), [(name, _)] if name == "never"),
+        "{told:?}"
+    );
     // Asked again at once, it is not started again: the request goes on without it.
     let started = Instant::now();
     assert!(connect_once().is_empty());
     assert!(Arc::ptr_eq(&first, &server()));
     assert!(started.elapsed() < Duration::from_secs(5));
+    // Started again a while later, failing the same way, it is not told of again.
+    *first.shared.failed_at.locked() = Instant::now().checked_sub(RETRY_AFTER * 2);
+    assert!(connect_once().is_empty());
+    let retried = server();
+    assert!(!Arc::ptr_eq(&first, &retried), "started again");
+    assert!(went_without(&root).is_empty(), "said once");
+    let first = retried;
     // A change in the settings starts it afresh.
     retain_for(&root, &[]);
     assert!(connect_once().is_empty());

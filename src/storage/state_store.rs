@@ -93,7 +93,8 @@ impl Store {
     }
 
     fn cache_base(&self) -> PathBuf {
-        if self.path == Self::default_path() {
+        // In tests the default store is in the temp folder, and so is what it keeps.
+        if self.path == Self::default_path() && !cfg!(test) {
             janus::paths::cache_directory()
         } else {
             self.path

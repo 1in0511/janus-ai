@@ -638,9 +638,7 @@ impl JanusApp {
             .unwrap_or_default();
         let models = self.offered_models();
         let starting = match self.tool_sessions.get(&id) {
-            Some(tools) if self.active.contains_key(&id) => {
-                crate::agent::mcp::starting(&tools.mcp_root())
-            }
+            Some(tools) if self.active.contains_key(&id) => tools.mcp_starting(),
             _ => Vec::new(),
         };
         let action = ui
@@ -907,7 +905,15 @@ pub(super) fn went_without(servers: &[(String, String)]) -> Option<String> {
             "This request went without the MCP tools: {why}."
         ));
     }
-    match servers {
+    // The latest reason for each server, in the order they were first told of.
+    let mut latest: Vec<(String, String)> = Vec::new();
+    for (server, why) in servers {
+        match latest.iter_mut().find(|(name, _)| name == server) {
+            Some(told) => told.1.clone_from(why),
+            None => latest.push((server.clone(), why.clone())),
+        }
+    }
+    match latest.as_slice() {
         [] => None,
         [(server, why)] => {
             let mut why = why.trim().trim_end_matches(['.', '。']).to_owned();
@@ -921,8 +927,7 @@ pub(super) fn went_without(servers: &[(String, String)]) -> Option<String> {
             ))
         }
         _ => {
-            let mut names: Vec<&str> = servers.iter().map(|(name, _)| name.as_str()).collect();
-            names.dedup();
+            let names: Vec<&str> = latest.iter().map(|(name, _)| name.as_str()).collect();
             let servers = names.join(t!("、", ", "));
             Some(tf!(
                 "这次请求没有用上 MCP 服务器 {servers}，原因见设置 → 工作区与工具",

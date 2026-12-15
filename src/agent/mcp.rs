@@ -94,9 +94,9 @@ struct Shared {
     outwaited: AtomicBool,
     /// When it last failed.
     failed_at: Mutex<Option<Instant>>,
-    /// Why the last request that went without it did: the next one going without it for
-    /// the same reason is not told of again.
-    told: Mutex<Option<String>>,
+    /// Why requests went without it, each said once until it works: kept when it is
+    /// started again, so one failing the same way each time is not told of each time.
+    told: Mutex<std::collections::HashSet<String>>,
     tools: Mutex<Vec<Value>>,
     /// Set when the server says its tools changed; they are listed again before the next request.
     stale: AtomicBool,
@@ -178,11 +178,12 @@ pub(crate) async fn connect(
             crate::trace::event(
                 || json!({"event":"mcp_unavailable","server":server.config.name,"error":error}),
             );
-            if server.shared.told.locked().replace(error.clone()) != Some(error.clone()) {
+            if server.shared.told.locked().insert(error.clone()) {
                 tell(root, server.config.name.clone(), error);
             }
             continue;
         }
+        server.shared.told.locked().clear();
         let listed = server.shared.tools.locked().clone();
         // A tool a server lists twice is offered once.
         let mut names = std::collections::HashSet::new();
@@ -651,9 +652,18 @@ fn server(root: &Path, config: &McpServer, network: &NetworkSettings) -> Arc<Ser
                 match http::serve(&config, &network, &root, receiver, sender, shared.clone()).await
                 {
                     http::Served::Ended(reason) => reason,
-                    http::Served::Older(receiver, sender) => {
+                    http::Served::Older(receiver, sender, first) => {
                         let connect = move || sse::connect(&config, &network);
-                        serve(connect, root, receiver, sender, &shared).await
+                        let reason = serve(connect, root, receiver, sender, &shared).await;
+                        // A server that never worked this way either may well speak the
+                        // newer one after all: what it answered there is said too.
+                        match shared.worked.load(Ordering::Relaxed) {
+                            true => reason,
+                            false => tf!(
+                                "{first}；改用旧的 SSE 方式也没有连上：{reason}",
+                                "{first}; the older SSE transport did not work either: {reason}"
+                            ),
+                        }
                     }
                 }
             })
@@ -675,6 +685,8 @@ fn replace(servers: &mut HashMap<Key, Arc<Server>>, key: Key, server: &Arc<Serve
         {
             server.shared.outwaited.store(true, Ordering::Relaxed);
         }
+        let told = std::mem::take(&mut *old.shared.told.locked());
+        *server.shared.told.locked() = told;
         old.shared.closed.send_replace(true);
     }
 }

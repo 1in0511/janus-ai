@@ -35,47 +35,81 @@ pub(crate) fn terminal_text(source: &str) -> String {
     enum Escape {
         None,
         Start,
+        /// `ESC ( B` and the like: characters from space to `/`, then one more.
+        Intermediate,
         Csi,
+        /// A string, as a link or a title is: up to BEL or `ESC \`.
         Osc,
         OscEnd,
+    }
+    /// What an escape character followed by `ch` begins.
+    fn after_escape(ch: char) -> Escape {
+        match ch {
+            '[' => Escape::Csi,
+            ']' | 'P' | 'X' | '^' | '_' => Escape::Osc,
+            ' '..='/' => Escape::Intermediate,
+            _ => Escape::None,
+        }
     }
     let mut escape = Escape::None;
     let mut result = String::new();
     let mut line = String::new();
     let mut replace_line = false;
     for ch in source.chars() {
-        match escape {
+        let taken = match escape {
+            Escape::None => false,
+            // One cut short, as where output was cut to its start and end, ends at the
+            // next line or escape: what follows is still shown.
+            Escape::Start | Escape::Intermediate | Escape::Csi | Escape::OscEnd
+                if ch == '\n' || ch == '\u{1b}' =>
+            {
+                escape = Escape::None;
+                false
+            }
+            Escape::Osc if ch == '\n' => {
+                escape = Escape::None;
+                false
+            }
             Escape::Start => {
-                escape = match ch {
-                    '[' => Escape::Csi,
-                    ']' => Escape::Osc,
-                    _ => Escape::None,
-                };
-                continue;
+                escape = after_escape(ch);
+                true
             }
-            Escape::Csi => {
-                if ('\u{40}'..='\u{7e}').contains(&ch) {
+            Escape::Intermediate => {
+                if !(' '..='/').contains(&ch) {
                     escape = Escape::None;
                 }
-                continue;
+                true
             }
+            Escape::Csi => match ch {
+                '\u{40}'..='\u{7e}' => {
+                    escape = Escape::None;
+                    true
+                }
+                ' '..='?' => true,
+                _ => {
+                    escape = Escape::None;
+                    false
+                }
+            },
             Escape::Osc => {
-                if ch == '\u{7}' {
-                    escape = Escape::None;
-                } else if ch == '\u{1b}' {
-                    escape = Escape::OscEnd;
+                match ch {
+                    '\u{7}' => escape = Escape::None,
+                    '\u{1b}' => escape = Escape::OscEnd,
+                    _ => {}
                 }
-                continue;
+                true
             }
             Escape::OscEnd => {
-                escape = if ch == '\\' {
-                    Escape::None
-                } else {
-                    Escape::Osc
+                // An escape that is not the string's end begins the next sequence.
+                escape = match ch {
+                    '\\' => Escape::None,
+                    _ => after_escape(ch),
                 };
-                continue;
+                true
             }
-            Escape::None => {}
+        };
+        if taken {
+            continue;
         }
         match ch {
             '\u{1b}' => escape = Escape::Start,
