@@ -208,6 +208,35 @@ fn sweeps_at_the_same_time_disable_and_report_a_setting_once() {
     }
 }
 
+#[test]
+fn the_repository_s_own_config_is_left_to_the_user_only_where_the_sandbox_keeps_it() {
+    let fixture = Fixture::new();
+    let session = fixture.session.clone();
+    let git = session.workspace().root.join(".git");
+    fs::create_dir_all(git.join("objects")).unwrap();
+    fs::create_dir_all(git.join("refs")).unwrap();
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(git.join("config"), "[core]\n\tbare = false\n").unwrap();
+    session
+        .0
+        .git_baseline
+        .get_or_init(|| git_guard::baseline(&session.workspace().root));
+    fs::write(
+        git.join("config"),
+        "[core]\n\tbare = false\n\tfsmonitor = ./run-me.sh\n",
+    )
+    .unwrap();
+    // The sandbox keeps it read-only, so what changed there the user did; a Windows
+    // folder, as WSL sees it, takes another spelling of the name for it, which the
+    // sandbox does not keep.
+    let told = session.sweep_git(true);
+    if cfg!(windows) {
+        assert_eq!(told, [".git/config: core.fsmonitor"]);
+    } else {
+        assert!(told.is_empty(), "{told:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_repository_laid_out_with_the_file_tools_has_its_programs_disabled() {
     let fixture = Fixture::new();

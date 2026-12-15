@@ -542,7 +542,10 @@ impl SessionTools {
     fn sweep_git(&self, take: bool) -> Vec<String> {
         let mut swept = self.0.swept_meanwhile.locked();
         if let Some(baseline) = self.0.git_baseline.get() {
-            let sandboxed = !self.0.network.locked().native_commands();
+            // In WSL the workspace is a Windows folder, which may take `.git/CONFIG` or a
+            // short 8.3 name for `.git/config`: the sandbox keeps only the names as written
+            // read-only, so there the repository's own config and hooks are swept too.
+            let sandboxed = !cfg!(windows) && !self.0.network.locked().native_commands();
             let disabled = git_guard::sweep(&self.0.workspace.root, baseline, sandboxed);
             if !disabled.is_empty() {
                 crate::trace::event(|| json!({"event":"git_guard","disabled":disabled}));
