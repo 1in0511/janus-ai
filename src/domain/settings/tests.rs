@@ -225,6 +225,24 @@ fn extra_root_certificates_are_read_as_pem_or_der_and_a_bad_file_is_named() {
     }
     network.ca_certificates = dir.path().join("missing.pem").display().to_string();
     assert!(network.certificates().unwrap_err().contains("missing.pem"));
+    // A named pipe, which nothing writes to, is refused rather than waited on.
+    #[cfg(unix)]
+    {
+        let pipe = dir.path().join("pipe.pem");
+        let name = std::ffi::CString::new(pipe.display().to_string()).unwrap();
+        // SAFETY: `name` is a valid C string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        network.ca_certificates = pipe.display().to_string();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(network.certificates());
+        });
+        let error = receive
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the pipe was waited on")
+            .unwrap_err();
+        assert!(error.contains("普通文件"), "{error}");
+    }
 }
 
 #[test]

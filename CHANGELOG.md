@@ -176,6 +176,7 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A certificate file that is a pipe or device is refused; set as the extra root certificates, it held the settings page and every request that trusted it. The file is now checked off the window's thread, so a path on a network share that is gone no longer freezes Settings while it is typed.
 - A picture from the web in a reply, once you choose to load it, goes through the proxy and certificates set in Janus, as web pages do; it went direct, so it failed behind a proxy. A redirect can no longer send it on to this computer or the local network.
 - Importing settings keeps each service's chosen model, the models it lists and their reasoning efforts as the file has them; they were cleared, or replaced by this computer's, when a service here had the same number.
 - A settings file saved again by an editor with a byte order mark is read; one from a newer Janus, or damaged, says so instead of "not a settings file".

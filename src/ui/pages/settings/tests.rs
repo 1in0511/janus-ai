@@ -775,3 +775,48 @@ fn a_bug_report_opens_with_this_version_and_system_filled_in() {
     let system = url.rsplit("&os=").next().unwrap();
     assert!(form.contains(&format!("        - {system}\n")), "{system}");
 }
+
+#[test]
+fn the_certificate_file_is_checked_off_the_interface_s_thread_and_again_once_changed() {
+    let folder = crate::workspace::fixture();
+    let file = folder.join("company.pem");
+    std::fs::write(&file, "not a certificate").unwrap();
+    let network = crate::domain::settings::NetworkSettings {
+        ca_certificates: file.display().to_string(),
+        ..Default::default()
+    };
+    let context = egui::Context::default();
+    let check = |network: &crate::domain::settings::NetworkSettings| {
+        let mut answer = None;
+        let _ = context.run(egui::RawInput::default(), |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                answer = Some(super::services::checked_certificates(ui, network));
+            });
+        });
+        answer.unwrap().1
+    };
+    let settled = |network: &crate::domain::settings::NetworkSettings| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(read) = check(network) {
+                return read;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the check never ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    // The first frame does not wait for the file.
+    assert_eq!(check(&network), None);
+    let error = settled(&network).unwrap_err();
+    assert!(error.contains("company.pem"), "{error}");
+    // Another path is checked anew.
+    let missing = crate::domain::settings::NetworkSettings {
+        ca_certificates: folder.join("missing.pem").display().to_string(),
+        ..Default::default()
+    };
+    assert_eq!(check(&missing), None);
+    assert!(settled(&missing).unwrap_err().contains("missing.pem"));
+}

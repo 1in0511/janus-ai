@@ -217,35 +217,11 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
             false,
         );
         // The file chosen, or else the one a variable names, read as requests will.
-        let environment = draft.network.certificates_from_environment(false);
+        let (environment, checked) = checked_certificates(ui, &draft.network);
         if let Some((variable, path)) = &environment {
             ui.label(RichText::new(tf!("未填写，将使用 {variable} 指定的证书文件：{path}", "Empty, so the certificate file named in {variable} is used: {path}")).weak());
         }
-        let checked_file = match &environment {
-            Some((_, path)) => Some(crate::domain::settings::NetworkSettings {
-                ca_certificates: path.clone(),
-                ..Default::default()
-            }),
-            None => (!draft.network.ca_certificates.trim().is_empty()).then(|| draft.network.clone()),
-        };
-        if let Some(network) = checked_file {
-            // Read again only when the path or the file changes, not on every frame.
-            let id = ui.id().with("ca-certificates");
-            let modified = std::fs::metadata(network.ca_certificates.trim())
-                .and_then(|metadata| metadata.modified())
-                .ok();
-            let path = (network.ca_certificates.clone(), modified);
-            let checked = ui
-                .data(|data| {
-                    data.get_temp::<((String, Option<std::time::SystemTime>), Result<usize, String>)>(id)
-                })
-                .filter(|(checked, _)| *checked == path)
-                .map(|(_, result)| result)
-                .unwrap_or_else(|| {
-                    let result = network.certificates().map(|found| found.len());
-                    ui.data_mut(|data| data.insert_temp(id, (path, result.clone())));
-                    result
-                });
+        if let Some(checked) = checked {
             match checked {
                 Ok(count) => ui.colored_label(
                     theme::palette(ui.ctx()).success_text(),
@@ -414,4 +390,103 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
             .weak(),
         );
     });
+}
+
+/// The file a variable names when none is chosen, and what the certificate file holds.
+type CertificateAnswer = (
+    Option<(&'static str, String)>,
+    Option<Result<usize, String>>,
+);
+
+/// What a certificate file held when it was last changed.
+#[derive(Clone)]
+struct CertificateRead {
+    path: String,
+    modified: Option<std::time::SystemTime>,
+    result: Result<usize, String>,
+}
+
+/// What a check found: the file a variable names, and what the file held.
+type Checked = (Option<(&'static str, String)>, Option<CertificateRead>);
+
+/// The certificate settings as last checked, on a thread of their own: a path on a
+/// network share that is gone, or on a server still being looked up as its name is
+/// typed, can take the system's timeout to answer.
+#[derive(Clone, Default)]
+struct CertificateCheck {
+    typed: String,
+    at: Option<std::time::Instant>,
+    pending: bool,
+    answer: std::sync::Arc<std::sync::Mutex<Option<Checked>>>,
+    environment: Option<(&'static str, String)>,
+    read: Option<CertificateRead>,
+}
+
+/// The certificate settings as they stand, looked at again when the path changes and
+/// every two seconds; the file is read again only when it has changed.
+pub(super) fn checked_certificates(
+    ui: &egui::Ui,
+    network: &crate::domain::settings::NetworkSettings,
+) -> CertificateAnswer {
+    use janus::core::Lock;
+    let id = ui.id().with("ca-certificates");
+    let mut check: CertificateCheck = ui.data(|data| data.get_temp(id)).unwrap_or_default();
+    if let Some((environment, read)) = check.answer.locked().take() {
+        (check.environment, check.read) = (environment, read);
+        check.pending = false;
+    }
+    let changed = check.typed != network.ca_certificates;
+    let due = check
+        .at
+        .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(2));
+    if changed || !check.pending && due {
+        if changed {
+            (check.environment, check.read) = (None, None);
+        }
+        check.typed.clone_from(&network.ca_certificates);
+        check.at = Some(std::time::Instant::now());
+        check.pending = true;
+        check.answer = Default::default();
+        let (answer, network, context) = (check.answer.clone(), network.clone(), ui.ctx().clone());
+        let earlier = check.read.clone();
+        let _ = std::thread::Builder::new()
+            .name("certificate-check".into())
+            .spawn(move || {
+                let environment = network.certificates_from_environment(false);
+                let path = match &environment {
+                    Some((_, path)) => path.clone(),
+                    None => network.ca_certificates.clone(),
+                };
+                let read = (!path.trim().is_empty()).then(|| {
+                    let modified = std::fs::metadata(path.trim())
+                        .and_then(|metadata| metadata.modified())
+                        .ok();
+                    match earlier.filter(|read| {
+                        read.path == path && modified.is_some() && read.modified == modified
+                    }) {
+                        Some(read) => read,
+                        None => CertificateRead {
+                            result: crate::domain::settings::NetworkSettings {
+                                ca_certificates: path.clone(),
+                                ..Default::default()
+                            }
+                            .certificates()
+                            .map(|found| found.len()),
+                            path,
+                            modified,
+                        },
+                    }
+                });
+                *answer.locked() = Some((environment, read));
+                context.request_repaint();
+            });
+    }
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_secs(2));
+    let shown = (
+        check.environment.clone(),
+        check.read.as_ref().map(|read| read.result.clone()),
+    );
+    ui.data_mut(|data| data.insert_temp(id, check));
+    shown
 }

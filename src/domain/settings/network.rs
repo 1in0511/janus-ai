@@ -131,9 +131,16 @@ impl NetworkSettings {
                 "Could not read the CA certificate file {path}: {error}"
             )
         };
-        let size = std::fs::metadata(path)
-            .map_err(|error| unreadable(&error))?
-            .len();
+        let metadata = std::fs::metadata(path).map_err(|error| unreadable(&error))?;
+        // A pipe or device would hold the read open, and with it the settings page and
+        // every request that trusts the file.
+        if !metadata.is_file() {
+            return Err(unreadable(&t!(
+                "这不是普通文件",
+                "it is not a regular file"
+            )));
+        }
+        let size = metadata.len();
         if size > MAX_CERTIFICATE_BYTES {
             return Err(unreadable(&t!("文件过大", "the file is too large")));
         }
