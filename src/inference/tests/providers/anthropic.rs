@@ -336,3 +336,40 @@ fn claude_s_thinking_is_left_out_from_where_the_conversation_it_was_written_in_c
         ["text", "thinking", "tool_use", "tool_result"].map(String::from)
     );
 }
+
+#[test]
+fn an_address_given_for_claude_s_clients_gets_the_version_they_add() {
+    use crate::inference::native::{
+        model::{Api, ModelService},
+        wire::path,
+    };
+    let service = |base_url: &str| ModelService {
+        base_url: base_url.into(),
+        model: "deepseek-chat".into(),
+        ..Default::default()
+    };
+    for (base_url, expected) in [
+        ("https://api.deepseek.com/anthropic", "v1/messages"),
+        ("https://open.bigmodel.cn/api/anthropic/", "v1/messages"),
+        ("https://api.anthropic.com", "v1/messages"),
+        ("https://api.anthropic.com/v1", "messages"),
+        ("https://api.minimax.io/anthropic/v1", "messages"),
+    ] {
+        let service = service(base_url);
+        assert_eq!(
+            path(&service, Api::Anthropic, "messages"),
+            expected,
+            "{base_url}"
+        );
+        // Found as Claude's format with the protocol left to Janus.
+        assert_eq!(service.api(), Api::Anthropic, "{base_url}");
+    }
+    assert_eq!(
+        path(
+            &service("https://example.com/v1"),
+            Api::Chat,
+            "chat/completions"
+        ),
+        "chat/completions"
+    );
+}

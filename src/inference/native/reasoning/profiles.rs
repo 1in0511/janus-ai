@@ -42,10 +42,7 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
     let anthropic = protocol == ApiProtocol::Anthropic
         || protocol == ApiProtocol::Auto
             && (service.base_url.contains("api.anthropic.com")
-                || service
-                    .base_url
-                    .trim_end_matches('/')
-                    .ends_with("/anthropic/v1"));
+                || crate::inference::native::model::anthropic_address(&service.base_url));
     let gemini = protocol == ApiProtocol::Gemini
         || protocol == ApiProtocol::Auto
             && service

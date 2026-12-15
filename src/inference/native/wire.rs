@@ -40,21 +40,45 @@ pub(crate) fn path(service: &ModelService, api: Api, suffix: &str) -> String {
     let root = url.as_ref().is_some_and(|u| u.path() == "/");
     // Ollama's address as tools for OpenAI's format give it, `…:11434/v1`, holds its own
     // API beside it.
-    if api == Api::Ollama && url.is_some_and(|u| u.path().trim_end_matches('/').ends_with("/v1")) {
+    if api == Api::Ollama
+        && url
+            .as_ref()
+            .is_some_and(|u| u.path().trim_end_matches('/').ends_with("/v1"))
+    {
         return format!("../api/{suffix}");
     }
-    let prefix = if root {
-        match api {
-            Api::Anthropic => "v1/",
-            Api::Gemini => "v1beta/",
-            Api::Ollama => "api/",
-            _ => "",
-        }
-    } else {
-        ""
+    // Claude's own clients add `/v1/messages` to the address, and services give theirs
+    // for them, as DeepSeek's `…/anthropic`: one without a version at the end gets it.
+    let versioned = url.as_ref().is_some_and(|u| {
+        u.path_segments()
+            .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))
+            .and_then(|last| last.strip_prefix('v'))
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    });
+    let prefix = match api {
+        Api::Anthropic if url.is_some() && !versioned => "v1/",
+        Api::Gemini if root => "v1beta/",
+        Api::Ollama if root => "api/",
+        _ => "",
     };
     format!("{prefix}{suffix}")
 }
+/// Whether `model` is a Gemini of the third generation or later, as `gemini-3-pro`,
+/// `gemini-3.1-flash` or `gemini-4-…`: one that thinks and signs its calls, and refuses
+/// calls of the turn in progress that come without a signature.
+fn signs_calls(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    model.match_indices("gemini-").any(|(at, found)| {
+        let generation: String = model[at + found.len()..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        generation
+            .parse::<u32>()
+            .is_ok_and(|generation| generation >= 3)
+    })
+}
+
 /// A recorded call's arguments as the object the call ran with, for the protocols that
 /// replay them as one: mended as they were to run, and as none where they never parsed,
 /// rather than failing every later request of the chat (as after a change of model).
@@ -511,10 +535,7 @@ pub(crate) fn request(
         }
         Api::Gemini => {
             let mut output = output;
-            if source["model"]
-                .as_str()
-                .is_some_and(|model| model.contains("gemini-3"))
-            {
+            if source["model"].as_str().is_some_and(signs_calls) {
                 sign_foreign_calls(&mut output);
             }
             let mut b = json!({"contents":output});
@@ -526,7 +547,7 @@ pub(crate) fn request(
                 b["generationConfig"] = json!({"maxOutputTokens":tokens});
             }
             // Gemini 2.5's drawing model does not think, so it is not asked to.
-            let thinks = service.model.starts_with("gemini-3")
+            let thinks = signs_calls(&service.model)
                 || service.model.starts_with("gemini-2.5")
                     && !crate::inference::images::draws(&service.model);
             if thinks {
@@ -821,9 +842,8 @@ fn sign_chat_calls(
             call["extra_content"] = extra.clone();
         }
     }
-    let gemini_3 =
-        service.google_openai() && service.model.to_ascii_lowercase().contains("gemini-3");
-    if gemini_3
+    if service.google_openai()
+        && signs_calls(&service.model)
         && !calls.iter().any(|call| call.get("extra_content").is_some())
         && let Some(first) = calls.first_mut()
     {
@@ -1025,6 +1045,8 @@ mod signature_tests {
             "skip_thought_signature_validator"
         );
         assert!(message["tool_calls"][1].get("extra_content").is_none());
+        assert!(signs_calls("gemini-3.1-flash") && signs_calls("models/Gemini-4-carbon"));
+        assert!(!signs_calls("gemini-2.5-pro") && !signs_calls("gemini-exp-1206"));
         for (base_url, model) in [
             (google, "gemini-2.5-flash"),
             (

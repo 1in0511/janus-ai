@@ -194,10 +194,14 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
             chat_reasoning(&mut value["choices"][0]["message"]);
             chat_images(&mut value["choices"][0]["message"]);
         }
-        let opaque = value
-            .pointer("/choices/0/message")
-            .cloned()
-            .map(|m| json!([m]));
+        // Sent back as it came, less the thinking read out of it under a name of Janus's
+        // own, which a strict service refuses, failing every later request of the chat.
+        let opaque = value.pointer("/choices/0/message").cloned().map(|mut m| {
+            if let Some(fields) = m.as_object_mut() {
+                fields.remove("reasoning_text");
+            }
+            json!([m])
+        });
         return Ok(json!({"response":value,"opaque":opaque,"done":done}));
     }
     let mut message = json!({"role":"assistant","content":""});
@@ -844,6 +848,11 @@ pub(crate) fn http_error(args: &Value) -> Value {
     .map(str::to_owned)
     .or_else(|| validation_errors(&body["detail"]))
     .unwrap_or_default();
+    let detail = match crate::inference::errors::upstream(body) {
+        Some(behind) if !detail.is_empty() => format!("{detail} ({behind})"),
+        Some(behind) => behind,
+        None => detail,
+    };
     // Zhipu gives its codes as text, and some gateways as numbers.
     let code = match body.pointer("/error/code") {
         Some(Value::String(code)) => code.clone(),
@@ -862,7 +871,8 @@ pub(crate) fn http_error(args: &Value) -> Value {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    // Kimi's for an account out of credit, and Zhipu's 1113 for a balance used up.
+    // Kimi's for an account out of credit, Zhipu's 1113 for a balance used up and
+    // DashScope's for one in arrears; Claude's says so only in words.
     let quota = [code, kind].iter().any(|word| {
         matches!(
             *word,
@@ -871,16 +881,20 @@ pub(crate) fn http_error(args: &Value) -> Value {
                 | "billing_not_active"
                 | "exceeded_current_quota_error"
                 | "1113"
+                | "Arrearage"
         )
-    }) || details.iter().any(|detail| {
-        detail["violations"].as_array().is_some_and(|violations| {
-            violations.iter().any(|violation| {
-                violation["quotaId"]
-                    .as_str()
-                    .is_some_and(|id| id.contains("PerDay"))
+    }) || detail
+        .to_ascii_lowercase()
+        .contains("credit balance is too low")
+        || details.iter().any(|detail| {
+            detail["violations"].as_array().is_some_and(|violations| {
+                violations.iter().any(|violation| {
+                    violation["quotaId"]
+                        .as_str()
+                        .is_some_and(|id| id.contains("PerDay"))
+                })
             })
-        })
-    });
+        });
     // How long Gemini says to wait, as "45s"; one too long to be a time, as "1e300s",
     // is left out.
     let retry_seconds = details.iter().find_map(|detail| {

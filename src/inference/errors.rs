@@ -1,6 +1,41 @@
 use serde_json::Value;
+use std::borrow::Cow;
 
-pub(super) fn service_message(value: &Value) -> Option<&str> {
+/// What an error the service reported says, with the reason of the service behind it
+/// where a gateway passed that on.
+pub(super) fn service_message(value: &Value) -> Option<Cow<'_, str>> {
+    match (own_message(value), upstream(value)) {
+        (Some(own), Some(behind)) => Some(format!("{own} ({behind})").into()),
+        (own, behind) => own.map(Cow::Borrowed).or(behind.map(Cow::Owned)),
+    }
+}
+
+/// What the service behind a gateway said: OpenRouter answers "Provider returned error"
+/// and keeps the provider's own words in `metadata.raw`, as text or as JSON, which say
+/// whether the request was too long or the account is out of credit.
+pub(super) fn upstream(value: &Value) -> Option<String> {
+    let metadata = value.pointer("/error/metadata")?;
+    let raw = &metadata["raw"];
+    let parsed = raw
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let reason = own_message(parsed.as_ref().unwrap_or(raw)).or_else(|| raw.as_str())?;
+    let reason: String = reason.trim().chars().take(400).collect();
+    if reason.is_empty() {
+        return None;
+    }
+    Some(
+        match metadata["provider_name"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty())
+        {
+            Some(name) => format!("{name}: {reason}"),
+            None => reason,
+        },
+    )
+}
+
+fn own_message(value: &Value) -> Option<&str> {
     [
         "/error/message",
         "/response/error/message",

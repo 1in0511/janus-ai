@@ -176,6 +176,11 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Claude Sonnet 4.5, Opus 4.5, Haiku 4.5 and earlier models with a thinking budget keep thinking through a task that calls tools three times or more, instead of having thinking turned off, and their cache dropped, from the third request on.
+- An address given for Claude's clients, as DeepSeek's `https://api.deepseek.com/anthropic`, Kimi's and Zhipu's, is sent to `…/v1/messages` and found to be Claude's format on its own.
+- An error OpenRouter passes on from the provider behind it says the provider's reason instead of only "Provider returned error", so a request too long for the model is fitted again; Claude's "credit balance is too low" and DashScope's arrears count as out of credit, so another service set up for the model takes over.
+- A reply that came back whole rather than streamed no longer makes every later request of the chat fail at Mistral, Groq or OpenAI over a field of Janus's own.
+- Gemini models after Gemini 3 have their thinking shown and their tool calls signed as Gemini 3's are.
 - A message sent while the find bar is on a match is followed again as its reply comes in, and so is the chat once "Back to the newest message" is clicked.
 - With "Follow the latest output" off, a chat opens on its newest message instead of forty messages back.
 - "Load earlier messages" keeps the message being read at the top of the view instead of leaving the reader at the oldest message just loaded.

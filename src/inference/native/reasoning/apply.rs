@@ -19,9 +19,10 @@ pub(crate) fn thinks_quietly(settings: &Settings, api: Api) -> bool {
         && profile.select(settings.reasoning.get(&settings.model).copied()) != ReasoningEffort::Off
 }
 
-/// Whether the round in progress has an answer from Claude that calls a tool without
-/// beginning with its thinking. The round starts after the last message from the user
-/// that is more than tool results.
+/// Whether the round in progress began with an answer that calls a tool without
+/// beginning with Claude's thinking. The round starts after the last message from the
+/// user that is more than tool results, and is one turn to Claude: it thinks only at its
+/// start, so later answers of the round call tools without thinking first.
 fn unsigned_tool_round(body: &Value) -> bool {
     let Some(messages) = body["messages"].as_array() else {
         return false;
@@ -37,8 +38,8 @@ fn unsigned_tool_round(body: &Value) -> bool {
         .map_or(0, |index| index + 1);
     messages[start..]
         .iter()
-        .filter(|message| message["role"] == "assistant")
-        .any(|message| {
+        .find(|message| message["role"] == "assistant")
+        .is_some_and(|message| {
             let blocks = message["content"].as_array();
             let calls = blocks.is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_use"));
             let thought = blocks
@@ -281,6 +282,15 @@ mod tests {
         let mut stripped = round(json!({"type":"text","text":"Reading it."}));
         apply(&settings, Api::Anthropic, &mut stripped);
         assert_eq!(stripped["thinking"]["type"], "disabled");
+        // Claude thinks only at the start of a round: its later calls come without.
+        let mut later =
+            round(json!({"type":"thinking","thinking":"Look first.","signature":"sig"}));
+        later["messages"].as_array_mut().unwrap().extend([
+            json!({"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"read_file","input":{}}]}),
+            json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"}]}),
+        ]);
+        apply(&settings, Api::Anthropic, &mut later);
+        assert_eq!(later["thinking"]["type"], "enabled");
         // A new request from the user starts a round of its own.
         stripped["messages"]
             .as_array_mut()

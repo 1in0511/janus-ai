@@ -418,14 +418,17 @@ async fn attempt_turn(
             delta(text.clone());
         }
         if value.get("error").is_some_and(|error| !error.is_null()) {
-            let detail = service_message(&value).unwrap_or(t!(
-                "服务未说明错误原因",
-                "The service gave no reason for the error"
-            ));
+            let detail = service_message(&value).unwrap_or(
+                t!(
+                    "服务未说明错误原因",
+                    "The service gave no reason for the error"
+                )
+                .into(),
+            );
             let mut message = tf!(
                 "模型服务返回错误：{}",
                 "The model service returned an error: {}",
-                error_detail(detail, &Secrets::of(settings))
+                error_detail(&detail, &Secrets::of(settings))
             );
             if super::errors::context_limit(&value) {
                 message.push(' ');

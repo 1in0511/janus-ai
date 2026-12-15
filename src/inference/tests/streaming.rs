@@ -335,6 +335,46 @@ fn chat_tool_calls_come_together_however_their_parts_are_numbered() {
 }
 
 #[test]
+fn a_whole_reply_is_sent_back_without_the_thinking_janus_read_out_of_it() {
+    use crate::inference::native::{decode::complete, model::Api};
+    let reply = json!({"choices":[{"message":{"role":"assistant","content":"Done.","reasoning":"Checked first.","tool_calls":[{"id":"c1","type":"function","function":{"name":"read_file","arguments":"{}"}}]}}]});
+    let decoded = complete(Api::Chat, reply).unwrap();
+    assert_eq!(
+        decoded["response"]["choices"][0]["message"]["reasoning_text"],
+        "Checked first."
+    );
+    let kept = &decoded["opaque"][0];
+    assert!(kept.get("reasoning_text").is_none(), "{kept}");
+    assert_eq!(kept["reasoning"], "Checked first.");
+    assert_eq!(kept["tool_calls"][0]["id"], "c1");
+}
+
+#[test]
+fn a_gateway_passes_on_the_reason_of_the_service_behind_it() {
+    use crate::inference::native::decode::http_error;
+    // As OpenRouter answers for a provider that refused the request.
+    let raw = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 215000 tokens > 200000 maximum"}}"#;
+    let body = json!({"error":{"code":400,"message":"Provider returned error","metadata":{"provider_name":"Anthropic","raw":raw}}});
+    let refused = http_error(&json!({"status":400,"body":body}));
+    assert_eq!(
+        refused["message"],
+        "Provider returned error (Anthropic: prompt is too long: 215000 tokens > 200000 maximum)"
+    );
+    assert_eq!(refused["context_limit"], true);
+    // The same inside a stream, and a reason that is plain text.
+    assert!(crate::inference::errors::context_limit(&body));
+    let plain = json!({"error":{"message":"Provider returned error","metadata":{"raw":"upstream timed out"}}});
+    assert_eq!(
+        crate::inference::errors::service_message(&plain).as_deref(),
+        Some("Provider returned error (upstream timed out)")
+    );
+    assert_eq!(
+        crate::inference::errors::service_message(&json!({"error":{"message":"Bad"}})).as_deref(),
+        Some("Bad")
+    );
+}
+
+#[test]
 fn quota_used_up_is_final_and_a_wait_gemini_asks_for_is_kept() {
     use crate::inference::native::decode::http_error;
     let openai = http_error(
@@ -347,6 +387,8 @@ fn quota_used_up_is_final_and_a_wait_gemini_asks_for_is_kept() {
         json!({"error":{"message":"Your account is suspended, please check your plan and billing details","type":"exceeded_current_quota_error"}}),
         json!({"error":{"code":"1113","message":"余额不足或无可用资源包,请充值。"}}),
         json!({"error":{"code":1113,"message":"余额不足或无可用资源包,请充值。"}}),
+        json!({"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}),
+        json!({"error":{"code":"Arrearage","type":"Arrearage","message":"Access denied, please make sure your account is in good standing."}}),
     ] {
         assert_eq!(
             http_error(&json!({"status":429,"body":body}))["quota"],

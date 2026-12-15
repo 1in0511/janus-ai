@@ -191,7 +191,8 @@ async fn probe(settings: &Settings) -> Result<()> {
     value = codec.complete(value)?;
     if value.get("error").is_some_and(|error| !error.is_null()) {
         return Err(super::errors::error_detail(
-            service_message(&value).unwrap_or(t!("连接测试失败", "The connection test failed")),
+            &service_message(&value)
+                .unwrap_or(t!("连接测试失败", "The connection test failed").into()),
             &super::errors::Secrets::of(&probe),
         ));
     }

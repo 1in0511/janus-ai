@@ -25,12 +25,10 @@ impl Decoder {
             self.error_context_limit = crate::inference::errors::context_limit(value);
             self.error_unusable = crate::inference::errors::unusable(value);
             self.error = Some(
-                crate::inference::errors::service_message(value)
-                    .unwrap_or(t!(
-                        "模型协议返回错误",
-                        "The model protocol returned an error"
-                    ))
-                    .into(),
+                crate::inference::errors::service_message(value).map_or_else(
+                    || t!("模型协议返回错误", "The model protocol returned an error").to_owned(),
+                    |message| message.into_owned(),
+                ),
             );
             return Ok(vec![]);
         }

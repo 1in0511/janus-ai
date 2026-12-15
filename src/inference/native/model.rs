@@ -96,13 +96,7 @@ impl ModelService {
             "api.anthropic.com" => Api::Anthropic,
             "generativelanguage.googleapis.com" => Api::Gemini,
             "api.openai.com" | "api.x.ai" => Api::Responses,
-            _ if self
-                .base_url
-                .trim_end_matches('/')
-                .ends_with("/anthropic/v1") =>
-            {
-                Api::Anthropic
-            }
+            _ if anthropic_address(&self.base_url) => Api::Anthropic,
             _ if self.base_url.trim_end_matches('/').ends_with("/api")
                 && matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]") =>
             {
@@ -123,4 +117,11 @@ impl ModelService {
         };
         service
     }
+}
+
+/// An address a service gives for Claude's format beside its own, as MiniMax's
+/// `…/anthropic/v1`, or DeepSeek's and Kimi's `…/anthropic`, written for Claude's clients.
+pub(crate) fn anthropic_address(base_url: &str) -> bool {
+    let path = base_url.trim_end_matches('/');
+    path.ends_with("/anthropic/v1") || path.ends_with("/anthropic")
 }
