@@ -3,6 +3,7 @@ mod directories;
 mod files;
 mod ignore;
 pub(crate) mod image;
+mod journal;
 pub(crate) mod kept;
 mod patch;
 pub(super) mod search;
@@ -295,6 +296,7 @@ impl Workspace {
             };
             // Snapshots around the command find the text files it changed, so they can
             // be shown and undone like the file tools' changes.
+            let watch = journal::watch(&self.root);
             let workspace = self.clone();
             let before = tokio::task::spawn_blocking(move || {
                 let snapshots = super::snapshots::Snapshots::open(&workspace)?;
@@ -305,13 +307,30 @@ impl Workspace {
             .await
             .ok()
             .flatten();
-            let mut result = super::command::run(self, &args, progress).await;
+            // What it changes is read only once it ends: a reply stopped before then
+            // keeps this as the step's output, so undo says what it cannot put back.
+            let mut progress = progress;
+            progress(
+                &json!({"stdout":"","stderr":"","running":true,"changes_unrecorded":true})
+                    .to_string(),
+            );
+            let unrecorded = move |line: &str| match serde_json::from_str::<Value>(line) {
+                Ok(Value::Object(mut fields)) => {
+                    fields.insert("changes_unrecorded".into(), json!(true));
+                    progress(&Value::Object(fields).to_string());
+                }
+                _ => progress(line),
+            };
+            let mut result = super::command::run(self, &args, unrecorded).await;
             let mut changes = Vec::new();
             let root = self.root.clone();
             let changed = match before {
                 Some((snapshots, before, outside)) => tokio::task::spawn_blocking(move || {
                     let after = snapshots.take()?;
                     let mut changed = snapshots.changes(&before, &after);
+                    if changed.unknown {
+                        return None;
+                    }
                     // Large and ignored files it changed or removed are not in the
                     // snapshots, and undo cannot put them back either.
                     changed.untracked += outside
@@ -333,6 +352,21 @@ impl Workspace {
                 .flatten(),
                 None => None,
             };
+            // Files another request in this workspace wrote meanwhile are its changes,
+            // not this command's, and a command that ran beside another found each
+            // other's: undoing them would revert that work.
+            let seen = watch.seen();
+            drop(watch);
+            let changed = changed.and_then(|(mut changed, note)| {
+                if seen.shared {
+                    return None;
+                }
+                changed
+                    .changes
+                    .retain(|change| !seen.written.contains(&change.path));
+                changed.created.retain(|path| !seen.written.contains(path));
+                Some((changed, note))
+            });
             match (changed, &mut result) {
                 (Some((changed, note)), Ok(output)) => {
                     if let (Value::Object(output), Value::Object(note)) = (&mut *output, note) {
@@ -372,7 +406,10 @@ impl Workspace {
             };
             ToolResult::new(result, Vec::new())
         } else {
-            self.execute(name, source)
+            let result = self.execute(name, source);
+            let paths = result.change.iter().chain(&result.additional_changes);
+            journal::wrote(&self.root, paths.map(|change| change.path.as_str()));
+            result
         }
     }
 }

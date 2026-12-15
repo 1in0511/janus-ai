@@ -86,7 +86,11 @@ fn changes_between_snapshots_are_text_file_changes_byte_for_byte() {
     // Nothing changed, nothing found.
     let again = snapshots.take().unwrap();
     assert_eq!(again, after);
-    assert!(snapshots.changes(&after, &again).changes.is_empty());
+    let unchanged = snapshots.changes(&after, &again);
+    assert!(unchanged.changes.is_empty() && !unchanged.unknown);
+    // Snapshots that cannot be compared tell so, rather than that nothing changed.
+    let missing = "0000000000000000000000000000000000000001";
+    assert!(snapshots.changes(&after, missing).unknown);
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(store).unwrap();
 }
@@ -105,6 +109,8 @@ fn a_file_grown_too_large_is_not_reported_as_deleted() {
     let changed = snapshots.changes(&before, &after);
     assert!(changed.changes.is_empty());
     assert_eq!(changed.untracked, 1);
+    // What it held is kept as a copy, as no file holds it now.
+    assert_eq!(changed.lost, [("data.csv".to_owned(), b"a,b\n".to_vec())]);
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(store).unwrap();
 }
@@ -372,6 +378,46 @@ fn large_and_ignored_files_a_command_changes_are_counted_though_not_kept() {
     let mut changed = outside.changed(&root);
     changed.sort();
     assert_eq!(changed, [".env", "data", "photo.jpg"]);
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(store).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_s_changes_leave_out_what_another_request_wrote_meanwhile() {
+    let Some((workspace, store)) = workspace() else {
+        return;
+    };
+    let root = workspace.root.clone();
+    fs::write(root.join("mine.txt"), "old\n").unwrap();
+    fs::write(root.join("theirs.txt"), "old\n").unwrap();
+    let command = serde_json::json!({"command":"printf 'mine\\n' > mine.txt; sleep 1"}).to_string();
+    let (ran, wrote) = crate::agent::run_request(async {
+        // Another chat's request in the same workspace edits a file while it runs.
+        let other = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            workspace
+                .execute_async(
+                    "write_file",
+                    r#"{"path":"theirs.txt","content":"theirs\n"}"#,
+                    |_| {},
+                )
+                .await
+        };
+        Ok(tokio::join!(
+            workspace.execute_async("run_command", &command, |_| {}),
+            other
+        ))
+    })
+    .unwrap();
+    assert!(wrote.change.is_some(), "{}", wrote.output);
+    let paths: Vec<&str> = ran
+        .change
+        .iter()
+        .chain(&ran.additional_changes)
+        .map(|change| change.path.as_str())
+        .collect();
+    assert_eq!(paths, ["mine.txt"], "{}", ran.output);
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(store).unwrap();
 }

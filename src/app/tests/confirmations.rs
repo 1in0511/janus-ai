@@ -1578,6 +1578,46 @@ fn a_reply_undone_in_a_copy_of_the_chat_is_undone_in_both() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_reply_whose_files_cannot_go_back_is_not_redone() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    use std::os::unix::fs::PermissionsExt;
+    let mut app = app();
+    // Nothing listens here, should a request start.
+    app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
+    let folder = crate::workspace::fixture();
+    std::fs::write(folder.join("notes.txt"), "keep\n").unwrap();
+    app.change_workspace(Some(&folder));
+    let folder = app.state.chats[0].workspace.clone().unwrap();
+    app.state.chats[0].begin("Clean up".into());
+    app.state.chats[0].start_trace(7);
+    let result = Workspace::open(&folder)
+        .unwrap()
+        .execute("delete_file", r#"{"path":"notes.txt"}"#);
+    let mut step = Step::new("tool:1:0".into(), StepKind::Tool, "删除文件".into());
+    step.output = result.output;
+    step.change = result.change;
+    step.finish(StepStatus::Completed, "完成");
+    app.state.chats[0].update_step(7, step);
+    app.state.chats[0].messages.last_mut().unwrap().content = "Deleted.".into();
+    // The folder can take no file now: the deleted one cannot come back.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    app.request_restart(0, "Clean up, but keep notes".into(), true, None);
+    assert!(matches!(
+        &app.confirm,
+        Some(Pending::Restart { later: 0, .. })
+    ));
+    app.confirm_pending();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The reply stays, and with it what it changed, to be put back once it can.
+    assert_eq!(app.state.chats[0].messages[0].content, "Clean up");
+    assert_eq!(app.state.chats[0].messages[1].content, "Deleted.");
+    assert!(app.active.is_empty(), "nothing is written again");
+    assert!(app.state.chats[0].can_undo(1));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn files_go_back_for_a_redone_exchange_only_once_its_reply_has_stopped() {
     use crate::domain::execution::{Step, StepKind, StepStatus};
@@ -1628,5 +1668,46 @@ fn files_go_back_for_a_redone_exchange_only_once_its_reply_has_stopped() {
     );
     assert!(app.active.contains_key(&1), "the exchange is written again");
     app.stop(1);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_redo_waiting_for_its_reply_to_stop_says_so_when_another_chat_is_open_by_then() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    let mut app = app();
+    app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
+    let folder = crate::workspace::fixture();
+    std::fs::write(folder.join("notes.txt"), "keep\n").unwrap();
+    app.change_workspace(Some(&folder));
+    let folder = app.state.chats[0].workspace.clone().unwrap();
+    app.state.chats[0].begin("Clean up".into());
+    app.state.chats[0].start_trace(7);
+    let result = Workspace::open(&folder)
+        .unwrap()
+        .execute("delete_file", r#"{"path":"notes.txt"}"#);
+    let mut step = Step::new("tool:1:0".into(), StepKind::Tool, "删除文件".into());
+    step.output = result.output;
+    step.change = result.change;
+    step.finish(StepStatus::Completed, "完成");
+    app.state.chats[0].update_step(7, step);
+    let (cancel, _cancelled) = oneshot::channel();
+    app.active.insert(1, Active::reply(7, cancel));
+    app.request_restart(0, "Clean up, but keep notes".into(), true, None);
+    app.confirm_pending();
+    // Another chat is opened before the reply has stopped.
+    app.new_chat();
+    assert_ne!(app.state.selected, Some(1));
+    (app.emit)(Event::Finished {
+        chat: 1,
+        request: 7,
+        error: None,
+    });
+    app.events();
+    let toast = &app.toast.as_ref().expect("the user is told").message;
+    assert!(toast.contains("没有还原文件"), "{toast}");
+    assert!(!folder.join("notes.txt").exists());
+    let chat = app.state.chats.iter().find(|chat| chat.id == 1).unwrap();
+    assert_eq!(chat.messages[0].content, "Clean up");
+    assert!(chat.can_undo(1), "its files can still be put back");
     let _ = std::fs::remove_dir_all(folder);
 }

@@ -165,6 +165,40 @@ fn a_moved_file_whose_old_place_is_taken_since_is_kept() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn a_moved_file_stays_where_it_is_when_its_old_place_cannot_take_it_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = fixture();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join("docs/a.md"), "notes\n").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let changes = request(
+        &workspace,
+        &[(
+            "move_path",
+            json!({"source":"docs/a.md","destination":"a.md"}),
+        )],
+    );
+    // The folder it came from was made read-only since.
+    fs::set_permissions(root.join("docs"), fs::Permissions::from_mode(0o555)).unwrap();
+    let undone = workspace.undo(&changes).unwrap();
+    fs::set_permissions(root.join("docs"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(fs::read_to_string(root.join("a.md")).unwrap(), "notes\n");
+    assert!(!root.join("docs/a.md").exists());
+    assert!(undone.changes.is_empty());
+    assert_eq!(undone.skipped.len(), 2, "{:?}", undone.skipped);
+    // Once it can, the file goes back.
+    let undone = workspace.undo(&changes).unwrap();
+    assert_eq!(undone.changes.len(), 2);
+    assert_eq!(
+        fs::read_to_string(root.join("docs/a.md")).unwrap(),
+        "notes\n"
+    );
+    assert!(!root.join("a.md").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn a_deleted_file_comes_back_even_when_its_directory_is_gone() {
     let root = fixture();

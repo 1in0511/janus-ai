@@ -223,7 +223,9 @@ impl JanusApp {
     }
 
     /// Puts back the files the reply at `position` changed, skipping any changed since.
-    /// Returns whether it went ahead.
+    /// Returns whether it went ahead and put back every file not changed since: one
+    /// that could not go back, as one an editor holds, keeps a reply to redo from
+    /// being dropped with the record of its changes.
     fn undo_changes(&mut self, chat: u64, position: usize) -> bool {
         if self.active.contains_key(&chat) {
             return false;
@@ -235,6 +237,11 @@ impl JanusApp {
         let Some(index) = self.state.chats.iter().position(|found| found.id == chat) else {
             return false;
         };
+        // Undone meanwhile, as while a redo waited for its reply to stop: nothing is
+        // left to put back.
+        if !self.state.chats[index].can_undo(position) {
+            return true;
+        }
         let workspace = match crate::workspace::Workspace::restore(
             self.state.chats[index].workspace.as_deref(),
         ) {
@@ -267,6 +274,7 @@ impl JanusApp {
                     )
                 };
                 let failed = restored.is_empty();
+                let complete = undone.failed == 0;
                 // The same reply in a copy of the chat, continued in a new one from a
                 // later message, changed the same files: they are back there too.
                 let origin = &self.state.chats[index];
@@ -283,7 +291,7 @@ impl JanusApp {
                 self.state.chats[index].record_undo(position, undone.changes, undone.skipped);
                 self.dirty = true;
                 self.show_toast(message, failed);
-                true
+                complete
             }
             Err(error) => {
                 self.show_toast(error, true);
@@ -525,7 +533,16 @@ impl JanusApp {
                 changed,
                 ..
             } => {
+                // Only a redo that waited for its reply to stop can find another chat in
+                // view: the user is told, rather than left to wonder.
                 if self.state.selected != Some(chat) {
+                    self.show_toast(
+                        t!(
+                            "回复已停止，但已经换到别的对话，所以没有还原文件，也没有重新生成",
+                            "The reply has stopped, but another chat is open now, so its files were not put back and nothing was written again"
+                        ),
+                        true,
+                    );
                     return;
                 }
                 // Redoing the latest exchange puts back what it changed first, newest
@@ -705,8 +722,8 @@ pub(super) fn undo_body(files: &[String], reach: &crate::domain::UndoReach) -> S
     if reach.unrecorded {
         notes.push(
             t!(
-                "有命令改动的文件没能记录（工作区太大、读取太慢或没有 Git），这些改动不会还原。",
-                "The files some command changed could not be recorded (the workspace is too large or slow to read, or Git is missing), so they do not go back."
+                "有命令改动的文件没能记录（命令被中途停止或与另一条命令同时运行，或工作区太大、读取太慢、没有 Git），这些改动不会还原。",
+                "The files some command changed could not be recorded (it was stopped, or ran beside another command, or the workspace is too large or slow to read, or Git is missing), so they do not go back."
             )
             .to_owned(),
         );

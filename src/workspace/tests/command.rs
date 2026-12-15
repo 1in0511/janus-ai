@@ -475,6 +475,29 @@ fn timeout_and_cancellation_kill_background_children() {
 
 #[test]
 #[cfg(unix)]
+fn a_command_stopped_while_it_runs_leaves_its_changes_marked_unrecorded() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let mut last = String::new();
+    run_request(async {
+        let args = json!({"command":"printf changed > a.txt; printf started; sleep 5"}).to_string();
+        let stopped = tokio::time::timeout(
+            Duration::from_millis(1500),
+            workspace.execute_async("run_command", &args, |output| last = output.to_owned()),
+        )
+        .await;
+        assert!(stopped.is_err());
+        Ok(())
+    })
+    .unwrap();
+    let value: Value = serde_json::from_str(&last).unwrap();
+    assert_eq!(value["changes_unrecorded"], true, "{value}");
+    assert_eq!(value["running"], true, "{value}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
 fn a_command_returns_when_it_ends_though_a_detached_child_holds_its_output() {
     let root = fixture();
     let workspace = Workspace::open(&root).unwrap();

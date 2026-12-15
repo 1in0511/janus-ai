@@ -18,6 +18,18 @@ pub(crate) struct Undone {
     pub changes: Vec<FileChange>,
     /// Files left as they are, with why.
     pub skipped: Vec<(String, String)>,
+    /// How many of those could not be put back, rather than were changed since.
+    pub failed: usize,
+}
+
+/// What undoing `change` did to its file: back from what the request left to what it
+/// held before.
+fn undoing(change: &FileChange) -> FileChange {
+    FileChange {
+        path: change.path.clone(),
+        before: (!change.after.is_empty() || change.before.is_none()).then(|| change.after.clone()),
+        after: change.before.clone().unwrap_or_default(),
+    }
 }
 
 impl Workspace {
@@ -27,6 +39,7 @@ impl Workspace {
         let mut undone = Undone {
             changes: Vec::new(),
             skipped: Vec::new(),
+            failed: 0,
         };
         // Changes already put back with a later one: the old name of a file renamed
         // only in case.
@@ -71,35 +84,59 @@ impl Workspace {
                         change.path.clone(),
                         t!("之后又被修改过", "changed since").into(),
                     )),
-                    Err(error) => undone.skipped.push((change.path.clone(), error)),
+                    Err(error) => {
+                        undone.failed += 1;
+                        undone.skipped.push((change.path.clone(), error));
+                    }
                 }
                 continue;
             }
-            if let Some((_, source)) = moved_from
-                && !self.holds(&dir, source)
-            {
-                undone.skipped.push((
-                    change.path.clone(),
-                    tf!(
-                        "从 {} 移来，而那里已有别的文件，所以保留",
-                        "moved from {}, where another file is now, so it was kept",
-                        source.path
-                    ),
-                ));
-                continue;
+            // Its old place is put back first, and the file here goes only once that
+            // worked: a folder made read-only since, or a file where the folder was,
+            // would otherwise leave its text nowhere.
+            if let Some((source_index, source)) = moved_from {
+                done[source_index] = true;
+                let kept = match self.undo_one(&dir, source) {
+                    Ok(true) => {
+                        undone.changes.push(undoing(source));
+                        None
+                    }
+                    Ok(false) => Some((
+                        t!("之后又被修改过", "changed since").into(),
+                        tf!(
+                            "从 {} 移来，而那里已有别的文件，所以保留",
+                            "moved from {}, where another file is now, so it was kept",
+                            source.path
+                        ),
+                    )),
+                    Err(error) => Some((
+                        {
+                            undone.failed += 1;
+                            error
+                        },
+                        tf!(
+                            "从 {} 移来，而那里放不回去，所以保留",
+                            "moved from {}, where it could not be put back, so it was kept",
+                            source.path
+                        ),
+                    )),
+                };
+                if let Some((why_source, why)) = kept {
+                    undone.skipped.push((change.path.clone(), why));
+                    undone.skipped.push((source.path.clone(), why_source));
+                    continue;
+                }
             }
             match self.undo_one(&dir, change) {
-                Ok(true) => undone.changes.push(FileChange {
-                    path: change.path.clone(),
-                    before: (!change.after.is_empty() || change.before.is_none())
-                        .then(|| change.after.clone()),
-                    after: change.before.clone().unwrap_or_default(),
-                }),
+                Ok(true) => undone.changes.push(undoing(change)),
                 Ok(false) => undone.skipped.push((
                     change.path.clone(),
                     t!("之后又被修改过", "changed since").into(),
                 )),
-                Err(error) => undone.skipped.push((change.path.clone(), error)),
+                Err(error) => {
+                    undone.failed += 1;
+                    undone.skipped.push((change.path.clone(), error));
+                }
             }
         }
         Ok(undone)

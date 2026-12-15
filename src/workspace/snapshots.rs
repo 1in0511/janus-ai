@@ -22,6 +22,8 @@ const MAX_FILES: usize = if cfg!(test) { 300 } else { 20_000 };
 /// At most this many changes, holding at most this much text, are kept per command.
 const MAX_CHANGES: usize = 200;
 const MAX_TEXT: usize = 8 * 1_048_576;
+/// How much more is read for copies of what a command overwrote past those limits.
+const MAX_KEPT: usize = 64 * 1_048_576;
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// A snapshot after the first that takes this long is not taken again in the workspace
 /// for a while.
@@ -106,6 +108,8 @@ pub(crate) struct Changed {
     /// What those of them that were read held before the command, when no file in the
     /// workspace holds it now, for a copy to be kept.
     pub lost: Vec<(String, Vec<u8>)>,
+    /// The two snapshots could not be compared, so what changed is not known.
+    pub unknown: bool,
 }
 
 /// Held while stores are opened, started over or pruned, which is quick; taking a
@@ -442,11 +446,14 @@ impl Snapshots {
             &["diff-tree", "-r", "-z", "--no-renames", before, after],
             None,
         ) else {
+            changed.unknown = true;
             return changed;
         };
         // Each entry is `:old-mode new-mode old-id new-id status`, then the path.
         let mut fields = raw.split(|byte| *byte == 0);
         let mut entries = Vec::new();
+        // Files it changed past what can be shown or put back, with what they held.
+        let mut beyond: Vec<(String, String)> = Vec::new();
         // Contents still in the workspace after the command, such as a moved file's.
         let mut present = std::collections::HashSet::new();
         while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
@@ -474,6 +481,11 @@ impl Snapshots {
                     let new_id = (new_mode != "000000").then(|| new_id.to_owned());
                     entries.push((path.to_owned(), old_id.to_owned(), new_id));
                 }
+                // Grown too large, or made a link: what it held is in the snapshot.
+                Ok(path) if old_mode != "000000" && kept(old_mode) => {
+                    changed.untracked += 1;
+                    beyond.push((path.to_owned(), old_id.to_owned()));
+                }
                 _ => changed.untracked += 1,
             }
         }
@@ -487,7 +499,7 @@ impl Snapshots {
         let size = |id: Option<&str>| id.map_or(Some(0), |id| sizes.get(id).copied());
         // Binary files are only told apart once read, so more are read than are kept.
         let (mut total, mut count) = (0, 0);
-        entries.retain(|(_, old, new)| {
+        entries.retain(|(path, old, new)| {
             count += 1;
             let fits = count <= 4 * MAX_CHANGES
                 && match (size(Some(old)), size(new.as_deref())) {
@@ -499,6 +511,7 @@ impl Snapshots {
                 };
             if !fits {
                 changed.untracked += 1;
+                beyond.push((path.clone(), old.clone()));
             }
             fits
         });
@@ -533,6 +546,29 @@ impl Snapshots {
                     if let Some(bytes) = contents.get(&old).filter(|_| !present.contains(&old)) {
                         changed.lost.push((path, bytes.clone()));
                     }
+                }
+            }
+        }
+        // A formatter run over the whole project, or a checkout of every file, changes
+        // more than is read above: copies are kept of what no file holds now, as far as
+        // they fit, before the store starts over and lets it go.
+        beyond.retain(|(_, old)| !present.contains(old));
+        if !beyond.is_empty() {
+            let ids: Vec<&str> = beyond.iter().map(|(_, old)| old.as_str()).collect();
+            let sizes = self.sizes(&ids).unwrap_or_default();
+            let mut total = 0;
+            beyond.retain(|(_, old)| {
+                sizes.get(old).is_some_and(|&size| {
+                    let fits = total + size <= MAX_KEPT;
+                    total += if fits { size } else { 0 };
+                    fits
+                })
+            });
+            let ids: Vec<&str> = beyond.iter().map(|(_, old)| old.as_str()).collect();
+            let read = self.contents(&ids).unwrap_or_default();
+            for (path, old) in beyond {
+                if let Some(bytes) = read.get(&old) {
+                    changed.lost.push((path, bytes.clone()));
                 }
             }
         }

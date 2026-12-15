@@ -176,6 +176,12 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- Undoing a moved file puts its old place back first and removes the moved copy only once that worked, so a folder made read-only since no longer leaves the file's text nowhere.
+- "Restore files and regenerate" no longer drops the reply when a file could not be put back, as one an editor holds: the reply stays, with what it changed, to be put back once it can.
+- A command stopped while it ran is marked as having changes that were not recorded, so Undo says so instead of reporting everything put back; so is a command that ran beside another in the same workspace.
+- A command no longer counts as its own the files another chat's request edited in the same workspace while it ran, so undoing it leaves that work alone.
+- What a command overwrote past the limits undo can show, such as a formatter run over the whole project or a file grown too large, is kept as a copy for a week instead of being lost the next day.
+- A redo waiting for its reply to stop says so when another chat is open by then, instead of doing nothing without a word.
 - Claude Sonnet 4.5, Opus 4.5, Haiku 4.5 and earlier models with a thinking budget keep thinking through a task that calls tools three times or more, instead of having thinking turned off, and their cache dropped, from the third request on.
 - An address given for Claude's clients, as DeepSeek's `https://api.deepseek.com/anthropic`, Kimi's and Zhipu's, is sent to `…/v1/messages` and found to be Claude's format on its own.
 - An error OpenRouter passes on from the provider behind it says the provider's reason instead of only "Provider returned error", so a request too long for the model is fitted again; Claude's "credit balance is too low" and DashScope's arrears count as out of credit, so another service set up for the model takes over.
