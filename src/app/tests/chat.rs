@@ -465,3 +465,33 @@ fn a_first_exchange_asks_the_service_that_answered_for_a_title_and_newer_titles_
         app.state.settings = saved;
     }
 }
+
+#[test]
+fn what_a_reply_sent_just_before_quitting_is_kept_and_a_queued_message_waits() {
+    let mut app = app();
+    let chat = &mut app.state.chats[0];
+    chat.begin("question".into());
+    let (cancel, _cancelled) = oneshot::channel();
+    app.next_request = 4;
+    app.active.insert(1, Active::reply(4, cancel));
+    app.state.chats[0].draft = "and then?".into();
+    app.send_after.insert(1);
+    (app.emit)(Event::Delta {
+        chat: 1,
+        request: 4,
+        text: "the end of the reply".into(),
+    });
+    (app.emit)(Event::Finished {
+        chat: 1,
+        request: 4,
+        error: None,
+    });
+    app.settle_before_quit();
+    let chat = &app.state.chats[0];
+    assert_eq!(
+        chat.messages.last().unwrap().content,
+        "the end of the reply"
+    );
+    assert!(app.active.is_empty(), "nothing new goes out as Janus quits");
+    assert_eq!(chat.draft, "and then?");
+}

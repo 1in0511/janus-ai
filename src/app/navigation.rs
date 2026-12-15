@@ -96,18 +96,38 @@ impl JanusApp {
     /// else the one that last answered in it, where it is still offered. A chat opened
     /// again does not go on with whatever another chat was using.
     fn chat_model(&mut self, id: u64) {
-        let model = self.chat_models.get(&id).cloned().or_else(|| {
-            let chat = self.state.chats.iter().find(|chat| chat.id == id)?;
-            chat.last_model().map(str::to_owned)
-        });
-        let Some(model) = model else {
+        let Some(model) = self.kept_model(id) else {
             return;
         };
-        let settings = &self.state.settings;
-        if model != settings.selected_model() && settings.model_names().contains(&model) {
+        if model != self.state.settings.selected_model() {
             self.state.settings.chat_model.clone_from(&model);
             self.settings_draft.chat_model = model;
         }
+    }
+
+    /// The model chat `id` went on with, where it is still offered: the one picked in it
+    /// this session, or else the one that last answered in it.
+    fn kept_model(&self, id: u64) -> Option<String> {
+        let model = self.chat_models.get(&id).cloned().or_else(|| {
+            let chat = self.state.chats.iter().find(|chat| chat.id == id)?;
+            chat.last_model().map(str::to_owned)
+        })?;
+        self.state
+            .settings
+            .model_names()
+            .contains(&model)
+            .then_some(model)
+    }
+
+    /// The model a request in chat `id` goes to: the one in use for the chat in view,
+    /// and for another, as a message queued there that goes when its reply ends, the
+    /// one it went on with, not the one of the chat the user has opened since.
+    pub(super) fn model_of(&self, id: u64) -> String {
+        match self.state.selected == Some(id) {
+            true => None,
+            false => self.kept_model(id),
+        }
+        .unwrap_or_else(|| self.state.settings.selected_model().to_owned())
     }
 
     /// Ends a chat's tools, and the MCP servers of its folder once no other chat's

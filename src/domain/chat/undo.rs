@@ -123,6 +123,15 @@ impl Chat {
                 .any(|step| step.change.is_some() || !step.changes.is_empty())
     }
 
+    /// The request that wrote the reply at `position`: a copy of the chat, continued
+    /// in a new one, holds the same reply under the same request.
+    pub(crate) fn reply_request(&self, position: usize) -> Option<u64> {
+        self.traces
+            .iter()
+            .rfind(|trace| trace.message == position)
+            .map(|trace| trace.request)
+    }
+
     /// Records undoing the reply at `position`: `changes` are what undoing changed and
     /// `skipped` the files it left alone, with why.
     pub(crate) fn record_undo(

@@ -1472,3 +1472,86 @@ fn regenerating_keeps_the_processes_of_kept_turns_and_stops_those_it_drops() {
     app.stop(1);
     tools.shutdown();
 }
+
+#[test]
+fn a_reply_written_again_with_another_model_in_a_new_chat_uses_that_model() {
+    let mut app = app();
+    // Nothing listens here: the restarted request fails at once and is stopped below.
+    app.state.settings.base_url = "http://127.0.0.1:9/v1".into();
+    app.state.settings.connection.known_models = vec!["model-a".into(), "model-b".into()];
+    let chat = &mut app.state.chats[0];
+    for i in 0..3 {
+        chat.begin(format!("question {i}"));
+        chat.start_trace(1);
+        let mut step = crate::domain::execution::Step::new(
+            "model:1".into(),
+            crate::domain::execution::StepKind::Model,
+            "model".into(),
+        );
+        step.model = Some("model-a".into());
+        step.finish(crate::domain::execution::StepStatus::Completed, "done");
+        chat.update_step(1, step);
+        chat.messages.last_mut().unwrap().content = format!("answer {i}");
+        chat.finish(None);
+    }
+    app.select_chat(1);
+    assert_eq!(app.state.settings.selected_model(), "model-a");
+    // The second reply written again with another model, asked about the later turns.
+    app.request_restart(2, "question 1".into(), false, Some("model-b".into()));
+    let pending = app.confirm.take().expect("later turns ask first");
+    app.in_new_chat(pending);
+    let copy = app.state.selected.unwrap();
+    assert_ne!(copy, 1);
+    assert!(app.active.contains_key(&copy));
+    assert_eq!(app.state.settings.selected_model(), "model-b");
+    assert_eq!(
+        app.chat_models.get(&copy).map(String::as_str),
+        Some("model-b")
+    );
+    // Nothing was sent with it in the original, which goes on with its own.
+    assert_eq!(app.chat_models.get(&1), None);
+    app.stop(copy);
+    app.select_chat(1);
+    assert_eq!(app.state.settings.selected_model(), "model-a");
+}
+
+#[test]
+fn a_reply_undone_in_a_copy_of_the_chat_is_undone_in_both() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    let mut app = app();
+    let folder = crate::workspace::fixture();
+    std::fs::write(folder.join("notes.txt"), "keep\n").unwrap();
+    app.change_workspace(Some(&folder));
+    let folder = app.state.chats[0].workspace.clone().unwrap();
+    app.state.chats[0].begin("Clean up".into());
+    app.state.chats[0].start_trace(7);
+    let result = Workspace::open(&folder)
+        .unwrap()
+        .execute("delete_file", r#"{"path":"notes.txt"}"#);
+    let mut step = Step::new("tool:1:0".into(), StepKind::Tool, "删除文件".into());
+    step.output = result.output;
+    step.change = result.change;
+    step.finish(StepStatus::Completed, "完成");
+    app.state.chats[0].update_step(7, step);
+    app.state.chats[0].messages.last_mut().unwrap().content = "Deleted.".into();
+    app.state.chats[0].finish(None);
+    let reply = app.state.chats[0].messages.len() - 1;
+    app.state.chats[0].begin("And then?".into());
+    app.state.chats[0].messages.last_mut().unwrap().content = "Done.".into();
+    app.state.chats[0].finish(None);
+    // Continued in a new chat from the later question, the copy holds the reply too.
+    assert!(app.branch_chat(1, reply + 1));
+    let copy = app.state.selected.unwrap();
+    app.request_undo(copy, reply);
+    app.confirm_pending();
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
+        "keep\n"
+    );
+    // The original, where it was written, no longer offers it and tells its next
+    // request the file is back.
+    let original = app.state.chats.iter().find(|chat| chat.id == 1).unwrap();
+    assert!(!original.can_undo(reply));
+    assert_eq!(original.undone_files(reply), Some(vec!["notes.txt"]));
+    let _ = std::fs::remove_dir_all(folder);
+}

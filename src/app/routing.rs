@@ -4,8 +4,12 @@ use crate::domain::{Settings, settings::ReasoningProfile};
 impl JanusApp {
     /// Previewing a route never advances the round-robin cursor.
     pub(super) fn next_route(&self) -> Option<Settings> {
+        self.next_route_for(self.state.settings.selected_model())
+    }
+
+    /// The next route for `model`, as `next_route` is for the model in use.
+    pub(super) fn next_route_for(&self, model: &str) -> Option<Settings> {
         let settings = &self.state.settings;
-        let model = settings.selected_model();
         let services = settings.model_services(model);
         let index = self
             .route_cursor
@@ -24,8 +28,8 @@ impl JanusApp {
         Some(routed)
     }
 
-    pub(super) fn take_route(&mut self) -> Option<Settings> {
-        let settings = self.next_route()?;
+    pub(super) fn take_route_for(&mut self, model: &str) -> Option<Settings> {
+        let settings = self.next_route_for(model)?;
         self.route_cursor
             .insert(settings.model.clone(), settings.id);
         Some(settings)

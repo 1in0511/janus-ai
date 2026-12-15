@@ -58,7 +58,9 @@ impl JanusApp {
         let rewrite = query
             .as_ref()
             .and_then(|_| conversation(&chat.messages))
-            .and_then(|conversation| Some((self.next_route()?, conversation)));
+            .and_then(|conversation| {
+                Some((self.next_route_for(&self.model_of(chat.id))?, conversation))
+            });
         let message = text.to_owned();
         let chat = &self.state.chats[index];
         let id = chat.id;

@@ -86,6 +86,7 @@ impl eframe::App for JanusApp {
     }
 
     fn on_exit(&mut self, #[cfg(not(target_os = "windows"))] _gl: Option<&eframe::glow::Context>) {
+        self.settle_before_quit();
         self.questions.clear();
         for tools in self.tool_sessions.values() {
             tools.shutdown();
@@ -104,6 +105,14 @@ impl eframe::App for JanusApp {
 }
 
 impl JanusApp {
+    /// Takes in what replies sent since the last frame, as the end of a reply or a tool
+    /// step that changed files, so it is saved; a message queued behind a reply stays in
+    /// its field rather than go out as Janus quits.
+    pub(super) fn settle_before_quit(&mut self) {
+        self.send_after.clear();
+        self.events();
+    }
+
     /// One frame of the whole window.
     pub(super) fn draw(&mut self, context: &egui::Context) {
         self.open_asked_folders(context);

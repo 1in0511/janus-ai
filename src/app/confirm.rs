@@ -267,6 +267,19 @@ impl JanusApp {
                     )
                 };
                 let failed = restored.is_empty();
+                // The same reply in a copy of the chat, continued in a new one from a
+                // later message, changed the same files: they are back there too.
+                let origin = &self.state.chats[index];
+                let (request, folder) = (origin.reply_request(position), origin.workspace.clone());
+                for other in self.state.chats.iter_mut().filter(|other| {
+                    other.id != chat
+                        && other.workspace == folder
+                        && request.is_some()
+                        && other.reply_request(position) == request
+                        && other.can_undo(position)
+                }) {
+                    other.record_undo(position, undone.changes.clone(), undone.skipped.clone());
+                }
                 self.state.chats[index].record_undo(position, undone.changes, undone.skipped);
                 self.dirty = true;
                 self.show_toast(message, failed);
@@ -548,14 +561,25 @@ impl JanusApp {
             ..
         } = pending
         {
-            if let Some(model) = model.filter(|_| self.state.selected == Some(chat)) {
+            if self.state.selected != Some(chat) {
+                return;
+            }
+            // Picked for the copy, and checked as it would go; the original keeps what
+            // it went on with.
+            let kept = self.chat_models.get(&chat).cloned();
+            if let Some(model) = model.clone() {
                 self.choose_model(model);
             }
             // Restarting runs in whatever chat is selected, so only once the copy is.
-            if self.state.selected == Some(chat)
-                && self.request_ready()
-                && self.branch_chat(chat, position)
-            {
+            if self.request_ready() && self.branch_chat(chat, position) {
+                // Opened, the copy goes on with the model its earlier replies came from.
+                if let Some(model) = model {
+                    self.choose_model(model);
+                    match kept {
+                        Some(kept) => self.chat_models.insert(chat, kept),
+                        None => self.chat_models.remove(&chat),
+                    };
+                }
                 self.editing = None;
                 self.restart_message(position, &content);
             }

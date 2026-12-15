@@ -176,6 +176,10 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- A message queued in a chat goes to that chat's model and service when its reply ends, even with another chat open meanwhile; it went to the open chat's, sending the conversation to a service it had not been sent to. The links it reads are searched for with its own model too.
+- Writing a reply again with another model and continuing in a new chat uses that model in the new chat; it went back to the earlier model, and the original chat kept the one picked.
+- Undoing a reply in a chat, or in a copy of it continued in a new chat, is recorded in both, so neither offers the undo again or leaves its next request unaware that the files went back.
+- What a reply sent in its last moments before Janus quits, such as the end of its text or a step that changed files, is saved, and a message queued behind it stays in the message box.
 - A named pipe a command leaves in the workspace, as `AGENTS.md` or a file the model then edits, views or reads, no longer holds up that request and every later one; it is told apart as no regular file, and `delete_file` removes it.
 - `edit_file` and `apply_patch` with `replace_all` stop as soon as the result passes 1 MiB, instead of first building a result that could take more memory than the computer has.
 - A page whose name looks like one on the internet but leads to this computer or the local network is treated as a local page: it is asked for under Ask before running, refused while commands are off, and read only from where the name led when it was asked for. Pages read side by side ask one at a time, where the second question used to cancel the first.

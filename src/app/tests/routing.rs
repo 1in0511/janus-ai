@@ -136,12 +136,12 @@ fn pooled_models_reasoning_and_selection_survive_service_editing_and_configurati
         "none"
     );
     assert_eq!(
-        app.take_route().unwrap().reasoning["shared-model"],
+        app.take_route_for("shared-model").unwrap().reasoning["shared-model"],
         ReasoningEffort::High
     );
     app.state.settings.switch_service(2);
     assert_eq!(app.state.settings.selected_model(), "shared-model");
-    let next = app.take_route().unwrap();
+    let next = app.take_route_for("shared-model").unwrap();
     assert_eq!(next.id, 2);
     assert_eq!(next.reasoning["shared-model"], ReasoningEffort::High);
     let saved: Settings =
@@ -428,4 +428,55 @@ fn a_reply_that_is_only_thinking_closed_without_opening_shows_none_of_it_as_the_
         app.stop(1);
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[test]
+fn a_message_queued_in_a_chat_out_of_view_goes_to_that_chat_s_model() {
+    let reply =
+        json!({"choices":[{"message":{"content":"answer"},"finish_reason":"stop"}]}).to_string();
+    let (mut service, server) = scripted_service(vec![("200 OK", "application/json", &reply)]);
+    set_protocol(&mut service, crate::inference::Api::Chat);
+    service.known_models = vec!["model-a".into(), "model-b".into()];
+    let mut app = app();
+    app.state.settings.connection = service.connection;
+    let answered = |chat: &mut Chat, model: &str| {
+        chat.begin("Question".into());
+        chat.start_trace(1);
+        let mut step = crate::domain::execution::Step::new(
+            "model:1".into(),
+            crate::domain::execution::StepKind::Model,
+            "model".into(),
+        );
+        step.model = Some(model.into());
+        step.finish(crate::domain::execution::StepStatus::Completed, "done");
+        chat.update_step(1, step);
+        chat.append_answer("Answer");
+    };
+    answered(&mut app.state.chats[0], "model-a");
+    let mut second = Chat::new(2);
+    answered(&mut second, "model-b");
+    app.state.chats.push(second);
+    app.next_chat = 3;
+    app.select_chat(1);
+    // Queued in the first chat while its reply was written, it goes when the reply ends,
+    // after the user has opened the second.
+    app.state.chats[0].draft = "follow-up".into();
+    app.send_after.insert(1);
+    app.select_chat(2);
+    assert_eq!(app.state.settings.selected_model(), "model-b");
+    app.send_waiting(1);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app.active.is_empty() && Instant::now() < deadline {
+        app.events();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0].contains("\"model\":\"model-a\""),
+        "{}",
+        requests[0]
+    );
+    // The chat in view keeps its own.
+    assert_eq!(app.state.settings.selected_model(), "model-b");
 }

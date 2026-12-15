@@ -55,12 +55,13 @@ impl JanusApp {
         // only reported: the settings or the model menu would open over another chat,
         // or wait behind Settings.
         let settings = &self.state.settings;
+        let model = self.model_of(id);
         if (self.state.selected != Some(id) || self.page != crate::ui::pages::Page::Chat)
             && (!settings
                 .services()
                 .any(|service| settings.service_available(service))
-                || settings.selected_model().trim().is_empty()
-                || self.next_route().is_none())
+                || model.trim().is_empty()
+                || self.next_route_for(&model).is_none())
         {
             self.show_toast(
                 t!(
@@ -168,9 +169,13 @@ impl JanusApp {
     }
 
     fn start_request(&mut self, id: u64) {
-        let Some(mut settings) = self.take_route() else {
+        let model = self.model_of(id);
+        let Some(mut settings) = self.take_route_for(&model) else {
             return;
         };
+        // The chat goes on with it, whichever chat is in view when its next message,
+        // queued, goes.
+        self.chat_models.insert(id, model);
         settings.other_services = self
             .state
             .settings
