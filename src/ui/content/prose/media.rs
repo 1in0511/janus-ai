@@ -221,8 +221,10 @@ fn embedded(url: &str, data: &str) -> Option<egui::ImageSource<'static>> {
 /// path, so a device such as /dev/zero or a huge file would never finish.
 fn local_file(path: &Path) -> Option<egui::ImageSource<'static>> {
     // Absolute, so the path checked here is the one egui reads, which on Windows drops
-    // a leading slash. Resolving it is a string operation and touches no file.
-    let path = std::path::absolute(path).ok()?;
+    // a leading slash. Resolving it is a string operation and touches no file. A chat
+    // folder on Windows is in the `\\?\C:\…` form, which is not a network share; one
+    // that is, `\\?\UNC\…`, becomes `\\host\…` and is refused below.
+    let path = std::path::absolute(janus::paths::plain(path)).ok()?;
     let text = path.to_str()?;
     if network_path(text) {
         return None;
