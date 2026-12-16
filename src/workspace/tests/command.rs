@@ -125,6 +125,92 @@ fn commands_can_stop_their_own_children_and_use_shared_memory() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn commands_can_open_metal_when_the_host_has_a_device() {
+    let probe = r#"import ctypes
+device = ctypes.CDLL("/System/Library/Frameworks/Metal.framework/Metal").MTLCreateSystemDefaultDevice
+device.restype = ctypes.c_void_p
+print(bool(device()))"#;
+    let host = std::process::Command::new("/usr/bin/python3")
+        .args(["-I", "-B", "-c", probe])
+        .output()
+        .unwrap();
+    assert!(host.status.success(), "{host:?}");
+    if host.stdout == b"False\n" {
+        return; // A virtual Mac may have no GPU.
+    }
+    let root = tempfile::tempdir().unwrap();
+    let workspace = Workspace::open(root.path()).unwrap();
+    let result = command(
+        &workspace,
+        json!({"command": format!("/usr/bin/python3 -I -B -c '{probe}'")}),
+    );
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert_eq!(result["stdout"], "True\n", "{result}");
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn mpsgraph_can_only_create_its_temporary_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = Workspace::open(root.path()).unwrap();
+    let temp = std::process::Command::new("/usr/bin/getconf")
+        .arg("DARWIN_USER_TEMP_DIR")
+        .output()
+        .unwrap();
+    assert!(temp.status.success());
+    let graph = PathBuf::from(String::from_utf8(temp.stdout).unwrap().trim())
+        .join("com.apple.MetalPerformanceShadersGraph");
+    let name = format!("mpsgraph-{}-2026-01-01_00_00_00-1", std::process::id());
+    let directory = graph.join(&name);
+    let script = format!(
+        r#"/usr/bin/python3 -I -B -c '
+from pathlib import Path
+directory = Path({})
+directory.mkdir(parents=True)
+graph = directory.parent
+for action in [(graph / "{name}2").touch, (graph / "{name}-other").mkdir,
+               (directory / "file").touch, directory.rmdir, (graph.parent / "{name}").mkdir]:
+    try:
+        action()
+    except PermissionError:
+        continue
+    raise AssertionError(action)'"#,
+        json!(directory)
+    );
+    let result = command(&workspace, json!({"command": script}));
+    assert_eq!(result["exit_code"], 0, "{result}");
+    fs::remove_dir(directory).unwrap();
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires an active Python virtual environment with PyTorch and an Apple GPU"]
+fn pytorch_mps_runs_forward_and_backward_in_the_sandbox() {
+    let venv = PathBuf::from(std::env::var_os("VIRTUAL_ENV").expect("activate a PyTorch venv"));
+    let workspace = Workspace::open(&venv).unwrap();
+    let result = command(
+        &workspace,
+        json!({"command": r#"./bin/python -I -B -c '
+import torch
+assert torch.backends.mps.is_available()
+x = torch.ones((4, 4), device="mps", requires_grad=True)
+y = (x @ x).sum()
+y.backward()
+print(x.device, y.item(), x.grad.sum().item())'"#, "timeout_ms": 60000}),
+    );
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert_eq!(result["stdout"], "mps:0 64.0 128.0\n", "{result}");
+    assert!(
+        !result["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("MetalPerformanceShadersGraph"),
+        "{result}"
+    );
+}
+
 /// The clipboard, other apps and the data Homebrew's services keep stay out of reach;
 /// Homebrew's own records do not.
 #[test]

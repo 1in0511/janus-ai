@@ -180,6 +180,8 @@ impl Runtime {
             subpaths(&read),
             subpaths(&write)
         );
+        #[cfg(target_arch = "aarch64")]
+        allow_metal(&mut runtime.profile);
         // A root the command may write in stays where it is: removed and made a link in
         // its place, the next command's sandbox would follow it anywhere.
         runtime.profile.push_str(&format!(
@@ -322,6 +324,45 @@ impl Drop for Runtime {
         let _ = fs::remove_dir_all(&self.directory);
     }
 }
+
+/// Metal needs the Apple GPU user client even to enumerate the device. MPSGraph
+/// also creates an empty directory per process under Darwin's user temp directory,
+/// ignoring TMPDIR. Only allow mkdir there, never file access or removal.
+#[cfg(target_arch = "aarch64")]
+fn allow_metal(profile: &mut String) {
+    profile.push_str(r#" (allow iokit-open (iokit-user-client-class "AGXDeviceUserClient"))"#);
+    let mut buf = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: confstr writes at most buf.len() bytes including the terminating NUL.
+    let len = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    if len <= 1 || len > buf.len() {
+        return;
+    }
+    let Ok(path) = std::str::from_utf8(&buf[..len - 1]) else {
+        return;
+    };
+    let Ok(temp) = Path::new(path).canonicalize() else {
+        return;
+    };
+    let graph = temp.join("com.apple.MetalPerformanceShadersGraph");
+    if graph.is_symlink() {
+        return;
+    }
+    let graph = quote(&graph);
+    profile.push_str(&format!(
+        r##" (allow file-write-create
+            (require-all (vnode-type DIRECTORY)
+                (require-any (literal {graph})
+                    (require-all (subpath {graph})
+                        (regex #"/com[.]apple[.]MetalPerformanceShadersGraph/mpsgraph-[0-9]+-[0-9]+-[0-9]+-[0-9]+_[0-9]+_[0-9]+_[0-9]+-[0-9]+$")))))"##
+    ));
+}
+
 fn active_developer_directory() -> Option<PathBuf> {
     use std::sync::OnceLock;
     static ACTIVE: OnceLock<Option<PathBuf>> = OnceLock::new();
