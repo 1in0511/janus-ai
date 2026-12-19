@@ -1194,14 +1194,13 @@ fn pages_fetched_in_one_round_are_read_at_the_same_time() {
 
 #[test]
 fn a_frame_that_does_not_fit_folds_step_by_step_and_keeps_notes_while_it_can() {
-    let rounds: Vec<Round> = (0..9)
+    let mut rounds: Vec<Round> = (0..9)
         .map(|i| Round::new(i, None, format!("note {i}"), None, Vec::new(), Vec::new()))
         .collect();
     let mut folding = Folding::default();
     let mut steps = Vec::new();
-    while let Some(next) = fold_further(&rounds, folding) {
-        steps.push((next.folded, next.terse));
-        folding = next;
+    while make_room(&mut rounds, &mut folding) {
+        steps.push((folding.folded, folding.terse));
     }
     // Every earlier round to its labels and notes first, none terse yet; then the
     // oldest notes go a few at a time.
@@ -1209,6 +1208,37 @@ fn a_frame_that_does_not_fit_folds_step_by_step_and_keeps_notes_while_it_can() {
     assert_eq!(steps[1], (8, 2));
     assert_eq!(steps.last(), Some(&(8, 8)));
     assert!(steps.windows(2).all(|pair| pair[0].1 < pair[1].1));
+}
+
+#[test]
+fn refitting_clips_only_after_folding_and_keeps_the_original_for_recall() {
+    let output = "长日志😀".repeat(1000);
+    let call = ToolCall {
+        index: 0,
+        id: "c".into(),
+        name: "run_command".into(),
+        arguments: "{}".into(),
+    };
+    let latest = Exchange::new(0, call, output.clone(), INLINE_BYTES);
+    let mut rounds = [
+        Round::new(0, None, "earlier".into(), None, vec![], vec![]),
+        Round::new(1, None, String::new(), None, vec![], vec![latest]),
+    ];
+    let mut folding = Folding::default();
+    for terse in 0..=1 {
+        assert!(make_room(&mut rounds, &mut folding));
+        assert_eq!((folding.folded, folding.terse), (1, terse));
+        assert_eq!(rounds[1].exchanges[0].shown, output);
+    }
+    let mut size = weight(&output);
+    while make_room(&mut rounds, &mut folding) {
+        let exchange = &rounds[1].exchanges[0];
+        assert!(weight(&exchange.shown) < size);
+        size = weight(&exchange.shown);
+        assert_eq!(exchange.output, output);
+        assert_eq!(rounds[1].inline_tokens, rounds[1].measure_inline());
+    }
+    assert!(size < MIN_CLIP_BYTES * 2);
 }
 
 #[test]

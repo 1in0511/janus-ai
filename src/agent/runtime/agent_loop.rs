@@ -31,14 +31,12 @@ use crate::{
     },
     inference::{self, ToolCall},
 };
+use janus_context::{
+    Folding, FrameBudget, INDEX_BYTES, INLINE_BYTES, MAX_IMAGES, MIN_SHARE_BYTES, RoundCost,
+    clipped_ends, fair_shares, head, index_gap, page, tail, weight,
+};
 use serde_json::{Value, json};
 
-/// The largest tool result inlined whole; a larger one keeps its head and tail.
-pub(super) const INLINE_BYTES: usize = 32 * 1024;
-/// The per-result cap never drops below this, even for a small context window.
-const MIN_INLINE_BYTES: usize = 4096;
-/// Nor below this when many parallel calls share one round.
-const MIN_SHARE_BYTES: usize = 1024;
 /// The shortest a result of the latest round is clipped to when nothing else is left
 /// to fold.
 const MIN_CLIP_BYTES: usize = 256;
@@ -53,23 +51,11 @@ pub(super) const MAX_ROUNDS: usize = 200;
 const MAX_AT_ONCE: usize = 4;
 /// Earlier requests sent in full with their replies; older ones are only indexed.
 pub(super) const RECENT_REQUESTS: usize = 2;
-/// Bytes of earlier requests the index lists at most, newest first. A user's requests are
-/// short and carry the rules they set, so they are listed nearly verbatim until this is
-/// spent; older ones are summarized in one line and stay reachable through `recall`. None
-/// is ever dropped (a 40-request session once lost its first 19, rules and all, to a hard
-/// limit here, and a 71-request one lost a rule cut off after 120 characters).
-const INDEX_BYTES: usize = 32 * 1024;
 /// Characters of one earlier request shown in its index line.
 const PRIOR_CHARS: usize = 1200;
 /// Characters a request may have and still be taken for "continue", which says to go on
 /// with the task an earlier request set.
 const CONTINUE_CHARS: usize = 30;
-/// However large the window, the frame stays under this many tokens. A 96K-token read
-/// held inline was recalled without loss; past this, old tool output is likelier to
-/// dilute attention than to help, and `recall` reaches what folds.
-const FRAME_TOKENS_MAX: usize = 200_000;
-/// Floor for the frame budget on a very small window.
-const FRAME_TOKENS_MIN: usize = 2048;
 
 /// Sent as the last message of the round before the final one, so results the user
 /// asked for (a file to write, say) can still be saved with tools.
@@ -81,10 +67,6 @@ incomplete. After that you must reply without calling tools.";
 pub(super) const WRAP_UP: &str = "This is the last model call allowed for this request. Do not call any \
 tools. Reply to the user now: what you completed, what is still unfinished, and the next \
 step you recommend.";
-
-/// Pictures from `view_image` that stay in the frame at once, the latest ones; older
-/// ones are left to their labels.
-const MAX_IMAGES: usize = 4;
 
 /// One tool call and its result, as executed this request.
 pub(super) struct Exchange {
@@ -103,10 +85,11 @@ impl Exchange {
     fn new(index: usize, call: ToolCall, output: String, cap: usize) -> Self {
         // A recall page is already sized by `recall` itself; capping it again would
         // make the rest of a long result unreachable.
-        let over = output.len() > cap || weight(&output) > cap;
+        let oversized_page =
+            call.name == "read_file" && (output.len() > cap || weight(&output) > cap);
         let shown = if call.name == "recall" {
             output.clone()
-        } else if let Some(page) = (over && call.name == "read_file")
+        } else if let Some(page) = oversized_page
             .then(|| fit_page(&output, &call, cap))
             .flatten()
         {
@@ -203,6 +186,17 @@ impl Round {
         }
         self.inline_tokens = self.measure_inline();
         true
+    }
+}
+
+/// Advance the cut before touching the newest results. Used both for local
+/// size checks and when the provider asks for a smaller packet.
+fn make_room(rounds: &mut [Round], folding: &mut Folding) -> bool {
+    if let Some(next) = folding.further(rounds.len()) {
+        *folding = next;
+        true
+    } else {
+        rounds.last_mut().is_some_and(Round::shrink)
     }
 }
 
@@ -378,53 +372,13 @@ fn shorten(text: &str, chars: usize) -> String {
     short
 }
 
-/// What one character weighs against the caps below. They are in bytes at four bytes
-/// a token, and the estimate counts every non-ASCII character as one more token, so a
-/// non-ASCII character weighs its bytes plus four: a Chinese one, three bytes and about
-/// 1.75 estimated tokens, weighs seven. ASCII weighs its length, so English text, code
-/// and logs are cut exactly where a plain byte cap would cut them.
-fn char_weight(c: char) -> usize {
-    if c.is_ascii() { 1 } else { c.len_utf8() + 4 }
-}
-
-/// What `text` weighs against a cap: about four times its estimated tokens.
-fn weight(text: &str) -> usize {
-    text.len() + 4 * text.chars().filter(|c| !c.is_ascii()).count()
-}
-
-/// The longest start of `text` weighing at most `bytes`, cut on a character boundary.
-fn head(text: &str, bytes: usize) -> &str {
-    let mut used = 0;
-    for (i, c) in text.char_indices() {
-        used += char_weight(c);
-        if used > bytes {
-            return &text[..i];
-        }
-    }
-    text
-}
-
-/// The longest end of `text` weighing at most `bytes`, starting on a character boundary.
-fn tail(text: &str, bytes: usize) -> &str {
-    let mut used = 0;
-    for (i, c) in text.char_indices().rev() {
-        used += char_weight(c);
-        if used > bytes {
-            return &text[i + c.len_utf8()..];
-        }
-    }
-    text
-}
-
 /// Keep the head and the tail of `text` within a weight of about `bytes`; the middle is
 /// one `recall` away. The tail gets the larger share, because a command's errors and a
 /// test run's summary come last.
 fn clip(text: &str, bytes: usize, reference: &str) -> String {
-    if text.len() <= bytes && weight(text) <= bytes {
+    let Some((head, tail)) = clipped_ends(text, bytes) else {
         return text.to_owned();
-    }
-    let head = head(text, bytes / 4);
-    let tail = tail(text, bytes - weight(head));
+    };
     let omitted = text.len() - head.len() - tail.len();
     format!(
         "{head}\n[... {omitted} bytes omitted; recall {{\"ref\":\"{reference}\"}} returns the full result ...]\n{tail}"
@@ -490,11 +444,6 @@ fn inline(output: &str, reference: &str, cap: usize) -> String {
         // output in a field is largely `\"`, `\n` and `\u001b`, which counted as the
         // object's own would leave its fields no room at all.
         let written = |text: &str| weight(&Value::from(text).to_string()).saturating_sub(2);
-        let mut strings: Vec<(String, usize)> = fields
-            .iter()
-            .filter_map(|(key, value)| value.as_str().map(|s| (key.clone(), written(s))))
-            .collect();
-        strings.sort_by_key(|(_, len)| *len);
         let skeleton = Value::Object(
             fields
                 .iter()
@@ -509,18 +458,16 @@ fn inline(output: &str, reference: &str, cap: usize) -> String {
                 .collect(),
         );
         // Shorter fields stay whole; what they leave over is shared by the longer.
-        let mut room = cap.saturating_sub(weight(&skeleton.to_string()));
-        let mut remaining = strings.len();
-        for (key, len) in strings {
-            let allowed = len.min(room / remaining);
-            remaining -= 1;
-            room -= allowed;
-            if allowed < len {
-                let text = fields.get(&key).and_then(Value::as_str).unwrap_or_default();
+        let room = cap.saturating_sub(weight(&skeleton.to_string()));
+        let shares = fair_shares(fields.values().map(|v| v.as_str().map_or(0, written)), room);
+        for (value, share) in fields.values_mut().zip(shares) {
+            if share.allowed < share.needed
+                && let Value::String(text) = value
+            {
                 // `clip` weighs the text as it is: its escapes take the rest.
-                let plain = (allowed as u128 * weight(text) as u128 / len as u128) as usize;
-                let clipped = clip(text, plain, reference);
-                fields.insert(key, Value::String(clipped));
+                let plain =
+                    (share.allowed as u128 * weight(text) as u128 / share.needed as u128) as usize;
+                *text = clip(text, plain, reference);
             }
         }
         let shaped = Value::Object(fields).to_string();
@@ -579,71 +526,14 @@ fn note(index: usize, text: &str) -> Option<String> {
     })
 }
 
-/// How far the rounds are folded: the first `folded` show as labels and notes, and of
-/// those the first `terse` only as one line of reference ranges.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Folding {
-    pub folded: usize,
-    pub terse: usize,
-}
+impl RoundCost for Round {
+    fn inline_tokens(&self) -> usize {
+        self.inline_tokens
+    }
 
-/// Tokens of the one line that stands for the terse rounds.
-const TERSE_TOKENS: usize = 64;
-
-/// How far to fold for the next call. Neither count shrinks within a request, and once
-/// the frame is over budget it folds down to about three quarters of it, so the rounds that
-/// follow append to an unchanged prefix instead of shifting it every round. Rounds fold
-/// to labels first; only when labels and notes alone overflow do the oldest go terse,
-/// which bounds the frame however many rounds a task takes. The latest round is always
-/// inline: the model has not seen its results yet.
-pub(super) fn fold(fixed: usize, rounds: &[Round], previous: Folding, budget: usize) -> Folding {
-    let total = |k: usize, t: usize| {
-        fixed
-            + if t > 0 { TERSE_TOKENS } else { 0 }
-            + rounds[t..k].iter().map(|r| r.folded_tokens).sum::<usize>()
-            + rounds[k..].iter().map(|r| r.inline_tokens).sum::<usize>()
-    };
-    let mut k = previous.folded.min(rounds.len());
-    let mut t = previous.terse.min(k);
-    if total(k, t) <= budget {
-        return Folding {
-            folded: k,
-            terse: t,
-        };
+    fn folded_tokens(&self) -> usize {
+        self.folded_tokens
     }
-    // Three quarters of the budget, or, when the request, the recent exchanges and the
-    // index already take more than half of it, half of the room left for the rounds;
-    // a target the rounds cannot reach would fold every one of them at once.
-    let target = (budget * 3 / 4).max(fixed + budget.saturating_sub(fixed) / 2);
-    while k + 1 < rounds.len() && total(k, t) > target {
-        k += 1;
-    }
-    while t < k && total(k, t) > target {
-        t += 1;
-    }
-    Folding {
-        folded: k,
-        terse: t,
-    }
-}
-
-/// One step further than `folding`, for a frame that still does not fit: every earlier
-/// round to its labels and notes first, then the oldest notes, a quarter of those left
-/// at a time, to the one terse line; `None` once all that may fold has. Folding all at
-/// once would hide every note the model wrote for the rest of the request.
-fn fold_further(rounds: &[Round], folding: Folding) -> Option<Folding> {
-    let last = rounds.len().saturating_sub(1);
-    if folding.folded < last {
-        return Some(Folding {
-            folded: last,
-            terse: folding.terse.min(last),
-        });
-    }
-    let left = folding.folded.saturating_sub(folding.terse);
-    (left > 0).then(|| Folding {
-        folded: folding.folded,
-        terse: folding.terse + left.div_ceil(4),
-    })
 }
 
 /// Told to a model that makes the same call, and gets the same result, round after round.
@@ -716,7 +606,6 @@ fn still_running(value: &Value, depth: usize) -> bool {
     }
 }
 
-/// The messages for the next model call, rebuilt from scratch.
 /// The index of earlier requests, oldest first, within `budget`. When not all fit, the
 /// first requests keep up to a quarter of it, since a conversation's rules and setup
 /// are usually stated at its start, and the newest fill the rest; the ones between are
@@ -743,36 +632,22 @@ fn index_lines(prior: &[Prior], budget: usize) -> Vec<String> {
         };
         format!("[request:{i}] {text} ({outcome})")
     };
-    let lines: Vec<String> = (0..prior.len()).map(line).collect();
-    let cost = |line: &String| weight(line) + 1;
-    if lines.iter().map(cost).sum::<usize>() <= budget {
+    let mut lines: Vec<String> = (0..prior.len()).map(line).collect();
+    let Some(gap) = index_gap(&lines, budget) else {
         return lines;
-    }
-    // The oldest, then the newest; at least one of each.
-    let mut used = 0;
-    let mut head = 0;
-    while head < lines.len() && (head == 0 || used + cost(&lines[head]) <= budget / 4) {
-        used += cost(&lines[head]);
-        head += 1;
-    }
-    let mut tail = lines.len();
-    while tail > head && (tail == lines.len() || used + cost(&lines[tail - 1]) <= budget) {
-        used += cost(&lines[tail - 1]);
-        tail -= 1;
-    }
-    let mut index: Vec<String> = lines[..head].to_vec();
-    if tail > head {
-        index.push(format!(
-            "[request:{head}] to [request:{}]: {} requests, not listed. Recall with a query to \
-             search them, or recall one of these references.",
-            tail - 1,
-            tail - head
-        ));
-    }
-    index.extend_from_slice(&lines[tail..]);
-    index
+    };
+    let (head, tail) = (gap.start, gap.end);
+    let notice = format!(
+        "[request:{head}] to [request:{}]: {} requests, not listed. Recall with a query to \
+         search them, or recall one of these references.",
+        tail - 1,
+        tail - head
+    );
+    lines.splice(head..tail, [notice]);
+    lines
 }
 
+/// The messages for the next model call, rebuilt from scratch.
 pub(super) fn render(frame: &Frame, rounds: &[Round], folding: Folding) -> Vec<Message> {
     let Folding { folded, terse } = folding;
     let mut messages = frame.base.clone();
@@ -990,35 +865,31 @@ pub(super) fn recall_definition() -> Value {
 
 /// Resolve a `recall` reference against this request's exchanges (the finished
 /// rounds, then the calls already run in the current one) and earlier requests. A
-/// page is at most `page` bytes, the room this call has in its round, so recalling
+/// page is at most `page_size` weighted bytes, the room this call has in its round, so recalling
 /// can never overflow the frame; `next_offset` reaches the rest.
 fn recall(
     arguments: &str,
     frame: &Frame,
     rounds: &[Round],
     pending: &[Exchange],
-    page: usize,
+    page_size: usize,
 ) -> String {
     let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
     let reference = args["ref"].as_str().unwrap_or("");
     let offset = crate::workspace::tools::number(&args, "offset").unwrap_or(0) as usize;
     if let Some(query) = args["query"].as_str().filter(|q| !q.trim().is_empty()) {
-        return search(query, offset, frame, rounds, pending, page);
+        return search(query, offset, frame, rounds, pending, page_size);
     }
     let Some(text) = text_of(reference, frame, rounds, pending) else {
         return json!({"error":format!("unknown reference: {reference}")}).to_string();
     };
-    let mut start = offset.min(text.len());
-    while !text.is_char_boundary(start) {
-        start -= 1;
-    }
-    let page = head(&text[start..], page);
+    let slice = page(&text, offset, page_size);
     let mut result = json!({
         "ref": reference,
-        "offset": start,
+        "offset": slice.offset,
         "total_bytes": text.len(),
-        "content": page,
-        "next_offset": (start + page.len() < text.len()).then_some(start + page.len()),
+        "content": slice.content,
+        "next_offset": slice.next,
     });
     // Rereading the same part of a result again and again is how a long task runs out
     // of rounds (a measured run recalled each part up to a dozen times); a search gets
@@ -1319,15 +1190,6 @@ fn first_sentence(text: &str) -> &str {
     text
 }
 
-/// Tokens the rendered messages may take, after the tool definitions and the
-/// model's output reserve.
-fn frame_budget(settings: &Settings, tool_specs: &[Value]) -> usize {
-    let tools = estimate_tokens(&json!(tool_specs).to_string());
-    // Most of the window: folding is for overflow, and a measured 96K-token read kept
-    // inline lost nothing. The tenth left over absorbs estimation error.
-    (input_limit(settings).saturating_sub(tools) * 9 / 10).clamp(FRAME_TOKENS_MIN, FRAME_TOKENS_MAX)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run(
     settings: &Settings,
@@ -1346,7 +1208,8 @@ pub(super) async fn run(
     }
     // On a small window, as local models are often run with, the tools say only what
     // they do: their full descriptions would take much of it.
-    if estimate_tokens(&json!(definitions).to_string()) > input_limit(settings) / 4 {
+    let input = input_limit(settings);
+    if estimate_tokens(&json!(definitions).to_string()) > input / 4 {
         for definition in &mut definitions {
             if let Some(description) = definition["description"].as_str() {
                 definition["description"] = json!(first_sentence(description));
@@ -1363,35 +1226,24 @@ pub(super) async fn run(
         .map(|d| json!({"type":"function","function":d}))
         .collect();
     let tools_tokens = estimate_tokens(&json!(tool_specs).to_string());
-    if !tool_specs.is_empty() && tools_tokens + FRAME_TOKENS_MIN > input_limit(settings) {
+    if !tool_specs.is_empty() && !FrameBudget::tools_fit(input, tools_tokens) {
         let (model, window) = (&settings.model, settings.context_window());
         return Err(tf!(
             "{model} 的上下文窗口（{window} tokens）放不下工作区对话：仅工具说明就约占 {tools_tokens} tokens。请用更长的上下文长度加载模型（至少 16K），或在“设置 → 模型服务 → 高级连接 → 上下文窗口”里改正，或在“设置 → 工作区与工具”里关掉用不到的工具；不选工作区可以直接对话。",
             "{model}'s context window ({window} tokens) is too small for a workspace chat: the tools alone take about {tools_tokens}. Load the model with a longer context (16K or more), correct it under Settings → Model services → Advanced connection → Context window, or switch off tools you do not need under Settings → Workspace and tools; without a workspace it can chat as it is."
         ));
     }
-    let budget = frame_budget(settings, &tool_specs);
-    // The index of earlier requests takes at most about a quarter of the frame.
-    frame.index_bytes = budget.min(INDEX_BYTES);
-    // The recent requests and their replies, four messages, take at most about half the
-    // frame together; on a small window a long earlier reply would otherwise crowd out
-    // the new request. What is cut stays one `recall request:N` away.
-    frame.recent_bytes = (budget / 2).clamp(MIN_SHARE_BYTES, INLINE_BYTES);
+    let limits = FrameBudget::new(input, tools_tokens);
+    let budget = limits.tokens;
+    frame.index_bytes = limits.index_bytes;
+    frame.recent_bytes = limits.recent_bytes;
     // Pictures and documents on the request count as the model counts them, not as
     // the text of their data.
     let fixed = body_tokens(&inference::request_body(
         settings,
         &render(&frame, &[], Folding::default()),
     ));
-    // One round may take about half the budget (four bytes a token, as `weight` counts
-    // them), and no more than three quarters of what the request, the recent exchanges
-    // and the index leave. The latest round is never folded, so this is what keeps a
-    // single huge result, many parallel ones, or a page of dense Chinese text, from
-    // overflowing a small window after a long request.
-    let round_bytes = (budget * 2)
-        .min(budget.saturating_sub(fixed) * 3)
-        .max(MIN_INLINE_BYTES);
-    let cap = round_bytes.clamp(MIN_INLINE_BYTES, INLINE_BYTES);
+    let round_budget = limits.round(fixed);
     let mut rounds: Vec<Round> = Vec::new();
     let mut folding = Folding::default();
     let mut calls = 0;
@@ -1418,28 +1270,19 @@ pub(super) async fn run(
             }
             (body, messages.len())
         };
-        // The check uses the same calibration as `scale`.
-        let fits = |body: &Value| super::super::context::validate_packet(settings, body);
-        folding = fold(fixed, &rounds, folding, (budget as f64 * scale) as usize);
-        let (mut body, mut count) = body_for(&frame, &rounds, folding);
-        let mut estimate = match fits(&body) {
-            Ok(estimate) => estimate,
-            // Fold further, step by step, then clip the latest round's results harder,
-            // before giving up.
-            Err(mut error) if !rounds.is_empty() => loop {
-                match fold_further(&rounds, folding) {
-                    Some(next) => folding = next,
-                    None if rounds.last_mut().is_some_and(Round::shrink) => {}
-                    None => return Err(error),
+        // Check each rendered packet with the same scale that chose its cut.
+        let fit = |frame: &Frame, rounds: &mut [Round], folding: &mut Folding, scale: f64| {
+            loop {
+                let (body, count) = body_for(frame, rounds, *folding);
+                match super::super::context::validate_packet(&body, input, scale) {
+                    Ok(estimate) => return Ok((body, count, estimate)),
+                    Err(_) if make_room(rounds, folding) => {}
+                    Err(error) => return Err(error),
                 }
-                (body, count) = body_for(&frame, &rounds, folding);
-                match fits(&body) {
-                    Ok(estimate) => break estimate,
-                    Err(next) => error = next,
-                }
-            },
-            Err(error) => return Err(error),
+            }
         };
+        folding = folding.fit(fixed, &rounds, (budget as f64 * scale) as usize);
+        let (body, count, mut estimate) = fit(&frame, &mut rounds, &mut folding, scale)?;
         crate::trace::event(|| {
             json!({"event":"loop_frame","round":round,"messages":count,
                    "rounds":rounds.len(),"folded":folding.folded,"terse":folding.terse,
@@ -1459,8 +1302,7 @@ pub(super) async fn run(
         {
             // Never fewer than estimated: a count learned from other text, such as
             // Chinese, says too little about this one.
-            let counted = ((estimate as f64 / scale) as usize).max(estimate);
-            super::super::context::calibrate(settings, estimate, counted + counted / 4);
+            super::super::context::refused(settings, estimate, scale);
             scale = super::super::context::calibration(settings);
             // At least one step: the same frame would only be refused again.
             let refit = if rounds.is_empty() {
@@ -1469,26 +1311,15 @@ pub(super) async fn run(
                 let before = body.to_string().len();
                 frame.recent_bytes = (frame.recent_bytes / 4).max(MIN_SHARE_BYTES);
                 frame.index_bytes = (frame.index_bytes / 4).max(MIN_SHARE_BYTES);
-                (body, count) = body_for(&frame, &rounds, folding);
-                if body.to_string().len() < before {
-                    fits(&body).ok()
-                } else {
-                    None
-                }
+                fit(&frame, &mut rounds, &mut folding, scale)
+                    .ok()
+                    .filter(|(next, _, _)| next.to_string().len() < before)
+            } else if make_room(&mut rounds, &mut folding) {
+                fit(&frame, &mut rounds, &mut folding, scale).ok()
             } else {
-                loop {
-                    match fold_further(&rounds, folding) {
-                        Some(next) => folding = next,
-                        None if rounds.last_mut().is_some_and(Round::shrink) => {}
-                        None => break None,
-                    }
-                    (body, count) = body_for(&frame, &rounds, folding);
-                    if let Ok(estimate) = fits(&body) {
-                        break Some(estimate);
-                    }
-                }
+                None
             };
-            if let Some(refit) = refit {
+            if let Some((body, count, refit)) = refit {
                 estimate = refit;
                 crate::trace::event(
                     || json!({"event":"loop_refit","round":round,"messages":count,"scale":scale}),
@@ -1556,7 +1387,7 @@ pub(super) async fn run(
             return Ok(());
         }
         // Parallel calls of one round share its room.
-        let share = (round_bytes / turn.calls.len()).clamp(MIN_SHARE_BYTES, cap);
+        let share = round_budget.share(turn.calls.len());
         let mut exchanges: Vec<Exchange> = Vec::new();
         let mut calls_left = std::mem::take(&mut turn.calls).into_iter().peekable();
         while let Some(call) = calls_left.next() {

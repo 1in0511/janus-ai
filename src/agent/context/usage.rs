@@ -7,6 +7,7 @@ use crate::{
     },
     inference::Turn,
 };
+use janus_context::TextSize;
 use std::{
     cell::Cell,
     time::{Duration, Instant},
@@ -96,8 +97,7 @@ pub(in crate::agent) fn turn_usage(
 /// Reasoning and tool arguments are included when the completed turn arrives.
 pub(super) struct StreamUsage {
     input: usize,
-    bytes: Cell<usize>,
-    non_ascii: Cell<usize>,
+    output: Cell<TextSize>,
     last: Cell<Instant>,
 }
 
@@ -105,19 +105,13 @@ impl StreamUsage {
     pub(super) fn new(input: usize) -> Self {
         Self {
             input,
-            bytes: Cell::new(0),
-            non_ascii: Cell::new(0),
+            output: Cell::new(TextSize::default()),
             last: Cell::new(Instant::now()),
         }
     }
 
     pub(super) fn delta(&self, text: &str) -> Option<usize> {
-        self.bytes.set(self.bytes.get().saturating_add(text.len()));
-        self.non_ascii.set(
-            self.non_ascii
-                .get()
-                .saturating_add(text.chars().filter(|c| !c.is_ascii()).count()),
-        );
+        self.output.set(self.output.get().append(text));
         if self.last.get().elapsed() < Duration::from_millis(150) {
             return None;
         }
@@ -126,8 +120,6 @@ impl StreamUsage {
     }
 
     pub(super) fn tokens(&self) -> usize {
-        self.input
-            .saturating_add(self.bytes.get().div_ceil(4))
-            .saturating_add(self.non_ascii.get())
+        self.input.saturating_add(self.output.get().tokens())
     }
 }

@@ -1,20 +1,14 @@
 use crate::domain::Settings;
 use janus::core::Lock;
+pub(super) use janus_context::text_tokens;
 use serde_json::Value;
 use std::{
     collections::HashMap,
     sync::{Mutex, MutexGuard, OnceLock},
 };
 
-pub(super) const MAX_REQUEST_BYTES: usize = 33_554_432;
 /// What a picture is taken to cost, in every estimate of a request's size.
 pub(in crate::agent) const IMAGE_TOKENS: usize = 4096;
-
-/// Approximation, not a tokenizer. Non-ASCII text receives extra headroom;
-/// server-reported input usage calibrates subsequent requests in the same run.
-pub(super) fn text_tokens(text: &str) -> usize {
-    text.len().div_ceil(4) + text.chars().filter(|c| !c.is_ascii()).count()
-}
 
 /// Estimated over reported input tokens, per service and model, from the last request
 /// whose usage was reported. The estimate counts a Chinese character as nearly two
@@ -37,35 +31,38 @@ fn calibration_key(settings: &Settings) -> String {
 /// match; where it counts fewer, the budget grows, though by a tenth less than seen, as
 /// the next request may hold more code than the last.
 pub(in crate::agent) fn calibration(settings: &Settings) -> f64 {
-    let ratio = calibrations()
+    calibrations()
         .get(&calibration_key(settings))
         .copied()
-        .unwrap_or(1.0);
-    if ratio > 1.0 {
-        (ratio * 0.9).max(1.0)
-    } else {
-        ratio
-    }
+        .unwrap_or(1.0)
 }
 
 /// Remembers what a request of `estimate` tokens was counted as. Small requests say
 /// little: the fixed part of a request weighs too much in them.
 pub(in crate::agent) fn calibrate(settings: &Settings, estimate: usize, actual: usize) {
-    if actual == 0 || estimate < 2_000 {
-        return;
+    if let Some(scale) = janus_context::calibration_sample(estimate, actual) {
+        calibrations().insert(calibration_key(settings), scale);
     }
-    let ratio = (estimate as f64 / actual as f64).clamp(0.5, 2.0);
-    calibrations().insert(calibration_key(settings), ratio);
 }
 
-/// `tokens` as the model counts them.
-pub(super) fn counted(settings: &Settings, tokens: usize) -> usize {
-    (tokens as f64 / calibration(settings)) as usize
+pub(in crate::agent) fn refused(settings: &Settings, estimate: usize, scale: f64) {
+    calibrate(
+        settings,
+        estimate,
+        janus_context::refused_tokens(estimate, scale),
+    );
 }
 
 pub(super) struct RequestSize {
     pub tokens: usize,
     pub bytes: usize,
+}
+
+impl RequestSize {
+    pub(super) fn fits(&self, limit: usize, reserve: usize, scale: f64) -> bool {
+        let counted = (self.tokens as f64 / scale) as usize;
+        janus_context::fits(self.bytes, counted, reserve, limit)
+    }
 }
 
 pub(super) fn request_size(body: &Value) -> RequestSize {
@@ -144,14 +141,8 @@ fn pdf_tokens(encoded: &str) -> usize {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     data.len().hash(&mut hasher);
     for at in [0, data.len() / 2, data.len().saturating_sub(4096)] {
-        let mut start = at.min(data.len());
-        while !data.is_char_boundary(start) {
-            start -= 1;
-        }
-        let mut end = (start + 4096).min(data.len());
-        while !data.is_char_boundary(end) {
-            end -= 1;
-        }
+        let start = janus_context::byte_floor(data, at);
+        let end = janus_context::byte_floor(data, start + 4096);
         data[start..end].hash(&mut hasher);
     }
     let key = hasher.finish();

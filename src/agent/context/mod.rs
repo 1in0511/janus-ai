@@ -12,33 +12,30 @@ use crate::{
     domain::{Message, Settings},
     inference::{self, Turn},
 };
-use budget::{MAX_REQUEST_BYTES, request_size};
+use budget::request_size;
+use janus_context::{Gap, history_gap};
 use serde_json::Value;
 
 /// Input tokens a single request may use: the model's input limit, less the room
 /// reserved for its output.
 pub(in crate::agent) fn input_limit(settings: &Settings) -> usize {
-    let window = settings.context_window() as usize;
-    // As much as the request asks for: Claude thinking adaptively is given 32K.
-    let reserve = settings.max_output_tokens.map_or_else(
-        || {
-            let usual = (window / 4).min(8192);
-            inference::requested_output(&settings.connection)
-                .map_or(usual, |n| usual.max(n as usize))
-        },
-        |v| v as usize,
-    );
-    let input = settings
-        .detected_context()
-        .and_then(|v| v.input)
-        .map_or(window, |v| v as usize);
-    input.min(window.saturating_sub(reserve))
+    let requested = if settings.max_output_tokens.is_none() {
+        inference::requested_output(&settings.connection)
+    } else {
+        None
+    };
+    janus_context::input_limit(
+        settings.context_window() as usize,
+        settings
+            .detected_context()
+            .and_then(|v| v.input)
+            .map(|n| n as usize),
+        settings.max_output_tokens.map(|n| n as usize),
+        requested.map(|n| n as usize),
+    )
 }
 
-/// Approximate token count of model-facing text.
-pub(in crate::agent) fn estimate_tokens(text: &str) -> usize {
-    budget::text_tokens(text)
-}
+pub(in crate::agent) use janus_context::text_tokens as estimate_tokens;
 
 /// Approximate input tokens of a request body, with pictures and documents counted as
 /// the model counts them rather than as the text of their base64 data.
@@ -46,24 +43,22 @@ pub(in crate::agent) fn body_tokens(body: &Value) -> usize {
     request_size(body).tokens
 }
 
-pub(in crate::agent) use budget::{IMAGE_TOKENS, calibrate, calibration};
+pub(in crate::agent) use budget::{IMAGE_TOKENS, calibrate, calibration, refused};
 
 /// Reject a request body the model could not accept, and return its estimated
 /// input tokens.
-pub(super) fn validate_packet(settings: &Settings, body: &Value) -> Result<usize, String> {
+pub(super) fn validate_packet(body: &Value, limit: usize, scale: f64) -> Result<usize, String> {
     let size = request_size(body);
-    if size.bytes > MAX_REQUEST_BYTES
-        || budget::counted(settings, size.tokens) > input_limit(settings)
-    {
+    if !size.fits(limit, 0, scale) {
         return Err(t!("本次请求超出模型的上下文上限，请减少材料或选择更大上下文的模型。", "This request exceeds the model's context limit. Reduce the material or choose a model with a larger context.").into());
     }
     Ok(size.tokens)
 }
 
 /// Build the provider-neutral request body and check it fits.
-fn frame(settings: &Settings, messages: &[Message]) -> Result<(Value, usize), String> {
+fn frame(settings: &Settings, messages: &[Message], scale: f64) -> Result<(Value, usize), String> {
     let body = inference::request_body(settings, messages);
-    let estimate = validate_packet(settings, &body)?;
+    let estimate = validate_packet(&body, input_limit(settings), scale)?;
     crate::trace::event(|| serde_json::json!({"event":"request_frame","messages":messages.len()}));
     Ok((body, estimate))
 }
@@ -101,13 +96,15 @@ fn fit_within(
 ) -> Result<Vec<Message>, Vec<Message>> {
     use crate::domain::Role;
     let limit = input_limit(settings);
+    // All candidates in a binary search need the same scale, even if a
+    // concurrent chat receives a usage report while we are encoding them.
+    let scale = calibration(settings);
     let fits_in = |messages: &[Message]| {
         let mut body = inference::request_body(settings, messages);
         if let Some(tools) = tools {
             body["tools"] = tools.clone();
         }
-        let size = request_size(&body);
-        size.bytes <= MAX_REQUEST_BYTES && budget::counted(settings, size.tokens) + reserve <= limit
+        request_size(&body).fits(limit, reserve, scale)
     };
     if fits_in(&messages) {
         return Ok(messages);
@@ -119,17 +116,12 @@ fn fit_within(
     let starts: Vec<usize> = (system..messages.len())
         .filter(|&i| messages[i].role == Role::User)
         .collect();
-    let Some(&current) = starts.last() else {
-        return Err(messages);
-    };
-    let second = starts.get(1).copied().unwrap_or(current);
-    let build = |head: bool, tail: usize| {
-        let kept = if head { second } else { system };
+    let build = |Gap { start, end }: Gap| {
         let mut out: Vec<Message> = messages[..system].to_vec();
         let note = format!(
             "[{} earlier messages of this conversation are not included: it has grown longer \
              than the model's context window.]",
-            tail - kept
+            end - start
         );
         match out.first_mut() {
             Some(first) => {
@@ -138,48 +130,17 @@ fn fit_within(
             }
             None => out.push(Message::text(Role::System, note)),
         }
-        if head {
-            out.extend_from_slice(&messages[system..second]);
-        }
-        out.extend_from_slice(&messages[tail..]);
+        out.extend_from_slice(&messages[system..start]);
+        out.extend_from_slice(&messages[end..]);
         out
     };
-    for head in [true, false] {
-        // Later starts send fewer messages, so the earliest start that fits is found by
-        // bisection.
-        let options: Vec<usize> = starts
-            .iter()
-            .copied()
-            .filter(|&start| {
-                if head {
-                    start >= second
-                } else {
-                    start > system
-                }
-            })
-            .collect();
-        let fits = |index: usize| fits_in(&build(head, options[index]));
-        let Some(last) = options.len().checked_sub(1) else {
-            continue;
-        };
-        if !fits(last) {
-            continue;
-        }
-        let (mut low, mut high) = (0, last);
-        while low < high {
-            let middle = (low + high) / 2;
-            if fits(middle) {
-                high = middle;
-            } else {
-                low = middle + 1;
-            }
-        }
-        crate::trace::event(
-            || serde_json::json!({"event":"history_fitted","kept_head":head,"from":options[low]}),
-        );
-        return Ok(build(head, options[low]));
-    }
-    Err(messages)
+    let Some(gap) = history_gap(system, &starts, |gap| fits_in(&build(gap))) else {
+        return Err(messages);
+    };
+    crate::trace::event(
+        || serde_json::json!({"event":"history_fitted","kept_head":gap.start > system,"from":gap.end}),
+    );
+    Ok(build(gap))
 }
 
 pub(super) struct Context<'a> {
@@ -209,7 +170,8 @@ impl<'a> Context<'a> {
         settings: &Settings,
         emit: &mut dyn FnMut(ModelEvent<'_>),
     ) -> Result<Turn, String> {
-        let (mut body, _) = frame(settings, &self.messages)?;
+        let scale = calibration(settings);
+        let (mut body, _) = frame(settings, &self.messages, scale)?;
         if let Some(interaction) = self.interaction {
             body["_janus_cache_key"] =
                 serde_json::json!(inference::cache_key(settings, interaction.chat));
@@ -276,8 +238,7 @@ impl<'a> Context<'a> {
                 // Longer than the service takes, as it counts: from now on at least a
                 // quarter more than estimated is counted, so the next fit leaves room.
                 if error.contains(inference::CONTEXT_LIMIT_TAG) {
-                    let counted = budget::counted(settings, estimate).max(estimate);
-                    budget::calibrate(settings, estimate, counted + counted / 4);
+                    refused(settings, estimate, scale);
                 }
                 self.publish_usage(settings, live.tokens(), source);
                 Err(error)

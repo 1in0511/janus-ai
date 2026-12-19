@@ -1,0 +1,8 @@
+[package]
+name = "janus-context"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+description = "Context budgets, history selection and tool-round folding for Janus"

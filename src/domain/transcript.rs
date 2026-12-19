@@ -55,14 +55,8 @@ pub(crate) fn clipped_to(output: &str, bytes: usize) -> String {
     if output.len() <= bytes {
         return output.to_owned();
     }
-    let boundary = |mut at: usize| {
-        while !output.is_char_boundary(at) {
-            at -= 1;
-        }
-        at
-    };
-    let head = boundary(bytes * 3 / 4);
-    let tail = boundary(output.len() - bytes / 4).max(head);
+    let head = janus_context::byte_floor(output, bytes * 3 / 4);
+    let tail = janus_context::byte_floor(output, output.len() - bytes / 4);
     format!(
         "{}\n[… {} bytes left out …]\n{}",
         &output[..head],

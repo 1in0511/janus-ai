@@ -2602,6 +2602,7 @@ dependencies = [
  "gtk",
  "httpdate",
  "image",
+ "janus-context",
  "jsonschema",
  "latex-rust",
  "libc",
@@ -2630,6 +2631,10 @@ dependencies = [
  "wry",
  "yaml-rust",
 ]
+
+[[package]]
+name = "janus-context"
+version = "0.1.0"
 
 [[package]]
 name = "javascriptcore-rs"

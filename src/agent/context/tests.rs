@@ -138,8 +138,8 @@ fn a_plain_history_longer_than_the_window_keeps_its_first_and_newest_exchanges()
     assert_eq!(fit(&settings, short.clone(), None).len(), short.len());
 
     let fitted = fit(&settings, messages.clone(), None);
-    assert!(frame(&settings, &fitted).is_ok());
-    assert!(frame(&settings, &messages).is_err());
+    assert!(frame(&settings, &fitted, 1.0).is_ok());
+    assert!(frame(&settings, &messages, 1.0).is_err());
     assert_eq!(fitted[1].content, "RULE: answer in French");
     assert_eq!(fitted[2].content, "D'accord");
     assert_eq!(fitted.last().unwrap().content, "CURRENT");
@@ -196,7 +196,7 @@ fn the_room_kept_for_results_gives_way_before_the_request_fails() {
     assert_eq!(fitted.last().unwrap().content, "CURRENT");
     let mut body = inference::request_body(&settings, &fitted);
     body["tools"] = tools;
-    assert!(validate_packet(&settings, &body).is_ok());
+    assert!(validate_packet(&body, limit, 1.0).is_ok());
 }
 
 #[test]
@@ -222,7 +222,7 @@ fn a_model_that_counts_fewer_tokens_than_estimated_gets_more_of_its_window() {
     messages.push(Message::text(Role::User, "CURRENT"));
     let before = fit(&settings, messages.clone(), None).len();
     assert!(before < messages.len());
-    let (_, estimate) = frame(&settings, &fit(&settings, messages.clone(), None)).unwrap();
+    let (_, estimate) = frame(&settings, &fit(&settings, messages.clone(), None), 1.0).unwrap();
 
     // Small requests say nothing; a model counting half the estimate gets nearly twice
     // the room, a tenth less than seen.
@@ -232,7 +232,7 @@ fn a_model_that_counts_fewer_tokens_than_estimated_gets_more_of_its_window() {
     assert!((calibration(&settings) - 1.8).abs() < 0.01);
     let after = fit(&settings, messages.clone(), None);
     assert!(after.len() > before, "{} > {before}", after.len());
-    assert!(frame(&settings, &after).is_ok());
+    assert!(frame(&settings, &after, calibration(&settings)).is_ok());
     // Another model on the same service is untouched.
     assert_eq!(calibration(&other), 1.0);
 

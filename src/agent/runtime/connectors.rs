@@ -16,12 +16,11 @@ use crate::{
     inference,
 };
 use janus::core::Lock;
+use janus_context::MAX_IMAGES;
 use serde_json::{Value, json};
 
 /// Rounds one request may take before it stops unfinished.
 const MAX_ROUNDS: usize = 50;
-/// Pictures the tools returned that are sent again with each round: the latest ones.
-const MAX_IMAGES: usize = 4;
 
 /// How a request went: done, or refused by a model that takes no tools before anything
 /// happened, to be sent again without them.
@@ -49,6 +48,7 @@ pub(super) async fn run(
         .map(|definition| json!({"type": "function", "function": definition}))
         .collect();
     let specs = json!(specs);
+    let input = super::super::context::input_limit(settings);
     let mut messages = super::super::context::fit(settings, messages, Some(&specs));
     if let Some(system) = messages.first_mut().filter(|m| m.role == Role::System) {
         system.content =
@@ -73,6 +73,7 @@ pub(super) async fn run(
         };
         let mut refitted = false;
         let (turn, estimate) = loop {
+            let scale = super::super::context::calibration(settings);
             let (body, estimate) = loop {
                 let mut body = match closing {
                     Some(note) => {
@@ -87,7 +88,7 @@ pub(super) async fn run(
                     body["_janus_cache_key"] =
                         json!(inference::cache_key(settings, interaction.chat));
                 }
-                match super::super::context::validate_packet(settings, &body) {
+                match super::super::context::validate_packet(&body, input, scale) {
                     Ok(estimate) => break (body, estimate),
                     Err(error) => {
                         if !make_room(&mut messages, &mut first) {
@@ -128,9 +129,7 @@ pub(super) async fn run(
                 // counted, and earlier rounds make room before it goes once more.
                 Err(error) if !refitted && error.contains(inference::CONTEXT_LIMIT_TAG) => {
                     refitted = true;
-                    let scale = super::super::context::calibration(settings);
-                    let counted = ((estimate as f64 / scale) as usize).max(estimate);
-                    super::super::context::calibrate(settings, estimate, counted + counted / 4);
+                    super::super::context::refused(settings, estimate, scale);
                     // The same request would only be refused again.
                     if !make_room(&mut messages, &mut first) {
                         return Err(error);

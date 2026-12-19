@@ -1709,22 +1709,15 @@ const MAX_RESULT: usize = 1 << 20;
 /// `text` cut to `MAX_RESULT`, keeping its start and end with a note of what is left
 /// out between them.
 fn clip(text: String) -> String {
-    if text.len() <= MAX_RESULT {
+    let Some((head, tail)) = janus_context::byte_ends(&text, MAX_RESULT * 7 / 8, MAX_RESULT / 8)
+    else {
         return text;
-    }
-    let mut head = MAX_RESULT * 7 / 8;
-    while !text.is_char_boundary(head) {
-        head -= 1;
-    }
-    let mut tail = text.len() - MAX_RESULT / 8;
-    while !text.is_char_boundary(tail) {
-        tail += 1;
-    }
+    };
     format!(
         "{}\n[… {} bytes of the result left out …]\n{}",
-        &text[..head],
-        tail - head,
-        &text[tail..]
+        head,
+        text.len() - head.len() - tail.len(),
+        tail
     )
 }
 

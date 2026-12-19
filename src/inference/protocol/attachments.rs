@@ -6,6 +6,7 @@ use crate::{
     pdf::Problem,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use janus_context::{attachment_budget, attachment_ends, attachment_tokens, fair_shares};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -87,15 +88,17 @@ fn prepare_groups<'a>(
         }
         // Text that would take most of the window, such as a long log, goes as its start
         // and end. The files of a message share three quarters of the window.
-        let sizes: Vec<Option<usize>> = files
-            .iter()
-            .map(|file| file.text().map(|text| tokens(text.len(), wide(text))))
-            .collect();
-        let shares = shares(&sizes, settings.context_window() as usize * 3 / 4);
+        let shares = fair_shares(
+            files
+                .iter()
+                .map(|file| file.text().map_or(0, attachment_tokens)),
+            attachment_budget(settings.context_window() as usize),
+        );
         for (file, share) in files.iter_mut().zip(shares) {
-            if let Some(text) = file.text()
-                && let Some(shorter) = shortened(text, share)
+            if share.allowed < share.needed
+                && let Some(text) = file.text()
             {
+                let shorter = shortened(text, share.allowed);
                 *file = text_attachment(file, shorter.into_bytes());
             }
         }
@@ -149,84 +152,19 @@ fn as_sent(file: &mut Attachment) {
     file.data = Some(bytes);
 }
 
-/// About the most tokens text takes: a third of a token a byte, as code and logs take,
-/// and half a token more for each character outside ASCII, as Chinese takes.
-fn tokens(bytes: usize, wide: usize) -> usize {
-    bytes.div_ceil(3) + wide.div_ceil(2)
-}
-
-/// Whether a text attachment goes whole in a `window`-token window, on its own: one
-/// that does not goes as its start and end.
+/// Whether a text attachment goes whole in a `window`-token window, on its own.
 pub(crate) fn fits_window(text: &str, window: usize) -> bool {
-    tokens(text.len(), wide(text)) <= window * 3 / 4
+    attachment_tokens(text) <= attachment_budget(window)
 }
 
-/// How many characters of a text are outside ASCII.
-fn wide(text: &str) -> usize {
-    text.chars().filter(|c| !c.is_ascii()).count()
-}
-
-/// The share of `total` tokens each text of about those `sizes` in tokens has: all of
-/// them fit where they can, and otherwise the smaller ones keep what they take and the
-/// larger ones share what is left evenly.
-fn shares(sizes: &[Option<usize>], total: usize) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..sizes.len()).filter(|&at| sizes[at].is_some()).collect();
-    order.sort_by_key(|&at| sizes[at]);
-    let mut out = vec![total; sizes.len()];
-    let mut left = total;
-    for (done, &at) in order.iter().enumerate() {
-        let share = left / (order.len() - done);
-        out[at] = share;
-        left -= sizes[at].unwrap_or(0).min(share);
-    }
-    out
-}
-
-/// The start and end of a text that would take over `share` tokens, a third of the share
-/// each, cut at line ends where one is near, with a note between them; `None` if it fits.
-fn shortened(text: &str, share: usize) -> Option<String> {
-    if tokens(text.len(), wide(text)) <= share {
-        return None;
-    }
-    let quota = share / 3;
-    // The longest start, and end, within the quota.
-    let mut head = 0;
-    let mut wide = 0;
-    for (at, c) in text.char_indices() {
-        let end = at + c.len_utf8();
-        if tokens(end, wide + usize::from(!c.is_ascii())) > quota {
-            break;
-        }
-        wide += usize::from(!c.is_ascii());
-        head = end;
-    }
-    // The end starts after the start, so the two never overlap.
-    let mut tail = text.len();
-    let mut wide = 0;
-    for (at, c) in text.char_indices().rev() {
-        if at < head || tokens(text.len() - at, wide + usize::from(!c.is_ascii())) > quota {
-            break;
-        }
-        wide += usize::from(!c.is_ascii());
-        tail = at;
-    }
-    if let Some(line) = text[..head].rfind('\n')
-        && line >= head / 2
-    {
-        head = line + 1;
-    }
-    if let Some(line) = text[tail..].find('\n')
-        && line <= (text.len() - tail) / 2
-    {
-        tail += line + 1;
-    }
-    let start = &text[..head];
-    Some(format!(
-        "{start}{}[… {} in the middle of this file are left out by Janus: the whole file does not fit the model's context window. Tell the user if the answer may be there.]\n{}",
+fn shortened(text: &str, share: usize) -> String {
+    let (start, end) = attachment_ends(text, share);
+    let omitted = text.len() - start.len() - end.len();
+    format!(
+        "{start}{}[… {} in the middle of this file are left out by Janus: the whole file does not fit the model's context window. Tell the user if the answer may be there.]\n{end}",
         if start.ends_with('\n') { "" } else { "\n" },
-        size_text(tail - head),
-        &text[tail..]
-    ))
+        size_text(omitted),
+    )
 }
 
 fn size_text(bytes: usize) -> String {
@@ -242,7 +180,8 @@ fn size_text(bytes: usize) -> String {
 /// long one goes as its text, which takes far less.
 fn fits_as_pdf(file: &Attachment, settings: &Settings) -> bool {
     let pages = crate::pdf::page_count(file.data.as_deref().unwrap_or_default()).unwrap_or(0);
-    pages <= 100 && pages * crate::pdf::PAGE_TOKENS <= settings.context_window() as usize * 3 / 4
+    pages <= 100
+        && pages * crate::pdf::PAGE_TOKENS <= attachment_budget(settings.context_window() as usize)
 }
 
 /// A PDF's text, as a text attachment of the same name, for services that cannot read

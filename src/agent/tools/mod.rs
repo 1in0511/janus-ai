@@ -1021,23 +1021,15 @@ fn approval_detail(args: &Value) -> String {
             .join("\n"),
         None => serde_json::to_string_pretty(args).unwrap_or_default(),
     };
-    if detail.len() <= SHOWN {
+    let Some((head, tail)) = janus_context::byte_ends(&detail, SHOWN * 3 / 4, SHOWN / 4) else {
         return detail;
-    }
-    let mut head = SHOWN * 3 / 4;
-    while !detail.is_char_boundary(head) {
-        head -= 1;
-    }
-    let mut tail = detail.len() - SHOWN / 4;
-    while !detail.is_char_boundary(tail) {
-        tail += 1;
-    }
+    };
     tf!(
         "{}\n\n[… 中间省略 {} 字节 …]\n\n{}",
         "{}\n\n[… {} bytes left out here …]\n\n{}",
-        &detail[..head],
-        tail - head,
-        &detail[tail..]
+        head,
+        detail.len() - head.len() - tail.len(),
+        tail
     )
 }
 

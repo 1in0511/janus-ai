@@ -8,7 +8,12 @@ license = "Apache-2.0"
 repository = "https://github.com/1in0511/janus-ai"
 default-run = "janus"
 
+[workspace]
+members = ["crates/context"]
+default-members = [".", "crates/context"]
+
 [dependencies]
+janus-context = { path = "crates/context" }
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "accesskit"] }
 egui_extras = { version = "0.31.1", default-features = false, features = ["svg", "syntect", "image", "file"] }
 # Enable the image formats decoded by egui_extras loaders. BMP and TIFF pictures, as
