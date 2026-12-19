@@ -105,8 +105,10 @@ fn without_wsl_commands_run_in_powershell_and_keep_their_exit_code() {
     );
     assert_eq!(result["exit_code"], 1, "{result}");
     let stderr = result["stderr"].as_str().unwrap();
+    // Windows PowerShell localizes the location (e.g. "line:2" or "行:2").
     assert!(
-        stderr.contains("&&") && stderr.contains("line:2"),
+        stderr.contains("Write-Output a && Write-Output b")
+            && stderr.split_whitespace().any(|word| word.ends_with(":2")),
         "{result}"
     );
     // `param` at the top works, as in a script of its own.
