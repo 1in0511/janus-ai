@@ -179,6 +179,36 @@ pub(crate) fn follow(body: &mut Value, own: &Value) {
     }
 }
 
+/// Whether `body` carries a mark.
+pub(crate) fn has_marks(body: &mut Value) -> bool {
+    !all_marked(body).is_empty()
+}
+
+/// Takes every mark out of `body`, for a service that refused one.
+pub(crate) fn unmark(body: &mut Value) {
+    for block in all_marked(body) {
+        block.remove(KEY);
+        block.remove(OPENAI);
+    }
+}
+
+fn all_marked(body: &mut Value) -> Vec<&mut Map<String, Value>> {
+    let mut found = Vec::new();
+    for (part, value) in body.as_object_mut().into_iter().flatten() {
+        let Some(items) = value.as_array_mut() else {
+            continue;
+        };
+        match part.as_str() {
+            "system" => found.extend(marked(items.iter_mut())),
+            "messages" | "input" => {
+                found.extend(marked(items.iter_mut().filter_map(content).flatten()));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 /// The blocks or parts of `message`, where its content is a list.
 fn content(message: &mut Value) -> Option<&mut Vec<Value>> {
     message.get_mut("content")?.as_array_mut()
@@ -188,6 +218,6 @@ fn content(message: &mut Value) -> Option<&mut Vec<Value>> {
 fn marked<'a>(blocks: impl Iterator<Item = &'a mut Value>) -> Vec<&'a mut Map<String, Value>> {
     blocks
         .filter_map(Value::as_object_mut)
-        .filter(|block| block.contains_key(KEY))
+        .filter(|block| block.contains_key(KEY) || block.contains_key(OPENAI))
         .collect()
 }

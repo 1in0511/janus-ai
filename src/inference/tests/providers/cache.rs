@@ -398,6 +398,54 @@ fn openai_is_told_which_part_of_a_request_later_ones_repeat() {
 }
 
 #[test]
+fn a_service_that_refuses_what_only_serves_the_cache_is_asked_without_it() {
+    let whole = |api| match api {
+        Api::Anthropic => {
+            r#"{"type":"message","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}"#
+        }
+        _ => {
+            r#"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}"#
+        }
+    };
+    for (api, model, refusal, field) in [
+        (
+            Api::Anthropic,
+            "without-marks",
+            r#"{"error":{"message":"system.0.cache_control: Extra inputs are not permitted"}}"#,
+            "cache_control",
+        ),
+        (
+            Api::Responses,
+            "without-a-key",
+            r#"{"error":{"message":"Unrecognized request argument supplied: prompt_cache_key"}}"#,
+            "prompt_cache_key",
+        ),
+    ] {
+        let (mut settings, server) = scripted_service(vec![
+            ("400 Bad Request", "application/json", refusal),
+            ("200 OK", "application/json", whole(api)),
+            ("200 OK", "application/json", whole(api)),
+        ]);
+        set_protocol(&mut settings, api);
+        settings.connection.model = model.into();
+        let canonical = keyed(&settings);
+        // The next request is sent without it at once.
+        for _ in 0..2 {
+            let turn = run_request(crate::inference::request_turn(
+                &settings,
+                || canonical.clone(),
+                |_| {},
+                |_| {},
+            ));
+            assert_eq!(turn.unwrap().text, "ok");
+        }
+        let requests = server.join().unwrap();
+        let carried = requests.iter().map(|r| body(r).to_string().contains(field));
+        assert_eq!(carried.collect::<Vec<_>>(), [true, false, false], "{field}");
+    }
+}
+
+#[test]
 fn what_the_service_s_own_parameters_set_for_the_cache_holds_for_every_mark() {
     let mut settings = anthropic();
     let own = |settings: &mut Settings, parameters: &str| {

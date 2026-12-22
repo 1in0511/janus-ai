@@ -136,6 +136,16 @@ impl Codec {
         if let Some(cache) = own.get("cache_control") {
             native::cache::follow(&mut request.body, cache);
         }
+        if self.refused.marks {
+            native::cache::unmark(&mut request.body);
+        }
+        if self.refused.key
+            && let Some(body) = request.body.as_object_mut()
+        {
+            CACHE_KEYS.iter().for_each(|field| {
+                body.remove(*field);
+            });
+        }
         // What these models say between their calls comes as thinking, and among a summary
         // of it nothing tells the two apart. A reader is shown the notes instead, unless
         // the service's own parameters say how it thinks.
@@ -169,6 +179,10 @@ impl Codec {
             thinking,
             display: request.body.pointer("/thinking/display").is_some(),
             updates,
+            marks: native::cache::has_marks(&mut request.body),
+            key: CACHE_KEYS
+                .iter()
+                .any(|field| request.body.get(field).is_some()),
         };
         self.state = json!({"api":self.api,"retried":self.retried});
         self.framing = request.framing;
@@ -248,6 +262,15 @@ impl Codec {
             display: self.refused.display
                 || self.sent.display && !updates && refuses_field(&detail, "display"),
             updates: self.refused.updates || updates,
+            // What only saves the reading of a request again is no reason to go without
+            // an answer.
+            marks: self.refused.marks
+                || self.sent.marks
+                    && ["cache_control", "prompt_cache_breakpoint"]
+                        .iter()
+                        .any(|field| refuses_field(&detail, field)),
+            key: self.refused.key
+                || self.sent.key && CACHE_KEYS.iter().any(|field| refuses_field(&detail, field)),
             // A limit the service will not take, one that with the request exceeds the
             // model's window, a rate limit counting it or a balance that cannot cover
             // it, is left to the service's own default.
@@ -462,6 +485,10 @@ struct Refused {
     display: bool,
     /// The notes between tool calls asked for in place of that summary.
     updates: bool,
+    /// The marks that say how far the request is to be cached.
+    marks: bool,
+    /// The key that leads the requests of a chat to its cache.
+    key: bool,
 }
 
 /// The optional fields a request carried.
@@ -471,7 +498,12 @@ struct Sent {
     thinking: bool,
     display: bool,
     updates: bool,
+    marks: bool,
+    key: bool,
 }
+
+/// The fields that name the chat a request belongs to.
+const CACHE_KEYS: [&str; 2] = ["prompt_cache_key", "session_id"];
 
 /// Whether an error refuses `field` as one the service does not know, in the part of
 /// it that names the field: "extra inputs are not permitted", "unrecognized request
