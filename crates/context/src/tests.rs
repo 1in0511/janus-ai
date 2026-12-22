@@ -31,9 +31,11 @@ fn calibration_ignores_short_samples_and_refusals_remove_discounts() {
     assert_eq!(calibration_sample(2000, 20_000), Some(0.5));
     assert_eq!(calibration_sample(2000, 1900), Some(1.0));
     assert_eq!(calibration_sample(2000, 100), Some(1.8));
-    assert_eq!(refused_tokens(2000, 1.8), 2500);
-    assert_eq!(refused_tokens(2000, 0.5), 5000);
-    assert_eq!(refused_tokens(usize::MAX, 0.5), usize::MAX);
+    assert_eq!(refused_tokens(2000, 1.8, 2000), 2500);
+    assert_eq!(refused_tokens(2000, 0.5, 4000), 5000);
+    assert_eq!(refused_tokens(usize::MAX, 0.5, usize::MAX), usize::MAX);
+    // Refused with three quarters of the window used, it took all of it and more.
+    assert_eq!(refused_tokens(3000, 1.0, 4000), 4500);
 }
 
 #[test]
@@ -119,6 +121,24 @@ fn a_history_cut_prefers_the_first_exchange_then_the_longest_suffix() {
     assert_eq!((gap.start, gap.end), (1, 9));
     assert!(history_gap(1, &starts, |_| false).is_none());
     assert!(history_gap(1, &[], |_| true).is_none());
+}
+
+#[test]
+fn a_chat_over_its_window_goes_on_from_the_same_place_for_a_while() {
+    let sizes = [100; 60];
+    let starts: Vec<usize> = (1..=60)
+        .map(|n| settled_start(100, &sizes[..n], 1000))
+        .collect();
+    // Nine fit beside the first. One more, and four go at once.
+    assert!(starts[..9].iter().all(|&start| start == 0));
+    assert_eq!(starts[9..14], [4, 4, 4, 4, 8]);
+    let moves = starts.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    assert!(moves <= 60 / 3, "{moves}");
+    assert!(starts.windows(2).all(|pair| pair[0] <= pair[1]));
+    // The newest stays, whatever it takes.
+    assert_eq!(settled_start(100, &[5, usize::MAX], 1000), 1);
+    assert_eq!(settled_start(usize::MAX, &[usize::MAX, usize::MAX], 0), 1);
+    assert_eq!(settled_start(0, &[], 0), 0);
 }
 
 struct Cost(usize, usize);

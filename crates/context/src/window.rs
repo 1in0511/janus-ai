@@ -53,10 +53,13 @@ pub fn calibration_sample(estimated: usize, actual: usize) -> Option<f64> {
 }
 
 /// A refusal means the current sample undercounts this request. Disregard
-/// any previous discount and count a quarter more on the next attempt.
-pub fn refused_tokens(estimate: usize, scale: f64) -> usize {
+/// any previous discount and count a quarter more on the next attempt, and at
+/// least somewhat more than the `limit` the request was thought to keep to: the
+/// same request must not seem to fit again.
+pub fn refused_tokens(estimate: usize, scale: f64, limit: usize) -> usize {
     let counted = ((estimate as f64 / scale) as usize).max(estimate);
-    counted.saturating_add(counted / 4)
+    let over = |tokens: usize, part: usize| tokens.saturating_add(tokens / part);
+    over(counted, 4).max(over(limit, 8))
 }
 
 /// Limits for a workspace frame, before any tool result arrives. Byte limits are
