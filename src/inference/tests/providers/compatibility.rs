@@ -101,6 +101,62 @@ fn doubao_encrypted_thinking_is_kept_opaque_and_replayed_after_tools() {
     }
 }
 
+/// Thinking under the name vLLM, Groq, Together and Cerebras give it, with or without the
+/// blocks OpenRouter sends beside it, as a stream and as a whole reply.
+fn named_reasoning(details: Option<&Value>) -> [(&'static str, String); 2] {
+    let streamed = |text: &str| {
+        let mut delta = json!({"reasoning":text});
+        if let Some(details) = details {
+            delta["reasoning_details"] = json!([{"type":"reasoning.text","text":text,"index":0,"format":details[0]["format"]}]);
+        }
+        json!({"choices":[{"delta":delta}]})
+    };
+    let mut whole =
+        json!({"content":"Checking.","reasoning":"Inspect files.","tool_calls":[call()]});
+    if let Some(details) = details {
+        whole["reasoning_details"] = details.clone();
+    }
+    [
+        (
+            "text/event-stream",
+            sse(&[
+                streamed("Inspect "),
+                streamed("files."),
+                json!({"choices":[{"delta":{"content":"Checking.","tool_calls":[call()]},"finish_reason":"tool_calls"}]}),
+            ]) + "data: [DONE]\n\n",
+        ),
+        (
+            "application/json",
+            json!({"choices":[{"message":whole,"finish_reason":"tool_calls"}]}).to_string(),
+        ),
+    ]
+}
+
+#[test]
+fn thinking_named_reasoning_goes_back_under_that_name_streamed_or_not() {
+    for provider in [Provider::OpenAi, Provider::Groq, Provider::Together] {
+        for (content_type, source) in named_reasoning(None) {
+            let (assistant, steps) = tool_roundtrip(provider, content_type, &source);
+            assert_eq!(
+                assistant["reasoning"], "Inspect files.",
+                "{provider:?} {content_type}: {assistant}"
+            );
+            for key in ["reasoning_content", "reasoning_text"] {
+                assert!(assistant.get(key).is_none(), "{assistant}");
+            }
+            assert!(steps.iter().any(|step| step.thinking == "Inspect files."));
+        }
+    }
+    // Where the thinking came in blocks as well, the blocks alone say it.
+    let details =
+        json!([{"type":"reasoning.text","text":"Inspect files.","index":0,"format":"unknown"}]);
+    for (content_type, source) in named_reasoning(Some(&details)) {
+        let (assistant, _) = tool_roundtrip(Provider::OpenRouter, content_type, &source);
+        assert_eq!(assistant["reasoning_details"], details, "{content_type}");
+        assert!(assistant.get("reasoning").is_none(), "{assistant}");
+    }
+}
+
 #[test]
 fn openrouter_reasoning_details_merge_by_index_without_exposing_signatures() {
     let details = json!([

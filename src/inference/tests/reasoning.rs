@@ -245,3 +245,84 @@ fn an_open_reasoning_item_keeps_a_responses_stream_alive() {
         json!({"type":"response.output_item.added","output_index":1,"item":{"type":"message"}})
     ));
 }
+
+#[test]
+fn deepseek_and_kimi_are_told_when_an_answer_had_no_thinking_behind_it() {
+    use crate::{
+        domain::{
+            settings::{Provider, ReasoningEffort},
+            transcript::{RecordedCall, RecordedTurn, Replay},
+        },
+        inference::protocol::origin,
+    };
+    let thinking = |provider: Provider, model: &str, level: Option<ReasoningEffort>| {
+        let mut settings = crate::domain::Settings::default();
+        settings.connection.provider = provider;
+        settings.connection.base_url = provider.base_url().into();
+        settings.connection.model = model.into();
+        if let Some(level) = level {
+            settings.connection.reasoning.insert(model.into(), level);
+        }
+        // A round of this model's, and one that another service answered meanwhile.
+        let round = |origin: String, reasoning: Option<&str>| {
+            let mut message = Message::text(Role::Assistant, "");
+            message.replay = Some(Replay {
+                turn: RecordedTurn {
+                    origin: Some(origin),
+                    text: String::new(),
+                    calls: vec![RecordedCall {
+                        index: 0,
+                        id: "call_1".into(),
+                        name: "read_file".into(),
+                        arguments: r#"{"path":"a"}"#.into(),
+                    }],
+                    output: Vec::new(),
+                    reasoning: reasoning.map(Into::into),
+                },
+                results: vec!["contents".into()],
+            });
+            message
+        };
+        let messages = [
+            Message::text(Role::User, "goal"),
+            round(origin(&settings), Some("Look first.")),
+            round("another-service".into(), None),
+            Message::text(Role::Assistant, "Half of it is done."),
+            Message::text(Role::User, "Go on"),
+        ];
+        request_body(&settings, &messages, Api::Chat)["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "assistant")
+            .map(|message| message["reasoning_content"].clone())
+            .collect::<Vec<_>>()
+    };
+    for (provider, model) in [
+        (Provider::DeepSeek, "deepseek-v4-pro"),
+        (Provider::Moonshot, "kimi-k2.5"),
+        (Provider::Moonshot, "kimi-k3"),
+    ] {
+        assert_eq!(
+            thinking(provider, model, None),
+            [json!("Look first."), json!(""), json!("")],
+            "{model}"
+        );
+    }
+    // Nothing is made up for a model that does not think, or for a service that has not
+    // asked.
+    for (provider, model, level) in [
+        (
+            Provider::DeepSeek,
+            "deepseek-v4-pro",
+            Some(ReasoningEffort::Off),
+        ),
+        (Provider::SiliconFlow, "deepseek-ai/DeepSeek-V4-Pro", None),
+    ] {
+        assert_eq!(
+            thinking(provider, model, level),
+            [json!("Look first."), Value::Null, Value::Null],
+            "{provider:?}"
+        );
+    }
+}

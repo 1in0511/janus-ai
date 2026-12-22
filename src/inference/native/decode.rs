@@ -440,6 +440,13 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
             if let Some(s) = delta["encrypted_content"].as_str() {
                 patch(&mut patches, "/0/encrypted_content".into(), json!(s), true);
             }
+            // The name vLLM, Groq, Together and Cerebras give thinking, and take it back
+            // under.
+            if let Some(s) = delta["reasoning"].as_str().filter(|s| !s.is_empty())
+                && !delta["reasoning_content"].is_string()
+            {
+                patch(&mut patches, "/0/reasoning".into(), json!(s), true);
+            }
             if let Some(blocks) = delta["content"].as_array() {
                 let mut n = state["blocks"].as_u64().unwrap_or(0);
                 for block in blocks {

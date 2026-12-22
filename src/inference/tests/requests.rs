@@ -302,6 +302,99 @@ fn only_a_complaint_about_the_thinking_itself_takes_it_out() {
 }
 
 #[test]
+fn a_service_that_asks_for_the_thinking_behind_every_answer_is_given_it() {
+    let reply = r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"answered"},"finish_reason":"stop"}]}"#;
+    // How DeepSeek and Kimi say it.
+    let complaints = [
+        r#"{"error":{"message":"The `reasoning_content` in the thinking mode must be passed back to the API.","type":"invalid_request_error"}}"#,
+        r#"{"error":{"message":"thinking is enabled but reasoning_content is missing in assistant tool call message at index 1","type":"invalid_request_error"}}"#,
+    ];
+    for (index, complaint) in complaints.into_iter().enumerate() {
+        let (mut settings, server) = scripted_service(vec![
+            ("400 Bad Request", "application/json", complaint),
+            ("200 OK", "application/json", reply),
+            ("200 OK", "application/json", reply),
+        ]);
+        // A gateway's own name for the model says nothing of what is behind it.
+        settings.model = format!("house-model-{index}");
+        let mut history = thinking_history().to_vec();
+        history.extend([
+            Message::text(Role::Assistant, "an answer of another model"),
+            Message::text(Role::User, "third question"),
+        ]);
+        for _ in 0..2 {
+            run_request(stream_chat(&settings, &history, |_| {}, |_| {})).unwrap();
+        }
+        let thinking: Vec<Vec<Value>> = server
+            .join()
+            .unwrap()
+            .iter()
+            .map(|request| {
+                let body: Value =
+                    serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+                body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|message| message["role"] == "assistant")
+                    .map(|message| message["reasoning_content"].clone())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(thinking[0], [Value::Null, Value::Null]);
+        // What was thought goes back, and that nothing was is said; the next request does
+        // so from the start.
+        for request in &thinking[1..] {
+            assert_eq!(request[..], [json!("thought it over"), json!("")]);
+        }
+    }
+}
+
+#[test]
+fn a_service_that_refuses_thinking_under_its_own_name_for_it_is_asked_without_it() {
+    use crate::domain::transcript::{RecordedCall, RecordedTurn, Replay};
+    let mut settings = Settings::default();
+    settings.connection.base_url = "https://gateway.example/v1".into();
+    settings.connection.model = "named-reasoning-fixture".into();
+    let mut round = Message::text(Role::Assistant, "");
+    round.replay = Some(Replay {
+        turn: RecordedTurn {
+            origin: Some(crate::inference::protocol::origin(&settings)),
+            text: String::new(),
+            calls: vec![RecordedCall {
+                index: 0,
+                id: "call_1".into(),
+                name: "read_file".into(),
+                arguments: "{}".into(),
+            }],
+            output: vec![
+                json!({"janus_provider_output":[{"role":"assistant","reasoning":"Look first."}]}),
+            ],
+            reasoning: None,
+        },
+        results: vec!["contents".into()],
+    });
+    let body = crate::inference::request_body(&settings, &[round]);
+    let retried = |error: &str| {
+        let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+        let sent = codec.request(&settings, &body).unwrap();
+        assert_eq!(sent.body["messages"][0]["reasoning"], "Look first.");
+        codec.retry(&settings, &body, 400, error).unwrap()
+    };
+    let again = retried(
+        "messages.0.assistant.reasoning: property 'messages.0.assistant.reasoning' is unsupported",
+    )
+    .unwrap();
+    assert!(
+        again.body["messages"][0].get("reasoning").is_none(),
+        "{}",
+        again.body
+    );
+    // The thinking level is another field.
+    assert!(retried("Unsupported parameter: 'reasoning_effort'").is_none());
+}
+
+#[test]
 fn a_refusal_is_kept_only_once_going_without_it_worked() {
     let reply = "data: {\"choices\":[{\"delta\":{\"content\":\"answered\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
     let refusal = r#"{"error":{"message":"property 'stream_options' is unsupported","type":"invalid_request_error"}}"#;

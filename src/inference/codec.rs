@@ -53,6 +53,7 @@ impl Codec {
         if refused.output {
             connection.default_output = None;
         }
+        connection.wants_thinking = refused.bare;
         Ok(Self {
             api,
             retried: false,
@@ -136,7 +137,7 @@ impl Codec {
             .body
             .get_mut("messages")
             .and_then(Value::as_array_mut);
-        let mut thinking = false;
+        let (mut thinking, mut bare) = (false, false);
         for message in messages
             .into_iter()
             .flatten()
@@ -144,12 +145,18 @@ impl Codec {
         {
             if self.refused.thinking {
                 message.remove("reasoning_content");
+                message.remove("reasoning");
             }
-            thinking |= message.contains_key("reasoning_content");
+            let thought = message.contains_key("reasoning_content");
+            thinking |= thought || message.contains_key("reasoning");
+            bare |= self.api == Api::Chat
+                && !thought
+                && message.get("role").is_some_and(|role| role == "assistant");
         }
         self.sent = Sent {
             usage: request.body.get("stream_options").is_some(),
             thinking,
+            bare,
             display: request.body.pointer("/thinking/display").is_some(),
         };
         self.state = json!({"api":self.api,"retried":self.retried});
@@ -232,10 +239,14 @@ impl Codec {
             usage: self.refused.usage
                 || self.sent.usage && refuses_field(&detail, "stream_options"),
             thinking: self.refused.thinking
-                || self.sent.thinking && refuses_field(&detail, "reasoning_content"),
+                || self.sent.thinking
+                    && (refuses_field(&detail, "reasoning_content")
+                        || refuses(&detail, names_reasoning)),
             bound: self.refused.bound || detail.contains("bound to a different conversation"),
             // A gateway that does not know the summary of Claude's thinking asked for.
             display: self.refused.display || self.sent.display && refuses_field(&detail, "display"),
+            // A service that will not have an answer back without the thinking behind it.
+            bare: self.refused.bare || self.sent.bare && asks_for(&detail, "reasoning_content"),
             // A limit the service will not take, one that with the request exceeds the
             // model's window, a rate limit counting it or a balance that cannot cover
             // it, is left to the service's own default.
@@ -257,6 +268,7 @@ impl Codec {
             if refused.output {
                 self.connection.default_output = None;
             }
+            self.connection.wants_thinking = refused.bare;
             return self.request(settings, body).map(Some);
         }
         let unsupported = matches!(status, 404 | 405 | 501)
@@ -423,6 +435,8 @@ struct Refused {
     bound: bool,
     /// The summary of Claude's thinking asked for.
     display: bool,
+    /// Earlier replies handed back without the thinking behind them.
+    bare: bool,
 }
 
 /// The optional fields a request carried.
@@ -430,6 +444,8 @@ struct Refused {
 struct Sent {
     usage: bool,
     thinking: bool,
+    /// An earlier reply went without the thinking behind it.
+    bare: bool,
     display: bool,
 }
 
@@ -439,6 +455,10 @@ struct Sent {
 /// DeepSeek does for thinking it was not handed back, is not a refusal, nor is a
 /// mention elsewhere, such as in the echoed request of an unrelated complaint.
 fn refuses_field(detail: &str, field: &str) -> bool {
+    refuses(detail, |part| part.contains(field))
+}
+
+fn refuses(detail: &str, names: impl Fn(&str) -> bool) -> bool {
     const REFUSING: [&str; 12] = [
         "extra",
         "not permitted",
@@ -453,15 +473,34 @@ fn refuses_field(detail: &str, field: &str) -> bool {
         "不允许",
         "多余",
     ];
-    const ASKING: [&str; 6] = ["missing", "required", "must be", "缺少", "必须", "必填"];
-    detail
-        .split([';', '\n'])
-        .flat_map(|part| part.split("},"))
+    parts(detail).filter(|part| names(part)).any(|part| {
+        REFUSING.iter().any(|word| part.contains(word)) && !ASKING.iter().any(|w| part.contains(w))
+    })
+}
+
+/// The words with which a service asks for a field rather than refusing it.
+const ASKING: [&str; 6] = ["missing", "required", "must be", "缺少", "必须", "必填"];
+
+/// Whether an error asks for `field`: "must be passed back to the API", "is missing in
+/// the assistant message".
+fn asks_for(detail: &str, field: &str) -> bool {
+    parts(detail)
         .filter(|part| part.contains(field))
-        .any(|part| {
-            REFUSING.iter().any(|word| part.contains(word))
-                && !ASKING.iter().any(|word| part.contains(word))
-        })
+        .any(|part| ASKING.iter().any(|word| part.contains(word)))
+}
+
+fn parts(detail: &str) -> impl Iterator<Item = &str> {
+    detail.split([';', '\n']).flat_map(|part| part.split("},"))
+}
+
+/// Whether the field `reasoning` is named, in quotes or at the end of a path, rather than
+/// `reasoning_effort` or thinking in general.
+fn names_reasoning(part: &str) -> bool {
+    part.match_indices("reasoning").any(|(at, word)| {
+        part[..at].ends_with(['\'', '"', '`', '.'])
+            && !part[at + word.len()..]
+                .starts_with(|next: char| next.is_alphanumeric() || matches!(next, '_' | '.'))
+    })
 }
 
 /// What services refused, by session key: a service, model and account.

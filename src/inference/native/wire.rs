@@ -173,6 +173,7 @@ pub(crate) fn request(
     let mut system = Vec::new();
     let mut turn = 0;
     let binds = api == Api::Anthropic && binding::binds(service);
+    let wants_thinking = api == Api::Chat && wants_thinking(service);
     let mut names = std::collections::BTreeMap::new();
     for message in messages {
         let role = &message["role"];
@@ -235,10 +236,18 @@ pub(crate) fn request(
                         m[key] = json!(items.into_iter().map(|(_, v)| v).collect::<Vec<_>>());
                     }
                 }
+                // The same thinking twice, once in blocks a service may have signed.
+                if m["reasoning_details"]
+                    .as_array()
+                    .is_some_and(|details| !details.is_empty())
+                {
+                    m.as_object_mut().unwrap().remove("reasoning");
+                }
                 // Mistral and Groq refuse fields they do not know: they get back only
                 // the thinking they wrote themselves, never another service's.
                 let strict = matches!(service.provider, Provider::Mistral | Provider::Groq);
                 let preserve = !opaque.is_empty()
+                    || service.wants_thinking
                     || !strict
                         && (service.provider != Provider::OpenAi
                             || ["deepseek", "kimi", "glm", "qwen"]
@@ -246,6 +255,11 @@ pub(crate) fn request(
                                 .any(|s| service.model.to_ascii_lowercase().contains(s)));
                 if !preserve {
                     m.as_object_mut().unwrap().remove("reasoning_content");
+                }
+                // An answer another model wrote came without its thinking: that there was
+                // none is said, not left out.
+                if wants_thinking && role == "assistant" && !m["reasoning_content"].is_string() {
+                    m["reasoning_content"] = json!("");
                 }
                 // Mistral's models refuse a user message straight after tool results,
                 // as the pictures a tool returned are sent: a word from the assistant
@@ -659,6 +673,17 @@ fn mark_cache_tail(messages: &mut Value) {
     }) {
         block["cache_control"] = json!({"type":"ephemeral"});
     }
+}
+
+/// Whether the service refuses, while the model thinks, a conversation in which an answer
+/// comes without the thinking behind it, as DeepSeek and Kimi do.
+fn wants_thinking(service: &ModelService) -> bool {
+    service.wants_thinking
+        || matches!(service.provider, Provider::DeepSeek | Provider::Moonshot)
+            && reasoning::profile(service).is_some_and(|profile| {
+                let level = service.reasoning.get(&service.model).copied();
+                profile.select(level) != reasoning::ReasoningEffort::Off
+            })
 }
 
 /// Whether the service takes PDFs as they are; for the others Janus sends their text.
