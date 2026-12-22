@@ -6,7 +6,7 @@
 //! where they come from; `JANUS_TRAJECTORIES` names the file made from them.
 use super::*;
 use crate::{
-    agent::context::Cache,
+    agent::context::{Cache, body_tokens},
     domain::transcript::{RecordedCall, Replay},
 };
 use janus_context::CachePrice;
@@ -291,14 +291,24 @@ fn round(step: &Recorded) -> Message {
     }
 }
 
+/// What a summary takes, and what a token of it costs next to one of the input.
+const SUMMARY_TOKENS: usize = 2_500;
+const OUTPUT_PRICE: f64 = 5.;
+
 /// The whole conversation, never shortened: what the frames are compared with. With
 /// `pauses`, the service has forgotten a request by the time the next one comes.
+///
+/// With a `limit` it is the other usual way: a request that would take more is preceded by
+/// a call that sums up everything so far, and the conversation goes on from the user's
+/// messages and that summary. What a summary would say is not known, so it counts as
+/// holding nothing word for word.
 fn append_only(
     chat: &[Asked],
     base: &Message,
     settings: &Settings,
     tools: usize,
     pauses: bool,
+    limit: Option<usize>,
 ) -> Totals {
     let mut meter = Meter::default();
     let mut messages = vec![base.clone()];
@@ -308,7 +318,20 @@ fn append_only(
         }
         messages.push(Message::text(Role::User, asked.text.clone()));
         for step in asked.rounds.iter().map(Some).chain([None]) {
-            let body = inference::request_body(settings, &messages);
+            let mut body = inference::request_body(settings, &messages);
+            if limit.is_some_and(|limit| tools + body_tokens(&body) > limit) {
+                messages.push(Message::text(Role::User, "Sum up the work so far."));
+                body = inference::request_body(settings, &messages);
+                meter.call(tools, body["messages"].as_array().unwrap(), &[], &[]);
+                for cost in &mut meter.totals.cost {
+                    *cost += SUMMARY_TOKENS as f64 * OUTPUT_PRICE;
+                }
+                messages.pop();
+                let summary = "summary ".repeat(SUMMARY_TOKENS / 2);
+                messages.retain(|m| m.role != Role::Assistant && m.content != summary);
+                messages.push(Message::text(Role::User, summary));
+                body = inference::request_body(settings, &messages);
+            }
             let body = body["messages"].as_array().unwrap();
             meter.call(
                 tools,
@@ -592,7 +615,7 @@ fn frames_cost_less_than_sending_everything_and_keep_what_is_quoted_in_view() {
         (32_000, true, [50., 35.], 90.),
     ] {
         settings.connection.context_window_tokens = window;
-        let whole = append_only(&chat, &base, &settings, tools, pauses);
+        let whole = append_only(&chat, &base, &settings, tools, pauses, None);
         for (i, most) in [(0, marks), (3, auto)] {
             let framed = frames(&chat, &base, &settings, tools, &RATES[i], pauses);
             let cost = framed.cost[i] * 100. / whole.cost[i];
@@ -719,9 +742,22 @@ fn recorded_runs_through_the_frames() {
             );
             let (settings, base) = (&settings, &base);
             let whole = across(chats, |chat| {
-                append_only(chat, base, settings, tools, pauses)
+                append_only(chat, base, settings, tools, pauses, None)
             });
             println!("  {:14}  {}", "everything", whole.line());
+            let window = settings.connection.context_window_tokens as usize;
+            let summed = across(chats, |chat| {
+                append_only(chat, base, settings, tools, pauses, Some(window * 85 / 100))
+            });
+            let costs: Vec<String> = (summed.cost.iter().zip(whole.cost))
+                .map(|(summed, whole)| format!("{:.1}%", summed * 100. / whole))
+                .collect();
+            println!(
+                "  {:14}  {}  cost {}",
+                "with summaries",
+                summed.line(),
+                costs.join(" ")
+            );
             for (i, rate) in RATES.iter().enumerate() {
                 let framed = across(chats, |chat| {
                     frames(chat, base, settings, tools, rate, pauses)
