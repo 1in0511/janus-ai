@@ -381,19 +381,17 @@ fn apply_patch(root: &mut Value, patch: &crate::inference::wire_types::OpaquePat
             "协议历史增量必须是文本",
             "The protocol history delta must be text"
         ))?;
-        let value = object.entry(key).or_insert_with(|| json!(""));
-        let mut text = value
-            .as_str()
-            .ok_or(t!(
+        let Value::String(text) = object.entry(key).or_insert_with(|| json!("")) else {
+            return Err(t!(
                 "协议历史增量类型无效",
                 "The protocol history delta type is not valid"
-            ))?
-            .to_owned();
+            )
+            .into());
+        };
         if text.len() + suffix.len() > 4_194_304 {
             return Err(t!("协议历史超过限制", "The protocol history is over the limit").into());
         }
         text.push_str(suffix);
-        *value = json!(text);
     } else {
         object.insert(key.clone(), patch.value.clone());
     }
@@ -538,4 +536,35 @@ fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
             "The model protocol returned an invalid format: {e}"
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_delta_is_added_to_the_text_so_far_without_copying_it() {
+        // A model writes a file of a megabyte in tens of thousands of deltas.
+        let mut history = json!({});
+        let delta = crate::inference::wire_types::OpaquePatch {
+            path: "/1/_input_json".into(),
+            value: json!("twenty bytes of text"),
+            append: true,
+        };
+        let mut sizes = std::collections::BTreeSet::new();
+        for _ in 0..10_000 {
+            apply_patch(&mut history, &delta).unwrap();
+            let Value::String(text) = &history["1"]["_input_json"] else {
+                panic!("{history}");
+            };
+            sizes.insert(text.capacity());
+        }
+        let text = history["1"]["_input_json"].as_str().unwrap();
+        assert_eq!(text, "twenty bytes of text".repeat(10_000));
+        // Its room grows by doubling; a copy has only the room its text takes.
+        assert!(sizes.len() < 40, "copied {} times", sizes.len());
+        // What is not text takes no delta.
+        history["1"]["_input_json"] = json!({"path":"a.txt"});
+        assert!(apply_patch(&mut history, &delta).is_err());
+    }
 }
