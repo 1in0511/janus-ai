@@ -302,6 +302,21 @@ fn a_folded_call_says_what_it_did_and_what_came_of_it() {
         ),
         (
             "run_command",
+            json!({"command": "grep -rn timeout src/net/a.rs src"}),
+            json!({"stdout": "src/net/a.rs:3:let timeout = self.limits.timeout;\nsrc/net/a.rs:9:timeout\nsrc/main.rs:12: // see https://example.com/a/b.html\nsrc/main.rs:40:5: x\ntests\\net.rs:1:and/or 1/2 e.g. a.b\nBuild.toml\n", "stderr": "", "exit_code": 0}),
+            "`grep -rn timeout src/net/a.rs src` -> exit 0: 6 lines; files: src/main.rs, tests\\net.rs, Build.toml",
+        ),
+        (
+            "run_command",
+            json!({"command": "find . -name '*.rs'"}),
+            json!({"stdout": (0..40).map(|i| format!("./src/module_{i}/lib.rs\n")).collect::<String>(), "stderr": "", "exit_code": 0}),
+            "`find . -name '*.rs'` -> exit 0: 40 lines; files: ./src/module_0/lib.rs, \
+             ./src/module_1/lib.rs, ./src/module_2/lib.rs, ./src/module_3/lib.rs, \
+             ./src/module_4/lib.rs, ./src/module_5/lib.rs, ./src/module_6/lib.rs, \
+             ./src/module_7/lib.rs, ./src/module_8/lib.rs, ./src/module_9/lib.rs, …",
+        ),
+        (
+            "run_command",
             json!({"command": "sleep 900"}),
             json!({"stdout": "", "stderr": "", "timed_out": true, "exit_code": null}),
             "`sleep 900` -> timed out",
@@ -346,7 +361,8 @@ fn a_folded_call_says_what_it_did_and_what_came_of_it() {
 #[test]
 fn labels_stay_short_and_whole_whatever_the_call_held() {
     let long = "很长的参数😀 ".repeat(500);
-    let result = json!({"error": long, "stdout": long, "stderr": long, "exit_code": 3,
+    let files: String = (0..900).map(|i| format!("a/b{i}.rs:{i}: 错误\n")).collect();
+    let result = json!({"error": long, "stdout": long, "stderr": files, "exit_code": 3,
         "matches": (0..5).map(|i| json!({"path": format!("{i}/{long}"), "line": i})).collect::<Vec<_>>()});
     for name in [
         "read_file",
