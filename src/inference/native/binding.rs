@@ -18,6 +18,10 @@ pub(crate) const PREFIX: &str = "janus_prefix";
 const AFTER: &str = "janus_after";
 /// Marks, while a request is built, an assistant message with its own record.
 pub(super) const MARK: &str = "_janus_prefix";
+/// Marks a message that ends a part of the conversation the next requests begin with
+/// again, as the user's request does while the labels after it change. No service is sent
+/// the mark: those that cache a request only up to marks of their own get one there.
+pub(crate) const CACHE_POINT: &str = "_janus_cache_point";
 
 /// Whether the replies of `service` are checked this way. The other models take all their
 /// thinking back wherever it stands, and those that think within a budget refuse a tool

@@ -43,6 +43,15 @@ fn a_pdf_is_estimated_by_its_pages_not_its_size() {
 }
 
 #[test]
+fn a_message_marked_for_the_cache_is_no_larger() {
+    let mut body = json!({"messages":[{"role":"user","content":"Add tests."}]});
+    let plain = budget::request_size(&body);
+    body["messages"][0][crate::inference::CACHE_POINT] = json!(true);
+    let marked = budget::request_size(&body);
+    assert_eq!((marked.tokens, marked.bytes), (plain.tokens, plain.bytes));
+}
+
+#[test]
 fn the_workspace_frame_carries_no_redundant_framing_and_no_empty_headings() {
     use crate::domain::{Message, Role, Settings};
     let root = tempfile::tempdir().unwrap();

@@ -1,5 +1,6 @@
 //! Built-in provider wire formats, model discovery and reasoning policies.
 pub(super) mod binding;
+pub(super) mod cache;
 pub(super) mod claude;
 pub(super) mod decode;
 pub(super) mod discovery;

@@ -85,6 +85,8 @@ struct Loop {
     service: Service,
     request: String,
     rounds: Vec<Round>,
+    /// The messages that end a cached part, by their place.
+    points: Vec<usize>,
     sent: usize,
     refusals: usize,
 }
@@ -101,6 +103,7 @@ impl Loop {
             service: Service::default(),
             request: "Read the files.".into(),
             rounds: Vec::new(),
+            points: Vec::new(),
             sent: 0,
             refusals: 0,
         }
@@ -115,6 +118,9 @@ impl Loop {
             let id = format!("toolu-{n}");
             messages.push(json!({"role":"assistant","content":"","tool_calls":[{"id":id,"type":"function","function":{"name":"read","arguments":"{}"}}]}));
             messages.push(json!({"role":"tool","tool_call_id":id,"content":result}));
+        }
+        for &point in &self.points {
+            messages[point][crate::inference::CACHE_POINT] = json!(true);
         }
         let history: Vec<Value> = self
             .rounds
@@ -198,6 +204,21 @@ fn thinking_written_after_a_fold_goes_back_and_what_was_written_before_it_does_n
     work.fold(3);
     assert_eq!(work.round(), [false, false, false]);
     assert_eq!(work.round(), [false, false, false, true]);
+    assert_eq!(work.refusals, 0);
+}
+
+#[test]
+fn cache_points_that_move_with_every_request_cost_no_thinking() {
+    let mut work = Loop::new("cache points", "claude-opus-5-6");
+    for n in 0..5 {
+        // The request, and the last result of the round before.
+        work.points = vec![1, 2 * n + 1];
+        assert_eq!(work.round(), vec![true; n]);
+    }
+    work.points = vec![1];
+    work.fold(2);
+    assert_eq!(work.round(), [false, false]);
+    assert_eq!(work.round(), [false, false, true]);
     assert_eq!(work.refusals, 0);
 }
 

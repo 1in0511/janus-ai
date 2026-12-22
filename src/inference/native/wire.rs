@@ -1,5 +1,5 @@
 use crate::inference::native::{
-    binding,
+    binding, cache,
     model::{Api, ModelService, Provider},
     reasoning,
 };
@@ -182,6 +182,7 @@ pub(crate) fn request(
     for message in messages {
         let role = &message["role"];
         let content = &message["content"];
+        let point = message[binding::CACHE_POINT] == true;
         if role == "system" && api != Api::Chat && api != Api::Ollama {
             if let Some(s) = content.as_str() {
                 system.push(s.to_owned());
@@ -223,6 +224,7 @@ pub(crate) fn request(
                         }
                     }
                 }
+                m.as_object_mut().unwrap().remove(binding::CACHE_POINT);
                 sign_chat_calls(service, &mut m, &extras);
                 for key in ["content", "reasoning_details"] {
                     if let Some(items) = m[key].as_object() {
@@ -345,6 +347,9 @@ pub(crate) fn request(
                 if blocks.is_empty() {
                     continue;
                 }
+                if point {
+                    cache::mark(&mut blocks);
+                }
                 if let Some(previous) = output.last_mut().filter(|m: &&mut Value| m["role"] == role)
                 {
                     // A reply that joins another message was not written there.
@@ -456,6 +461,7 @@ pub(crate) fn request(
                     }
                 }
                 m["content"] = json!(texts.join("\n\n"));
+                m.as_object_mut().unwrap().remove(binding::CACHE_POINT);
                 if !images.is_empty() {
                     m["images"] = json!(images);
                 }
@@ -531,13 +537,14 @@ pub(crate) fn request(
             b
         }
         Api::Anthropic => {
+            // One mark closes the stable tools + system prefix, so every request of the
+            // conversation reads it from the cache.
+            let marks = cache::MARKS - usize::from(!system.is_empty());
+            cache::mark_end(&mut output, marks);
             let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"max_tokens":service.max_output_tokens.or_else(|| default_output(service, Api::Anthropic)).unwrap_or(8192)});
             if !system.is_empty() {
-                // Claude caches only up to explicit breakpoints. One closes the stable
-                // tools + system prefix, so every request of the conversation reads it.
-                b["system"] = json!([{"type":"text","text":system.join("\n\n"),"cache_control":{"type":"ephemeral"}}]);
+                b["system"] = json!([{"type":"text","text":system.join("\n\n"),"cache_control":cache::ephemeral()}]);
             }
-            mark_cache_tail(&mut b["messages"]);
             b
         }
         Api::Gemini => {
@@ -639,27 +646,6 @@ pub(crate) fn request(
             Framing::Sse
         },
     })
-}
-
-/// Put a moving Claude cache breakpoint on the last block of the conversation. The tool
-/// loop appends each round to an unchanged prefix, so the next round reads everything up
-/// to here from the cache and pays full price only for what it adds. Thinking blocks
-/// cannot carry a breakpoint, and an empty text block is rejected with one.
-fn mark_cache_tail(messages: &mut Value) {
-    let Some(blocks) = messages
-        .as_array_mut()
-        .and_then(|m| m.last_mut())
-        .and_then(|m| m["content"].as_array_mut())
-    else {
-        return;
-    };
-    if let Some(block) = blocks.iter_mut().rev().find(|b| match b["type"].as_str() {
-        Some("text") => b["text"].as_str().is_some_and(|t| !t.is_empty()),
-        Some("image" | "document" | "tool_result" | "tool_use") => true,
-        _ => false,
-    }) {
-        block["cache_control"] = json!({"type":"ephemeral"});
-    }
 }
 
 /// Whether the service takes PDFs as they are; for the others Janus sends their text.

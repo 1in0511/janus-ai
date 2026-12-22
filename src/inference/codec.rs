@@ -131,6 +131,11 @@ impl Codec {
         {
             thinking.remove("display");
         }
+        let own = settings.request_parameters().ok().flatten();
+        let own = own.unwrap_or_default();
+        if let Some(cache) = own.get("cache_control") {
+            native::cache::follow(&mut request.body, cache);
+        }
         // What these models say between their calls comes as thinking, and among a summary
         // of it nothing tells the two apart. A reader is shown the notes instead, unless
         // the service's own parameters say how it thinks.
@@ -138,9 +143,7 @@ impl Codec {
             && native::claude::writes_updates(&self.connection.model)
             && request.body.get("tools").is_some()
             && request.body.pointer("/thinking/display").is_some()
-            && settings
-                .request_parameters()
-                .is_ok_and(|own| own.is_none_or(|own| !own.contains_key("thinking")));
+            && !own.contains_key("thinking");
         if updates {
             request.body["thinking"]["display"] = json!("updates");
         }
