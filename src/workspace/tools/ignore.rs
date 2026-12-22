@@ -1,6 +1,7 @@
-//! The workspace's `.gitignore` files, so searches skip what the project leaves out of
-//! its repository (build output, dependencies, caches) the way `git grep` would: the
-//! root's and those of the folders below it, each for what is under its own folder.
+//! What Git leaves out of the workspace's repository (build output, dependencies, caches),
+//! so searches skip it the way `git grep` would: what the `.gitignore` files of the root
+//! and of the folders below it say, each for what is under its own folder, what a
+//! repository's `.git/info/exclude` says, and what the user's own Git settings do.
 //! Patterns follow Git's rules for the common cases: `!` takes a path back, a trailing
 //! `/` means directories only, and a `/` elsewhere anchors the pattern to the folder of
 //! its file.
@@ -12,7 +13,7 @@ use std::{
     sync::Arc,
 };
 
-/// A `.gitignore` larger than this is not read.
+/// Rules past this many bytes of a file are not read.
 const MAX_BYTES: u64 = 64 * 1024;
 
 /// Git ignores case where the file system does, as on macOS and Windows by default.
@@ -30,24 +31,58 @@ struct Rule {
     anchored: bool,
 }
 
-/// The `.gitignore` files that apply in a folder, outermost first, each with its
-/// folder: `/`-separated from the workspace root, empty for the root.
+/// The rules that apply in a folder, the weakest first, each file's with the folder it is
+/// for: `/`-separated from the workspace root, empty for the root.
 #[derive(Clone, Default)]
 pub(super) struct Ignores(Arc<Vec<(String, Arc<Ignored>)>>);
 
 impl Ignores {
-    /// Those of the folders above `path`, the workspace root included: what applies to
-    /// `path` itself, before its own `.gitignore` is added by `within`.
-    pub(super) fn above(dir: &Dir, path: &Path) -> Self {
+    /// What the user's Git leaves out in every repository.
+    pub(super) fn of_user() -> Self {
+        // Tests find their files whatever the developer's own Git leaves out.
+        let home = janus::paths::home_directory().filter(|_| !cfg!(test));
+        home.map(|home| Self::of_home(&home)).unwrap_or_default()
+    }
+
+    /// The file that `core.excludesFile` names in the Git settings in `home`, or the one
+    /// Git reads where they name none.
+    pub(super) fn of_home(home: &Path) -> Self {
+        let settings = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".config"));
+        // Git reads the XDG file first, so `~/.gitconfig` wins.
+        let named = [settings.join("git/config"), home.join(".gitconfig")]
+            .iter()
+            .filter_map(|file| excludes_file(&read_outside(file)?))
+            .next_back();
+        let file = match named {
+            Some(name) => match name.strip_prefix("~/") {
+                Some(name) => home.join(name),
+                None => PathBuf::from(name),
+            },
+            None => settings.join("git/ignore"),
+        };
+        let rules = match file.is_absolute() {
+            true => read_outside(&file),
+            false => None,
+        };
+        let rules = rules.map(|text| (String::new(), Arc::new(Ignored::parse(&text))));
+        Self(Arc::new(rules.into_iter().collect()))
+    }
+
+    /// These and those of the folders above `path`, the workspace root included: what
+    /// applies to `path` itself, before its own rules are added by `within`.
+    pub(super) fn above(self, dir: &Dir, path: &Path) -> Self {
         let parts: Vec<_> = path
             .components()
             .filter(|part| matches!(part, Component::Normal(_)))
             .collect();
         let Some((_, folders)) = parts.split_last() else {
-            return Self::default();
+            return self;
         };
         let mut folder = PathBuf::new();
-        let mut ignores = Self::default().within(dir, &folder);
+        let mut ignores = self.within(dir, &folder);
         for part in folders {
             folder.push(part);
             ignores = ignores.within(dir, &folder);
@@ -55,14 +90,21 @@ impl Ignores {
         ignores
     }
 
-    /// These and the `.gitignore` of the folder `path`, if it has one: what applies
-    /// to the entries in it.
+    /// These and those of the folder `path`, if it has any: what applies to the entries
+    /// in it. A repository's own exclude file counts less than its `.gitignore`.
     pub(super) fn within(&self, dir: &Dir, path: &Path) -> Self {
-        let Some(rules) = Ignored::load(dir, &path.join(".gitignore")) else {
+        let own: Vec<_> = [".git/info/exclude", ".gitignore"]
+            .iter()
+            .filter_map(|name| Ignored::load(dir, &path.join(name)))
+            .collect();
+        if own.is_empty() {
             return self.clone();
-        };
+        }
         let mut all = (*self.0).clone();
-        all.push((relative(path), Arc::new(rules)));
+        all.extend(
+            own.into_iter()
+                .map(|rules| (relative(path), Arc::new(rules))),
+        );
         Self(Arc::new(all))
     }
 
@@ -101,16 +143,55 @@ pub(super) struct Ignored {
     rules: Vec<Rule>,
 }
 
+/// The start of a file of rules or settings as text; none when it is no file.
+fn read(file: cap_std::fs::File) -> Option<String> {
+    let mut bytes = Vec::new();
+    file.metadata().ok().filter(|metadata| metadata.is_file())?;
+    file.take(MAX_BYTES).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The same for one of the user's own files, wherever it is.
+fn read_outside(path: &Path) -> Option<String> {
+    let file = crate::workspace::open_any_to_read(path).ok()?;
+    read(cap_std::fs::File::from_std(file))
+}
+
+/// The value of `core.excludesFile` in a file of Git settings, the last if there are more.
+fn excludes_file(settings: &str) -> Option<String> {
+    let (mut within, mut found) = (false, None);
+    for line in settings.lines() {
+        let mut line = line.trim();
+        if let Some(section) = line.strip_prefix('[') {
+            let (name, rest) = section.split_once(']').unwrap_or((section, ""));
+            within = name.trim().eq_ignore_ascii_case("core");
+            line = rest.trim_start();
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !within || !key.trim().eq_ignore_ascii_case("excludesfile") {
+            continue;
+        }
+        let (mut path, mut quoted) = (String::new(), false);
+        let mut characters = value.trim().chars();
+        while let Some(character) = characters.next() {
+            match character {
+                '"' => quoted = !quoted,
+                '\\' => path.extend(characters.next()),
+                '#' | ';' if !quoted => break,
+                other => path.push(other),
+            }
+        }
+        found = Some(path.trim_end().to_owned());
+    }
+    found
+}
+
 impl Ignored {
-    /// The rules of the `.gitignore` at `file`; none when there is none, or it has none.
+    /// The rules of the file at `file`; none when there is none, or it has none.
     fn load(dir: &Dir, file: &Path) -> Option<Self> {
-        let mut text = String::new();
-        crate::workspace::open_to_read(dir, file)
-            .ok()
-            .filter(|file| file.metadata().is_ok_and(|m| m.is_file()))?
-            .take(MAX_BYTES)
-            .read_to_string(&mut text)
-            .ok()?;
+        let text = read(crate::workspace::open_to_read(dir, file).ok()?)?;
         Some(Self::parse(&text)).filter(|ignored| !ignored.rules.is_empty())
     }
 

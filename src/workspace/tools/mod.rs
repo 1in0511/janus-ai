@@ -5,6 +5,7 @@ mod ignore;
 pub(crate) mod image;
 mod journal;
 pub(crate) mod kept;
+mod page;
 mod patch;
 pub(super) mod search;
 mod transfer;
@@ -34,6 +35,22 @@ use std::path::Path;
 
 pub(super) const MAX_FILE_BYTES: usize = 1_048_576;
 pub(super) const MAX_OUTPUT_BYTES: usize = 65_536;
+
+/// Set when the request that a tool runs for is stopped. A tool that looks at much asks
+/// now and then, and ends early.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Stop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Stop {
+    #[cfg(test)]
+    pub(crate) fn set(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_set(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
 
 pub(crate) struct ToolResult {
     pub output: String,
@@ -269,7 +286,7 @@ impl Workspace {
             "create_skill" => authoring::skill(self, &args, &mut changes),
             "apply_patch" => patch::execute(self, &args, &mut changes),
             "move_path" | "copy_file" => transfer::execute(self, name, &args, &mut changes),
-            "glob_files" | "search_files" => search::execute(self, name, &args),
+            "glob_files" | "search_files" => search::execute(self, name, &args, &Stop::default()),
             "run_command" => Err(t!(
                 "命令工具必须通过异步执行入口调用",
                 "The command tool must be called through the asynchronous entry point"

@@ -136,14 +136,18 @@ pub(super) fn execute(
     }
     all.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     let total = all.len();
-    let entries: Vec<_> = all.into_iter().skip(offset).take(200).collect();
-    let next = offset + entries.len();
-    let mut page =
-        json!({"entries":entries,"offset":offset,"total_entries":total,"truncated":next<total});
-    if next < total {
-        page["next_page_arguments"] = json!({"path":relative,"offset":next});
+    let mut page = super::page::Page::of(200);
+    for entry in all.into_iter().skip(offset) {
+        if !page.add(entry) {
+            break;
+        }
     }
-    Ok(page)
+    let next = offset + page.entries.len();
+    let mut result = json!({"entries":page.entries,"offset":offset,"total_entries":total,"truncated":next<total});
+    if next < total {
+        result["next_page_arguments"] = json!({"path":relative,"offset":next});
+    }
+    Ok(result)
 }
 
 /// The text files in the folder at `path`, as the changes deleting them makes, so undo
