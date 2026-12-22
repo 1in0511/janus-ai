@@ -56,6 +56,18 @@ impl ToolResult {
             image: None,
         }
     }
+
+    /// Adds what the model is to know of the call to the result, after any note there.
+    pub(crate) fn add_note(&mut self, note: &str) {
+        if let Ok(Value::Object(mut fields)) = serde_json::from_str(&self.output) {
+            let note = match fields.get("note").and_then(Value::as_str) {
+                Some(there) => format!("{there} {note}"),
+                None => note.to_owned(),
+            };
+            fields.insert("note".into(), note.into());
+            self.output = Value::Object(fields).to_string();
+        }
+    }
 }
 
 pub(crate) fn arguments(source: &str) -> Result<Value, String> {

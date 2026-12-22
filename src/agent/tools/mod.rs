@@ -1,3 +1,4 @@
+mod calls;
 pub(crate) mod catalog;
 mod patch_text;
 
@@ -97,6 +98,10 @@ struct Inner {
     commands: std::sync::atomic::AtomicUsize,
     /// What sweeps between tool calls disabled, told with the next command's result.
     swept_meanwhile: Mutex<Vec<String>>,
+    /// What was read differently in this round's calls when they were given their tools'
+    /// names, by the name and arguments each is recorded and run with: told with its
+    /// result.
+    read_as: Mutex<std::collections::HashMap<(String, String), Vec<String>>>,
 }
 
 /// What the first command found: commands start, or why not and when that was seen.
@@ -192,6 +197,7 @@ impl SessionTools {
             watching: Default::default(),
             commands: Default::default(),
             swept_meanwhile: Mutex::default(),
+            read_as: Mutex::default(),
             workspace,
         }))
     }
@@ -486,25 +492,45 @@ impl SessionTools {
         names.retain(|name| self.offered(name));
         names
     }
-    /// Gives each call the name of the offered tool its model meant, where a server
-    /// passed a namespace or a format's markers on with the name, or the model changed
-    /// its case: such a call runs as meant and is replayed under the right name.
+    /// Gives each call the offered tool its model meant, and the arguments as that tool
+    /// takes them, where a server passed a namespace or a format's markers on with the
+    /// name, or the model changed its case or called another agent's tool: such a call
+    /// runs as meant, and is shown and replayed as it ran.
     pub(crate) fn resolve_names(&self, calls: &mut [crate::inference::ToolCall]) {
         let mut names = None;
+        let mut read_as = std::collections::HashMap::new();
         for call in calls {
-            if self.offered(&call.name) {
-                continue;
+            let written = call.name.clone();
+            if !self.offered(&call.name) {
+                let names = names.get_or_insert_with(|| self.offered_names());
+                let wanted = catalog::key(catalog::bare(&call.name));
+                let mut meant = names.iter().filter(|name| catalog::key(name) == wanted);
+                if let (Some(meant), None) = (meant.next(), meant.next()) {
+                    call.name = meant.clone();
+                }
             }
-            let names = names.get_or_insert_with(|| self.offered_names());
-            let wanted = catalog::key(catalog::bare(&call.name));
-            let mut meant = names.iter().filter(|name| catalog::key(name) == wanted);
-            if let (Some(meant), None) = (meant.next(), meant.next()) {
+            let args = crate::workspace::tools::arguments(&call.arguments).unwrap_or_default();
+            if let Some(meant) = self.meant(&call.name, &args) {
+                call.name = meant.tool.to_owned();
+                call.arguments = meant.args.to_string();
+                if !meant.notes.is_empty() {
+                    read_as.insert((call.name.clone(), call.arguments.clone()), meant.notes);
+                }
+            }
+            if call.name != written {
                 crate::trace::event(
-                    || json!({"event":"tool_name_resolved","written":call.name,"meant":meant}),
+                    || json!({"event":"tool_name_resolved","written":written,"meant":call.name}),
                 );
-                call.name = meant.clone();
             }
         }
+        *self.0.read_as.locked() = read_as;
+    }
+    /// The call of an offered built-in tool that a call as written means, where it is
+    /// another.
+    fn meant(&self, name: &str, args: &Value) -> Option<calls::Meant> {
+        // Commands run in a POSIX shell everywhere but in PowerShell on Windows.
+        let posix = !(cfg!(windows) && self.native_commands());
+        calls::meant(name, args, posix).filter(|meant| self.offered(meant.tool))
     }
     /// What a call to a tool this session does not offer is told: the tool it may have
     /// meant, and the tools there are.
@@ -514,7 +540,7 @@ impl SessionTools {
             "这个对话没有名为 {name} 的工具。",
             "This chat has no tool named {name}."
         );
-        if let Some(meant) = catalog::counterpart(name).filter(|m| names.iter().any(|n| n == m)) {
+        if let Some(meant) = calls::counterpart(name).filter(|m| names.iter().any(|n| n == m)) {
             message += &tf!("请改用 {meant}。", " Use {meant} instead.");
         }
         const SHOWN: usize = 40;
@@ -668,6 +694,42 @@ impl SessionTools {
         interaction: Option<&Interaction>,
         progress: impl FnMut(&str),
     ) -> ToolResult {
+        let mut notes = self
+            .0
+            .read_as
+            .locked()
+            .remove(&(name.to_owned(), source.to_owned()))
+            .unwrap_or_default();
+        // Another agent's tool, where `resolve_names` has not seen the call.
+        let meant = (!self.offered(name))
+            .then(|| crate::workspace::tools::arguments(source).unwrap_or_default())
+            .and_then(|args| self.meant(name, &args));
+        let (name, source) = match meant {
+            Some(meant) => {
+                notes.extend(meant.notes);
+                (meant.tool, std::borrow::Cow::Owned(meant.args.to_string()))
+            }
+            None => (name, source.into()),
+        };
+        let mut result = self
+            .run(name, &source, interaction, progress, &mut notes)
+            .await;
+        if !notes.is_empty() {
+            result.add_note(&notes.join(" "));
+        }
+        result
+    }
+
+    /// Runs a call by its tool's own name. What is changed about its arguments goes to
+    /// `notes`.
+    async fn run(
+        &self,
+        name: &str,
+        source: &str,
+        interaction: Option<&Interaction>,
+        progress: impl FnMut(&str),
+        notes: &mut Vec<String>,
+    ) -> ToolResult {
         let mut closed = self.0.closed.subscribe();
         if *closed.borrow() {
             return ToolResult::new(
@@ -753,18 +815,18 @@ impl SessionTools {
             },
             _ => false,
         };
-        // A command as a list of arguments, joined as a POSIX shell reads it: commands
-        // run in one everywhere but in PowerShell on Windows.
-        if matches!(name, "run_command" | "start_process")
-            && !(cfg!(windows) && self.native_commands())
-            && let Some(Value::Array(parts)) = args.get("command")
-            && let Some(line) = catalog::command_line(parts)
-        {
-            args["command"] = line.into();
+        // Read as meant and checked before it is shown for approval, so that what is
+        // approved is what runs, and nobody is asked about a call that cannot run.
+        let mut name = name;
+        if let Some(meant) = self.meant(name, &args) {
+            name = meant.tool;
+            args = meant.args;
+            notes.extend(meant.notes);
         }
-        // Fitted before it is shown for approval, so what is approved is what runs.
         if let Some(tool) = catalog::get(name) {
-            catalog::fit(&tool.parameters, &mut args);
+            if let Err(error) = calls::check(tool, &mut args, notes) {
+                return ToolResult::new(Err(error), Vec::new());
+            }
         } else if let Some(tool) = self.remote(name) {
             catalog::fit(&tool.definition["parameters"], &mut args);
         }
@@ -782,6 +844,14 @@ impl SessionTools {
                 .into()),
                 Vec::new(),
             );
+        }
+        // Nor about one that first has to read a folder's rules, and is then repeated.
+        if catalog::get(name).is_some() {
+            match self.scope(name, &args) {
+                Err(error) => return ToolResult::new(Err(error), Vec::new()),
+                Ok(Some(report)) => return ToolResult::new(Ok(report), Vec::new()),
+                Ok(None) => {}
+            }
         }
         if let Err(error) = self.approve(name, &args, local, interaction).await {
             return ToolResult::new(Err(error), Vec::new());
@@ -817,24 +887,6 @@ impl SessionTools {
             let mut result = ToolResult::new(result, Vec::new());
             result.image = image;
             return result;
-        }
-        let Some(tool) = catalog::get(name) else {
-            return ToolResult::new(
-                Err(tf!(
-                    "未知的工作区工具：{name}",
-                    "Unknown workspace tool: {name}"
-                )),
-                Vec::new(),
-            );
-        };
-        let checked = jsonschema::validator_for(&tool.parameters)
-            .map_err(|e| e.to_string())
-            .and_then(|schema| schema.validate(&args).map_err(|e| e.to_string()))
-            .and_then(|_| self.scope(name, &args));
-        match checked {
-            Err(error) => return ToolResult::new(Err(error), Vec::new()),
-            Ok(Some(report)) => return ToolResult::new(Ok(report), Vec::new()),
-            Ok(None) => {}
         }
         if name == "fetch_url" {
             args[crate::workspace::tools::INSIDE] = local.into();

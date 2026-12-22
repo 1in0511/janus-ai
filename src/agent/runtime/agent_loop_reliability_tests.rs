@@ -986,7 +986,7 @@ fn a_tool_name_written_with_a_namespace_runs_the_tool_meant_and_an_unknown_one_i
                 "read_file<|channel|>commentary",
                 json!({"path":"notes.txt"}),
             ),
-            call("Bash", json!({"command":"cat notes.txt"})),
+            call("terminal", json!({"command":"cat notes.txt"})),
             call("functions.Recall", json!({"ref":"tool:0"})),
             answer("done"),
         ],
@@ -1007,7 +1007,9 @@ fn a_tool_name_written_with_a_namespace_runs_the_tool_meant_and_an_unknown_one_i
     assert_eq!(replayed, ["read_file"]);
     let told = tool_results(&sent[3]).pop().unwrap();
     assert!(
-        told.contains("Bash") && told.contains("请改用 run_command") && told.contains("read_file"),
+        told.contains("terminal")
+            && told.contains("请改用 run_command")
+            && told.contains("read_file"),
         "{told}"
     );
     // The loop's own recall too.
