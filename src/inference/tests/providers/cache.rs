@@ -318,6 +318,41 @@ fn the_cache_key_reaches_the_chat_services_whose_own_clients_send_it() {
 }
 
 #[test]
+fn openai_is_told_which_part_of_a_request_later_ones_repeat() {
+    let responses = |address: &str, model: &str| {
+        let mut settings = codec_settings(Api::Responses);
+        settings.connection.base_url = address.into();
+        settings.connection.model = model.into();
+        settings
+    };
+    let official = Provider::OpenAi.base_url();
+    // On the texts and pictures of the user alone: a reply and a result carry no mark.
+    let points = [1, 2, 3, 5, 6];
+    for model in ["gpt-5.6-sol", "gpt-5.10", "gpt-6-luna", "GPT-6.1-terra"] {
+        let settings = responses(official, model);
+        let body = sent(&settings, conversation(), &points);
+        let mark = json!({"mode":"explicit"});
+        let input = &body["input"];
+        assert_eq!(input[0]["content"][0]["prompt_cache_breakpoint"], mark);
+        assert_eq!(input[2]["content"][1]["prompt_cache_breakpoint"], mark);
+        assert_eq!(input[2]["content"][1]["type"], "input_image");
+        let marks = body.to_string().matches("prompt_cache_breakpoint").count();
+        assert_eq!(marks, 2, "{body}");
+        let plain = sent(&settings, conversation(), &[]);
+        assert!(!plain.to_string().contains("prompt_cache_breakpoint"));
+    }
+    for settings in [
+        responses(official, "gpt-5.5"),
+        responses(official, "o3"),
+        responses(official, "gpt-realtime-2"),
+        responses("https://fixture.example/v1", "gpt-5.6-sol"),
+    ] {
+        let body = sent(&settings, conversation(), &points);
+        assert_eq!(body, sent(&settings, conversation(), &[]));
+    }
+}
+
+#[test]
 fn what_the_service_s_own_parameters_set_for_the_cache_holds_for_every_mark() {
     let mut settings = anthropic();
     let own = |settings: &mut Settings, parameters: &str| {

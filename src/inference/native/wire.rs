@@ -214,6 +214,7 @@ pub(crate) fn request(
     let mut turn = 0;
     let binds = api == Api::Anthropic && binding::binds(service);
     let marks = api == Api::Chat && cache::takes_marks(service);
+    let points = api == Api::Responses && cache::takes_points(service);
     let mut names = std::collections::BTreeMap::new();
     for message in messages {
         let role = &message["role"];
@@ -326,9 +327,11 @@ pub(crate) fn request(
                     continue;
                 }
                 if !content.is_null() && content != "" {
-                    output.push(
-                        json!({"type":"message","role":role,"content":parts(content,role,api)?}),
-                    );
+                    let mut parts = parts(content, role, api)?;
+                    if point && points {
+                        cache::mark_input(&mut parts);
+                    }
+                    output.push(json!({"type":"message","role":role,"content":parts}));
                 }
                 if let Some(calls) = calls {
                     for call in calls {

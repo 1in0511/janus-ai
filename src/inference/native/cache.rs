@@ -8,6 +8,8 @@ use super::{
 use serde_json::{Map, Value, json};
 
 const KEY: &str = "cache_control";
+/// What OpenAI calls such a mark.
+const OPENAI: &str = "prompt_cache_breakpoint";
 /// How many marks a request may carry. With one more the service refuses it.
 pub(super) const MARKS: usize = 4;
 
@@ -54,6 +56,19 @@ pub(super) fn takes_marks(service: &ModelService) -> bool {
     openrouter(service) && (alibaba || claude::named(&model))
 }
 
+/// Whether the service takes marks for the parts of a request that later ones repeat. OpenAI
+/// documents them from version 5.6 of its models on: it marks the end of a request itself,
+/// and without others keeps that alone.
+pub(super) fn takes_points(service: &ModelService) -> bool {
+    let model = service.model.to_ascii_lowercase();
+    let version = model.strip_prefix("gpt-").and_then(|name| {
+        let version = name.split('-').next()?;
+        let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+        Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?))
+    });
+    service.official_openai() && version.is_some_and(|version| version >= (5, 6))
+}
+
 /// `content` as a list of parts, which a mark goes on. Every message gets this form, with a
 /// mark or without: a later request, whose marks are elsewhere, begins with the same parts.
 pub(super) fn split(content: &mut Value) {
@@ -65,13 +80,24 @@ pub(super) fn split(content: &mut Value) {
 /// Marks the last of `blocks` that can carry a mark, if any. Thinking cannot, and a blank
 /// text is refused with one.
 pub(super) fn mark(blocks: &mut [Value]) -> bool {
-    let takes_mark = |block: &&mut Value| match block["type"].as_str() {
-        Some("text") => block["text"].as_str().is_some_and(|t| !t.trim().is_empty()),
-        Some("image" | "document" | "tool_result" | "tool_use") => true,
-        _ => false,
-    };
-    let last = blocks.iter_mut().rev().find(takes_mark);
-    last.map(|block| block[KEY] = ephemeral()).is_some()
+    let kinds = ["text", "image", "document", "tool_result", "tool_use"];
+    let block = last(blocks, &kinds);
+    block.map(|block| block[KEY] = ephemeral()).is_some()
+}
+
+/// Marks the end of what a message of OpenAI's Responses format gives the model to read.
+pub(super) fn mark_input(parts: &mut [Value]) {
+    if let Some(part) = last(parts, &["input_text", "input_image", "input_file"]) {
+        part[OPENAI] = json!({"mode":"explicit"});
+    }
+}
+
+/// The last of `blocks` that is of one of `kinds` and no blank text.
+fn last<'a>(blocks: &'a mut [Value], kinds: &[&str]) -> Option<&'a mut Value> {
+    blocks.iter_mut().rev().find(|block| {
+        block["type"].as_str().is_some_and(|k| kinds.contains(&k))
+            && block["text"].as_str().is_none_or(|t| !t.trim().is_empty())
+    })
 }
 
 /// Marks the end of the conversation, up to where the next request of a tool loop repeats
