@@ -52,7 +52,7 @@ const TOOL_FOLDERS: &[&str] = &[
 const NIX_STORE: &str = "/nix/store";
 /// Version managers whose shims find versions through a folder of their own, which the
 /// command's private HOME does not have.
-const MANAGERS: &[(&str, &str)] = &[
+pub(in crate::workspace) const MANAGERS: &[(&str, &str)] = &[
     ("PYENV_ROOT", ".pyenv"),
     ("RBENV_ROOT", ".rbenv"),
     ("NODENV_ROOT", ".nodenv"),

@@ -386,9 +386,13 @@ fn sandbox_denies_outside_reads_writes_and_symlink_escapes() {
         "private environment was not removed"
     );
     for key in lines {
-        // Package mirrors the user set, which this computer may have.
+        // Package mirrors and version managers the user has, which this computer may have.
         #[cfg(unix)]
-        if crate::workspace::command::MIRROR_VARIABLES.contains(&key) {
+        if crate::workspace::command::MIRROR_VARIABLES.contains(&key)
+            || crate::workspace::command::MANAGERS
+                .iter()
+                .any(|(variable, _)| *variable == key)
+        {
             continue;
         }
         assert!(

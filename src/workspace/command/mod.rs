@@ -5,7 +5,7 @@ mod marked;
 mod process;
 mod sandbox;
 #[cfg(all(test, unix))]
-pub(in crate::workspace) use sandbox::MIRROR_VARIABLES;
+pub(in crate::workspace) use sandbox::{MANAGERS, MIRROR_VARIABLES};
 
 mod sessions;
 
