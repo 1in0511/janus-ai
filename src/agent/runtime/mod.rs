@@ -1,6 +1,8 @@
 //! Request dispatch: a tool loop when a workspace is granted, a plain reply otherwise.
 mod agent_loop;
 mod connectors;
+mod timeline;
+pub(super) use timeline::Memory as Frame;
 
 use super::{SessionTools, reporter::Reporter, tools::Interaction};
 use crate::{

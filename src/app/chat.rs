@@ -62,7 +62,7 @@ impl JanusApp {
                 .services()
                 .any(|service| settings.service_available(service))
                 || model.trim().is_empty()
-                || self.next_route_for(&model).is_none())
+                || self.next_route_for(Some(id), &model).is_none())
         {
             self.show_toast(
                 t!(
@@ -160,7 +160,8 @@ impl JanusApp {
             );
             return false;
         }
-        if settings.selected_model().trim().is_empty() || self.next_route().is_none() {
+        let id = index.map(|index| self.state.chats[index].id);
+        if settings.selected_model().trim().is_empty() || self.next_route(id).is_none() {
             self.model_menu_requested = true;
             return false;
         }
@@ -171,7 +172,7 @@ impl JanusApp {
         // Whatever waited for a stopped reply is passed over by the new one.
         self.after_stop.remove(&id);
         let model = self.model_of(id);
-        let Some(mut settings) = self.take_route_for(&model) else {
+        let Some(mut settings) = self.take_route_for(id, &model) else {
             return;
         };
         // The chat goes on with it, whichever chat is in view when its next message,

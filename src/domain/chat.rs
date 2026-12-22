@@ -276,7 +276,6 @@ impl Chat {
 
     pub(crate) fn begin_command(&mut self, content: String, command: Option<CommandInvocation>) {
         self.touch();
-        self.context_usage = None;
         // A chat named before its first message keeps the name it was given.
         if self.messages.is_empty() && untitled(&self.title) {
             self.title_generated = false;

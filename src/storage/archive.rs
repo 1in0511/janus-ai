@@ -343,6 +343,7 @@ mod tests {
             calls: Vec::new(),
             output: Vec::new(),
             reasoning: None,
+            note: None,
         });
         chat.update_step(1, step);
         let path = directory.join("backup.json");
