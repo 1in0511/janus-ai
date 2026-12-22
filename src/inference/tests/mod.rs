@@ -35,7 +35,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use support::{read_request, request_body, scripted_service, service, set_protocol};
+use support::{
+    SSE_HEAD, paced_service, read_request, request_body, scripted_service, service, set_protocol,
+};
 
 mod recovery;
 mod transcript;

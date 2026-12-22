@@ -159,35 +159,15 @@ fn heartbeat_only_stream_times_out_but_active_reasoning_can_keep_generating() {
 /// What a request to a service with Claude's protocol ends with when it streams
 /// `events`, each a pause apart, and gives up after a second without progress; and
 /// whether the reader was told that the model is thinking though nothing shows it.
-fn paced_claude(events: Vec<String>) -> (Result<String, String>, bool) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        read_request(&mut stream);
-        stream
-            .write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
-            )
-            .unwrap();
-        for event in events {
-            if stream
-                .write_all(format!("data: {event}\n\n").as_bytes())
-                .is_err()
-            {
-                return;
-            }
-            thread::sleep(Duration::from_millis(70));
-        }
-    });
-    let mut settings = Settings {
-        connection: crate::domain::settings::ModelService {
-            base_url: format!("http://{address}/v1"),
-            model: "claude-opus-5-6".into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+fn paced_claude(events: Vec<Value>) -> (Result<String, String>, bool) {
+    let mut reply = vec![(0, SSE_HEAD.to_owned())];
+    reply.extend(
+        events
+            .iter()
+            .map(|event| (70, format!("data: {event}\n\n"))),
+    );
+    let (mut settings, server) = paced_service(vec![reply]);
+    settings.model = "claude-opus-5-6".into();
     set_protocol(&mut settings, Api::Anthropic);
     let mut thinking = false;
     let result = run_request(super::super::turn::request_turn_with_limits(
@@ -230,8 +210,7 @@ fn a_model_thinking_with_nothing_to_show_is_not_taken_for_a_stalled_one() {
     thinks.extend((0..25).map(quiet));
     thinks.push(stop.clone());
     thinks.extend(answer.clone());
-    let strings = |events: Vec<Value>| events.iter().map(Value::to_string).collect();
-    let (result, thinking) = paced_claude(strings(thinks));
+    let (result, thinking) = paced_claude(thinks);
     assert_eq!(result.unwrap(), "done");
     assert!(thinking);
 
@@ -239,7 +218,7 @@ fn a_model_thinking_with_nothing_to_show_is_not_taken_for_a_stalled_one() {
     let mut stalls = vec![start, stop];
     stalls.extend((0..25).map(|_| json!({"type":"ping"})));
     stalls.extend(answer);
-    let error = paced_claude(strings(stalls)).0.unwrap_err();
+    let error = paced_claude(stalls).0.unwrap_err();
     assert!(error.contains("正文、思考或工具参数"), "{error}");
 }
 

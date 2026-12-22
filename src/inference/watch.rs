@@ -4,6 +4,9 @@ use tokio::time::Instant;
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
     pub generation_idle: Duration,
+    /// How long the model may go without writing anything, where the idle limit cannot
+    /// tell: one that thinks with nothing streamed, or a reply sent whole. A reply that
+    /// is coming along is never cut off by it.
     pub total: Duration,
     /// The caller discards a failed attempt's partial output on `TurnProgress::Restarting`,
     /// so a connection lost mid-response can be tried again.
@@ -19,10 +22,17 @@ impl Default for Limits {
     }
 }
 
+/// How many times `Limits::total` a model may only show signs of thinking: the longest
+/// thoughts take longer than the total, while a gateway may go on sending such signs for
+/// a service behind it that hangs.
+const SIGNS_ALONE: u32 = 4;
+
 pub(super) struct StreamWatch {
     limits: Limits,
     started: Instant,
-    last_generation: Instant,
+    last_output: Instant,
+    /// The last output, or sign that the model is thinking.
+    last_progress: Instant,
     generated: usize,
     /// Events seen that show nothing but say the model is still thinking.
     alive: u64,
@@ -36,7 +46,8 @@ impl StreamWatch {
         Self {
             limits,
             started: now,
-            last_generation: now,
+            last_output: now,
+            last_progress: now,
             generated: 0,
             alive: 0,
             quiet_start: false,
@@ -52,26 +63,40 @@ impl StreamWatch {
         self.observe_at(Instant::now(), generated, alive);
     }
     fn observe_at(&mut self, now: Instant, generated: usize, alive: u64) {
+        if generated > self.generated {
+            self.last_output = now;
+        }
         if generated > self.generated || alive > self.alive {
-            self.last_generation = now;
+            self.last_progress = now;
             self.generated = generated;
             self.alive = alive;
         }
     }
-    pub(super) fn deadline(&self) -> Instant {
-        let end = self.started + self.limits.total;
-        if self.quiet_start && self.generated == 0 {
-            return end;
+    /// When the stream is stalled: nothing came for the idle limit, or, from a model that
+    /// may think with nothing streamed, for the overall one.
+    fn stalled(&self) -> Instant {
+        let idle = self.last_progress + self.limits.generation_idle;
+        match self.waits_quietly() {
+            true => idle.max(self.started + self.limits.total),
+            false => idle,
         }
-        (self.last_generation + self.limits.generation_idle).min(end)
+    }
+    fn waits_quietly(&self) -> bool {
+        self.quiet_start && self.generated == 0
+    }
+    pub(super) fn deadline(&self) -> Instant {
+        self.stalled()
+            .min(self.last_output + self.limits.total * SIGNS_ALONE)
     }
     /// A stalled stream may resume on a new connection; the overall limit is final.
     pub(super) fn error(&self) -> super::recovery::Failure {
-        if Instant::now() >= self.started + self.limits.total {
+        if Instant::now() >= self.last_output + self.limits.total
+            && (self.waits_quietly() || Instant::now() < self.stalled())
+        {
             return tf!(
-                "本轮模型请求已达到 {} 秒上限，可停止后重试。",
-                "This model request hit the {} second limit; stop and retry.",
-                self.limits.total.as_secs()
+                "模型已有 {} 秒没有写出任何内容，已停止等待。可以重试、降低思考强度，或在“设置 → 模型服务 → 高级连接”中调大“单轮生成最长等待”。",
+                "The model wrote nothing for {} seconds, so waiting was stopped. Retry, lower the thinking effort, or raise Max wait per generation under Settings → Model services → Advanced connection.",
+                self.last_output.elapsed().as_secs()
             )
             .into();
         }
@@ -104,8 +129,12 @@ mod tests {
         let deadline = watch.deadline();
         watch.observe_at(start + Duration::from_secs(300), 200, 0);
         assert_eq!(watch.deadline(), deadline);
-        watch.observe_at(start + Duration::from_secs(850), 300, 0);
-        assert_eq!(watch.deadline(), start + Duration::from_secs(900));
+        // A reply that is coming along goes on past the overall limit.
+        watch.observe_at(start + Duration::from_secs(390), 300, 0);
+        watch.observe_at(start + Duration::from_secs(560), 400, 0);
+        watch.observe_at(start + Duration::from_secs(730), 500, 0);
+        watch.observe_at(start + Duration::from_secs(890), 600, 0);
+        assert_eq!(watch.deadline(), start + Duration::from_secs(1070));
     }
 
     #[test]
@@ -119,6 +148,11 @@ mod tests {
         // A heartbeat brings neither output nor such a sign.
         watch.observe_at(start + Duration::from_secs(400), 0, 2);
         assert_eq!(watch.deadline(), start + Duration::from_secs(520));
+        // Signs alone do not keep a stream open for ever; output starts them anew.
+        watch.observe_at(start + Duration::from_secs(3590), 0, 3);
+        assert_eq!(watch.deadline(), start + Duration::from_secs(3600));
+        watch.observe_at(start + Duration::from_secs(3595), 1, 4);
+        assert_eq!(watch.deadline(), start + Duration::from_secs(3775));
     }
 
     #[test]
@@ -126,9 +160,14 @@ mod tests {
         let mut watch = StreamWatch::new(Limits::default()).quiet_start(true);
         let start = watch.started;
         assert_eq!(watch.deadline(), start + Duration::from_secs(900));
+        // Signs that it thinks take it past that limit, never short of it.
+        watch.observe_at(start + Duration::from_secs(300), 0, 1);
+        assert_eq!(watch.deadline(), start + Duration::from_secs(900));
+        watch.observe_at(start + Duration::from_secs(890), 0, 2);
+        assert_eq!(watch.deadline(), start + Duration::from_secs(1070));
         // Once it answers, a pause is a stall again.
-        watch.observe_at(start + Duration::from_secs(400), 10, 0);
-        assert_eq!(watch.deadline(), start + Duration::from_secs(580));
+        watch.observe_at(start + Duration::from_secs(1000), 10, 2);
+        assert_eq!(watch.deadline(), start + Duration::from_secs(1180));
     }
 
     #[test]

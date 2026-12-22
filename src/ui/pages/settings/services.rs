@@ -390,7 +390,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
         );
         ui.label(
             RichText::new(
-                t!("正文、思考和工具参数都算生成进展；心跳不算。最长等待不限制工具循环轮数。", "Text, thinking and tool arguments count as progress; heartbeats do not. The max wait does not limit tool-loop rounds."),
+                t!("正文、思考和工具参数都算生成进展；心跳不算。最长等待只用于一直没有内容的请求和失败后的重试，不会中断正在生成的回复，也不限制工具循环轮数。", "Text, thinking and tool arguments count as progress; heartbeats do not. The max wait applies to a request that brings nothing and to retries after a failure; it does not cut off a reply being written or limit tool-loop rounds."),
             )
             .weak(),
         );

@@ -320,6 +320,51 @@ fn a_reply_the_connection_cuts_off_partway_is_asked_for_again() {
 }
 
 #[test]
+fn a_reply_that_is_coming_along_is_not_cut_off_and_every_try_has_its_own_clock() {
+    let limits = super::super::watch::Limits {
+        generation_idle: Duration::from_secs(1),
+        total: Duration::from_secs(2),
+        restart: false,
+    };
+    let ask = |replies: Vec<Vec<(u64, String)>>| {
+        let (mut settings, server) = paced_service(replies);
+        settings.model = "clock-fixture".into();
+        let turn = run_request(super::super::turn::request_turn_with_limits(
+            &settings,
+            || crate::inference::request_body(&settings, &[]),
+            |_| {},
+            |_| {},
+            limits,
+        ));
+        server.join().unwrap();
+        turn.map(|turn| turn.text)
+    };
+    // A reply written for longer than the total limit.
+    let mut long = vec![(0, SSE_HEAD.to_owned())];
+    long.extend((0..25).map(|_| {
+        let word = json!({"choices":[{"delta":{"content":"x"}}]});
+        (100, format!("data: {word}\n\n"))
+    }));
+    let finish = json!({"choices":[{"delta":{},"finish_reason":"stop"}]});
+    long.push((0, format!("data: {finish}\n\ndata: [DONE]\n\n")));
+    assert_eq!(ask(vec![long]).unwrap(), "x".repeat(25));
+    // The first try brings nothing for a second; the next takes longer than what would
+    // have been left of the limit.
+    let silent = vec![(0, SSE_HEAD.to_owned()), (1300, String::new())];
+    let whole = vec![
+        (
+            0,
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                DONE.len()
+            ),
+        ),
+        (1400, DONE.to_owned()),
+    ];
+    assert_eq!(ask(vec![silent, whole]).unwrap(), "done");
+}
+
+#[test]
 fn retry_after_respects_dates_and_cancellation_interrupts_backoff() {
     use super::super::recovery::{delay, retry_after};
     let mut headers = reqwest::header::HeaderMap::new();

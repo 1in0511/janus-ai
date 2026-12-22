@@ -29,43 +29,74 @@ pub(crate) fn scripted_service(
     let server = thread::spawn(move || {
         let mut received = Vec::new();
         for response in responses {
-            // Interpreted protocol frames and sandboxed tool batches can exceed 5s in debug builds.
-            let deadline = Instant::now() + Duration::from_secs(20);
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            && Instant::now() < deadline =>
-                    {
-                        thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(error) => {
-                        panic!("fixture server did not receive the expected request: {error}")
-                    }
-                }
-            };
-            stream.set_nonblocking(false).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
+            let mut stream = accept(&listener);
             received.push(read_request(&mut stream));
             stream.write_all(response.as_bytes()).unwrap();
         }
         received
     });
-    (
-        Settings {
-            connection: crate::domain::settings::ModelService {
-                base_url: format!("http://{address}/v1"),
-                api_key: "test-credential".into(),
+    (served_at(address), server)
+}
 
-                ..Default::default()
-            },
+/// How a streamed reply begins.
+pub(crate) const SSE_HEAD: &str =
+    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+
+/// A service that answers each connection in turn with one of `replies`: parts sent as
+/// they are, each once its pause, in milliseconds, is over.
+pub(crate) fn paced_service(
+    replies: Vec<Vec<(u64, String)>>,
+) -> (Settings, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let server = thread::spawn(move || {
+        for reply in replies {
+            let mut stream = accept(&listener);
+            read_request(&mut stream);
+            for (pause, part) in reply {
+                thread::sleep(Duration::from_millis(pause));
+                // The client may have given up on this reply.
+                if stream.write_all(part.as_bytes()).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    (served_at(address), server)
+}
+
+fn accept(listener: &TcpListener) -> std::net::TcpStream {
+    // Interpreted protocol frames and sandboxed tool batches can exceed 5s in debug builds.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(5))
+            }
+            Err(error) => panic!("fixture server did not receive the expected request: {error}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+}
+
+fn served_at(address: std::net::SocketAddr) -> Settings {
+    Settings {
+        connection: crate::domain::settings::ModelService {
+            base_url: format!("http://{address}/v1"),
+            api_key: "test-credential".into(),
+
             ..Default::default()
         },
-        server,
-    )
+        ..Default::default()
+    }
 }
 
 pub(crate) fn read_request(stream: &mut std::net::TcpStream) -> String {

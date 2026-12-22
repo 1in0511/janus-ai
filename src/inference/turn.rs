@@ -110,8 +110,19 @@ async fn recover(
     // over, should every other one fail.
     let mut routes: Vec<(Settings, Option<tokio::time::Instant>)> =
         routes.into_iter().map(|route| (route, None)).collect();
-    let started = tokio::time::Instant::now();
+    // Recovery ends once the tries that brought nothing and the waits between tries have
+    // cost as much as one reply may keep the reader waiting. A reply that came along
+    // before its connection was lost costs nothing, and each try has a clock of its own.
+    let mut lost = Duration::ZERO;
+    let spent = |last: String| {
+        tf!(
+            "{last}（自动恢复已达到 {} 秒的总时限）",
+            "{last} (automatic recovery hit its limit of {} seconds)",
+            limits.total.as_secs()
+        )
+    };
     let visible = std::sync::atomic::AtomicBool::new(false);
+    let coming = std::sync::atomic::AtomicBool::new(false);
     let mut last = String::new();
     let mut first = String::new();
     let mut retries = 0;
@@ -125,9 +136,10 @@ async fn recover(
         route_index += 1;
         if let Some(back_at) = back_at {
             let wait = back_at.saturating_duration_since(tokio::time::Instant::now());
-            if wait >= limits.total.saturating_sub(started.elapsed()) {
+            if wait >= limits.total.saturating_sub(lost) {
                 break;
             }
+            lost += wait;
             retries += 1;
             progress(TurnProgress::Retrying {
                 attempt: retries,
@@ -144,48 +156,35 @@ async fn recover(
         // for again whatever failed before it.
         let mut unusable = 0;
         for attempt in 0..tries {
-            let remaining = limits.total.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                return given_up(
-                    kept,
-                    t!(
-                        "模型请求恢复已达到总时限",
-                        "Model request recovery hit the total time limit"
-                    )
-                    .into(),
-                );
-            }
-            let result = tokio::time::timeout(
-                remaining,
-                attempt_turn(
-                    route,
-                    &make_body,
-                    &mut |text| {
+            let tried = Instant::now();
+            let result = attempt_turn(
+                route,
+                &make_body,
+                &mut |text| {
+                    visible.store(true, std::sync::atomic::Ordering::Relaxed);
+                    coming.store(true, std::sync::atomic::Ordering::Relaxed);
+                    delta(text);
+                },
+                &mut |update| {
+                    if matches!(
+                        &update,
+                        TurnProgress::Reasoning(_) | TurnProgress::ToolPreparing(_)
+                    ) {
                         visible.store(true, std::sync::atomic::Ordering::Relaxed);
-                        delta(text);
-                    },
-                    &mut |update| {
-                        if matches!(
-                            &update,
-                            TurnProgress::Reasoning(_) | TurnProgress::ToolPreparing(_)
-                        ) {
-                            visible.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        progress(update);
-                    },
-                    Limits {
-                        total: remaining,
-                        ..limits
-                    },
-                ),
+                    }
+                    if !matches!(
+                        &update,
+                        TurnProgress::Requesting
+                            | TurnProgress::Connected
+                            | TurnProgress::Heartbeat
+                    ) {
+                        coming.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    progress(update);
+                },
+                limits,
             )
             .await;
-            let result = result.unwrap_or_else(|_| {
-                Err(super::recovery::Failure::transient(t!(
-                    "模型请求已达到总时限",
-                    "The model request hit the total time limit"
-                )))
-            });
             match result {
                 Ok(mut turn) => {
                     super::recovery::success(route);
@@ -199,6 +198,9 @@ async fn recover(
                         first.clone_from(&last);
                     }
                     let shown = visible.swap(false, std::sync::atomic::Ordering::Relaxed);
+                    if !coming.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                        lost += tried.elapsed();
+                    }
                     if error.unusable {
                         unusable += 1;
                     }
@@ -244,15 +246,15 @@ async fn recover(
                     } else {
                         Duration::ZERO
                     };
-                    let left = limits.total.saturating_sub(started.elapsed());
+                    let left = limits.total.saturating_sub(lost);
                     // A service that asks for a long wait, as a used-up rate limit does,
                     // or for more than the time left, gives way to the next one.
                     let long_wait = error
                         .delay
                         .is_some_and(|wait| wait > super::recovery::QUICK_WAIT);
                     let switch = !final_route && again_here && (long_wait || delay >= left);
-                    if !switch && delay >= left {
-                        return given_up(kept, last);
+                    if final_route && delay >= left {
+                        return given_up(kept, spent(last));
                     }
                     if switch && long_wait && back_at.is_none() && delay < left {
                         routes.push((route.clone(), Some(tokio::time::Instant::now() + delay)));
@@ -273,6 +275,7 @@ async fn recover(
                     if switch {
                         break;
                     }
+                    lost += delay;
                     tokio::time::sleep(delay).await;
                 }
             }
