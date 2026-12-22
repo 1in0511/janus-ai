@@ -215,6 +215,51 @@ fn openrouter_is_sent_marks_for_the_models_it_caches_no_other_way() {
 }
 
 #[test]
+fn alibaba_is_sent_marks_for_the_models_it_serves_itself() {
+    let at = |address: &str, model: &str| {
+        let mut settings = codec_settings(Api::Chat);
+        settings.connection.provider = Provider::Qwen;
+        settings.connection.base_url = address.into();
+        settings.connection.model = model.into();
+        settings
+    };
+    let home = Provider::Qwen.base_url();
+    let abroad = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
+    for model in [
+        "qwen3.6-plus",
+        "qwen3.5-flash",
+        "qwen3.8-max-0902",
+        "qwen4-max",
+        "qwen-plus-latest",
+        "qwen3-coder-plus",
+        "Qwen3-VL-Plus",
+    ] {
+        let mut settings = at(home, model);
+        let marked = |settings: &Settings| marks(&sent(settings, conversation(), &[3]));
+        let expected = ["Be brief.", "Match this.", "fn main() {}"];
+        assert_eq!(marked(&settings), expected, "{model}");
+        // The address is what counts, under whatever name it was set up.
+        settings.connection.provider = Provider::OpenAi;
+        settings.connection.base_url = abroad.into();
+        assert_eq!(marked(&settings), expected, "{model}");
+    }
+    for settings in [
+        at(home, "qwen-max"),
+        at(home, "qwen3.5-122b-a10b"),
+        at(home, "qwen-mt-plus"),
+        at(home, "qwen3-coder"),
+        at(home, "deepseek-v4.1-flash"),
+        at(home, "glm-5.3"),
+        // A relay or a server of one's own under this name may refuse them.
+        at("https://fixture.example/v1", "qwen3.6-plus"),
+    ] {
+        let body = sent(&settings, conversation(), &[3]);
+        assert_eq!(marks(&body).len(), 0, "{}", settings.model);
+        assert_eq!(body["messages"][0]["content"], "Be brief.");
+    }
+}
+
+#[test]
 fn a_message_keeps_its_form_when_the_mark_on_it_moves_on() {
     let settings = openrouter("anthropic/claude-sonnet-5.6");
     let bare = |mut body: Value| {

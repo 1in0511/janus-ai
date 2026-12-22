@@ -31,12 +31,10 @@ pub(super) fn takes_key(service: &ModelService, api: Api) -> bool {
         Api::Chat => {
             let known = provider::catalog_id(service);
             matches!(known, Some("openai" | "moonshotai" | "mistral"))
-                || reqwest::Url::parse(&service.base_url).is_ok_and(|url| {
-                    matches!(
-                        url.host_str(),
-                        Some("api.cerebras.ai" | "api.kimi.com" | "api.moonshot.cn")
-                    )
-                })
+                || at(
+                    service,
+                    &["api.cerebras.ai", "api.kimi.com", "api.moonshot.cn"],
+                )
         }
         _ => false,
     }
@@ -47,13 +45,13 @@ pub(super) fn takes_key(service: &ModelService, api: Api) -> bool {
 /// those Alibaba serves itself, though not under a name with the date of a snapshot.
 pub(super) fn takes_marks(service: &ModelService) -> bool {
     let model = service.model.to_ascii_lowercase();
-    let alibaba = model.strip_prefix("qwen/").is_some_and(|name| {
-        let hosted = |part| ["max", "plus", "flash"].contains(&part);
-        let dated = |part: &str| part.len() > 1 && part.bytes().all(|b| b.is_ascii_digit());
-        let mut parts = name.split(['-', ':']);
-        parts.clone().any(hosted) && !parts.any(dated)
-    });
-    openrouter(service) && (alibaba || claude::named(&model))
+    if !openrouter(service) {
+        return alibaba(service, &model);
+    }
+    let dated = |part: &str| part.len() > 1 && part.bytes().all(|b| b.is_ascii_digit());
+    let own = model.strip_prefix("qwen/");
+    claude::named(&model)
+        || own.is_some_and(|name| served_by_alibaba(name) && !name.split(['-', ':']).any(dated))
 }
 
 /// Whether the service takes marks for the parts of a request that later ones repeat. OpenAI
@@ -67,6 +65,32 @@ pub(super) fn takes_points(service: &ModelService) -> bool {
         Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?))
     });
     service.official_openai() && version.is_some_and(|version| version >= (5, 6))
+}
+
+/// Whether the service is Alibaba itself, with a model it caches up to marks. Some of
+/// these it caches no other way, and most of the rest it reads for less with a mark.
+fn alibaba(service: &ModelService, model: &str) -> bool {
+    let hosts = ["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"];
+    at(service, &hosts) && served_by_alibaba(model)
+}
+
+/// Whether Alibaba serves the model of this name itself and takes marks for it. For those
+/// whose weights it publishes and for the first of its largest ones it does not.
+fn served_by_alibaba(name: &str) -> bool {
+    let mut parts = name.split(['-', ':']);
+    let family = parts.next().unwrap_or_default();
+    family.starts_with("qwen")
+        && match parts.find(|part| !matches!(*part, "coder" | "vl")) {
+            Some("plus" | "flash") => true,
+            Some("max") => family != "qwen",
+            _ => false,
+        }
+}
+
+/// Whether the service is at one of `hosts`.
+fn at(service: &ModelService, hosts: &[&str]) -> bool {
+    reqwest::Url::parse(&service.base_url)
+        .is_ok_and(|url| url.host_str().is_some_and(|host| hosts.contains(&host)))
 }
 
 /// `content` as a list of parts, which a mark goes on. Every message gets this form, with a
