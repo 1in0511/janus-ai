@@ -38,6 +38,11 @@ impl ContextUsage {
     pub(crate) fn matches(&self, settings: &Settings) -> bool {
         self.origin.matches(settings)
     }
+
+    /// The service that answered, when it was `model` that did.
+    pub(crate) fn service(&self, model: &str) -> Option<u64> {
+        (self.origin.model == model).then_some(self.origin.service)
+    }
 }
 
 impl UsageOrigin {

@@ -2,13 +2,15 @@
 //! These exercise many more combinations than a scripted conversation can.
 
 use janus_context::{
-    Folding, RoundCost, TextSize, attachment_budget, attachment_ends, attachment_tokens, byte_ends,
-    byte_floor, clipped_ends, fair_shares, head, history_gap, index_gap, page, tail, weight,
+    CachePrice, Cut, FrameBudget, ItemCost, Room, TextSize, attachment_budget, attachment_ends,
+    attachment_tokens, byte_ends, byte_floor, clipped_ends, fair_shares, head, history_gap,
+    index_gap, left_out, page, tail, weight,
 };
 
+#[derive(Clone, Copy, Debug)]
 struct Cost(usize, usize);
 
-impl RoundCost for Cost {
+impl ItemCost for Cost {
     fn inline_tokens(&self) -> usize {
         self.0
     }
@@ -18,72 +20,185 @@ impl RoundCost for Cost {
     }
 }
 
-/// The original host algorithm, summing every candidate from scratch. Widen
-/// the arithmetic here so it can also check extreme costs and token limits.
-fn reference(fixed: usize, rounds: &[Cost], previous: Folding, budget: usize) -> (usize, usize) {
-    let fixed = fixed as u128;
-    let budget = budget as u128;
-    let total = |k: usize, t: usize| {
-        fixed
-            + if t == 0 { 0 } else { 64 }
-            + rounds[t..k].iter().map(|r| r.1 as u128).sum::<u128>()
-            + rounds[k..].iter().map(|r| r.0 as u128).sum::<u128>()
+/// How many tokens folding an item takes out of a frame. An item can fold into more
+/// than it was, which takes nothing out.
+fn saving(cost: &Cost) -> u128 {
+    (cost.0 as u128).saturating_sub(cost.1 as u128)
+}
+
+/// Where the cut goes when a fold is due, trying every place from scratch: the first one
+/// after which the items before the newest fit their room, those of an earlier request
+/// the smaller one.
+fn due(items: &[Cost], cut: usize, room: &Room) -> usize {
+    let last = items.len().saturating_sub(1);
+    let fits = |at: usize| {
+        (at..last).all(|first| {
+            let kept: u128 = items[first..last].iter().map(saving).sum();
+            let allowed = if first < room.own {
+                room.keep.min(room.carry)
+            } else {
+                room.keep
+            };
+            kept <= allowed as u128
+        })
     };
-    let (mut k, mut t) = (previous.folded, previous.terse);
-    if total(k, t) > budget {
-        let target = (budget * 3 / 4).max(fixed + budget.saturating_sub(fixed) / 2);
-        while k + 1 < rounds.len() && total(k, t) > target {
-            k += 1;
-        }
-        while t < k && total(k, t) > target {
-            t += 1;
-        }
+    (cut..=last).find(|&at| fits(at)).unwrap_or(last)
+}
+
+/// The policy as it is described, with every total counted anew. `paid` starts at zero,
+/// so one step can be compared.
+fn reference(items: &[Cost], cut: usize, room: &Room, price: CachePrice, cold: bool) -> usize {
+    let last = items.len().saturating_sub(1);
+    let cut = cut.min(last);
+    let at = due(items, cut, room);
+    let whole: u128 = items[cut..].iter().map(|i| i.0 as u128).sum::<u128>() + room.fixed as u128;
+    let stale: u128 = items[cut..at].iter().map(saving).sum();
+    let again: u128 = items[cut..at].iter().map(|i| i.1 as u128).sum::<u128>()
+        + items[at..last].iter().map(|i| i.0 as u128).sum::<u128>();
+    let rent = stale.saturating_mul(price.read as u128);
+    let price = again.saturating_mul(price.write.saturating_sub(price.read) as u128);
+    let over = whole > room.budget as u128;
+    if !over && !cold && (stale == 0 || rent < price) {
+        return cut;
     }
-    (k, t)
+    // Over the budget still: one item more at a time, but for the newest.
+    (at..=last)
+        .find(|&end| {
+            let out: u128 = items[cut..end].iter().map(saving).sum();
+            whole - out <= room.budget as u128
+        })
+        .unwrap_or(last)
+}
+
+/// A small generator, so that the cases are the same on every machine.
+fn numbers(mut seed: u64) -> impl FnMut(usize) -> usize {
+    move |below| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    }
+}
+
+const SIZES: [usize; 12] = [
+    0,
+    1,
+    3,
+    40,
+    64,
+    500,
+    2048,
+    8192,
+    32_000,
+    200_000,
+    usize::MAX - 1,
+    usize::MAX,
+];
+const PRICES: [CachePrice; 6] = [
+    CachePrice {
+        read: 0,
+        write: 1000,
+    },
+    CachePrice {
+        read: 20,
+        write: 1000,
+    },
+    CachePrice {
+        read: 50,
+        write: 1250,
+    },
+    CachePrice {
+        read: 100,
+        write: 1000,
+    },
+    CachePrice {
+        read: 1000,
+        write: 1000,
+    },
+    CachePrice {
+        read: u32::MAX,
+        write: u32::MAX,
+    },
+];
+
+#[test]
+fn a_plan_matches_counting_every_place_anew() {
+    let mut random = numbers(0x9e37_79b9_7f4a_7c15);
+    for case in 0..60_000 {
+        let extreme = case % 3 == 0;
+        let size = |random: &mut dyn FnMut(usize) -> usize| match extreme {
+            true => SIZES[random(SIZES.len())],
+            false => random(3000),
+        };
+        let items: Vec<Cost> = (0..random(12))
+            .map(|_| Cost(size(&mut random), size(&mut random)))
+            .collect();
+        let cut = random(items.len() + 2);
+        let room = Room {
+            fixed: size(&mut random),
+            budget: size(&mut random).saturating_mul(1 + random(8)),
+            keep: size(&mut random),
+            carry: size(&mut random),
+            own: random(items.len() + 2),
+        };
+        let price = PRICES[random(PRICES.len())];
+        let cold = random(4) == 0;
+        let got = Cut::new(cut).plan(&items, room, price, cold);
+        assert_eq!(
+            got.at,
+            reference(&items, cut, &room, price, cold),
+            "{items:?}, cut {cut}, {room:?}, {price:?}, cold {cold}"
+        );
+        // It only moves forwards, and never past the newest item.
+        assert!(got.at >= cut.min(items.len().saturating_sub(1)));
+        assert!(got.at <= items.len().saturating_sub(1));
+    }
 }
 
 #[test]
-fn incremental_totals_match_recounting_at_every_valid_cut() {
-    // Labels can cost more than short results. The first terse range adds a
-    // 64-token charge, so neither stage can assume strictly decreasing costs.
-    let rounds = [
-        Cost(4, 40),
-        Cost(500, 3),
-        Cost(80, 112),
-        Cost(0, 0),
-        Cost(1, 70),
-        Cost(2000, 600),
-        Cost(999, 5),
-        Cost(2048, 1),
-        Cost(usize::MAX, 1),
-        Cost(17, usize::MAX),
-        Cost(usize::MAX, usize::MAX),
-    ];
-    for n in 0..=rounds.len() {
-        let costs = &rounds[..n];
-        for folded in 0..n.max(1) {
-            for terse in 0..=folded {
-                let before = Folding { folded, terse };
-                for fixed in [0, 1, 100, 800, 7000, usize::MAX] {
-                    for budget in [0, 1, 63, 64, 65, 504, 1024, 2048, 5000, 7500, usize::MAX] {
-                        let got = before.fit(fixed, costs, budget);
-                        assert_eq!(
-                            (got.folded, got.terse),
-                            reference(fixed, costs, before, budget),
-                            "n={n}, cut={folded}/{terse}, fixed={fixed}, budget={budget}",
-                        );
-                    }
-                }
+fn a_fold_comes_with_the_request_that_makes_waiting_cost_as_much() {
+    let mut random = numbers(0xd1b5_4a32_d192_ed03);
+    for _ in 0..300 {
+        let items: Vec<Cost> = (0..120)
+            .map(|_| Cost(200 + random(6000), random(60)))
+            .collect();
+        let price = PRICES[1 + random(3)];
+        let keep = 8000 + random(30_000);
+        let room = Room {
+            fixed: 2000,
+            budget: usize::MAX,
+            keep,
+            carry: keep,
+            own: 0,
+        };
+        let (mut cut, mut read, mut folds) = (Cut::default(), 0u128, 0);
+        for n in 1..=items.len() {
+            let now = &items[..n];
+            let at = due(now, cut.at, &room);
+            // What reading the stale rounds has cost since the last fold, and what
+            // folding them here sends once more.
+            read += now[cut.at..at].iter().map(saving).sum::<u128>() * price.read as u128;
+            let again = now[cut.at..at].iter().map(|i| i.1 as u128).sum::<u128>()
+                + now[at..n - 1].iter().map(|i| i.0 as u128).sum::<u128>();
+            let cost = again * (price.write - price.read) as u128;
+            let next = cut.plan(now, room, price, false);
+            assert_eq!(next.at != cut.at, at != cut.at && read >= cost);
+            if next.at != cut.at {
+                assert_eq!(next.at, at);
+                read = 0;
+                folds += 1;
             }
+            cut = next;
         }
+        assert!(folds > 0);
     }
 }
 
 #[test]
-fn a_full_fold_reads_each_round_at_most_four_times() {
+fn planning_reads_each_item_a_few_times_only() {
     use std::cell::Cell;
     struct Counted(Cell<usize>);
-    impl RoundCost for Counted {
+    impl ItemCost for Counted {
         fn inline_tokens(&self) -> usize {
             self.0.set(self.0.get() + 1);
             200
@@ -93,31 +208,93 @@ fn a_full_fold_reads_each_round_at_most_four_times() {
             40
         }
     }
-    let rounds: Vec<_> = (0..200).map(|_| Counted(Cell::new(0))).collect();
-    let cut = Folding::default().fit(0, &rounds, 1);
-    assert_eq!((cut.folded, cut.terse), (199, 199));
-    assert!(rounds.iter().all(|round| round.0.get() <= 4));
+    let items: Vec<_> = (0..2000).map(|_| Counted(Cell::new(0))).collect();
+    let room = Room {
+        fixed: 0,
+        budget: 1,
+        keep: 100_000,
+        carry: 100_000,
+        own: 0,
+    };
+    let cut = Cut::default().plan(&items, room, PRICES[2], false);
+    assert_eq!(cut.at, 1999);
+    assert!(items.iter().all(|item| item.0.get() <= 8));
 }
 
 #[test]
-fn smaller_round_lists_repair_stale_cuts_and_refusals_always_progress() {
-    let stale = Folding {
-        folded: usize::MAX,
-        terse: usize::MAX,
-    };
+fn a_cut_beyond_a_shorter_list_is_repaired_and_refusals_always_progress() {
     for n in 0usize..=200 {
-        let rounds: Vec<_> = (0..n).map(|i| Cost(i, i * 2)).collect();
-        let repaired = stale.fit(0, &rounds, 0);
+        let items: Vec<_> = (0..n).map(|i| Cost(i, i * 2)).collect();
         let last = n.saturating_sub(1);
-        assert_eq!((repaired.folded, repaired.terse), (last, last));
-        let mut cut = Folding::default();
+        let room = Room {
+            fixed: 0,
+            budget: usize::MAX,
+            keep: usize::MAX,
+            carry: usize::MAX,
+            own: 0,
+        };
+        let stale = Cut::new(usize::MAX);
+        assert_eq!(stale.plan(&items, room, PRICES[2], false).at, last);
+        let mut cut = Cut::default();
+        let mut steps = 0;
         while let Some(next) = cut.further(n) {
-            assert!(next.folded <= last && next.terse <= next.folded);
-            assert!(next.folded >= cut.folded && next.terse >= cut.terse);
-            assert!(next.folded > cut.folded || next.terse > cut.terse);
+            assert!(next.at > cut.at && next.at <= last);
             cut = next;
+            steps += 1;
         }
-        assert_eq!((cut.folded, cut.terse), (last, last));
+        assert_eq!(cut.at, last);
+        assert!(steps <= 9, "{steps}");
+    }
+}
+
+#[test]
+fn leaving_lines_out_takes_as_few_as_leave_half_of_the_room() {
+    let mut random = numbers(0xa076_1d64_78bd_642f);
+    for case in 0..20_000 {
+        let mut size = || match case % 4 {
+            0 => SIZES[random(SIZES.len())],
+            _ => random(300),
+        };
+        let room = size().saturating_mul(3);
+        let sizes: Vec<usize> = (0..case % 30).map(|_| size()).collect();
+        let rest = |out: usize| sizes[out..].iter().map(|&s| s as u128).sum::<u128>();
+        let expected = if rest(0) <= room as u128 {
+            0
+        } else {
+            (0..=sizes.len())
+                .find(|&out| rest(out) <= (room / 2) as u128)
+                .unwrap()
+        };
+        assert_eq!(left_out(&sizes, room), expected, "{sizes:?} in {room}");
+    }
+}
+
+#[test]
+fn what_a_frame_gives_its_parts_always_fits_it() {
+    for input in [
+        0,
+        3000,
+        8192,
+        32_000,
+        128_000,
+        400_000,
+        1_000_000,
+        usize::MAX,
+    ] {
+        for tools in [0, 700, 7000, 30_000] {
+            let frame = FrameBudget::new(input, tools);
+            for fixed in [0, 500, 5000, 60_000, 199_000, 900_000, usize::MAX] {
+                let total = frame.total(fixed);
+                assert!(total >= frame.tokens);
+                let most = (input.saturating_sub(tools) as u128 * 9 / 10) as usize;
+                assert!(total <= most.max(2048), "{total} of {input}");
+                for newest in [0, 100, 9000, usize::MAX] {
+                    let keep = frame.keep(fixed, newest);
+                    let taken = fixed as u128 + newest as u128 + 2 * keep as u128;
+                    assert!(keep == 0 || taken <= total as u128, "{keep} in {total}");
+                }
+            }
+        }
     }
 }
 

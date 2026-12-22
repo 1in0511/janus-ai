@@ -18,6 +18,33 @@ pub(crate) struct RecordedTurn {
     pub calls: Vec<RecordedCall>,
     pub output: Vec<Value>,
     pub reasoning: Option<String>,
+    /// What it says it is doing where its text is empty: some models write their
+    /// progress as thinking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl RecordedTurn {
+    /// The model's own words beside its calls.
+    pub(crate) fn said(&self) -> &str {
+        if self.text.trim().is_empty() {
+            self.note.as_deref().unwrap_or_default()
+        } else {
+            &self.text
+        }
+    }
+}
+
+/// What a tool result without a confirmed end says to the model.
+pub(crate) fn unconfirmed(last_progress: Option<&str>) -> String {
+    let mut result = serde_json::json!({
+        "error": "No confirmed result was recorded. The action may have been interrupted after producing side effects. Inspect the current state before deciding whether to repeat it.",
+        "execution_status": "unknown",
+    });
+    if let Some(progress) = last_progress.filter(|progress| !progress.is_empty()) {
+        result["last_progress"] = progress.into();
+    }
+    result.to_string()
 }
 
 /// What the user answered to the model's questions, as words of theirs, where a tool

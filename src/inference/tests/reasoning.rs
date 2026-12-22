@@ -278,6 +278,7 @@ fn deepseek_and_kimi_are_told_when_an_answer_had_no_thinking_behind_it() {
                     }],
                     output: Vec::new(),
                     reasoning: reasoning.map(Into::into),
+                    note: None,
                 },
                 results: vec!["contents".into()],
             });

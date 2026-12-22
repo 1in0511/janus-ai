@@ -38,19 +38,29 @@ pub(in crate::agent) fn calibration(settings: &Settings) -> f64 {
 }
 
 /// Remembers what a request of `estimate` tokens was counted as. Small requests say
-/// little: the fixed part of a request weighs too much in them.
+/// little: the fixed part of a request weighs too much in them. Of two samples close to
+/// each other the lower stays, the safe one: what is cut to fit would otherwise be cut
+/// somewhere else each time, and nothing of it be found in the service's cache.
 pub(in crate::agent) fn calibrate(settings: &Settings, estimate: usize, actual: usize) {
-    if let Some(scale) = janus_context::calibration_sample(estimate, actual) {
-        calibrations().insert(calibration_key(settings), scale);
+    let Some(scale) = janus_context::calibration_sample(estimate, actual) else {
+        return;
+    };
+    let key = calibration_key(settings);
+    let mut known = calibrations();
+    if !known
+        .get(&key)
+        .is_some_and(|known| (known * 0.98..=known * 1.1).contains(&scale))
+    {
+        known.insert(key, scale);
     }
 }
 
+/// The service found a request of `estimate` tokens too long, though it was sized with
+/// `scale` to fit.
 pub(in crate::agent) fn refused(settings: &Settings, estimate: usize, scale: f64) {
-    calibrate(
-        settings,
-        estimate,
-        janus_context::refused_tokens(estimate, scale),
-    );
+    let limit = super::input_limit(settings);
+    let counted = janus_context::refused_tokens(estimate, scale, limit);
+    calibrate(settings, estimate, counted);
 }
 
 pub(super) struct RequestSize {

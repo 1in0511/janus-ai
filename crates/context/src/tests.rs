@@ -31,9 +31,11 @@ fn calibration_ignores_short_samples_and_refusals_remove_discounts() {
     assert_eq!(calibration_sample(2000, 20_000), Some(0.5));
     assert_eq!(calibration_sample(2000, 1900), Some(1.0));
     assert_eq!(calibration_sample(2000, 100), Some(1.8));
-    assert_eq!(refused_tokens(2000, 1.8), 2500);
-    assert_eq!(refused_tokens(2000, 0.5), 5000);
-    assert_eq!(refused_tokens(usize::MAX, 0.5), usize::MAX);
+    assert_eq!(refused_tokens(2000, 1.8, 2000), 2500);
+    assert_eq!(refused_tokens(2000, 0.5, 4000), 5000);
+    assert_eq!(refused_tokens(usize::MAX, 0.5, usize::MAX), usize::MAX);
+    // Refused with three quarters of the window used, it took all of it and more.
+    assert_eq!(refused_tokens(3000, 1.0, 4000), 4500);
 }
 
 #[test]
@@ -121,9 +123,27 @@ fn a_history_cut_prefers_the_first_exchange_then_the_longest_suffix() {
     assert!(history_gap(1, &[], |_| true).is_none());
 }
 
+#[test]
+fn a_chat_over_its_window_goes_on_from_the_same_place_for_a_while() {
+    let sizes = [100; 60];
+    let starts: Vec<usize> = (1..=60)
+        .map(|n| settled_start(100, &sizes[..n], 1000))
+        .collect();
+    // Nine fit beside the first. One more, and four go at once.
+    assert!(starts[..9].iter().all(|&start| start == 0));
+    assert_eq!(starts[9..14], [4, 4, 4, 4, 8]);
+    let moves = starts.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    assert!(moves <= 60 / 3, "{moves}");
+    assert!(starts.windows(2).all(|pair| pair[0] <= pair[1]));
+    // The newest stays, whatever it takes.
+    assert_eq!(settled_start(100, &[5, usize::MAX], 1000), 1);
+    assert_eq!(settled_start(usize::MAX, &[usize::MAX, usize::MAX], 0), 1);
+    assert_eq!(settled_start(0, &[], 0), 0);
+}
+
 struct Cost(usize, usize);
 
-impl RoundCost for Cost {
+impl ItemCost for Cost {
     fn inline_tokens(&self) -> usize {
         self.0
     }
@@ -133,29 +153,123 @@ impl RoundCost for Cost {
     }
 }
 
-#[test]
-fn folding_preserves_the_newest_and_only_advances() {
-    let rounds = [Cost(500, 20), Cost(500, 20), Cost(500, 20)];
-    let first = Folding::default().fit(0, &rounds, 1500);
-    assert_eq!(first.folded, 0);
-    let next = first.fit(0, &rounds, 1400);
-    assert_eq!((next.folded, next.terse), (1, 0));
-    let larger = next.fit(0, &rounds, 2000);
-    assert_eq!(larger.folded, next.folded);
-    let tight = larger.fit(2000, &rounds, 100);
-    assert_eq!((tight.folded, tight.terse), (2, 2));
-    assert!(tight.further(3).is_none());
+const PRICE: CachePrice = CachePrice {
+    read: 100,
+    write: 1100,
+};
+
+/// Everything belongs to the current request.
+fn room(budget: usize, keep: usize) -> Room {
+    Room {
+        fixed: 0,
+        budget,
+        keep,
+        carry: keep,
+        own: 0,
+    }
 }
 
 #[test]
-fn forced_folding_always_terminates() {
-    let empty = Folding::default();
-    assert!(empty.further(0).is_none());
-    assert!(empty.further(1).is_none());
-    let labels = empty.further(10).unwrap();
-    assert_eq!((labels.folded, labels.terse), (9, 0));
-    let terse = labels.further(10).unwrap();
-    assert_eq!((terse.folded, terse.terse), (9, 3));
-    let many = empty.further(usize::MAX).unwrap();
-    assert!(many.further(usize::MAX).unwrap().terse > 0);
+fn a_fold_waits_until_the_stale_rounds_have_cost_as_much() {
+    // Each round is 100 tokens and folds to nothing; the newest beside one other stays.
+    let rounds: Vec<Cost> = (0..40).map(|_| Cost(100, 0)).collect();
+    let mut cut = Cut::default();
+    let mut folds = Vec::new();
+    for n in 1..=rounds.len() {
+        let next = cut.plan(&rounds[..n], room(100_000, 100), PRICE, false);
+        if next.at != cut.at {
+            folds.push((n, next.at));
+        }
+        cut = next;
+    }
+    // Sending one round again costs 1000 a token more than reading it. The stale rounds
+    // cost 100 a token each time: 1 + 2 + 3 + 4 of them make up for it.
+    assert_eq!(folds[0], (6, 4));
+    assert_eq!(folds[1], (10, 8));
+    assert_eq!(folds.len(), 9);
+}
+
+#[test]
+fn a_fold_is_made_at_once_when_it_is_free_or_has_to_be() {
+    let rounds: Vec<Cost> = (0..10).map(|_| Cost(100, 10)).collect();
+    // The service holds nothing any more: what is stale goes.
+    let cold = Cut::default().plan(&rounds, room(100_000, 270), PRICE, true);
+    assert_eq!(cold, Cut::new(6));
+    // The frame would be too long: it folds, and further than usual if it has to.
+    let over = Cut::default().plan(&rounds, room(999, 270), PRICE, false);
+    assert_eq!(over, Cut::new(6));
+    let tight = Cut::default().plan(&rounds, room(250, 270), PRICE, false);
+    assert_eq!(tight, Cut::new(9));
+    // The newest stays even alone.
+    let none = Cut::default().plan(&rounds, room(0, 0), PRICE, false);
+    assert_eq!(none, Cut::new(9));
+    // Where cached input costs nothing, nothing is gained before the frame is full.
+    let free = CachePrice {
+        read: 0,
+        write: 1000,
+    };
+    let mut cut = Cut::default();
+    for _ in 0..1000 {
+        cut = cut.plan(&rounds, room(1000, 0), free, false);
+    }
+    assert_eq!(cut.at, 0);
+}
+
+#[test]
+fn rounds_of_an_earlier_request_stay_only_within_their_own_room() {
+    let rounds: Vec<Cost> = (0..10).map(|_| Cost(100, 0)).collect();
+    let mut room = room(100_000, 500);
+    room.own = 7;
+    room.carry = 300;
+    // Two rounds of this request before the newest, so one earlier one still fits.
+    let cut = Cut::default().plan(&rounds, room, PRICE, true);
+    assert_eq!(cut.at, 6);
+    // A request that has more of its own than that keeps none of the earlier ones.
+    room.own = 5;
+    let cut = Cut::default().plan(&rounds, room, PRICE, true);
+    assert_eq!(cut.at, 5);
+    room.carry = 0;
+    let cut = Cut::default().plan(&rounds, room, PRICE, true);
+    assert_eq!(cut.at, 5);
+}
+
+#[test]
+fn folding_further_goes_half_way_each_time_and_ends_at_the_newest() {
+    assert!(Cut::default().further(0).is_none());
+    assert!(Cut::default().further(1).is_none());
+    let half = Cut::default().further(10).unwrap();
+    assert_eq!(half.at, 5);
+    assert_eq!(half.further(10).unwrap().at, 7);
+    assert!(Cut::new(9).further(10).is_none());
+    assert!(Cut::new(usize::MAX).further(10).is_none());
+    assert_eq!(
+        Cut::default().further(usize::MAX).unwrap().at,
+        usize::MAX / 2
+    );
+}
+
+#[test]
+fn the_oldest_lines_go_several_at_once() {
+    assert_eq!(left_out(&[], 0), 0);
+    assert_eq!(left_out(&[10, 10, 10], 30), 0);
+    // One token too many leaves half of the room free, for the lines to come.
+    assert_eq!(left_out(&[10, 10, 10], 29), 2);
+    assert_eq!(left_out(&[10, 10, 10], 0), 3);
+    assert_eq!(left_out(&[usize::MAX, usize::MAX, 1], 2), 2);
+}
+
+#[test]
+fn a_long_request_leaves_room_for_the_work_on_it() {
+    let frame = FrameBudget::new(400_000, 0);
+    assert_eq!(frame.tokens, 200_000);
+    assert_eq!(frame.total(0), 200_000);
+    assert_eq!(frame.total(90_000), 200_000);
+    assert_eq!(frame.total(150_000), 250_000);
+    // What the model takes stays the limit.
+    assert_eq!(frame.total(390_000), 360_000);
+    // Earlier rounds take at most half of what is free, and no more than they need.
+    assert_eq!(frame.keep(0, 0), 32_000);
+    assert_eq!(frame.keep(300_000, 40_000), 10_000);
+    assert_eq!(frame.keep(400_000, 0), 0);
+    assert_eq!(FrameBudget::new(20_000, 2_000).keep(4_000, 4_000), 4_100);
 }

@@ -166,15 +166,8 @@ fn wants_responses(model: &str) -> bool {
     if name.starts_with("o1-") || name.starts_with("o3-") {
         return pro;
     }
-    let Some(version) = name.strip_prefix("gpt-") else {
-        return false;
-    };
-    let number = version.split('-').next().unwrap_or(version);
-    let (major, minor) = number.split_once('.').unwrap_or((number, "0"));
-    let (Ok(major), Ok(minor)) = (major.parse::<u32>(), minor.parse::<u32>()) else {
-        return false;
-    };
-    (major, minor) >= (5, 4) || major == 5 && pro
+    crate::inference::protocol::openai_version(name)
+        .is_some_and(|version| version >= (5, 4) || version.0 == 5 && pro)
 }
 
 /// An address a service gives for Claude's format beside its own, as MiniMax's

@@ -371,6 +371,7 @@ fn a_service_that_refuses_thinking_under_its_own_name_for_it_is_asked_without_it
                 json!({"janus_provider_output":[{"role":"assistant","reasoning":"Look first."}]}),
             ],
             reasoning: None,
+            note: None,
         },
         results: vec!["contents".into()],
     });
@@ -742,6 +743,7 @@ fn a_round_written_in_one_of_openai_s_formats_goes_back_in_the_other_without_its
                 }],
                 output: vec![json!({"janus_provider_output":output})],
                 reasoning: None,
+                note: None,
             },
             results: vec!["contents".into()],
         });
