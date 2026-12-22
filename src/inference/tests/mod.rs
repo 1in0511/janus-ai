@@ -1,6 +1,7 @@
 mod agent_tools;
 mod attachments;
 mod completion;
+mod connections;
 mod context;
 mod workspace_permissions;
 

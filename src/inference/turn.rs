@@ -640,6 +640,7 @@ async fn attempt_turn(
     if !decoder.done {
         return Err(ended_early());
     }
+    super::connections::finish(response);
     let turn = checked(decoder.into_turn(answer), unchecked)?;
     // Thinking that streamed as text and was then taken out of it, or only blank lines,
     // is no reply either, where the turn may go once more: shown, it is replaced. A

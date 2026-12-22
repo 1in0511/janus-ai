@@ -66,7 +66,7 @@ pub(crate) fn paced_service(
     (served_at(address), server)
 }
 
-fn accept(listener: &TcpListener) -> std::net::TcpStream {
+pub(crate) fn accept(listener: &TcpListener) -> std::net::TcpStream {
     // Interpreted protocol frames and sandboxed tool batches can exceed 5s in debug builds.
     let deadline = Instant::now() + Duration::from_secs(20);
     let stream = loop {
@@ -87,7 +87,7 @@ fn accept(listener: &TcpListener) -> std::net::TcpStream {
     stream
 }
 
-fn served_at(address: std::net::SocketAddr) -> Settings {
+pub(crate) fn served_at(address: std::net::SocketAddr) -> Settings {
     Settings {
         connection: crate::domain::settings::ModelService {
             base_url: format!("http://{address}/v1"),

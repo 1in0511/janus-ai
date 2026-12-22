@@ -1,4 +1,5 @@
 mod codec;
+mod connections;
 mod decoder;
 mod endings;
 mod errors;

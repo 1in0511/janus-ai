@@ -149,15 +149,26 @@ fn upload_time(bytes: usize) -> Duration {
     Duration::from_secs((bytes >> 16) as u64)
 }
 
+/// Whether `target` is reached without a proxy whatever is set for the internet. A model
+/// server on the computer or the local network is, when the proxy is found on its own: one
+/// from a shell profile or the system settings may not reach a server at home or in the
+/// office.
+pub(super) fn direct(settings: &Settings, target: &str) -> bool {
+    let auto = settings.network.for_model() == ProxyMode::Auto;
+    loopback(target) || auto && on_local_network(target)
+}
+
+/// The client for requests to `target`; see `connections`.
 pub(crate) fn client_for(settings: &Settings, target: &str) -> Result<Client> {
+    super::connections::client(settings, target, || new_client(settings, target))
+}
+
+fn new_client(settings: &Settings, target: &str) -> Result<Client> {
     let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(settings.requests.connect_seconds))
+        .pool_idle_timeout(super::connections::IDLE)
         .redirect(reqwest::redirect::Policy::none());
-    // A model server on the computer or the local network is reached directly when the
-    // proxy is found on its own: a proxy set for the internet, in a shell profile or the
-    // system settings, may not reach a server at home or in the office.
-    let auto = settings.network.for_model() == ProxyMode::Auto;
-    if loopback(target) || auto && on_local_network(target) {
+    if direct(settings, target) {
         builder = builder.no_proxy();
     } else {
         builder = match settings.network.for_model() {
@@ -230,6 +241,10 @@ impl Unreachable {
             let lower = text.to_ascii_lowercase();
             if lower.contains("certificate") || lower.contains("unknownissuer") {
                 return Self::Certificate(text);
+            }
+            // The service closed the connection instead of answering.
+            if lower.contains("connection closed before message completed") {
+                return Self::Interrupted;
             }
             if lower.contains("dns error")
                 || lower.contains("failed to lookup address")
@@ -324,6 +339,7 @@ pub(super) async fn send(request: reqwest::RequestBuilder) -> reqwest::Result<re
     crate::trace::record(&request);
     let response = client.execute(request).await?;
     crate::trace::answered(&response);
+    super::connections::answered(&response);
     Ok(response)
 }
 
@@ -356,6 +372,7 @@ pub(super) async fn send_wire(
     mut wire: crate::inference::wire_types::WireRequest,
 ) -> super::recovery::Result<reqwest::Response> {
     let url = super::codec::endpoint(settings, &wire.path)?;
+    let service = url.origin();
     if let Some(parameters) = settings.request_parameters().map_err(|error| {
         tf!(
             "{}（见“设置 → 模型服务 → 高级连接 → 请求参数（JSON）”）",
@@ -388,8 +405,23 @@ pub(super) async fn send_wire(
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(body);
     let request = authenticate(request, &codec.auth(), settings)?;
-    let response = tokio::time::timeout(wait, send(request))
-        .await
+    let again = request.try_clone();
+    let mut answer = tokio::time::timeout(wait, send(request)).await;
+    // Nothing is wrong when a connection kept from an earlier request turns out closed: the
+    // request goes out again at once on a new one, which is no try that failed.
+    if let Ok(Err(error)) = &answer
+        && !error.is_connect()
+        && matches!(
+            Unreachable::of(error),
+            Unreachable::Interrupted | Unreachable::TimedOut
+        )
+        && super::connections::stale(&service)
+        && let Some(Ok(request)) = again.map(|request| request.build_split().1)
+    {
+        let request = reqwest::RequestBuilder::from_parts(client(settings)?, request);
+        answer = tokio::time::timeout(wait, send(request)).await;
+    }
+    let response = answer
         .map_err(|_| {
             super::recovery::Failure::transient(t!(
                 "模型协议请求响应超时",
