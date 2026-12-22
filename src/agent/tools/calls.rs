@@ -4,7 +4,7 @@
 //! refused before anybody is asked to allow it, with all that is wrong with it at once.
 
 use super::catalog::{self, Tool};
-use crate::workspace::tools::{boolean, whole_number};
+use crate::workspace::tools::{boolean, patch, whole_number};
 use serde_json::{Map, Value, json};
 
 type Fields = Map<String, Value>;
@@ -36,6 +36,13 @@ pub(super) fn meant(name: &str, args: &Value, posix: bool) -> Option<Meant> {
     let mut fitted = Value::Object(fields);
     fit(&tool.parameters, &mut fitted);
     if let Some(fields) = fitted.as_object_mut() {
+        if tool.name == "run_command"
+            && let Some(patch) = patch_in(fields)
+        {
+            *fields = Fields::from_iter([("patch".to_owned(), patch.into())]);
+            notes.push("apply_patch is a tool of its own here, not a command.".into());
+            tool = catalog::get("apply_patch")?;
+        }
         // PowerShell quotes otherwise.
         if let (true, Some(Value::Array(parts))) = (posix, fields.get("command"))
             && let Some(line) = catalog::command_line(parts)
@@ -203,7 +210,10 @@ fn redirected(tool: &'static Tool, fields: &mut Fields, notes: &mut Vec<String>)
             gather(fields);
             other = Some("apply_patch");
         }
-        "apply_patch" => gather(fields),
+        "apply_patch" => {
+            patch_text(fields);
+            gather(fields);
+        }
         "read_file" => range(fields),
         "write_file" => contents(fields, notes),
         "ask_user" => questions(fields),
@@ -262,6 +272,49 @@ fn time_limit(fields: &mut Fields, notes: &mut Vec<String>) {
         notes.push(format!("{name} was taken as seconds: timeout_ms {limit}."));
     }
     fields.insert("timeout_ms".into(), limit.into());
+}
+
+/// The patch in a command that does nothing but hand one to another agent's
+/// `apply_patch` program: `["apply_patch", patch]`, or in a here-document of a shell.
+fn patch_in(fields: &Fields) -> Option<String> {
+    // Its paths would be those of another folder.
+    let elsewhere = fields.get("working_directory");
+    if elsewhere.is_some_and(|folder| folder != "." && folder != "") {
+        return None;
+    }
+    let script = match fields.get("command")? {
+        Value::String(script) => script,
+        Value::Array(parts) => match parts.as_slice() {
+            [Value::String(program), Value::String(text)] if program == "apply_patch" => {
+                return patch::looks_like(text).then(|| text.clone());
+            }
+            [_, Value::String(flag), Value::String(script)]
+                if flag.starts_with('-') && flag.ends_with('c') =>
+            {
+                script
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    patch::in_command(script).map(str::to_owned)
+}
+
+/// A patch given as text, under whatever name or in place of the edits, as `patch`; its
+/// line breaks may have been escaped twice, which leaves it one line.
+fn patch_text(fields: &mut Fields) {
+    let read = |text: &str| match text.contains('\n') {
+        true => Some(text.to_owned()),
+        false => serde_json::from_str(&format!("\"{text}\"")).ok(),
+    };
+    let mut given = fields.iter().filter_map(|(name, value)| {
+        let text = value.as_str().and_then(read)?;
+        patch::looks_like(&text).then(|| (name.clone(), text))
+    });
+    if let (Some((name, text)), None) = (given.next(), given.next()) {
+        fields.remove(&name);
+        fields.insert("patch".into(), text.into());
+    }
 }
 
 /// Edits of one file, named beside them as MultiEdit names it, or one edit given to the
@@ -526,6 +579,19 @@ pub(super) fn check(tool: &Tool, args: &mut Value, notes: &mut Vec<String>) -> R
     let validator = jsonschema::validator_for(&tool.parameters).map_err(|e| e.to_string())?;
     look.problems
         .extend(validator.iter_errors(args).map(|error| problem(&error)));
+    // One of two arguments, which not every service takes a schema for.
+    if tool.name == "apply_patch" {
+        let told = match (args.get("patch"), args.get("edits")) {
+            (None, None) => Some(t!("缺少 patch 或 edits", "patch or edits is missing")),
+            (Some(_), Some(_)) => Some(t!(
+                "patch 和 edits 只能给一个",
+                "give either patch or edits, not both"
+            )),
+            _ => None,
+        };
+        let problem = told.map(|told| ("patch".to_owned(), told.to_owned()));
+        look.problems.extend(problem);
+    }
     let ignored = look.ignored.join(", ");
     if look.problems.is_empty() {
         notes.append(&mut look.notes);

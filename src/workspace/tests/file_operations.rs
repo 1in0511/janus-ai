@@ -776,13 +776,17 @@ fn characters_that_look_alike_but_differ_are_named_when_old_text_is_not_found() 
     assert!(error.contains("第 2–3 行"), "{error}");
     assert!(error.contains("U+00A0, U+201C, U+201D"), "{error}");
     assert_eq!(fs::read_to_string(root.join("look.txt")).unwrap(), before);
-    // And the other way round: full-width punctuation written where the file has none.
-    fs::write(root.join("look.txt"), "a, b\n").unwrap();
-    let result = workspace.execute(
-        "edit_file",
-        &json!({"path":"look.txt","old_text":"a， b","new_text":"x"}).to_string(),
-    );
-    assert!(result.output.contains("U+FF0C"), "{}", result.output);
+    // And the other way round: full-width punctuation written where the file has none,
+    // and a dash that is no hyphen.
+    for (text, old_text, named) in [
+        ("a, b\n", "a， b", "U+FF0C"),
+        ("a \u{2013} b\n", "a - b", "U+2013"),
+    ] {
+        fs::write(root.join("look.txt"), text).unwrap();
+        let args = json!({"path":"look.txt","old_text":old_text,"new_text":"x"});
+        let result = workspace.execute("edit_file", &args.to_string());
+        assert!(result.output.contains(named), "{}", result.output);
+    }
     fs::remove_dir_all(root).unwrap();
 }
 

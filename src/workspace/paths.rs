@@ -259,7 +259,7 @@ impl Workspace {
 
     /// What a model is told of a path that does not exist: where entries of its name are
     /// in the workspace, for one that guessed where a file is.
-    fn missing(&self, relative: &str) -> String {
+    pub(super) fn missing(&self, relative: &str) -> String {
         let found = self.namesakes(relative);
         if found.is_empty() {
             tf!(

@@ -17,6 +17,8 @@ fn read(name: &str, args: Value) -> Result<(String, Value, String), String> {
     Ok((tool, args, notes.join(" ")))
 }
 
+const PATCH: &str = "*** Begin Patch\n*** Update File: a.rs\n@@\n-x\n+y\n*** End Patch";
+
 /// Calls as other agents' tools shape them, and as models get them wrong, each with the
 /// call that runs and what its result tells of the difference.
 #[test]
@@ -119,7 +121,50 @@ fn calls_shaped_for_other_agents_run_as_the_tool_that_was_meant() {
             json!({"path":"src","edits":[{"path":"a.rs","old_text":"x","new_text":"y"}]}),
             "apply_patch",
             json!({"edits":[{"path":"a.rs","old_text":"x","new_text":"y"}]}),
-            "Ignored: path. apply_patch takes edits.",
+            "Ignored: path. apply_patch takes edits?, patch?.",
+        ),
+        (
+            "apply_patch",
+            json!({"input":PATCH,"explanation":"why"}),
+            "apply_patch",
+            json!({"patch":PATCH}),
+            "Ignored: explanation. apply_patch takes edits?, patch?.",
+        ),
+        (
+            "apply_patch",
+            json!({"edits":PATCH.replace('\n', "\\n")}),
+            "apply_patch",
+            json!({"patch":PATCH}),
+            "",
+        ),
+        (
+            "shell",
+            json!({"command":["apply_patch",PATCH],"workdir":"."}),
+            "apply_patch",
+            json!({"patch":PATCH}),
+            "shell is run_command here. apply_patch is a tool of its own here, not a command.",
+        ),
+        (
+            "shell",
+            json!({"command":["bash","-lc",format!("apply_patch <<'EOF'\n{PATCH}\nEOF\n")],"justification":"x"}),
+            "apply_patch",
+            json!({"patch":PATCH}),
+            "shell is run_command here. apply_patch is a tool of its own here, not a command.",
+        ),
+        // More than a patch is a command, and so is one for another folder.
+        (
+            "run_command",
+            json!({"command":format!("apply_patch <<'EOF'\n{PATCH}\nEOF\nmake")}),
+            "run_command",
+            json!({"command":format!("apply_patch <<'EOF'\n{PATCH}\nEOF\nmake")}),
+            "",
+        ),
+        (
+            "run_command",
+            json!({"command":format!("apply_patch <<EOF\n{PATCH}\nEOF"),"working_directory":"app"}),
+            "run_command",
+            json!({"command":format!("apply_patch <<EOF\n{PATCH}\nEOF"),"working_directory":"app"}),
+            "",
         ),
         (
             "str_replace_editor",
@@ -279,7 +324,17 @@ fn a_call_that_cannot_run_says_everything_that_is_wrong_with_it_at_once() {
         (
             "apply_patch",
             json!({"edits":[]}),
-            "edits: expected at least 1, got fewer. apply_patch takes edits",
+            "edits: expected at least 1, got fewer. apply_patch takes edits?, patch?",
+        ),
+        (
+            "apply_patch",
+            json!({"input":"make it faster"}),
+            "patch or edits is missing; input not known. apply_patch takes edits?, patch?",
+        ),
+        (
+            "apply_patch",
+            json!({"patch":PATCH,"edits":[{"path":"a","old_text":"x","new_text":"y"}]}),
+            "give either patch or edits, not both. apply_patch takes edits?, patch?",
         ),
         (
             "run_command",

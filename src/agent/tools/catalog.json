@@ -226,14 +226,14 @@
   },
   {
     "name": "apply_patch",
-    "description": "Apply a batch of exact text replacements across existing files. Pass edits, NOT a patch string. Every edit is validated before any writes. Later edits to the same file see earlier replacements. At most 64 edits.",
+    "description": "Change several files at once: all of it, or nothing if any part does not fit. Give either patch or edits. edits are exact replacements like edit_file's, each seeing those before it. patch is a unified diff or this format:\n*** Begin Patch\n*** Add File: path\n+every line of the new file\n*** Delete File: path\n*** Update File: path\n*** Move to: new path (only to move it)\n@@ class or function the change is in\n unchanged line, copied exactly\n-old line\n+new line\n*** End Patch\nGive about 3 unchanged lines around each change, and more, or an @@ line, where they come more than once.",
     "parameters": {
       "additionalProperties": false,
-      "required": [
-        "edits"
-      ],
       "type": "object",
       "properties": {
+        "patch": {
+          "type": "string"
+        },
         "edits": {
           "maxItems": 64,
           "minItems": 1,

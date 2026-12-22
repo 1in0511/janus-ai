@@ -2,7 +2,7 @@
 //! where that then stands, for the result to tell.
 
 use super::{
-    MAX_FILE_BYTES, WHOLE_LINES,
+    MAX_FILE_BYTES,
     files::{to_crlf, uses_crlf},
     flag, string,
 };
@@ -17,7 +17,7 @@ pub(super) struct Edited {
 }
 
 /// `before` with each of `parts`, places in order and apart, replaced by its text.
-fn replaced<'a>(
+pub(super) fn replaced<'a>(
     before: &str,
     parts: impl IntoIterator<Item = (Range<usize>, Cow<'a, str>)>,
 ) -> Result<Edited, String> {
@@ -44,7 +44,7 @@ fn replaced<'a>(
 #[derive(Default)]
 pub(super) struct Places {
     places: Vec<Range<usize>>,
-    replacements: usize,
+    pub replacements: usize,
 }
 
 impl Places {
@@ -63,9 +63,14 @@ impl Places {
     pub(super) fn tell(&self, before: &str, after: &str, output: &mut Value) {
         let (added, removed) = crate::domain::changes::line_counts(before, after);
         output["replacements"] = json!(self.replacements);
-        output["at_lines"] = json!(lines_at(after, &self.places));
+        output["at_lines"] = json!(self.lines(after));
         output["lines_added"] = json!(added);
         output["lines_removed"] = json!(removed);
+    }
+
+    /// The lines they take up in `after`, the text all of the edits left.
+    pub(super) fn lines(&self, after: &str) -> String {
+        lines_at(after, &self.places)
     }
 }
 
@@ -155,14 +160,7 @@ pub(super) fn edited_by(before: &str, args: &Value, by_number: bool) -> Result<E
     if old == new {
         return Err(same());
     }
-    let edited = edit_text(
-        before,
-        old,
-        new,
-        flag(args, "replace_all"),
-        by_number,
-        flag(args, WHOLE_LINES),
-    )?;
+    let edited = edit_text(before, old, new, flag(args, "replace_all"), by_number)?;
     if edited.text.len() > MAX_FILE_BYTES {
         return Err(too_large_after());
     }
@@ -197,15 +195,13 @@ pub(super) fn with_mark(
 /// `before` with `old` replaced by `new`: as written; else in the file's CRLF line
 /// endings, which `read_file` does not show; else whole lines with the spaces at their
 /// ends left out; else, when `old` was copied with `read_file`'s line numbers, the lines
-/// those numbers name. With `whole`, as for a patch's hunks, the text is whole lines
-/// and matches only where a line starts, its indent aside.
+/// those numbers name.
 fn edit_text(
     before: &str,
     old: &str,
     new: &str,
     all: bool,
     by_number: bool,
-    whole: bool,
 ) -> Result<Edited, String> {
     // In a CRLF file the CRLF spelling goes first: old text that begins or ends with a
     // line break matches the `\n` of a `\r\n` as written, and would leave its `\r`.
@@ -218,14 +214,14 @@ fn edit_text(
         ]
     };
     for (old_text, new_text) in tries {
-        let Some(edited) = exact_edit(before, &old_text, &new_text, all, whole)? else {
+        let Some(edited) = exact_edit(before, &old_text, &new_text, all)? else {
             continue;
         };
         let at = edited.made[0].0.start;
         // Lines found partway through another line, as `x = 1\n` at the end of
         // `max = 1`, while the line meant has spaces at its end that read_file does not
         // show: which one is meant is asked rather than guessed.
-        if !all && !whole && old_text.contains('\n') && !starts_line(before, at) {
+        if !all && old_text.contains('\n') && !starts_line(before, at) {
             let line = line_of(before, at);
             let lines = line_spans(before);
             let (wanted, _) = wanted_lines(old);
@@ -251,7 +247,7 @@ fn edit_text(
         return Ok(edited);
     }
     let Some((first, plain_old)) = without_line_numbers(&old) else {
-        return Err(missing(before, &old));
+        return Err(missing(before, &old, old_text()));
     };
     if plain_old.trim().is_empty() {
         return Err(t!(
@@ -286,22 +282,12 @@ fn edit_text(
     if let Some(edited) = loose_edit(before, &plain_old, &plain_new, all)? {
         return Ok(edited);
     }
-    Err(missing(before, &plain_old))
+    Err(missing(before, &plain_old, old_text()))
 }
 
-/// `old` replaced where it is in `before` exactly; `None` when it is not there. With
-/// `whole`, only where a line starts.
-fn exact_edit(
-    before: &str,
-    old: &str,
-    new: &str,
-    all: bool,
-    whole: bool,
-) -> Result<Option<Edited>, String> {
-    let found: Vec<usize> = occurrences(before, old)
-        .into_iter()
-        .filter(|&at| !whole || starts_line(before, at))
-        .collect();
+/// `old` replaced where it is in `before` exactly; `None` when it is not there.
+fn exact_edit(before: &str, old: &str, new: &str, all: bool) -> Result<Option<Edited>, String> {
+    let found = occurrences(before, old);
     match found.len() {
         0 => Ok(None),
         count if count > 1 && !all => {
@@ -333,7 +319,7 @@ fn exact_edit(
 }
 
 /// The numbers of `lines`, in order, each once and the first few of them.
-fn listed(lines: impl Iterator<Item = usize>) -> String {
+pub(super) fn listed(lines: impl Iterator<Item = usize>) -> String {
     let mut named: Vec<String> = Vec::new();
     let mut last = None;
     for line in lines.filter(|line| last.replace(*line) != Some(*line)) {
@@ -525,24 +511,32 @@ fn look_alike(c: char) -> bool {
             | '\u{2019}'
             | '\u{201c}'
             | '\u{201d}'
+            | '\u{2010}'..='\u{2015}'
+            | '\u{2212}'
             | '\t'
             | '\u{ff01}'..='\u{ff5e}'
     )
 }
 
-/// `line` with look-alike characters as the plain ones they look like, and runs of
-/// spaces as one.
+/// `line` with look-alike characters as the plain ones they look like.
+pub(super) fn plain(line: &str) -> String {
+    line.chars()
+        .filter_map(|c| match c {
+            '\u{200b}' | '\u{feff}' => None,
+            '\u{a0}' | '\u{2007}' | '\u{202f}' | '\u{3000}' => Some(' '),
+            '\u{2018}' | '\u{2019}' => Some('\''),
+            '\u{201c}' | '\u{201d}' => Some('"'),
+            '\u{2010}'..='\u{2015}' | '\u{2212}' => Some('-'),
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0),
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// `plain`, with tabs as spaces and runs of spaces as one.
 fn fold(line: &str) -> String {
-    let plain = line.chars().filter_map(|c| match c {
-        '\u{200b}' | '\u{feff}' => None,
-        '\u{a0}' | '\u{2007}' | '\u{202f}' | '\u{3000}' | '\t' => Some(' '),
-        '\u{2018}' | '\u{2019}' => Some('\''),
-        '\u{201c}' | '\u{201d}' => Some('"'),
-        '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0),
-        c => Some(c),
-    });
     let mut folded = String::new();
-    for c in plain {
+    for c in plain(line).replace('\t', " ").chars() {
         if !(c == ' ' && (folded.is_empty() || folded.ends_with(' '))) {
             folded.push(c);
         }
@@ -550,16 +544,20 @@ fn fold(line: &str) -> String {
     folded.trim_end().to_owned()
 }
 
-/// Why `old` is not in `before`. Lines that match only with their indentation left out
-/// are not guessed at: the error shows how they read in the file, so the next try can
-/// copy them, and so does a first line found on its own.
-fn missing(before: &str, old: &str) -> String {
+/// What an edit's text is called where it is not found, spaced as Chinese text has it.
+fn old_text() -> &'static str {
+    t!(" old_text ", "old_text")
+}
+
+/// Why `old`, which the model knows as `what`, is not in `before`. Lines that match only
+/// with their indentation left out are not guessed at: the error shows how they read in
+/// the file, so the next try can copy them, and so does a first line found on its own.
+pub(super) fn missing(before: &str, old: &str, what: &str) -> String {
     let not_found = || -> String {
-        t!(
-            "未找到 old_text，文件可能已变化，请重新读取",
-            "old_text was not found; the file may have changed, read it again"
+        tf!(
+            "未找到{what}原文，文件可能已变化，请重新读取",
+            "{what} was not found; the file may have changed, read it again"
         )
-        .into()
     };
     let lines = line_spans(before);
     let (wanted, _) = wanted_lines(old);
@@ -585,8 +583,8 @@ fn missing(before: &str, old: &str) -> String {
     });
     if let [start] = indented[..] {
         return tf!(
-            "未找到 old_text 原文；忽略缩进后它在第 {}–{} 行。请按文件里的原样（包括缩进）重写 old_text：\n{}",
-            "old_text was not found as written; with indentation ignored it is at lines {}–{}. Write old_text again exactly as the file has it, indentation included:\n{}",
+            "未找到{what}原文；忽略缩进后它在第 {}–{} 行。请按文件里的原样（包括缩进）重写：\n{}",
+            "{what} was not found as written; with indentation ignored it is at lines {}–{}. Write {what} again exactly as the file has it, indentation included:\n{}",
             start + 1,
             start + wanted.len(),
             shown(start, wanted.len())
@@ -620,8 +618,8 @@ fn missing(before: &str, old: &str) -> String {
         );
         if !only_file.is_empty() || !only_given.is_empty() {
             return tf!(
-                "未找到 old_text 原文；它在第 {}–{} 行，但有看起来一样、编码不同的字符。文件里有：{}；old_text 里有：{}。请按文件里的字符重写 old_text（在 JSON 里写成 \\u00a0 这样的转义）。",
-                "old_text was not found as written; it is at lines {}–{}, but with characters that look alike and differ. The file has: {}; old_text has: {}. Write old_text again with the file's characters (escaped in the JSON, as \\u00a0).",
+                "未找到{what}原文；它在第 {}–{} 行，但有看起来一样、编码不同的字符。文件里有：{}；你写的有：{}。请按文件里的字符重写（在 JSON 里写成 \\u00a0 这样的转义）。",
+                "{what} was not found as written; it is at lines {}–{}, but with characters that look alike and differ. The file has: {}; {what} has: {}. Write {what} again with the file's characters (escaped in the JSON, as \\u00a0).",
                 start + 1,
                 start + wanted.len(),
                 if only_file.is_empty() {
@@ -650,8 +648,8 @@ fn missing(before: &str, old: &str) -> String {
             && hit >= offset
         {
             return tf!(
-                "未找到 old_text；它的第 {} 行在文件第 {} 行，但后面的内容不同。文件里那一段是：\n{}",
-                "old_text was not found; its line {} is line {} of the file, but what follows differs. That part of the file reads:\n{}",
+                "未找到{what}原文；它的第 {} 行在文件第 {} 行，但后面的内容不同。文件里那一段是：\n{}",
+                "{what} was not found; its line {} is line {} of the file, but what follows differs. That part of the file reads:\n{}",
                 offset + 1,
                 hit + 1,
                 shown(hit - offset, wanted.len())
@@ -662,8 +660,8 @@ fn missing(before: &str, old: &str) -> String {
         return not_found();
     };
     tf!(
-        "未找到 old_text。最接近的是第 {}–{} 行，那里是：\n{}\n请按文件里的原样重写 old_text。",
-        "old_text was not found. The closest place is lines {}–{}, which read:\n{}\nWrite old_text as the file has it.",
+        "未找到{what}原文。最接近的是第 {}–{} 行，那里是：\n{}\n请按文件里的原样重写。",
+        "{what} was not found. The closest place is lines {}–{}, which read:\n{}\nWrite {what} as the file has it.",
         start + 1,
         (start + wanted.len()).min(lines.len()),
         shown(start, wanted.len())
@@ -779,7 +777,7 @@ impl Pairs {
 
 /// Each line of `text`: where it starts, where its text ends (before `\r\n` or `\n`),
 /// and where the next line starts.
-fn line_spans(text: &str) -> Vec<(usize, usize, usize)> {
+pub(super) fn line_spans(text: &str) -> Vec<(usize, usize, usize)> {
     let mut spans = Vec::new();
     let mut start = 0;
     for (at, _) in text.match_indices('\n') {

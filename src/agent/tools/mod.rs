@@ -1,6 +1,5 @@
 mod calls;
 pub(crate) mod catalog;
-mod patch_text;
 
 /// The key a call's arguments are kept under when they could not be read as JSON even
 /// when asked for again: such a call does not run, and says why.
@@ -27,8 +26,7 @@ pub(crate) fn mended_arguments(name: &str, source: &str) -> Option<String> {
     match crate::workspace::tools::arguments(source) {
         Ok(args) => Some(args.to_string()),
         Err(_)
-            if catalog::key(catalog::bare(name)) == "applypatch"
-                && patch_text::looks_like(source) =>
+            if catalog::key(catalog::bare(name)) == "applypatch" && patch::looks_like(source) =>
         {
             Some(json!({ "patch": source }).to_string())
         }
@@ -43,7 +41,7 @@ use crate::{
         question::{QuestionPrompt, QuestionReply},
         settings::{Approval, mcp::McpServer},
     },
-    workspace::{TerminalManager, ToolResult, Workspace, git_guard},
+    workspace::{TerminalManager, ToolResult, Workspace, git_guard, tools::patch},
 };
 use janus::core::Lock;
 use serde_json::{Value, json};
@@ -357,6 +355,31 @@ impl SessionTools {
         let key = self.trust_key(name);
         self.0.trusted_tools.locked().contains(&key)
     }
+    /// The tools a call stands in for beside its own: a patch may delete and move files.
+    /// An error where the chat does not offer one of them.
+    fn stands_for(&self, name: &str, args: &Value) -> Result<Vec<&'static str>, String> {
+        let mut also = Vec::new();
+        if name != "apply_patch" {
+            return Ok(also);
+        }
+        let outline = patch::outline(args)?;
+        for (tool, file) in [
+            ("delete_file", outline.deleted.first()),
+            ("move_path", outline.moved.first()),
+        ] {
+            let Some(file) = file else {
+                continue;
+            };
+            if !self.offered(tool) {
+                return Err(tf!(
+                    "补丁要对 {file} 做的事等于 {tool}，而这个对话关闭了它，所以什么都没有改；请从补丁里去掉这一项",
+                    "What the patch does to {file} is what {tool} does, which is turned off in this chat, so nothing was changed; leave it out of the patch"
+                ));
+            }
+            also.push(tool);
+        }
+        Ok(also)
+    }
     /// What a tool allowed for the chat is kept under: its name, or for an MCP tool its
     /// server's name and its own, so another server's tool offered under the same name
     /// later is asked about.
@@ -378,32 +401,42 @@ impl SessionTools {
     /// page on this computer or the local network asks as a command does.
     pub(crate) fn asks(&self, name: &str, arguments: &str, request: Option<u64>) -> bool {
         let args = crate::workspace::tools::arguments(arguments).unwrap_or_default();
-        self.asks_for(name, local_page(name, &args), request)
+        let also = self.stands_for(name, &args).unwrap_or_default();
+        self.asks_for(name, &also, local_page(name, &args), request)
     }
-    /// `local`: whether the call reads a page on this computer or the local network.
-    fn asks_for(&self, name: &str, local: bool, request: Option<u64>) -> bool {
-        match local {
+    /// `also`: the tools it stands in for as well. `local`: whether the call reads a page
+    /// on this computer or the local network.
+    fn asks_for(&self, name: &str, also: &[&str], local: bool, request: Option<u64>) -> bool {
+        if local {
             // Each such page is its own: one allowed says nothing of the next.
-            true => *self.0.approval.locked() != Approval::Never && !self.trusted_request(request),
-            false => self.needs_approval(name, request),
+            return *self.0.approval.locked() != Approval::Never && !self.trusted_request(request);
         }
+        let allowed = |other: &str| {
+            let trusted = self.0.trusted_tools.locked();
+            trusted.contains(&trust_as(name, other))
+        };
+        self.needs_approval(name, request)
+            || also
+                .iter()
+                .any(|other| self.needs_approval(other, request) && !allowed(other))
     }
     /// Asks the user whether a call may run, with what it would do.
     async fn approve(
         &self,
         name: &str,
         args: &Value,
+        also: &[&str],
         local: bool,
         interaction: Option<&Interaction>,
     ) -> Result<(), String> {
         let request = interaction.map(|i| i.request);
-        if !self.asks_for(name, local, request) {
+        if !self.asks_for(name, also, local, request) {
             return Ok(());
         }
         // One question at a time: pages read side by side may each ask, and a chat shows
         // one question. One allowed for the request meanwhile lets the next go on.
         let _asking = self.0.asking.lock().await;
-        if !self.asks_for(name, local, request) {
+        if !self.asks_for(name, also, local, request) {
             return Ok(());
         }
         let i = interaction.ok_or(t!(
@@ -469,7 +502,9 @@ impl SessionTools {
             }
             Some(choice) if choice == for_chat && options.contains(&for_chat) => {
                 let key = self.trust_key(name);
-                self.0.trusted_tools.locked().insert(key);
+                let mut trusted = self.0.trusted_tools.locked();
+                trusted.insert(key);
+                trusted.extend(also.iter().map(|other| trust_as(name, other)));
                 Ok(())
             }
             _ => Err(t!("用户拒绝了这次调用", "The user declined this call").into()),
@@ -814,17 +849,10 @@ impl SessionTools {
         let mut args = match crate::workspace::tools::arguments(source) {
             Ok(args) => args,
             // A patch given as the whole arguments, with no JSON around it.
-            Err(_) if name == "apply_patch" && patch_text::looks_like(source) => {
+            Err(_) if name == "apply_patch" && patch::looks_like(source) => {
                 json!({ "patch": source })
             }
             Err(error) => return ToolResult::new(Err(error), Vec::new()),
-        };
-        let from_text = match name {
-            "apply_patch" => match patch_text::adopt(&mut args) {
-                Ok(adopted) => adopted,
-                Err(error) => return ToolResult::new(Err(error), Vec::new()),
-            },
-            _ => false,
         };
         // Read as meant and checked before it is shown for approval, so that what is
         // approved is what runs, and nobody is asked about a call that cannot run.
@@ -856,6 +884,10 @@ impl SessionTools {
                 Vec::new(),
             );
         }
+        let also = match self.stands_for(name, &args) {
+            Ok(also) => also,
+            Err(error) => return ToolResult::new(Err(error), Vec::new()),
+        };
         // Nor about one that first has to read a folder's rules, and is then repeated.
         if catalog::get(name).is_some() {
             match self.scope(name, &args) {
@@ -864,7 +896,14 @@ impl SessionTools {
                 Ok(None) => {}
             }
         }
-        if let Err(error) = self.approve(name, &args, local, interaction).await {
+        // Nor about a patch that does not fit the files as they are.
+        if name == "apply_patch"
+            && self.asks_for(name, &also, local, interaction.map(|i| i.request))
+            && let Err(error) = self.0.workspace.patched(&args)
+        {
+            return ToolResult::new(Err(error), Vec::new());
+        }
+        if let Err(error) = self.approve(name, &args, &also, local, interaction).await {
             return ToolResult::new(Err(error), Vec::new());
         }
         if name == "start_process" && self.native_commands() {
@@ -901,11 +940,6 @@ impl SessionTools {
         }
         if name == "fetch_url" {
             args[crate::workspace::tools::INSIDE] = local.into();
-        }
-        if from_text && let Some(edits) = args["edits"].as_array_mut() {
-            for edit in edits {
-                edit[crate::workspace::tools::WHOLE_LINES] = true.into();
-            }
         }
         let foreground = (name == "run_command").then(|| {
             self.0.commands.fetch_add(1, Ordering::AcqRel);
@@ -957,6 +991,11 @@ impl SessionTools {
                 args["description"].as_str().unwrap_or(""),
             )?;
             scoped = json!({"path":format!(".janus/skills/{name}/SKILL.md")});
+            &scoped
+        } else if name == "apply_patch" {
+            let paths = patch::outline(args)?.paths.into_iter();
+            let named: Vec<Value> = paths.map(|path| json!({ "path": path })).collect();
+            scoped = json!({ "edits": named });
             &scoped
         } else {
             args
@@ -1055,9 +1094,12 @@ impl SessionTools {
 #[cfg(test)]
 mod tests;
 
-/// What an approval shows of a call: each argument, its text as it reads rather than
-/// escaped, so a command's lines show as lines. A very long call keeps its start and its
-/// end, where a harmful part could otherwise hide past a cut.
+/// What it is kept under that a tool was allowed for the chat to do what another does
+/// too: that says nothing of the other tool itself.
+fn trust_as(name: &str, other: &str) -> String {
+    format!("{name}\n{other}")
+}
+
 /// Whether a call fetches a page on this computer or the local network, such as a
 /// development server's or a router's: a plain GET there can change something, and what
 /// comes back can be sent on anywhere, so it is asked for, and turned off, as a command.
@@ -1070,6 +1112,9 @@ fn local_page(name: &str, args: &Value) -> bool {
             .is_some_and(|url| !crate::workspace::tools::public(&url))
 }
 
+/// What an approval shows of a call: each argument, its text as it reads rather than
+/// escaped, so a command's lines show as lines. A very long call keeps its start and its
+/// end, where a harmful part could otherwise hide past a cut.
 fn approval_detail(args: &Value) -> String {
     const SHOWN: usize = 24_000;
     let detail = match args.as_object() {

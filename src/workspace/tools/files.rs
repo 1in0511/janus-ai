@@ -238,6 +238,36 @@ fn pdf_text(bytes: &[u8]) -> Result<String, String> {
     })
 }
 
+/// Why a file that could not be read as text cannot be changed in part.
+pub(super) fn not_text(path: &Path, why: &str) -> String {
+    match document(path) {
+        Some(kind) => tf!(
+            "这是{kind}：read_file 只能取出其中的文字，不能当作文本编辑",
+            "This is {kind}: read_file shows only its text, which cannot be edited as text"
+        ),
+        None => tf!(
+            "文件不能作为文本编辑：{why}",
+            "The file cannot be edited as text: {why}"
+        ),
+    }
+}
+
+/// What kind of document `path` is where it is text itself, `text`, as RTF and email are:
+/// read_file shows the words in it, and written over with those it would lose the rest.
+pub(super) fn shown_as_text(path: &Path, text: &str) -> Option<&'static str> {
+    crate::office::kind(&path.to_string_lossy())
+        .filter(|kind| kind.holds(text.as_bytes()))
+        .and_then(|_| document(path))
+}
+
+/// Why such a document is not written over.
+pub(super) fn keeps(name: &str, kind: &str) -> String {
+    tf!(
+        "{name} 是{kind}，read_file 显示的是从中取出的文字，写入会把它换成这些纯文本；请写到新文件，确实要替换时先用 delete_file 删除它",
+        "{name} is {kind}, which read_file shows as the text taken out of it: writing over it would replace it with that plain text; write a new file instead, or delete_file it first if replacing it is really meant"
+    )
+}
+
 /// A name for a temporary file next to `path`.
 pub(super) fn staging(path: &Path) -> Result<std::path::PathBuf, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -254,6 +284,16 @@ pub(super) fn staging(path: &Path) -> Result<std::path::PathBuf, String> {
 /// Write `content` to a new temporary file next to `path`, keeping `path`'s permissions
 /// if it exists. The caller moves it into place.
 pub(super) fn stage(dir: &Dir, path: &Path, content: &str) -> Result<std::path::PathBuf, String> {
+    stage_like(dir, path, path, content)
+}
+
+/// `stage`, with the permissions of the file at `like` if that exists.
+pub(super) fn stage_like(
+    dir: &Dir,
+    path: &Path,
+    like: &Path,
+    content: &str,
+) -> Result<std::path::PathBuf, String> {
     if content.len() > MAX_FILE_BYTES {
         return Err(t!(
             "单次写入不能超过 1 MiB",
@@ -271,7 +311,7 @@ pub(super) fn stage(dir: &Dir, path: &Path, content: &str) -> Result<std::path::
             )
         })?;
     let result = (|| {
-        if let Ok(metadata) = dir.metadata(path) {
+        if let Ok(metadata) = dir.metadata(like) {
             file.set_permissions(metadata.permissions())
                 .map_err(|_| t!("无法保留文件权限", "Cannot preserve the file permissions"))?;
         }
@@ -343,7 +383,12 @@ fn read_head(dir: &Dir, path: &Path) -> Vec<u8> {
 /// Says of a file that was written over that the model had not seen what it held, and how
 /// much that was; None where it had, or there was nothing. `undoable`: whether the user
 /// can put it back.
-fn replaced_unseen(held: Held, lines: usize, bytes: usize, undoable: bool) -> Option<String> {
+pub(super) fn replaced_unseen(
+    held: Held,
+    lines: usize,
+    bytes: usize,
+    undoable: bool,
+) -> Option<String> {
     let what = match held {
         _ if bytes == 0 => return None,
         Held::AsSeen => return None,
@@ -717,18 +762,7 @@ pub(super) fn execute(
         let text = match &before {
             Some(Ok(text)) => text,
             Some(Err(error)) => {
-                return Err(match document(&path) {
-                    Some(kind) => tf!(
-                        "这是{}：read_file 只能取出其中的文字，不能当作文本编辑",
-                        "This is {}: read_file shows only its text, which cannot be edited as text",
-                        kind
-                    ),
-                    None => tf!(
-                        "文件不能作为文本编辑：{}",
-                        "The file cannot be edited as text: {}",
-                        error
-                    ),
-                });
+                return Err(not_text(&path, error));
             }
             None => {
                 return Err(t!(
@@ -764,19 +798,8 @@ pub(super) fn execute(
             false => crate::platform::encoding::decode(&head).map(|(_, name)| name),
         }
         .filter(|name| *name != "UTF-8");
-        // A document read_file shows as its text, such as RTF or an email, which is text
-        // itself: written over with what was shown, it would lose all but its words.
-        if let Some(text) = known
-            && let Some(kind) = crate::office::kind(&path.to_string_lossy())
-            && kind.holds(text.as_bytes())
-            && let Some(kind) = document(&path)
-        {
-            return Err(tf!(
-                "{} 是{}，read_file 显示的是从中取出的文字，write_file 会把它换成这些纯文本；请写到新文件，确实要替换时先用 delete_file 删除它",
-                "{} is {}, which read_file shows as the text taken out of it: write_file would replace it with that plain text; write a new file instead, or delete_file it first if replacing it is really meant",
-                relative,
-                kind
-            ));
+        if let Some(kind) = known.and_then(|text| shown_as_text(&path, text)) {
+            return Err(keeps(relative, kind));
         }
         // Over 1 MiB, read_file shows it only in part and edit_file does not take it:
         // rewritten from what the model remembers, it could not be put back.

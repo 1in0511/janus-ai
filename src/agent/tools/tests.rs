@@ -1217,7 +1217,7 @@ async fn a_command_given_as_a_list_of_arguments_runs_as_given() {
 }
 
 #[tokio::test]
-async fn a_patch_given_as_text_is_applied_as_its_edits() {
+async fn a_patch_given_as_text_is_applied() {
     let fixture = Fixture::new();
     let root = fixture.session.workspace().root.clone();
     let text = |name: &str| fs::read_to_string(root.join(name)).unwrap();
@@ -1246,25 +1246,17 @@ async fn a_patch_given_as_text_is_applied_as_its_edits() {
         .output;
     assert!(!out.contains("error"), "{out}");
     assert_eq!(text("notes.md"), "# Notes\n\nnewer line\n");
-    // What apply_patch cannot do is said, and nothing is written.
-    let new_file = "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hello\n";
+    // In a command, as another agent takes it, with a file added.
+    let add = "*** Begin Patch\n*** Update File: notes.md\n@@\n-newer line\n+x\n*** Add File: b.txt\n+b\n*** End Patch";
     let out = fixture
-        .call("apply_patch", json!({ "patch": new_file }))
+        .call(
+            "shell",
+            json!({"command":["bash", "-lc", format!("apply_patch <<'EOF'\n{add}\nEOF")]}),
+        )
         .await;
-    assert!(
-        out["error"].as_str().unwrap().contains("write_file"),
-        "{out}"
-    );
-    let codex_add = "*** Begin Patch\n*** Update File: notes.md\n-newer line\n+x\n*** Add File: b.txt\n+b\n*** End Patch";
-    let out = fixture
-        .call("apply_patch", json!({ "patch": codex_add }))
-        .await;
-    assert!(
-        out["error"].as_str().unwrap().contains("write_file"),
-        "{out}"
-    );
-    assert_eq!(text("notes.md"), "# Notes\n\nnewer line\n");
-    assert!(!root.join("b.txt").exists() && !root.join("new.txt").exists());
+    assert_eq!(out["patched_files"], 2, "{out}");
+    assert_eq!(text("notes.md"), "# Notes\n\nx\n");
+    assert_eq!(text("b.txt"), "b\n");
 }
 
 #[tokio::test]
@@ -1334,15 +1326,117 @@ async fn a_patch_given_as_text_replaces_whole_lines_only() {
     .await;
     assert!(out.get("error").is_none(), "{out}");
     assert_eq!(text("g.py"), "def g():\n    y = 2\n    return y\n");
-    // A rename is for move_path.
-    let out = patch(
-        "diff --git a/c.txt b/d.txt\nsimilarity index 100%\nrename from c.txt\nrename to d.txt\n",
-    )
-    .await;
+}
+
+/// A patch that deletes or moves files is asked about, and turned off, as the tool that
+/// does that.
+#[tokio::test]
+async fn a_patch_counts_as_the_tools_whose_work_it_does() {
+    use crate::domain::question::{Answer, QuestionReply};
+    use crate::domain::settings::Approval;
+    let fixture = Fixture::new();
+    let root = fixture.session.workspace().root.clone();
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        fs::write(root.join(name), "one\n").unwrap();
+    }
+    let edit =
+        json!({"patch":"*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** End Patch"});
+    let delete = |name: &str| json!({"patch":format!("*** Begin Patch\n*** Delete File: {name}\n*** End Patch")});
+    let rename =
+        json!({"patch":"diff --git a/c.txt b/e.txt\nrename from c.txt\nrename to e.txt\n"});
+    // Turned off, neither runs, and the other tools' work still does.
+    fixture
+        .session
+        .set_disabled(&["file-delete".to_owned(), "file-organizer".to_owned()].into());
+    let out = fixture.call("apply_patch", delete("b.txt")).await;
+    let error = out["error"].as_str().unwrap();
     assert!(
-        out["error"].as_str().unwrap().contains("move_path"),
+        error.contains("b.txt") && error.contains("delete_file"),
         "{out}"
     );
+    let out = fixture.call("apply_patch", rename.clone()).await;
+    let error = out["error"].as_str().unwrap();
+    assert!(
+        error.contains("c.txt") && error.contains("move_path"),
+        "{out}"
+    );
+    assert!(root.join("b.txt").exists() && root.join("c.txt").exists());
+    let out = fixture.call("apply_patch", edit).await;
+    assert_eq!(out["patched_files"], 1, "{out}");
+    fixture.session.set_disabled(&Default::default());
+
+    fixture.session.set_approval(Approval::Changes);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let interaction = Interaction {
+        chat: 1,
+        request: 1,
+        emit: Arc::new({
+            let asked = asked.clone();
+            move |event| {
+                if let Event::Question { prompt, reply, .. } = event {
+                    // For the rest of the chat.
+                    let question = &prompt.questions[0];
+                    asked.locked().push(question.question.clone());
+                    let _ = reply.send(QuestionReply {
+                        skipped: false,
+                        answers: vec![Answer {
+                            id: question.id.clone(),
+                            selected: vec![question.options[2].clone()],
+                            text: String::new(),
+                        }],
+                    });
+                }
+            }
+        }),
+    };
+    let run = async |args: &Value| {
+        let calls = fixture
+            .session
+            .execute("apply_patch", &args.to_string(), Some(&interaction), |_| {})
+            .await;
+        (calls.output, asked.locked().len())
+    };
+    let edit = |old: &str| json!({"patch":format!("*** Begin Patch\n*** Update File: a.txt\n@@\n-{old}\n+{old}{old}\n*** End Patch")});
+    // Nobody is asked about one that does not fit the files.
+    let (out, count) = run(&edit("three")).await;
+    assert!(out.contains("error") && count == 0, "{out}");
+    let (out, count) = run(&edit("two")).await;
+    assert!(!out.contains("error") && count == 1, "{out}");
+    let (out, count) = run(&edit("twotwo")).await;
+    assert!(!out.contains("error") && count == 1, "{out}");
+    // Allowed to change files, it is asked about again to delete one, and to move one.
+    let args = delete("b.txt");
+    assert!(
+        fixture
+            .session
+            .asks("apply_patch", &args.to_string(), Some(1))
+    );
+    let (out, count) = run(&args).await;
+    assert!(!out.contains("error") && count == 2, "{out}");
+    assert!(asked.locked()[1].contains("*** Delete File: b.txt"));
+    let (out, count) = run(&delete("d.txt")).await;
+    assert!(!out.contains("error") && count == 2, "{out}");
+    let (out, count) = run(&rename).await;
+    assert!(!out.contains("error") && count == 3, "{out}");
+    // That says nothing of the tools themselves.
+    assert!(fixture.session.needs_approval("delete_file", Some(1)));
+    assert!(fixture.session.needs_approval("move_path", Some(1)));
+}
+
+/// The rules of a folder come before a patch changes a file in it.
+#[tokio::test]
+async fn a_patch_first_reads_the_rules_of_the_folders_it_changes() {
+    let fixture = Fixture::new();
+    let root = fixture.session.workspace().root.clone();
+    fs::create_dir(root.join("lib")).unwrap();
+    fs::write(root.join("lib/AGENTS.md"), "Use tabs.\n").unwrap();
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    let args = json!({"patch":"*** Begin Patch\n*** Update File: a.txt\n*** Move to: lib/a.txt\n*** End Patch"});
+    let out = fixture.call("apply_patch", args.clone()).await;
+    assert_eq!(out["status"], "instructions_loaded", "{out}");
+    assert!(root.join("a.txt").exists());
+    let out = fixture.call("apply_patch", args).await;
+    assert!(root.join("lib/a.txt").exists(), "{out}");
 }
 
 #[test]

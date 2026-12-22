@@ -6,7 +6,7 @@ mod ignore;
 pub(crate) mod image;
 mod journal;
 pub(crate) mod kept;
-mod patch;
+pub(crate) mod patch;
 pub(super) mod search;
 pub(super) mod seen;
 mod transfer;
@@ -186,10 +186,6 @@ pub(super) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, String>
         .ok_or_else(|| tf!("缺少字符串参数 {key}", "Missing string argument {key}"))
 }
 
-/// Marks an edit made from a patch given as text, after its arguments were checked: its
-/// text is whole lines, which match only where a line starts.
-pub(crate) const WHOLE_LINES: &str = "janus_whole_lines";
-
 /// Marks a page to fetch, after its call was allowed, with whether its name led to this
 /// computer or the local network when it was looked up for that.
 pub(crate) const INSIDE: &str = "janus_inside";
@@ -233,29 +229,32 @@ pub(crate) fn boolean(value: &Value) -> Option<bool> {
 }
 
 impl Workspace {
-    /// Tool arguments with their paths made relative where a model wrote one in full
-    /// inside the workspace, so changes are recorded as the path within it, and, outside
-    /// Windows, with `\\` separators as `/`.
+    /// A path as a model wrote it, made relative where it is one in full inside the
+    /// workspace, so changes are recorded as the path within it, and, outside Windows,
+    /// with `\\` separators as `/`.
+    fn local(&self, path: &str) -> String {
+        let path = self.inside(path).unwrap_or_else(|| path.to_owned());
+        match cfg!(windows) {
+            true => path,
+            false => path.replace('\\', "/"),
+        }
+    }
+
+    /// Tool arguments with their paths made local. Those in a patch given as text are when
+    /// it is read.
     fn local_paths(&self, mut args: Value) -> Value {
-        let local = |path: &mut String| {
-            if let Some(inside) = self.inside(path) {
-                *path = inside;
-            }
-            if cfg!(not(windows)) && path.contains('\\') {
-                *path = path.replace('\\', "/");
+        let local = |value: Option<&mut Value>| {
+            if let Some(Value::String(path)) = value {
+                *path = self.local(path);
             }
         };
         for key in ["path", "source", "destination"] {
-            if let Some(Value::String(path)) = args.get_mut(key) {
-                local(path);
-            }
+            local(args.get_mut(key));
         }
         // apply_patch names its files in its edits.
         if let Some(Value::Array(edits)) = args.get_mut("edits") {
             for edit in edits {
-                if let Some(Value::String(path)) = edit.get_mut("path") {
-                    local(path);
-                }
+                local(edit.get_mut("path"));
             }
         }
         args
