@@ -640,3 +640,59 @@ org.gnome.system.proxy.socks port 7891
     assert!(read(&listed.replace("'manual'", "'auto'")).0.is_empty());
     assert!(read("").0.is_empty());
 }
+
+#[test]
+fn the_cache_has_the_prices_its_service_is_known_for_where_no_list_says_them() {
+    use crate::domain::model::{ContextSource, ModelContext, Price, PriceStep};
+    let listed = Price {
+        input: 4.,
+        output: 20.,
+        steps: vec![PriceStep {
+            over: 200_000,
+            price: Price {
+                input: 8.,
+                ..Default::default()
+            },
+        }],
+        ..Default::default()
+    };
+    let settings = |provider, base_url: &str, model: &str, price: &Price| {
+        let mut settings = Settings::default();
+        settings.connection.provider = provider;
+        settings.connection.base_url = base_url.into();
+        let mut context = ModelContext::new(200_000, None, ContextSource::Service).unwrap();
+        context.price = Some(price.clone());
+        settings.model_contexts.insert(model.into(), context);
+        settings.model_price(model).unwrap()
+    };
+    let anthropic = Provider::Anthropic.base_url();
+    let price = settings(Provider::Anthropic, anthropic, "claude-opus-5-6", &listed);
+    assert_eq!((price.write_rate(), price.read_rate()), (1.25, 1.));
+    assert_eq!(price.steps[0].price.cache_write, Some(10.));
+    let gateway = "https://gateway.example/anthropic";
+    let price = settings(Provider::OpenAi, gateway, "claude-opus-5-6", &listed);
+    assert_eq!(price.write_rate(), 1.25);
+    // Another protocol, or another vendor's model on this one, and a price that is known.
+    let gateway = "https://gateway.example/v1";
+    let price = settings(Provider::OpenAi, gateway, "claude-opus-5-6", &listed);
+    assert_eq!(price.write_rate(), 1.);
+    let price = settings(Provider::Anthropic, anthropic, "other-1", &listed);
+    assert_eq!(price.write_rate(), 1.);
+    let openai = Provider::OpenAi.base_url();
+    let price = settings(Provider::OpenAi, openai, "gpt-5.6-sol", &listed);
+    assert_eq!((price.write_rate(), price.read_rate()), (1.25, 1.));
+    let price = settings(Provider::OpenAi, openai, "gpt-5.5", &listed);
+    assert_eq!(price.write_rate(), 1.);
+    // Alibaba lists what a write costs for some models, and no reading price.
+    let alibaba = Provider::Qwen.base_url();
+    let price = settings(Provider::Qwen, alibaba, "qwen3.6-plus", &listed);
+    assert_eq!((price.read_rate(), price.write_rate()), (0.1, 1.25));
+    let price = settings(Provider::Qwen, alibaba, "glm-5.3", &listed);
+    assert_eq!((price.read_rate(), price.write_rate()), (1., 1.));
+    let known = Price {
+        cache_write: Some(8.),
+        ..listed
+    };
+    let price = settings(Provider::Anthropic, anthropic, "claude-opus-5-6", &known);
+    assert_eq!(price.write_rate(), 2.);
+}

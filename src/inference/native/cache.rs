@@ -18,7 +18,7 @@ pub(super) fn ephemeral() -> Value {
 }
 
 /// Whether the service is OpenRouter, chosen as such or by its address.
-pub(super) fn openrouter(service: &ModelService) -> bool {
+pub(crate) fn openrouter(service: &ModelService) -> bool {
     provider::catalog_id(service) == Some("openrouter")
 }
 
@@ -91,6 +91,24 @@ fn served_by_alibaba(name: &str) -> bool {
 fn at(service: &ModelService, hosts: &[&str]) -> bool {
     reqwest::Url::parse(&service.base_url)
         .is_ok_and(|url| url.host_str().is_some_and(|host| hosts.contains(&host)))
+}
+
+/// What the service charges for a token read from its cache and for one written to it,
+/// relative to a plain one, where no list says: `None` for a price that is not known.
+pub(crate) fn rates(
+    service: &crate::domain::settings::ModelService,
+    model: &str,
+) -> (Option<f64>, f64) {
+    let mut service = ModelService::from(service);
+    service.model = model.into();
+    let marked = service.api() == Api::Anthropic && claude::named(model);
+    if marked || takes_points(&service) {
+        (None, 1.25)
+    } else if alibaba(&service, &model.to_ascii_lowercase()) {
+        (Some(0.1), 1.25)
+    } else {
+        (None, 1.)
+    }
 }
 
 /// `content` as a list of parts, which a mark goes on. Every message gets this form, with a

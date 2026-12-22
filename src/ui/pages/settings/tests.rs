@@ -120,6 +120,7 @@ fn all_settings_groups_fit_the_content_width_and_keep_data_actions_separate_from
                 input: 1_200_000,
                 cached: 800_000,
                 output: 35_000,
+                ..Default::default()
             },
             cost: 1.5,
             unpriced: true,
@@ -131,6 +132,7 @@ fn all_settings_groups_fit_the_content_width_and_keep_data_actions_separate_from
                         input: 1_200_000,
                         cached: 800_000,
                         output: 35_000,
+                        ..Default::default()
                     },
                     cost: Some(1.5),
                 },

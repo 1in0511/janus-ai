@@ -630,3 +630,40 @@ fn together_s_bare_list_and_ollama_at_the_address_for_openai_s_format_are_read()
     assert!(requests[0].starts_with("GET /api/tags HTTP/1.1"));
     assert!(requests[1].starts_with("POST /api/show HTTP/1.1"));
 }
+
+#[test]
+fn openrouter_lists_what_cache_writes_and_longer_prompts_cost() {
+    use crate::inference::{models::native_context, native};
+    let mut settings = support::codec_settings(Api::Chat);
+    settings.connection.provider = Provider::OpenRouter;
+    let service = native::model::ModelService::from(&settings.connection);
+    let list = json!({"data":[
+        {"id":"lab/fixture","context_length":1_000_000,"pricing":{
+            "prompt":"0.0000025","completion":"0.000015","input_cache_read":"0.00000025","input_cache_write":"0.000003125",
+            "overrides":[
+                {"min_prompt_tokens":272_000,"prompt":"0.000005","completion":"0.0000225","input_cache_read":"0.0000005"},
+                {"utc_start":1600,"utc_end":30,"prompt":"0.000001"}
+            ]
+        }},
+        {"id":"openrouter/auto","context_length":2_000_000,"pricing":{"prompt":"-1","completion":"-1"}}
+    ]});
+    let models = native::discovery::response(&service, service.api(), list).unwrap();
+    let price = |index: usize| native_context(&models["models"][index]).unwrap().price;
+    let rates = |price: &crate::domain::model::Price| {
+        [
+            Some(price.input),
+            Some(price.output),
+            price.cache_read,
+            price.cache_write,
+        ]
+        .map(|rate| (rate.unwrap() * 1e6).round() / 1e6)
+    };
+    let listed = price(0).unwrap();
+    assert_eq!(rates(&listed), [2.5, 15., 0.25, 3.125]);
+    // An entry names what is different; one for certain hours is no price of a length.
+    assert_eq!(listed.steps.len(), 1);
+    assert_eq!(listed.steps[0].over, 272_000);
+    assert_eq!(rates(&listed.steps[0].price), [5., 22.5, 0.5, 3.125]);
+    // What a router charges depends on the model it picks.
+    assert_eq!(price(1), None);
+}

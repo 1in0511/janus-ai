@@ -4,10 +4,13 @@ use serde_json::Value;
 pub(crate) struct TokenUsage {
     input: Option<u64>,
     cached: Option<u64>,
+    cache_write: Option<u64>,
     output: Option<u64>,
     reasoning: Option<u64>,
     reasoning_separate: bool,
     total: Option<u64>,
+    /// What the service says the reply cost.
+    cost: Option<f64>,
 }
 
 impl TokenUsage {
@@ -28,16 +31,48 @@ impl TokenUsage {
             .as_bool()
             .unwrap_or(self.reasoning_separate);
         self.input = usage["prompt_tokens"].as_u64().or(self.input);
-        self.cached = usage
-            .pointer("/prompt_tokens_details/cached_tokens")
-            .and_then(Value::as_u64)
-            .or(self.cached);
+        let most = |paths: &[&str]| {
+            let counts = paths
+                .iter()
+                .filter_map(|path| usage.pointer(path)?.as_u64());
+            counts.max()
+        };
+        // Moonshot counts them beside the totals, and some services under a name of
+        // their own.
+        self.cached = most(&[
+            "/prompt_tokens_details/cached_tokens",
+            "/cached_tokens",
+            "/prompt_cache_hit_tokens",
+        ])
+        .or(self.cached);
+        // Alibaba names them as Anthropic does.
+        self.cache_write = most(&[
+            "/prompt_tokens_details/cache_write_tokens",
+            "/prompt_tokens_details/cache_creation_input_tokens",
+        ])
+        .or(self.cache_write);
         self.output = usage["completion_tokens"].as_u64().or(self.output);
         self.reasoning = usage
             .pointer("/completion_tokens_details/reasoning_tokens")
             .and_then(Value::as_u64)
             .or(self.reasoning);
         self.total = usage["total_tokens"].as_u64().or(self.total);
+        let cost = |path: &str| {
+            let cost = usage.pointer(path)?.as_f64()?;
+            (cost.is_finite() && cost >= 0.).then_some(cost)
+        };
+        if let Some(charged) = cost("/cost") {
+            // With the user's own key at a provider, that provider bills its part.
+            let own = usage["is_byok"] == true;
+            let billed = cost("/cost_details/upstream_inference_cost").filter(|_| own);
+            self.cost = Some(charged + billed.unwrap_or(0.));
+        }
+    }
+
+    /// Leaves out what the service says the reply cost, which may be in credits or another
+    /// currency where the service is not known to count in US dollars.
+    pub(super) fn without_cost(self) -> Self {
+        Self { cost: None, ..self }
     }
 
     /// The usage kept with a model step, when the service reported any.
@@ -47,10 +82,13 @@ impl TokenUsage {
             return None;
         }
         let input = self.input.unwrap_or(0);
+        let cached = self.cached.unwrap_or(0).min(input);
         Some(crate::domain::execution::Usage {
             input,
-            cached: self.cached.unwrap_or(0).min(input),
+            cached,
+            cache_write: self.cache_write.unwrap_or(0).min(input - cached),
             output: output.unwrap_or(0),
+            charged: self.cost.map(|dollars| (dollars * 1e9).round() as u64),
         })
     }
 
@@ -83,7 +121,14 @@ impl TokenUsage {
     pub(crate) fn summary(&self) -> Option<String> {
         let mut parts = Vec::new();
         if let Some(input) = self.input {
-            parts.push(tf!("输入 {input} tokens", "Input {input} tokens"));
+            let cached = self.recorded().and_then(|usage| usage.cached_percent());
+            parts.push(match cached {
+                Some(cached) => tf!(
+                    "输入 {input} tokens（缓存 {cached}%）",
+                    "Input {input} tokens ({cached}% cached)"
+                ),
+                None => tf!("输入 {input} tokens", "Input {input} tokens"),
+            });
         }
         if let Some(output) = self.output {
             parts.push(tf!("输出 {output} tokens", "Output {output} tokens"));

@@ -1,4 +1,5 @@
 use super::*;
+use crate::{domain::settings::Provider, inference::Api};
 
 #[test]
 fn anthropic_cached_input_is_counted_for_context_budgeting() {
@@ -9,6 +10,108 @@ fn anthropic_cached_input_is_counted_for_context_budgeting() {
         decoder.into_turn("done".into()).usage.input_tokens(),
         Some(1300)
     );
+}
+
+/// The usage recorded for a whole reply of `provider`, which reports `usage`.
+fn recorded(provider: Provider, api: Api, usage: Value) -> crate::domain::execution::Usage {
+    let mut settings = support::codec_settings(api);
+    settings.connection.provider = provider;
+    let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+    codec
+        .request(&settings, &json!({"messages":[],"stream":false}))
+        .unwrap();
+    let reply = match api {
+        Api::Anthropic => {
+            json!({"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":usage})
+        }
+        Api::Responses => {
+            json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"usage":usage})
+        }
+        _ => json!({"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":usage}),
+    };
+    let mut decoder = Decoder::with_codec(codec);
+    let value = decoder.convert_complete(reply).unwrap();
+    decoder.capture_complete(&value);
+    decoder.into_turn("ok".into()).usage.recorded().unwrap()
+}
+
+#[test]
+fn cached_and_written_tokens_are_kept_apart_from_the_rest_of_the_input() {
+    let openai = json!({"prompt_tokens":1000,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":700,"cache_write_tokens":200}});
+    let responses = json!({"input_tokens":1000,"output_tokens":10,"total_tokens":1010,"input_tokens_details":{"cached_tokens":700,"cache_write_tokens":200}});
+    let claude = json!({"input_tokens":100,"cache_creation_input_tokens":200,"cache_read_input_tokens":700,"output_tokens":10});
+    let alibaba = json!({"prompt_tokens":1000,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":700,"cache_creation_input_tokens":200}});
+    for (provider, api, usage) in [
+        (Provider::OpenAi, Api::Chat, openai),
+        (Provider::OpenAi, Api::Responses, responses),
+        (Provider::Anthropic, Api::Anthropic, claude),
+        (Provider::Qwen, Api::Chat, alibaba),
+    ] {
+        let used = recorded(provider, api, usage);
+        assert_eq!((used.input, used.output), (1000, 10), "{provider:?}");
+        assert_eq!((used.cached, used.cache_write), (700, 200), "{provider:?}");
+        assert_eq!(used.total(), 1010);
+    }
+    // Anthropic sends the input with the start of the reply, and the output at its end.
+    let source = concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":100,\"cache_creation_input_tokens\":200,\"cache_read_input_tokens\":700,\"output_tokens\":1}}}\n\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"ok\"}}\n\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":10}}\n\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    let mut decoder = Decoder::new(Api::Anthropic);
+    let text = decoder.feed(source.as_bytes()).unwrap().concat();
+    let usage = decoder.into_turn(text).usage;
+    let used = usage.recorded().unwrap();
+    assert_eq!(
+        (used.input, used.cached, used.cache_write),
+        (1000, 700, 200)
+    );
+    assert_eq!(
+        usage.summary().as_deref(),
+        Some("输入 1000 tokens（缓存 70%） · 输出 10 tokens")
+    );
+}
+
+#[test]
+fn cached_tokens_are_found_where_kimi_and_deepseek_count_them() {
+    for usage in [
+        json!({"prompt_tokens":1000,"completion_tokens":10,"cached_tokens":700}),
+        json!({"prompt_tokens":1000,"completion_tokens":10,"cached_tokens":700,"prompt_tokens_details":{"cached_tokens":0}}),
+        json!({"prompt_tokens":1000,"completion_tokens":10,"prompt_cache_hit_tokens":700,"prompt_cache_miss_tokens":300}),
+    ] {
+        let used = recorded(Provider::Moonshot, Api::Chat, usage.clone());
+        assert_eq!((used.input, used.cached), (1000, 700), "{usage}");
+    }
+}
+
+#[test]
+fn what_openrouter_charged_is_kept_with_the_call() {
+    let usage = |more: Value| {
+        let mut usage = json!({"prompt_tokens":1000,"completion_tokens":10,"input_tokens":1000,"output_tokens":10,"cost":0.0123456789});
+        for (key, value) in more.as_object().unwrap() {
+            usage[key.as_str()] = value.clone();
+        }
+        usage
+    };
+    for api in [Api::Chat, Api::Responses, Api::Anthropic] {
+        let used = recorded(Provider::OpenRouter, api, usage(json!({})));
+        assert_eq!(used.charged, Some(12_345_679), "{api:?}");
+    }
+    // With the user's own key OpenRouter takes a fee, and the provider bills the rest.
+    let upstream = json!({"cost":0.001,"cost_details":{"upstream_inference_cost":0.02}});
+    for (own, charged) in [(true, 21_000_000), (false, 1_000_000)] {
+        let mut more = upstream.clone();
+        more["is_byok"] = json!(own);
+        let used = recorded(Provider::OpenRouter, Api::Chat, usage(more));
+        assert_eq!(used.charged, Some(charged), "{own}");
+    }
+    let used = recorded(Provider::OpenRouter, Api::Chat, usage(json!({"cost":null})));
+    assert_eq!(used.charged, None);
+    // Another service may count in credits or its own currency.
+    let used = recorded(Provider::OpenAi, Api::Chat, usage(json!({})));
+    assert_eq!(used.charged, None);
 }
 
 #[test]

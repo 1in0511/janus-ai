@@ -74,6 +74,10 @@ impl Codec {
     pub(super) fn reads_pdf(&self) -> bool {
         native::wire::reads_pdf(&self.connection, self.api)
     }
+    /// Whether what the service says a reply cost is known to be in US dollars.
+    pub(super) fn bills_in_dollars(&self) -> bool {
+        native::cache::openrouter(&self.connection)
+    }
     pub(super) fn validate_attachments(&self, has_pdf: bool) -> Result<()> {
         native::wire::validate(&self.connection, self.api, has_pdf)
     }

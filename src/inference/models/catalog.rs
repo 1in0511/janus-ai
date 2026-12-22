@@ -189,16 +189,22 @@ async fn enrich_contexts(
     downloaded: Option<Arc<Catalog>>,
 ) -> (ModelContexts, u64) {
     let mut contexts = cached_contexts(settings, names, native);
-    // A service's own list rarely says whether a model takes images, or how long a
-    // reply it writes; the catalog does.
+    // A service's own list rarely says whether a model takes images, how long a reply it
+    // writes, or what it costs; the catalog does.
     if let Some(catalog) = &downloaded {
         for (name, context) in contexts.iter_mut() {
-            if context.source == ContextSource::Service
-                && (context.images.is_none() || context.output.is_none())
+            if context.source != ContextSource::Service {
+                continue;
+            }
+            if (context.images.is_none() || context.output.is_none())
                 && let Some(found) = catalog.lookup(name)
             {
                 context.images = context.images.or(found.images);
                 context.output = context.output.or(found.output);
+            }
+            // Only what this service charges: one on this computer costs nothing.
+            if context.price.is_none() {
+                context.price = catalog.price(settings, name);
             }
         }
     }
@@ -237,7 +243,8 @@ async fn enrich_contexts(
         },
     };
     for name in names.iter().filter(|name| !native.contains_key(*name)) {
-        if let Some(context) = catalog.lookup(name) {
+        if let Some(mut context) = catalog.lookup(name) {
+            context.price = catalog.price(settings, name).or(context.price);
             contexts.insert(name.clone(), context);
         } else if contexts.get(name).is_some_and(|context| {
             matches!(

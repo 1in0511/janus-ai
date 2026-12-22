@@ -316,8 +316,7 @@ impl JanusApp {
                 .flat_map(|trace| &trace.steps)
                 .chain(earlier),
             |model| self.state.settings.model_price(model),
-        )
-        .map(|(usage, cost)| crate::ui::components::message::Spend { usage, cost });
+        );
         let action = ui
             .add_enabled_ui(!question_open, |ui| {
                 composer::show(

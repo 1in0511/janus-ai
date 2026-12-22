@@ -65,11 +65,15 @@ fn usage(api: Api, value: &Value) -> Value {
             } else {
                 &value["usage"]
             };
-            json!({"prompt_tokens":u["input_tokens"].as_u64().map(|n|n.saturating_add(u["cache_creation_input_tokens"].as_u64().unwrap_or(0)).saturating_add(u["cache_read_input_tokens"].as_u64().unwrap_or(0))),"completion_tokens":u["output_tokens"],"prompt_tokens_details":{"cached_tokens":u["cache_read_input_tokens"]}})
+            let (read, written) = (
+                &u["cache_read_input_tokens"],
+                &u["cache_creation_input_tokens"],
+            );
+            json!({"prompt_tokens":u["input_tokens"].as_u64().map(|n|n.saturating_add(written.as_u64().unwrap_or(0)).saturating_add(read.as_u64().unwrap_or(0))),"completion_tokens":u["output_tokens"],"prompt_tokens_details":{"cached_tokens":read,"cache_write_tokens":written},"cost":u["cost"],"is_byok":u["is_byok"],"cost_details":u["cost_details"]})
         }
         Api::Responses => {
             let u = &value["usage"];
-            json!({"prompt_tokens":u["input_tokens"],"completion_tokens":u["output_tokens"],"total_tokens":u["total_tokens"],"prompt_tokens_details":u["input_tokens_details"],"completion_tokens_details":u["output_tokens_details"]})
+            json!({"prompt_tokens":u["input_tokens"],"completion_tokens":u["output_tokens"],"total_tokens":u["total_tokens"],"prompt_tokens_details":u["input_tokens_details"],"completion_tokens_details":u["output_tokens_details"],"cost":u["cost"],"is_byok":u["is_byok"],"cost_details":u["cost_details"]})
         }
         // Groq reports it in an extension of its own, and Kimi in the last choice.
         Api::Chat => value
