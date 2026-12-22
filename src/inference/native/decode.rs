@@ -246,7 +246,11 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
                 match b["type"].as_str() {
                     Some("text") => content.push_str(b["text"].as_str().unwrap_or_default()),
                     Some("thinking") => {
-                        thinking.push_str(b["thinking"].as_str().unwrap_or_default())
+                        let text = b["thinking"].as_str().unwrap_or_default();
+                        if !thinking.is_empty() && !text.is_empty() {
+                            thinking.push_str("\n\n");
+                        }
+                        thinking.push_str(text);
                     }
                     Some("tool_use") => calls.push(tool(
                         i as u64,
@@ -377,6 +381,22 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
     )
 }
 
+/// Thinking to show: a paragraph of its own where a block brings the first of its text
+/// after that of another.
+fn thought(state: &mut Value, text: &Value) -> Value {
+    let Some(shown) = text.as_str().filter(|text| !text.is_empty()) else {
+        return text.clone();
+    };
+    let apart = state["apart"] == true;
+    state["apart"] = json!(false);
+    state["thought"] = json!(true);
+    json!(if apart {
+        format!("\n\n{shown}")
+    } else {
+        shown.to_owned()
+    })
+}
+
 pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, String> {
     if let Some(e) = error(&value) {
         return Ok(json!({"events":[{"error":e}]}));
@@ -498,7 +518,8 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                 patch(&mut patches, format!("/{index}"), b.clone(), false);
                 match b["type"].as_str() {
                     Some("thinking") => {
-                        delta["reasoning_content"] = b["thinking"].clone();
+                        state["apart"] = state["thought"].clone();
+                        delta["reasoning_content"] = thought(state, &b["thinking"]);
                     }
                     Some("text") => delta["content"] = b["text"].clone(),
                     Some("tool_use") => {
@@ -535,7 +556,7 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                         );
                     }
                     Some("thinking_delta") => {
-                        delta["reasoning_content"] = d["thinking"].clone();
+                        delta["reasoning_content"] = thought(state, &d["thinking"]);
                         patch(
                             &mut patches,
                             format!("/{index}/thinking"),

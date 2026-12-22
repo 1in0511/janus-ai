@@ -131,6 +131,19 @@ impl Codec {
         {
             thinking.remove("display");
         }
+        // What these models say between their calls comes as thinking, and among a summary
+        // of it nothing tells the two apart. A reader is shown the notes instead, unless
+        // the service's own parameters say how it thinks.
+        let updates = !self.refused.updates
+            && native::claude::writes_updates(&self.connection.model)
+            && request.body.get("tools").is_some()
+            && request.body.pointer("/thinking/display").is_some()
+            && settings
+                .request_parameters()
+                .is_ok_and(|own| own.is_none_or(|own| !own.contains_key("thinking")));
+        if updates {
+            request.body["thinking"]["display"] = json!("updates");
+        }
         self.binding = (self.api == Api::Anthropic && native::binding::binds(&self.connection))
             .then(|| native::binding::record(&request.body));
         let messages = request
@@ -152,6 +165,7 @@ impl Codec {
             usage: request.body.get("stream_options").is_some(),
             thinking,
             display: request.body.pointer("/thinking/display").is_some(),
+            updates,
         };
         self.state = json!({"api":self.api,"retried":self.retried});
         self.framing = request.framing;
@@ -207,6 +221,10 @@ impl Codec {
     ) -> Result<Option<WireRequest>> {
         let detail = error.to_ascii_lowercase();
         let bound = !self.unbound && detail.contains("bound to a different conversation");
+        // An address may refuse the beta, or lose it on the way and refuse what it allows.
+        // A summary, which needs none, is asked for next.
+        let updates =
+            self.sent.updates && ["display", "beta"].iter().any(|word| detail.contains(word));
         // OpenAI streams o3 and the GPT-5 models, and summarizes their thinking, only for
         // verified organizations, and refuses the request otherwise; the same request
         // without what was refused is answered.
@@ -224,7 +242,9 @@ impl Codec {
                 || self.sent.thinking && refuses_field(&detail, "reasoning_content"),
             bound: self.refused.bound + u8::from(bound),
             // A gateway that does not know the summary of Claude's thinking asked for.
-            display: self.refused.display || self.sent.display && refuses_field(&detail, "display"),
+            display: self.refused.display
+                || self.sent.display && !updates && refuses_field(&detail, "display"),
+            updates: self.refused.updates || updates,
             // A limit the service will not take, one that with the request exceeds the
             // model's window, a rate limit counting it or a balance that cannot cover
             // it, is left to the service's own default.
@@ -303,7 +323,19 @@ impl Codec {
         }
     }
     pub(super) fn auth(&self) -> super::wire_types::Auth {
-        native::wire::auth(&self.connection, self.api)
+        let mut auth = native::wire::auth(&self.connection, self.api);
+        if self.sent.updates {
+            auth.headers.insert(
+                transport::BETA.into(),
+                native::claude::UPDATES_BETA.to_owned(),
+            );
+        }
+        auth
+    }
+    /// What the reply says in its thinking beside its calls.
+    pub(super) fn note(&self) -> Option<String> {
+        let blocks = native::wire::blocks(self.opaque.as_ref()?);
+        native::notes::note(self.api, &self.connection.model, self.sent.updates, &blocks)
     }
 }
 fn apply_patch(root: &mut Value, patch: &crate::inference::wire_types::OpaquePatch) -> Result<()> {
@@ -427,6 +459,8 @@ struct Refused {
     bound: u8,
     /// The summary of Claude's thinking asked for.
     display: bool,
+    /// The notes between tool calls asked for in place of that summary.
+    updates: bool,
 }
 
 /// The optional fields a request carried.
@@ -435,6 +469,7 @@ struct Sent {
     usage: bool,
     thinking: bool,
     display: bool,
+    updates: bool,
 }
 
 /// Whether an error refuses `field` as one the service does not know, in the part of

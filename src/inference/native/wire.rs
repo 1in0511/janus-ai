@@ -138,9 +138,14 @@ fn native(history: &Value, index: usize) -> Vec<Value> {
         return vec![];
     };
     let value = output.iter().find_map(|o| o.get("janus_provider_output"));
+    value.map(blocks).unwrap_or_default()
+}
+/// The items of a list a service sent whole, or that a stream filled in under each
+/// item's number.
+pub(crate) fn blocks(value: &Value) -> Vec<Value> {
     match value {
-        Some(Value::Array(items)) => items.clone(),
-        Some(Value::Object(items)) => {
+        Value::Array(items) => items.clone(),
+        Value::Object(items) => {
             let mut items = items
                 .iter()
                 .filter_map(|(i, v)| i.parse::<u64>().ok().map(|i| (i, v.clone())))

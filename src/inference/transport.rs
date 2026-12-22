@@ -37,6 +37,9 @@ pub(crate) fn endpoint(base: &str, path: &str) -> Result<Url> {
         .map_err(|_| t!("API 根地址不正确", "The API URL is not valid").into())
 }
 
+/// The header that lists the beta features a request uses.
+pub(super) const BETA: &str = "anthropic-beta";
+
 pub(super) fn authenticate(
     request: reqwest::RequestBuilder,
     auth: &super::wire_types::Auth,
@@ -68,13 +71,22 @@ pub(super) fn authenticate(
         value.set_sensitive(true);
         request = request.header(&auth.header, value);
     }
-    let headers = settings.request_headers().map_err(|error| {
+    let mut headers = settings.request_headers().map_err(|error| {
         tf!(
             "{}（见“设置 → 模型服务 → 高级连接 → 请求头（JSON）”）",
             "{} (Settings → Model services → Advanced connection → Request headers (JSON))",
             error
         )
     })?;
+    // The service's own headers replace the ones above, but features it lists are used
+    // beside the one the request needs.
+    if let Some(needed) = auth.headers.get(BETA)
+        && let Some(own) = headers.get(BETA).and_then(|own| own.to_str().ok())
+        && !own.is_empty()
+        && let Ok(both) = format!("{own},{needed}").parse()
+    {
+        headers.insert(BETA, both);
+    }
     Ok(request.headers(headers))
 }
 

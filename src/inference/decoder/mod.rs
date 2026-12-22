@@ -101,6 +101,7 @@ impl Decoder {
             self.inline_thinking = before.to_owned();
             text = after.to_owned();
         }
+        let thinking_note = self.codec.note();
         let mut output = Vec::new();
         if let Some(opaque) = self.codec.opaque {
             output.push(serde_json::json!({"janus_provider_output":opaque}));
@@ -125,6 +126,7 @@ impl Decoder {
             output,
             reasoning_content: self.reasoning.content,
             thinking,
+            thinking_note,
             usage: self.usage,
             finish_reason: self.finish_reason,
         }

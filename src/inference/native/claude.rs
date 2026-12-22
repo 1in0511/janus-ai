@@ -1,12 +1,21 @@
 //! What Anthropic's models do differently from one another, by their names.
 
+/// The parts of a model's name.
+fn parts(name: &str) -> impl Iterator<Item = &str> {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+}
+
+/// Whether `model` is one of Anthropic's, by its name.
+pub(crate) fn named(model: &str) -> bool {
+    parts(&model.to_ascii_lowercase()).any(|part| part == "claude")
+}
+
 /// The family and version in `model`'s name, however a service writes it: with hyphens or
 /// points, a vendor in front, a date behind, or, as the oldest have it, the version first.
 fn version(model: &str) -> Option<(String, (u32, u32))> {
     let name = model.to_ascii_lowercase();
-    let mut parts = name
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|part| !part.is_empty());
+    let mut parts = parts(&name);
     parts.find(|part| *part == "claude")?;
     let mut family = None;
     let mut numbers = Vec::new();
@@ -30,6 +39,20 @@ pub(super) fn checks_thinking(model: &str) -> bool {
                 "fable" | "mythos" => (5, 1),
                 _ => (5, 5),
             }
+    })
+}
+
+/// The beta that shows what these models write between their tool calls.
+pub(crate) const UPDATES_BETA: &str = "thinking-display-updates-2026-08-18";
+
+/// Whether `model` writes its notes between tool calls as thinking, which shows as such
+/// only when asked for with `UPDATES_BETA`.
+pub(crate) fn writes_updates(model: &str) -> bool {
+    version(model).is_some_and(|(family, version)| match family.as_str() {
+        "fable" => version >= (5, 0),
+        "mythos" => version >= (5, 1),
+        "opus" | "sonnet" => version >= (5, 5),
+        _ => false,
     })
 }
 
