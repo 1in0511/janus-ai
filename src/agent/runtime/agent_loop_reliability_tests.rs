@@ -354,6 +354,47 @@ fn thinking_goes_back_from_the_first_round_after_each_fold() {
     assert!(folds > 1, "{folds}");
 }
 
+/// A service that caches a request up to marks finds the next one there only as far as a
+/// mark was set in both: at the end of what is folded, which the next fold adds to, and at
+/// the end of what the last request already sent.
+#[test]
+fn the_marks_for_the_cache_stand_where_the_next_frames_go_on() {
+    let sent = thirty_reads_on_anthropics_protocol();
+    let marked = |body: &Value| -> Vec<(usize, String)> {
+        let messages = messages_of(body);
+        let blocks = messages.iter().enumerate().flat_map(|(at, message)| {
+            let blocks = message["content"].as_array().unwrap();
+            blocks.iter().map(move |block| (at, block))
+        });
+        blocks
+            .filter(|(_, block)| block.get("cache_control").is_some())
+            .map(|(at, block)| (at, block["text"].as_str().unwrap_or("").to_owned()))
+            .collect()
+    };
+    let mut folded = 0;
+    for (n, pair) in sent.windows(2).enumerate() {
+        let marks = marked(&pair[1]);
+        let end = |body: &Value| messages_of(body).len() - 1;
+        assert_eq!(marks.last().unwrap().0, end(&pair[1]), "{marks:?}");
+        // The system prompt has the fourth.
+        assert!(marks.len() <= 3, "{marks:?}");
+        let texts = pair[1]["messages"][0]["content"].as_array().unwrap();
+        if texts.len() > 1 {
+            folded += 1;
+            assert_eq!(marks[0].0, 0, "{marks:?}");
+            assert_eq!(marks[0].1, texts.last().unwrap()["text"].as_str().unwrap());
+        }
+        if pair[0]["messages"][0]["content"].as_array().unwrap().len() == texts.len() {
+            let last_sent = end(&pair[0]);
+            assert!(
+                marks.iter().any(|(at, _)| *at == last_sent),
+                "{n}: {marks:?}"
+            );
+        }
+    }
+    assert!(folded > 10, "{folded}");
+}
+
 #[test]
 fn a_round_the_service_finds_too_long_goes_once_more_folded_and_clipped() {
     let too_long = r#"400:{"type":"error","error":{"type":"invalid_request_error","message":"input length and `max_tokens` exceed context limit: 30000 + 8192 > 32768"}}"#;
