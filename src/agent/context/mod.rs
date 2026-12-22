@@ -1,11 +1,13 @@
 mod budget;
+mod cache;
 mod prepare;
+pub(super) use cache::{Cache, cache};
 pub(super) use prepare::messages as prepare_messages;
 #[cfg(test)]
 mod tests;
 
 mod usage;
-pub(super) use usage::turn_usage;
+pub(super) use usage::{expected_usage, publish, turn_usage};
 
 use super::tools::Interaction;
 use crate::{
@@ -13,7 +15,7 @@ use crate::{
     inference::{self, Turn},
 };
 use budget::request_size;
-use janus_context::{Gap, history_gap};
+use janus_context::{Gap, history_gap, settled_start};
 use serde_json::Value;
 
 /// Input tokens a single request may use: the model's input limit, less the room
@@ -65,9 +67,10 @@ fn frame(settings: &Settings, messages: &[Message], scale: f64) -> Result<(Value
 
 /// A chat without a workspace sends its whole history while it fits the model's window.
 /// Once it outgrows it, the first exchange, where a conversation's setup is usually
-/// given, and the newest exchanges that fit are sent, and the system message says how
-/// many messages between them were left out. Nothing is deleted from the chat. A history
-/// that cannot fit even so is returned whole, for the size check to report.
+/// given, and the newest exchanges that fit are sent, with a note between them that says
+/// how many messages were left out. Several go at once, so that the messages after that
+/// only add to the request before. Nothing is deleted from the chat. A history that
+/// cannot fit even so is returned whole, for the size check to report.
 ///
 /// With `tools`, the tool list goes in every request too, and room is left for what the
 /// calls return.
@@ -117,24 +120,46 @@ fn fit_within(
         .filter(|&i| messages[i].role == Role::User)
         .collect();
     let build = |Gap { start, end }: Gap| {
-        let mut out: Vec<Message> = messages[..system].to_vec();
-        let note = format!(
-            "[{} earlier messages of this conversation are not included: it has grown longer \
-             than the model's context window.]",
-            end - start
+        let mut out: Vec<Message> = messages[..start].to_vec();
+        let mut next = messages[end].clone();
+        // Beside the request after the gap: the system text stays as it was sent before.
+        next.content = format!(
+            "[Note from the app, not the user: {} earlier messages of this conversation are not \
+             included here, because it has grown longer than the model's context window.]\n\n{}",
+            end - start,
+            next.content
         );
-        match out.first_mut() {
-            Some(first) => {
-                first.content.push_str("\n\n");
-                first.content.push_str(&note);
-            }
-            None => out.push(Message::text(Role::System, note)),
-        }
-        out.extend_from_slice(&messages[system..start]);
-        out.extend_from_slice(&messages[end..]);
+        out.push(next);
+        out.extend_from_slice(&messages[end + 1..]);
         out
     };
-    let Some(gap) = history_gap(system, &starts, |gap| fits_in(&build(gap))) else {
+    let settled = || {
+        let size = |part: &[Message]| request_size(&inference::request_body(settings, part)).tokens;
+        let empty = size(&[]);
+        let fixed =
+            size(&messages[..system]) + tools.map_or(0, |t| estimate_tokens(&t.to_string()));
+        let ends = starts.iter().skip(1).copied().chain([messages.len()]);
+        let exchanges: Vec<usize> = starts
+            .iter()
+            .zip(ends)
+            .map(|(&start, end)| size(&messages[start..end]) - empty)
+            .collect();
+        // The note and the seams between the parts take a little.
+        let room = (limit.saturating_sub(reserve) as f64 * scale) as usize;
+        let room = room.saturating_sub(fixed + 64 + room / 64);
+        // A first exchange that would take most of it goes as well.
+        let kept = usize::from(*exchanges.first()? <= room / 2);
+        let first = exchanges[..kept].iter().sum();
+        let gap = Gap {
+            start: *starts.get(kept)?,
+            end: *starts.get(kept + settled_start(first, &exchanges[kept..], room))?,
+        };
+        (gap.start < gap.end && fits_in(&build(gap))).then_some(gap)
+    };
+    // A single exchange can take more than is left: then the longest history that fits is
+    // looked for.
+    let Some(gap) = settled().or_else(|| history_gap(system, &starts, |gap| fits_in(&build(gap))))
+    else {
         return Err(messages);
     };
     crate::trace::event(

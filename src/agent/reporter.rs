@@ -273,6 +273,7 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
                         .collect(),
                     output: turn.output.clone(),
                     reasoning: turn.reasoning_content.clone(),
+                    note: None,
                 });
                 step.reasoning_content = turn.reasoning_content.clone();
                 step.thinking = turn.thinking.clone();

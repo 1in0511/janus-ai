@@ -1,5 +1,5 @@
 use super::{
-    Policy, RoundCost,
+    ItemCost, Policy,
     policy::{Limits, MIN_FRAME_TOKENS},
 };
 
@@ -11,6 +11,9 @@ pub const INDEX_BYTES: usize = 32 * 1024;
 pub const MIN_SHARE_BYTES: usize = 1024;
 /// The latest pictures are kept across tool rounds.
 pub const MAX_IMAGES: usize = 4;
+/// When one more would be too many, this many stay: dropping a picture changes what a
+/// service holds from there on, so several go at once.
+pub const KEPT_IMAGES: usize = 2;
 
 /// A configured output cap takes precedence over the provider's default.
 /// Some providers request more than the usual quarter-window reserve.
@@ -50,29 +53,43 @@ pub fn calibration_sample(estimated: usize, actual: usize) -> Option<f64> {
 }
 
 /// A refusal means the current sample undercounts this request. Disregard
-/// any previous discount and count a quarter more on the next attempt.
-pub fn refused_tokens(estimate: usize, scale: f64) -> usize {
+/// any previous discount and count a quarter more on the next attempt, and at
+/// least somewhat more than the `limit` the request was thought to keep to: the
+/// same request must not seem to fit again.
+pub fn refused_tokens(estimate: usize, scale: f64, limit: usize) -> usize {
     let counted = ((estimate as f64 / scale) as usize).max(estimate);
-    counted.saturating_add(counted / 4)
+    let over = |tokens: usize, part: usize| tokens.saturating_add(tokens / part);
+    over(counted, 4).max(over(limit, 8))
 }
 
-/// Limits for the fixed part of a workspace frame, before tool results arrive.
-/// Byte limits are weighted at four units per estimated token.
+/// Limits for a workspace frame, before any tool result arrives. Byte limits are
+/// weighted at four units per estimated token.
 #[derive(Clone, Copy)]
 pub struct FrameBudget {
     pub tokens: usize,
+    /// All the input a request may hold beside the tools.
+    usable: usize,
     pub index_bytes: usize,
     pub recent_bytes: usize,
+    /// For the lines that folded tool calls leave behind.
+    pub label_tokens: usize,
 }
+
+/// What the rounds before the newest one keep after a fold. Measured on recorded runs:
+/// with this much in view, all but one call in two hundred still see everything they
+/// quote from earlier rounds, and more of it costs more than it finds.
+const KEEP_TOKENS: usize = 32_000;
 
 impl FrameBudget {
     pub fn new(input: usize, tools: usize) -> Self {
         let tokens = Limits::frame(input, tools);
         Self {
             tokens,
+            usable: Limits::usable(input, tools).max(tokens),
             // One quarter for the index and half for the last two exchanges.
             index_bytes: tokens.min(INDEX_BYTES),
             recent_bytes: (tokens / 2).clamp(MIN_SHARE_BYTES, INLINE_BYTES),
+            label_tokens: (tokens / 8).clamp(MIN_SHARE_BYTES / 4, INDEX_BYTES / 4),
         }
     }
 
@@ -83,7 +100,24 @@ impl FrameBudget {
     /// The newest round always stays visible. Give it half a frame, up to
     /// three quarters of what remains after the fixed prefix.
     pub fn round(self, fixed: usize) -> RoundBudget {
-        RoundBudget(Limits::round(self.tokens, fixed))
+        RoundBudget(Limits::round(self.total(fixed), fixed))
+    }
+
+    /// The most a frame may take. A request that is long itself, such as a pasted book,
+    /// gets room for its work on top of it where the model has it.
+    pub fn total(self, fixed: usize) -> usize {
+        self.usable
+            .min(fixed.saturating_add(self.tokens / 2))
+            .max(self.tokens)
+    }
+
+    /// What the rounds before the newest may take after a fold. At most half of what is
+    /// free, so that several more rounds fit before the next one.
+    pub fn keep(self, fixed: usize, newest: usize) -> usize {
+        let free = self
+            .total(fixed)
+            .saturating_sub(fixed.saturating_add(newest));
+        KEEP_TOKENS.min(free / 2)
     }
 }
 
@@ -117,30 +151,71 @@ pub fn fair_shares(sizes: impl Iterator<Item = usize>, budget: usize) -> Vec<Sha
     shares
 }
 
-/// Counts of the oldest rounds rendered as labels and of those summarized by
-/// one reference range. Both move forwards as a request grows.
-#[derive(Clone, Copy, Default)]
-pub struct Folding {
-    pub folded: usize,
-    pub terse: usize,
+/// What a cached and a newly cached token cost, in thousandths of a plain input token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CachePrice {
+    pub read: u32,
+    pub write: u32,
 }
 
-impl Folding {
-    /// Keep the prefix stable while the current cut fits. On overflow, fold
-    /// toward a lower target so the next few rounds can reuse the prefix.
-    /// Account for each replacement once, even when labels exceed inline costs.
-    pub fn fit<T: RoundCost>(self, fixed: usize, rounds: &[T], budget: usize) -> Self {
-        let (folded, terse) = Limits::fold(rounds, fixed, budget, self.folded, self.terse);
-        Self { folded, terse }
+/// What decides how much of a conversation a frame shows in full, in estimated tokens.
+#[derive(Clone, Copy, Debug)]
+pub struct Room {
+    /// Sent wherever the cut is: the system text and the part already folded.
+    pub fixed: usize,
+    /// The most a frame may take.
+    pub budget: usize,
+    /// What the rounds before the newest one may take after a fold.
+    pub keep: usize,
+    /// What they may take, those of the current request counted, for a round of an
+    /// earlier request to stay as well.
+    pub carry: usize,
+    /// Where the current request starts.
+    pub own: usize,
+    /// What can be added to the folded part before it is laid out anew, and how much of
+    /// it is then sent again.
+    pub spare: usize,
+    pub relaid: usize,
+}
+
+/// Where a frame stops being folded: the items before `at` are shortened, the rest is
+/// shown as it happened. It only moves forwards.
+///
+/// Between two folds a request only adds to the one before, and the service reads the
+/// rest from its cache. Older rounds nobody looks at any more stay in it, and every
+/// request pays the cached price for them. Folding them makes the service store what
+/// follows them again, at the full price. The cut moves once the first has added up to
+/// the second, which costs at most twice what knowing the future would.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Cut {
+    pub at: usize,
+    paid: u128,
+}
+
+impl Cut {
+    /// A cut set by the host, with nothing paid yet.
+    pub fn new(at: usize) -> Self {
+        Self { at, paid: 0 }
     }
 
-    /// Advance after a failed packet check or a provider refusal. Once all
-    /// earlier rounds are terse, the host can only clip the newest results.
-    pub fn further(self, rounds: usize) -> Option<Self> {
-        let (folded, terse) = Limits::further(rounds, self.folded, self.terse);
-        if folded == self.folded && terse == self.terse {
-            return None;
-        }
-        Some(Self { folded, terse })
+    /// Plan the next frame. `cold` says that the service no longer holds the last one,
+    /// so that everything is sent again in any case. A frame over its budget folds at
+    /// once, further than usual if it has to; the newest item always stays.
+    pub fn plan<T: ItemCost>(self, items: &[T], room: Room, price: CachePrice, cold: bool) -> Self {
+        let (at, paid) = Limits::plan(items, self.at, self.paid, &room, price, cold);
+        Self { at, paid }
     }
+
+    /// Fold more after a failed size check or a refusal. Once only the newest item is
+    /// left, the host can only shorten that one.
+    pub fn further(self, items: usize) -> Option<Self> {
+        let at = Limits::further(items, self.at);
+        (at > self.at).then_some(Self::new(at))
+    }
+}
+
+/// How many of the oldest lines to leave out for the rest to fit `room`. When not all
+/// fit, half of the room is left free, so that the next folds only add lines.
+pub fn left_out(sizes: &[usize], room: usize) -> usize {
+    Limits::left_out(sizes, room)
 }

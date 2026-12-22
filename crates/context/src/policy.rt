@@ -1,16 +1,13 @@
-//! Integer decisions that have to hold even at the ends of the machine range.
-//! See the corresponding contracts in lib.rt. Keep this module valid Rust too.
+//! Integer decisions that have to hold even at the ends of the machine range. Kept to the
+//! part of the language that Rattle compiles too.
 
-use super::{Policy, RoundCost};
+use super::{CachePrice, ItemCost, Policy, Room};
 
 pub struct Limits;
 
 pub const MIN_FRAME_TOKENS: usize = 2048;
 const MAX_FRAME_TOKENS: usize = 200_000;
 const MIN_ROUND_BYTES: usize = 4096;
-
-/// One line stands for all the rounds that went terse.
-const TERSE_TOKENS: u128 = 64;
 
 impl Policy for Limits {
     fn reserve(window: usize, requested: usize) -> usize {
@@ -25,18 +22,24 @@ impl Policy for Limits {
         bytes <= 33_554_432 && tokens <= limit && reserve <= limit - tokens
     }
 
-    fn frame(input: usize, tools: usize) -> usize {
+    fn usable(input: usize, tools: usize) -> usize {
         // Leave a tenth for estimation error. Widen before multiplying so even
         // the largest reported context window can be scaled without overflow.
-        let usable = (input.saturating_sub(tools) as u128 * 9 / 10) as usize;
-        usable.clamp(MIN_FRAME_TOKENS, MAX_FRAME_TOKENS)
+        (input.saturating_sub(tools) as u128 * 9 / 10) as usize
+    }
+
+    fn frame(input: usize, tools: usize) -> usize {
+        Self::usable(input, tools).clamp(MIN_FRAME_TOKENS, MAX_FRAME_TOKENS)
     }
 
     fn round(tokens: usize, fixed: usize) -> usize {
         // At four weighted bytes per token, two is half and three is 3/4.
-        let frame = tokens.min(MAX_FRAME_TOKENS);
-        let available = frame.saturating_sub(fixed) * 3;
-        (frame * 2).min(available).max(MIN_ROUND_BYTES)
+        let available = tokens.saturating_sub(fixed).saturating_mul(3);
+        tokens
+            .min(MAX_FRAME_TOKENS)
+            .saturating_mul(2)
+            .min(available)
+            .max(MIN_ROUND_BYTES)
     }
 
     fn allot(need: usize, left: usize, pending: usize) -> usize {
@@ -63,67 +66,101 @@ impl Policy for Limits {
         (tokens as u128 * 3 / 4) as usize
     }
 
-    fn target(fixed: usize, budget: usize) -> usize {
-        // A large fixed prefix can already be bigger than three quarters of
-        // the budget. Keep at least half of what remains for tool rounds.
-        Self::three_quarters(budget).max(fixed + budget.saturating_sub(fixed) / 2)
+    fn boundary<T: ItemCost>(items: &[T], cut: usize, room: &Room) -> usize {
+        // The newest item stays whatever it takes; it is not counted either.
+        let mut first = items.len().saturating_sub(1).max(cut);
+        let mut used = 0u128;
+        while first > cut {
+            let allowed = if first <= room.own {
+                room.carry.min(room.keep)
+            } else {
+                room.keep
+            };
+            used += Self::saving(&items[first - 1]) as u128;
+            if used > allowed as u128 {
+                break;
+            }
+            first -= 1;
+        }
+        first
     }
 
-    fn fold<T: RoundCost>(
-        rounds: &[T],
-        fixed: usize,
-        budget: usize,
-        folded: usize,
-        terse: usize,
-    ) -> (usize, usize) {
-        let last = rounds.len().saturating_sub(1);
-        let mut labels = folded.min(last);
-        let mut ranges = terse.min(labels);
-        let mut total = fixed as u128;
-        if ranges > 0 {
-            total += TERSE_TOKENS;
-        }
-        let mut i = ranges;
-        while i < rounds.len() {
-            let cost = if i < labels {
-                rounds[i].folded_tokens()
-            } else {
-                rounds[i].inline_tokens()
-            };
-            total = total.saturating_add(cost as u128);
+    fn saving<T: ItemCost>(item: &T) -> usize {
+        item.inline_tokens().saturating_sub(item.folded_tokens())
+    }
+
+    fn plan<T: ItemCost>(
+        items: &[T],
+        cut: usize,
+        paid: u128,
+        room: &Room,
+        price: CachePrice,
+        cold: bool,
+    ) -> (usize, u128) {
+        let last = items.len().saturating_sub(1);
+        let cut = cut.min(last);
+        let boundary = Self::boundary(items, cut, room);
+        let mut total = room.fixed as u128;
+        // What folding up to the boundary takes out of every later request, and what
+        // has to be sent once more because of it: the short forms and the items that
+        // stay. The newest item is sent for the first time either way.
+        let mut stale = 0u128;
+        let mut again = 0u128;
+        let mut added = 0u128;
+        let mut i = cut;
+        while i < items.len() {
+            let inline = items[i].inline_tokens() as u128;
+            total += inline;
+            if i < boundary {
+                stale += Self::saving(&items[i]) as u128;
+                again += items[i].folded_tokens() as u128;
+                added += items[i].appended_tokens() as u128;
+            } else if i < last {
+                again += inline;
+            }
             i += 1;
         }
-        if total <= budget as u128 {
-            return (labels, ranges);
+        if added > room.spare as u128 {
+            again += room.relaid as u128;
         }
-        let target = Self::target(fixed, budget) as u128;
-        // Costs can increase when a very short result turns into a label.
-        // Replace exactly one cost per step, keeping the rest of the sum.
-        while labels < last && total > target {
-            let round = &rounds[labels];
-            total = total.saturating_sub(round.inline_tokens() as u128);
-            total = total.saturating_add(round.folded_tokens() as u128);
-            labels += 1;
+        let paid = paid.saturating_add(stale.saturating_mul(price.read as u128));
+        let price_of_folding = again.saturating_mul(price.write.saturating_sub(price.read) as u128);
+        let over = total > room.budget as u128;
+        if !over && !cold && (stale == 0 || paid < price_of_folding) {
+            return (cut, paid);
         }
-        while ranges < labels && total > target {
-            if ranges == 0 {
-                total = total.saturating_add(TERSE_TOKENS);
-            }
-            total = total.saturating_sub(rounds[ranges].folded_tokens() as u128);
-            ranges += 1;
+        let mut at = boundary;
+        total -= stale;
+        while at < last && total > room.budget as u128 {
+            total -= Self::saving(&items[at]) as u128;
+            at += 1;
         }
-        (labels, ranges)
+        (at, 0)
     }
 
-    fn further(rounds: usize, folded: usize, terse: usize) -> (usize, usize) {
-        // Preserve the latest results. Older rounds first become labels, then
-        // a quarter of the remaining labels at a time become a reference range.
-        let last = rounds.saturating_sub(1);
-        let kept = terse.min(folded).min(last);
-        if folded < last {
-            return (last, kept);
+    fn further(items: usize, cut: usize) -> usize {
+        // Half of what is left each time, so that a refusal which only asked for a
+        // little less does not take everything out of view.
+        let last = items.saturating_sub(1);
+        let cut = cut.min(last);
+        cut + (last - cut).div_ceil(2)
+    }
+
+    fn left_out(sizes: &[usize], room: usize) -> usize {
+        let mut total = 0u128;
+        let mut i = 0;
+        while i < sizes.len() {
+            total += sizes[i] as u128;
+            i += 1;
         }
-        let left = last - kept;
-        (last, last - Self::three_quarters(left))
+        if total <= room as u128 {
+            return 0;
+        }
+        let mut out = 0;
+        while out < sizes.len() && total > (room / 2) as u128 {
+            total -= sizes[out] as u128;
+            out += 1;
+        }
+        out
     }
 }

@@ -30,7 +30,11 @@ fn usage_snapshots_survive_restart_without_rewriting_history() {
             .unwrap(),
         10
     );
+    // A request asked again goes to the service that answered before; what it takes is
+    // reported when it goes out.
     restored.chats[0].restart_from(0, "Edited request").unwrap();
+    assert!(restored.chats[0].context_usage.is_some());
+    restored.chats[0].set_workspace(None);
     assert!(restored.chats[0].context_usage.is_none());
     store.save(&restored).unwrap();
     assert_eq!(

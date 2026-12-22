@@ -148,8 +148,132 @@ fn workspace_context_carries_earlier_text_but_never_replays_their_turns() {
     assert_eq!(used.last().unwrap().role, Role::User);
 }
 
+/// A chat in a folder with one request of two rounds, the second of them of two calls,
+/// and the reply after them.
+fn chat_with_rounds() -> Chat {
+    use crate::domain::{
+        execution::{Step, StepKind, StepStatus, StepUpdate},
+        transcript::{RecordedCall, RecordedTurn},
+    };
+    let mut chat = Chat::new(1);
+    chat.set_workspace(Some(std::env::temp_dir()));
+    chat.begin("read the ticket".into());
+    chat.start_trace(1);
+    let rounds = [
+        (
+            "Looking it up.",
+            vec![(
+                "run_command",
+                r#"{"command":"ticket next"}"#,
+                "T-1055 by Kofi",
+            )],
+        ),
+        (
+            "",
+            vec![
+                (
+                    "recall",
+                    r#"{"query":"T-1055"}"#,
+                    r#"{"matches":["T-1055 by Kofi"]}"#,
+                ),
+                ("read_file", r#"{"path":"a.rs"}"#, r#"{"content":"1: x"}"#),
+            ],
+        ),
+    ];
+    for (n, (text, calls)) in rounds.into_iter().enumerate() {
+        let n = n + 1;
+        let mut model = Step::new(format!("model:{n}"), StepKind::Model, "Model".into());
+        chat.apply_step(1, StepUpdate::Snapshot(Box::new(model.clone())));
+        chat.append_answer(text);
+        model.turn = Some(RecordedTurn {
+            origin: Some("the service".into()),
+            text: text.into(),
+            calls: calls
+                .iter()
+                .enumerate()
+                .map(|(i, (name, arguments, _))| RecordedCall {
+                    index: i as u64,
+                    id: format!("call-{n}-{i}"),
+                    name: (*name).into(),
+                    arguments: (*arguments).into(),
+                })
+                .collect(),
+            output: vec![serde_json::json!({"type": "thinking", "signature": "s"})],
+            reasoning: None,
+            note: None,
+        });
+        model.finish(StepStatus::Completed, "模型已完成");
+        chat.update_step(1, model);
+        for (i, (name, _, output)) in calls.into_iter().enumerate() {
+            let mut tool = Step::new(format!("tool:{n}:{i}"), StepKind::Tool, name.into());
+            tool.output = output.into();
+            tool.result_confirmed = true;
+            tool.finish(StepStatus::Completed, "完成");
+            chat.update_step(1, tool);
+        }
+    }
+    chat.append_answer("Severity: S2");
+    chat.finish(None);
+    chat
+}
+
 #[test]
-fn workspace_context_carries_the_tool_results_behind_an_earlier_reply() {
+fn a_workspace_chat_carries_every_round_of_an_earlier_reply_as_it_was() {
+    let mut chat = chat_with_rounds();
+    chat.begin("current request".into());
+    let context = chat.context();
+    let roles: Vec<_> = context.iter().map(|m| m.role.clone()).collect();
+    assert_eq!(
+        roles,
+        [
+            Role::System,
+            Role::User,
+            Role::Assistant,
+            Role::Assistant,
+            Role::Assistant,
+            Role::User
+        ]
+    );
+    let first = context[2].replay.as_ref().unwrap();
+    assert!(context[2].content.is_empty());
+    assert_eq!(first.turn.text, "Looking it up.");
+    assert_eq!(first.turn.calls[0].id, "call-1-0");
+    assert_eq!(first.turn.output.len(), 1);
+    assert_eq!(first.results, ["T-1055 by Kofi"]);
+    let second = context[3].replay.as_ref().unwrap();
+    assert_eq!(
+        second.results,
+        [r#"{"matches":["T-1055 by Kofi"]}"#, r#"{"content":"1: x"}"#]
+    );
+    // What was said beside the calls belongs to their rounds; the rest is the reply.
+    assert_eq!(context[4].content, "Severity: S2");
+    assert!(context[4].replay.is_none());
+    // The current request itself carries no replay.
+    assert!(context[5].replay.is_none());
+}
+
+#[test]
+fn a_reply_edited_by_hand_goes_out_as_the_user_left_it() {
+    let mut chat = chat_with_rounds();
+    chat.messages[1].content = "Severity: S1, as I corrected it".into();
+    chat.begin("current request".into());
+    let context = chat.context();
+    assert_eq!(context[4].content, "Severity: S1, as I corrected it");
+    // The rounds are still there to be read, without the words that were edited and
+    // without the blocks that only fit them.
+    for round in [&context[2], &context[3]] {
+        let turn = &round.replay.as_ref().unwrap().turn;
+        assert!(turn.text.is_empty() && turn.output.is_empty() && turn.origin.is_none());
+        assert!(!turn.calls.is_empty());
+    }
+    assert_eq!(
+        context[2].replay.as_ref().unwrap().results,
+        ["T-1055 by Kofi"]
+    );
+}
+
+#[test]
+fn tool_results_from_before_rounds_were_recorded_stay_reachable() {
     use crate::domain::execution::{Step, StepKind};
     let mut chat = Chat::new(1);
     chat.set_workspace(Some(std::env::temp_dir()));
@@ -166,66 +290,16 @@ fn workspace_context_carries_the_tool_results_behind_an_earlier_reply() {
     chat.append_answer("Severity: S2");
     chat.begin("current request".into());
     let context = chat.context();
-    let reply = context.iter().find(|m| m.role == Role::Assistant).unwrap();
-    assert_eq!(reply.content, "Severity: S2");
-    let replay = reply.replay.as_ref().expect("tool results ride along");
-    assert_eq!(replay.results, ["Ticket T-1055 opened by Kofi Halvorsen"]);
+    let round = context[2].replay.as_ref().expect("tool results ride along");
+    assert_eq!(round.results, ["Ticket T-1055 opened by Kofi Halvorsen"]);
     assert_eq!(
-        replay.turn.calls[0].arguments,
+        round.turn.calls[0].arguments,
         r#"{"command":"python3 tools/ticket.py next"}"#
     );
-    // The current request itself carries no replay.
+    // The service never gave this call an id, so it can be read but not sent back.
+    assert!(round.turn.calls[0].id.is_empty());
+    assert_eq!(context[3].content, "Severity: S2");
     assert!(context.last().unwrap().replay.is_none());
-}
-
-#[test]
-fn earlier_recall_pages_are_not_carried_into_later_requests_yet_keep_their_numbers() {
-    use crate::domain::{
-        execution::{Step, StepKind, StepStatus},
-        transcript::{RecordedCall, RecordedTurn},
-    };
-    let mut chat = Chat::new(1);
-    chat.set_workspace(Some(std::env::temp_dir()));
-    chat.begin("read the ticket".into());
-    chat.start_trace(1);
-    let call = |index: u64, name: &str| RecordedCall {
-        index,
-        id: format!("call-{index}"),
-        name: name.into(),
-        arguments: "{}".into(),
-    };
-    let mut model = Step::new("model:1".into(), StepKind::Model, "Model".into());
-    model.turn = Some(RecordedTurn {
-        origin: None,
-        text: String::new(),
-        calls: vec![call(0, "run_command"), call(1, "recall")],
-        output: Vec::new(),
-        reasoning: None,
-    });
-    model.finish(StepStatus::Completed, "模型已完成");
-    chat.update_step(1, model);
-    let mut read = Step::new("tool:1:0".into(), StepKind::Tool, "运行命令".into());
-    read.output = "Ticket T-1055 opened by Kofi Halvorsen".into();
-    chat.update_step(1, read);
-    let mut recall = Step::new("tool:1:1".into(), StepKind::Tool, "回看".into());
-    recall.output =
-        r#"{"query":"T-1055","matches":[{"ref":"tool:0","line":"Ticket T-1055 opened by Kofi Halvorsen"}]}"#
-            .into();
-    chat.update_step(1, recall);
-    chat.append_answer("Severity: S2");
-    chat.begin("current request".into());
-    let context = chat.context();
-    let reply = context.iter().find(|m| m.role == Role::Assistant).unwrap();
-    let replay = reply.replay.as_ref().expect("tool results ride along");
-    // The recall keeps its number, tool:1, without what it read back.
-    assert_eq!(replay.results.len(), 2);
-    assert_eq!(replay.results[0], "Ticket T-1055 opened by Kofi Halvorsen");
-    assert!(
-        !replay.results[1].contains("T-1055"),
-        "{:?}",
-        replay.results
-    );
-    assert_eq!(replay.turn.calls[1].index, 1);
 }
 
 #[test]
@@ -300,9 +374,9 @@ fn workspace_context_keeps_files_only_requests_and_what_unfinished_replies_said(
     assert_eq!(
         contents,
         [
-            "[Sent files: spec.pdf]",
+            "",
             "The spec asks for two endpoints.",
-            "build them\n\n[Sent files: notes.txt]",
+            "build them",
             "Created the first endpoint.\n\n[This request ended with an error before it finished.]",
             "continue",
         ]
@@ -657,6 +731,7 @@ fn a_reply_with_tool_turns_goes_out_as_edited() {
         }],
         output: Vec::new(),
         reasoning: None,
+        note: None,
     });
     model.finish(StepStatus::Completed, "done");
     chat.update_step(1, model);
@@ -708,6 +783,7 @@ fn a_long_tool_result_goes_out_again_clipped_as_it_was_sent() {
         }],
         output: Vec::new(),
         reasoning: None,
+        note: None,
     });
     model.finish(StepStatus::Completed, "done");
     chat.update_step(1, model);

@@ -157,14 +157,63 @@ fn a_plain_history_longer_than_the_window_keeps_its_first_and_newest_exchanges()
     assert!(fitted[n - 2].content.starts_with("answer 29"));
     assert!(fitted[n - 3].content.starts_with("question 29"));
     assert_eq!(fitted[3].role, Role::User);
+    // The system text stays as it was; the gap is named where it is.
+    assert_eq!(fitted[0].content, "be brief");
     let omitted = messages.len() - fitted.len();
-    assert!(
-        fitted[0]
-            .content
-            .ends_with(&format!("[{omitted} earlier messages of this conversation are not included: it has grown longer than the model's context window.]")),
-        "{}",
-        fitted[0].content
+    let note = format!(
+        "[Note from the app, not the user: {omitted} earlier messages of this conversation are \
+         not included here, because it has grown longer than the model's context window.]\n\nquestion "
     );
+    assert!(
+        fitted[3].content.starts_with(&note),
+        "{}",
+        fitted[3].content
+    );
+}
+
+#[test]
+fn a_chat_over_its_window_mostly_adds_to_what_it_sent_before() {
+    use crate::domain::{Message, Role, Settings};
+    let settings = Settings {
+        connection: crate::domain::settings::ModelService {
+            base_url: "https://growing.test/v1".into(),
+            context_window_tokens: 16_384,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let limit = input_limit(&settings);
+    let mut messages = vec![
+        Message::text(Role::System, "be brief"),
+        Message::text(Role::User, "RULE: answer in French"),
+        Message::text(Role::Assistant, "D'accord"),
+    ];
+    let (mut last, mut kept, mut steps, mut fullest) = (Vec::new(), 0, 0, 0);
+    for i in 0..240 {
+        let text = |role: &str| format!("{role} {i} {}", "word ".repeat(50 + i * 37 % 200));
+        messages.push(Message::text(Role::User, text("question")));
+        let sent = fit(&settings, messages.clone(), None);
+        let size = body_tokens(&inference::request_body(&settings, &sent));
+        assert!(size <= limit, "{size} of {limit}");
+        fullest = fullest.max(size);
+        // The service counts now a little more, now a little less than estimated.
+        budget::calibrate(&settings, size, size * (97 + i % 7) / 100);
+        assert_eq!(sent.last().unwrap().content, text("question"));
+        let texts: Vec<String> = sent.iter().map(|m| m.content.clone()).collect();
+        assert_eq!(
+            texts[..3],
+            ["be brief", "RULE: answer in French", "D'accord"]
+        );
+        if !last.is_empty() {
+            steps += 1;
+            kept += usize::from(texts.starts_with(&last));
+        }
+        last = texts;
+        messages.push(Message::text(Role::Assistant, text("answer")));
+    }
+    assert!(kept * 5 >= steps * 4, "{kept} of {steps}");
+    // Little of the window is given up for it.
+    assert!(fullest > limit * 9 / 10, "{fullest} of {limit}");
 }
 
 #[test]
@@ -202,7 +251,7 @@ fn the_room_kept_for_results_gives_way_before_the_request_fails() {
     };
     let fitted = fit(&settings, messages.clone(), Some(&tools));
     assert!(fitted.len() < messages.len());
-    assert_eq!(fitted.last().unwrap().content, "CURRENT");
+    assert!(fitted.last().unwrap().content.ends_with("\n\nCURRENT"));
     let mut body = inference::request_body(&settings, &fitted);
     body["tools"] = tools;
     assert!(validate_packet(&body, limit, 1.0).is_ok());
@@ -238,7 +287,11 @@ fn a_model_that_counts_fewer_tokens_than_estimated_gets_more_of_its_window() {
     budget::calibrate(&settings, 500, 100);
     assert_eq!(calibration(&settings), 1.0);
     budget::calibrate(&settings, estimate, estimate / 2);
-    assert!((calibration(&settings) - 1.8).abs() < 0.01);
+    let known = calibration(&settings);
+    assert!((known - 1.8).abs() < 0.01);
+    // A sample close to it moves nothing.
+    budget::calibrate(&settings, estimate, estimate * 100 / 197);
+    assert_eq!(calibration(&settings), known);
     let after = fit(&settings, messages.clone(), None);
     assert!(after.len() > before, "{} > {before}", after.len());
     assert!(frame(&settings, &after, calibration(&settings)).is_ok());

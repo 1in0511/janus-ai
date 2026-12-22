@@ -59,7 +59,8 @@ impl JanusApp {
             .as_ref()
             .and_then(|_| conversation(&chat.messages))
             .and_then(|conversation| {
-                Some((self.next_route_for(&self.model_of(chat.id))?, conversation))
+                let route = self.next_route_for(Some(chat.id), &self.model_of(chat.id))?;
+                Some((route, conversation))
             });
         let message = text.to_owned();
         let chat = &self.state.chats[index];

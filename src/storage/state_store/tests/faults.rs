@@ -28,7 +28,8 @@ fn run_child(mode: &str, database: &Path) -> std::process::Output {
             .split_once("::")
             .map_or(module_path!(), |(_, path)| path)
     );
-    Command::new(std::env::current_exe().unwrap())
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
         .args([
             "--exact",
             &test,
@@ -37,9 +38,28 @@ fn run_child(mode: &str, database: &Path) -> std::process::Output {
             "--test-threads=1",
         ])
         .env(MODE, mode)
-        .env(DATABASE, database)
-        .output()
-        .unwrap()
+        .env(DATABASE, database);
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the closure makes one plain system call.
+    unsafe { child.pre_exec(|| mask_size_signal(libc::SIG_BLOCK)) };
+    child.output().unwrap()
+}
+
+/// macOS gives a signal for the process to its first thread that does not block it, and
+/// lets the thread that wrote too much go on meanwhile. So all threads of the child start
+/// with it blocked, and only the one that saves takes it.
+fn mask_size_signal(how: libc::c_int) -> std::io::Result<()> {
+    // SAFETY: an empty set is made before it is used; no old one is asked for.
+    let result = unsafe {
+        let mut set = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGXFSZ);
+        libc::pthread_sigmask(how, &set, std::ptr::null_mut())
+    };
+    match result {
+        0 => Ok(()),
+        error => Err(std::io::Error::from_raw_os_error(error)),
+    }
 }
 
 fn limit_file_size(bytes: u64) {
@@ -72,6 +92,7 @@ fn fault_child() {
             // process that ignores SIGXFSZ would see the write fail instead of the kill.
             // SAFETY: changes this child's own signal disposition only.
             unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
+            mask_size_signal(libc::SIG_UNBLOCK).unwrap();
             limit_file_size(size + 16 * 1024);
             let _ = store.save(&state);
             println!("JANUS-FAULT: save returned without being killed");

@@ -191,6 +191,7 @@ fn parallel_gemini_calls_to_one_function_are_each_answered() {
                     json!({"janus_provider_output":[block("g-1","a.txt"), block("g-2","b.txt")]}),
                 ],
                 reasoning: None,
+                note: None,
             },
             results: vec!["A".into(), "B".into()],
         });

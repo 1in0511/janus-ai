@@ -161,6 +161,7 @@ fn send_again(api: Api, turn: Turn) {
                     .collect(),
                 output: turn.output,
                 reasoning: turn.reasoning_content,
+                note: None,
             },
             results,
         }),

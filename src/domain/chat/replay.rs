@@ -46,20 +46,27 @@ impl Chat {
                 continue;
             }
             append_text(messages, &source.content[cursor..start]);
-            let results = turn.calls.iter().map(|call| {
-                let id = format!("{}:{}", step.id.replacen("model:", "tool:", 1), call.index);
-                outcomes.get(id.as_str())
-                    .filter(|s| s.result_confirmed && matches!(s.status, StepStatus::Completed | StepStatus::Failed))
-                    .map(|s| {
-                        use crate::domain::transcript::{PICTURE_FOLLOWS, PICTURE_SENT_BEFORE, clipped};
-                        clipped(&s.output).replace(PICTURE_FOLLOWS, PICTURE_SENT_BEFORE)
-                    })
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| serde_json::json!({
-                        "error":"No confirmed result was recorded. The action may have been interrupted after producing side effects. Inspect the current state before deciding whether to repeat it.",
-                        "execution_status":"unknown"
-                    }).to_string())
-            }).collect();
+            let results = turn
+                .calls
+                .iter()
+                .map(|call| {
+                    let id = format!("{}:{}", step.id.replacen("model:", "tool:", 1), call.index);
+                    outcomes
+                        .get(id.as_str())
+                        .filter(|s| {
+                            s.result_confirmed
+                                && matches!(s.status, StepStatus::Completed | StepStatus::Failed)
+                        })
+                        .map(|s| {
+                            use crate::domain::transcript::{
+                                PICTURE_FOLLOWS, PICTURE_SENT_BEFORE, clipped,
+                            };
+                            clipped(&s.output).replace(PICTURE_FOLLOWS, PICTURE_SENT_BEFORE)
+                        })
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| crate::domain::transcript::unconfirmed(None))
+                })
+                .collect();
             messages.push(Message {
                 replay: Some(Replay {
                     turn: turn.clone(),

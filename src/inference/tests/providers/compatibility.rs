@@ -160,6 +160,7 @@ fn a_replayed_round_that_only_called_tools_sends_no_blank_text() {
             }],
             output: vec![json!({"janus_provider_output":[{"type":"text","text":"x"}]})],
             reasoning: None,
+            note: None,
         },
         results: vec!["found".into()],
     });
