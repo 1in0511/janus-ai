@@ -220,6 +220,7 @@ pub(super) async fn run(
                         .collect(),
                     output: turn.output.clone(),
                     reasoning: turn.reasoning_content.clone(),
+                    note: None,
                 },
                 results,
             }),

@@ -97,6 +97,8 @@ struct Inner {
     commands: std::sync::atomic::AtomicUsize,
     /// What sweeps between tool calls disabled, told with the next command's result.
     swept_meanwhile: Mutex<Vec<String>>,
+    /// How the chat's last request showed it to the model, for the next one to go on from.
+    frame: Mutex<Option<super::runtime::Frame>>,
 }
 
 /// What the first command found: commands start, or why not and when that was seen.
@@ -192,6 +194,7 @@ impl SessionTools {
             watching: Default::default(),
             commands: Default::default(),
             swept_meanwhile: Mutex::default(),
+            frame: Mutex::default(),
             workspace,
         }))
     }
@@ -268,6 +271,14 @@ impl SessionTools {
     }
     pub(crate) fn set_images(&self, images: bool) {
         self.0.images.store(images, Ordering::Relaxed);
+    }
+    /// How the last request of this chat showed it to the model. Taken, so that two
+    /// requests never go on from the same one.
+    pub(super) fn last_frame(&self) -> Option<super::runtime::Frame> {
+        self.0.frame.locked().take()
+    }
+    pub(super) fn remember_frame(&self, frame: super::runtime::Frame) {
+        *self.0.frame.locked() = Some(frame);
     }
     /// Whether commands run in Windows PowerShell, outside any sandbox.
     fn native_commands(&self) -> bool {

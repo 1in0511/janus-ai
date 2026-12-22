@@ -191,6 +191,7 @@ pub(crate) async fn archived_exchange(
                 name: call.name.clone(),
                 arguments: call.arguments.clone(),
             }],
+            note: None,
         },
         results: vec![receipt],
     });

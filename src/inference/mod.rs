@@ -25,9 +25,13 @@ pub(crate) use models::{fetch_models, test_connection};
 pub(crate) use protocol::Api;
 pub(crate) use protocol::text_fits_window;
 pub(crate) use protocol::{attachment_text, prepare_attachments};
-pub(crate) use protocol::{cache_key, request_body};
+pub(crate) use protocol::{cache_key, cache_lifetime, charges_for_writing, origin, request_body};
 
 pub(crate) use transport::endpoint;
+/// Whether the model runs on a server of the user's own.
+pub(crate) fn self_hosted(settings: &crate::domain::Settings) -> bool {
+    transport::self_hosted(&settings.base_url)
+}
 pub(crate) use turn::{request_once, request_round, request_turn};
 pub(crate) use types::{ToolCall, Turn, TurnProgress};
 pub(crate) type Result<T> = std::result::Result<T, String>;

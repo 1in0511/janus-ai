@@ -331,6 +331,7 @@ fn inline_thinking_goes_back_only_to_the_model_that_wrote_it() {
                 calls: Vec::new(),
                 output: vec![json!({"janus_inline_thinking":"Check first."})],
                 reasoning: None,
+                note: None,
             },
             results: Vec::new(),
         });
