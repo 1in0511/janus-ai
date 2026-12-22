@@ -1,4 +1,4 @@
-use super::{MAX_FILE_BYTES, MAX_OUTPUT_BYTES, flag, string};
+use super::{MAX_FILE_BYTES, MAX_OUTPUT_BYTES, Stop, flag, string};
 use crate::{
     domain::changes::FileChange,
     workspace::{
@@ -176,6 +176,7 @@ fn document_text(
     full: &Path,
     path: &Path,
     office: Option<crate::office::Kind>,
+    stop: &Stop,
 ) -> Result<std::sync::Arc<str>, String> {
     type Key = (std::path::PathBuf, u64, Option<cap_std::time::SystemTime>);
     static READ: std::sync::Mutex<Vec<(Key, std::sync::Arc<str>)>> =
@@ -194,6 +195,7 @@ fn document_text(
         return Ok(text);
     }
     let bytes = read_document(dir, path)?;
+    stop.check()?;
     let text: std::sync::Arc<str> = match office {
         Some(kind) => crate::office::text(kind, &bytes, MAX_DOCUMENT_TEXT)?,
         None => pdf_text(&bytes)?,
@@ -902,6 +904,7 @@ pub(super) fn execute(
     name: &str,
     args: &Value,
     changes: &mut Vec<FileChange>,
+    stop: &Stop,
 ) -> Result<Value, String> {
     let relative = string(args, "path")?;
     let dir = workspace.dir()?;
@@ -1028,7 +1031,7 @@ pub(super) fn execute(
         let office = crate::office::kind(&path.to_string_lossy());
         let mut encoding = None;
         let text = if pdf || office.is_some() {
-            document_text(&dir, &workspace.root.join(&path), &path, office)?.to_string()
+            document_text(&dir, &workspace.root.join(&path), &path, office, stop)?.to_string()
         } else {
             // Read in pages, a long log is read whole.
             let bytes = read_long(&dir, &path)?;

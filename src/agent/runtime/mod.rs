@@ -150,9 +150,15 @@ impl Session<'_> {
             }
             Ok(())
         };
+        let stopped = async {
+            cancel.cancelled().await;
+            if let Some(tools) = tools {
+                tools.finish_change().await;
+            }
+        };
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => {
+            _ = stopped => {
                 if let (Some(tools), Some(before)) = (tools, &running_before) {
                     tools.terminals().stop_since(before);
                 }

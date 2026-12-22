@@ -42,7 +42,7 @@ use crate::{
         question::{QuestionPrompt, QuestionReply},
         settings::{Approval, mcp::McpServer},
     },
-    workspace::{TerminalManager, ToolResult, Workspace, git_guard},
+    workspace::{Stop, TerminalManager, ToolResult, Workspace, git_guard},
 };
 use janus::core::Lock;
 use serde_json::{Value, json};
@@ -82,6 +82,10 @@ struct Inner {
     trusted_request: Mutex<Option<u64>>,
     /// Held while a call waits for the user's go-ahead.
     asking: tokio::sync::Mutex<()>,
+    /// Held while a tool changes files, and what tells the one at it that its request was
+    /// stopped.
+    changing: tokio::sync::Mutex<()>,
+    change: Mutex<Stop>,
     /// The tools the user allowed for the rest of the chat, by name.
     trusted_tools: Mutex<std::collections::HashSet<String>>,
     /// Whether a process was started in Windows PowerShell, outside any sandbox; input
@@ -187,6 +191,8 @@ impl SessionTools {
             images: Default::default(),
             trusted_request: Mutex::default(),
             asking: tokio::sync::Mutex::default(),
+            changing: tokio::sync::Mutex::default(),
+            change: Mutex::default(),
             trusted_tools: Mutex::default(),
             native_process: Default::default(),
             closed: watch::channel(false).0,
@@ -573,6 +579,13 @@ impl SessionTools {
     pub(crate) fn sweep_after_stop(&self) {
         self.sweep_git(false);
     }
+    /// Waits for a change to files that has begun, once its request is stopped: it is
+    /// finished, so that what it did is known and can be undone. One still getting ready,
+    /// as a folder whose files are copied before it is deleted, ends there.
+    pub(crate) async fn finish_change(&self) {
+        self.0.change.locked().set();
+        let _at_rest = self.0.changing.lock().await;
+    }
     /// Sweeps every few seconds while the session's background processes run: one can
     /// add a hook after its tool call returned, and the user may run git before the next
     /// command or request would sweep. The watch ends with the last process, or the
@@ -689,6 +702,8 @@ impl SessionTools {
         interaction: Option<&Interaction>,
         progress: impl FnMut(&str),
     ) -> ToolResult {
+        // A stop that came while the last tool ran is heard before another starts.
+        tokio::task::yield_now().await;
         let mut closed = self.0.closed.subscribe();
         if *closed.borrow() {
             return ToolResult::new(
@@ -890,18 +905,39 @@ impl SessionTools {
             self.watch_processes();
             Running(&self.0.commands)
         });
-        // A file tool writes from Janus, outside the sandbox that keeps the repository's
-        // own config and hooks read-only; what changes there while it writes is undone.
-        let own = matches!(
+        let stop = Stop::default();
+        let changes = matches!(
             catalog::group(name),
             Some("file-editor" | "file-organizer" | "file-delete" | "authoring")
-        )
-        .then(|| git_guard::own(&self.0.workspace.root));
-        let mut result = tokio::select! {biased; _=closed.changed()=>ToolResult::new(Err(t!("工具会话已关闭", "The tool session is closed").into()),Vec::new()), result=self.execute_host(name,&args,interaction,progress)=>result};
+        );
+        let (mut result, put_back) = if changes {
+            // Neither a stop, see `finish_change`, nor the end of the session leaves it
+            // untold what a change did. Named first, a stop finds it while it waits for
+            // one of an earlier request.
+            *self.0.change.locked() = stop.clone();
+            let _changing = self.0.changing.lock().await;
+            // A file tool writes from Janus, outside the sandbox that keeps the
+            // repository's own config and hooks read-only; what changes there while it
+            // writes is undone.
+            let own = git_guard::own(&self.0.workspace.root);
+            let result = self
+                .execute_host(name, &args, interaction, stop, progress)
+                .await;
+            let put_back = git_guard::put_back_own(&self.0.workspace.root, &own);
+            (result, put_back)
+        } else {
+            let work = self.execute_host(name, &args, interaction, stop, progress);
+            let result = tokio::select! {
+                biased;
+                _ = closed.changed() => ToolResult::new(
+                    Err(t!("工具会话已关闭", "The tool session is closed").into()),
+                    Vec::new(),
+                ),
+                result = work => result,
+            };
+            (result, Vec::new())
+        };
         drop(foreground);
-        let put_back = own
-            .map(|own| git_guard::put_back_own(&self.0.workspace.root, &own))
-            .unwrap_or_default();
         if COMMAND_TOOLS.contains(&name) || FILE_WRITES.contains(&name) || !put_back.is_empty() {
             if name == "start_process" {
                 self.watch_processes();
@@ -948,6 +984,7 @@ impl SessionTools {
         name: &str,
         args: &Value,
         interaction: Option<&Interaction>,
+        stop: Stop,
         progress: impl FnMut(&str),
     ) -> ToolResult {
         if *self.0.closed.borrow() {
@@ -972,7 +1009,7 @@ impl SessionTools {
             let mut workspace = self.0.workspace.clone();
             workspace.network = self.0.network.locked().clone();
             let result = workspace
-                .execute_async(name, &args.to_string(), progress)
+                .execute_until(name, &args.to_string(), stop, progress)
                 .await;
             if name == "create_skill" && result.change.is_some() {
                 self.0

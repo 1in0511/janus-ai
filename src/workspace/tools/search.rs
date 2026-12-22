@@ -347,9 +347,7 @@ fn search(
             walked.left,
         )
     };
-    if until.stop.is_set() {
-        return Err(t!("搜索已停止", "The search was stopped").into());
-    }
+    until.stop.check()?;
     let mut notes = notes;
     let next = offset + page.entries.len();
     if next < total {

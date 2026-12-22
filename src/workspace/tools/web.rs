@@ -228,11 +228,9 @@ async fn fetch_from(
         }
     }
     if !status.is_success() {
-        let (title, text) = match text_of(&body, &kind) {
-            Some((text, true)) => readable(&text, &final_url),
-            Some((text, false)) => (String::new(), text),
-            None => Default::default(),
-        };
+        let (title, text) = page_text(body, &kind, &final_url)
+            .await?
+            .unwrap_or_default();
         return Err(refusal(status, &title, &text, &final_url, wait.as_deref()));
     }
     let pdf = body[..body.len().min(1024)]
@@ -280,20 +278,17 @@ async fn fetch_from(
             .keep(asked.as_str(), document.clone(), Instant::now());
         return Ok(document.page(start));
     }
-    let Some((text, html)) = text_of(&body, &kind) else {
+    let arrived = body.len();
+    let Some((title, text)) = page_text(body, &kind, &final_url).await? else {
         return Err(tf!(
             "不支持的内容类型 {kind}：fetch_url 只读取网页和文本",
             "Unsupported content type {kind}: fetch_url reads web pages and text only"
         ));
     };
-    let (title, text) = match html {
-        true => readable(&text, &final_url),
-        false => (String::new(), text),
-    };
     let note = match cut_short {
         Some(timed_out) => Some(format!(
             "The page stopped arriving after {} KiB ({}), so it ends early.",
-            body.len().div_ceil(1024),
+            arrived.div_ceil(1024),
             if timed_out {
                 "the request timed out"
             } else {
@@ -313,6 +308,24 @@ async fn fetch_from(
         .locked()
         .keep(asked.as_str(), page.clone(), Instant::now());
     Ok(page.page(start))
+}
+
+/// The title and the text of a page, `None` for what is neither a page nor text. Worked
+/// out off the request's thread, which can hear of a stop meanwhile.
+async fn page_text(
+    body: Vec<u8>,
+    kind: &str,
+    url: &reqwest::Url,
+) -> Result<Option<(String, String)>, String> {
+    let (kind, url) = (kind.to_owned(), url.clone());
+    let work = move || {
+        text_of(&body, &kind).map(|(text, html)| match html {
+            true => readable(&text, &url),
+            false => (String::new(), text),
+        })
+    };
+    let text = tokio::task::spawn_blocking(work).await;
+    text.map_err(|_| crate::crash::internal_error())
 }
 
 /// The body as text and whether it is HTML; `None` for what is neither a page nor text.

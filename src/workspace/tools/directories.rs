@@ -1,4 +1,5 @@
 use super::{
+    Stop,
     files::{kept_note, read_text},
     flag, string,
 };
@@ -23,6 +24,7 @@ pub(super) fn execute(
     name: &str,
     args: &Value,
     changes: &mut Vec<FileChange>,
+    stop: &Stop,
 ) -> Result<Value, String> {
     let relative = match name {
         // The workspace root, where a model lists without naming a folder.
@@ -45,14 +47,19 @@ pub(super) fn execute(
         }
         let recursive = flag(args, "recursive");
         let (kept, left) = if recursive {
-            kept_files(&dir, &path, relative)
+            kept_files(&dir, &path, relative, stop)
         } else {
             (Vec::new(), Vec::new())
         };
         // The files undo cannot put back are copied first, to be had for a while.
         let mut keeper = super::kept::Keeper::new(&workspace.root);
-        for file in &left {
+        for file in left.iter().take_while(|_| !stop.is_set()) {
             keeper.keep(&dir, file);
+        }
+        // Up to here nothing is gone; from here on the folder is deleted to the end.
+        if let Err(stopped) = stop.check() {
+            keeper.discard();
+            return Err(stopped);
         }
         let removed = if recursive {
             dir.remove_dir_all(&path)
@@ -118,6 +125,7 @@ pub(super) fn execute(
         .read_dir(&path)
         .map_err(|error| denied(&error, t!("无法读取目录", "Cannot read the directory")))?
     {
+        stop.check()?;
         if all.len() >= 100_000 {
             return Err(t!(
                 "目录项目过多，请使用命令工具",
@@ -157,6 +165,7 @@ fn kept_files(
     dir: &Dir,
     path: &Path,
     relative: &str,
+    stop: &Stop,
 ) -> (Vec<(PathBuf, FileChange)>, Vec<PathBuf>) {
     let mut kept = Vec::new();
     let mut left = Vec::new();
@@ -170,6 +179,9 @@ fn kept_files(
             continue;
         };
         for entry in entries.flatten() {
+            if stop.is_set() {
+                return (kept, left);
+            }
             let name = entry.file_name();
             let path: PathBuf = folder.join(&name);
             let shown = format!("{shown}/{}", name.to_string_lossy());

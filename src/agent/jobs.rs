@@ -74,7 +74,7 @@ pub(crate) fn spawn_request(
                 .enable_all()
                 .build()
             {
-                Ok(runtime) => runtime.block_on(async {
+                Ok(runtime) => run_to_end(runtime, async {
                     let cancellation = janus::core::Cancellation::default();
                     let generate = async {
                         let reply = |reply| {
@@ -145,6 +145,15 @@ pub(crate) fn spawn_request(
     cancel
 }
 
+/// Runs `request` until it is done or stopped. What it leaves at work on other threads, as
+/// a document being taken apart or an address being looked up, is of no use to anyone by
+/// then and holds its end up for a moment at most.
+fn run_to_end<T>(runtime: tokio::runtime::Runtime, request: impl Future<Output = T>) -> T {
+    let result = runtime.block_on(request);
+    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+    result
+}
+
 pub(crate) fn spawn_connection_test(settings: Settings, generation: u64, emit: Emit) {
     thread::spawn(move || {
         let started = Instant::now();
@@ -179,6 +188,101 @@ pub(crate) fn run_request<T>(request: impl Future<Output = Result<T>>) -> Result
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::{
+        domain::{
+            Role,
+            execution::{Step, StepKind, StepStatus, StepUpdate},
+        },
+        inference::tests::support::{scripted_service, set_protocol},
+        workspace::Workspace,
+    };
+    use serde_json::{Value, json};
+    use std::{
+        fs,
+        path::Path,
+        sync::{Arc, mpsc},
+        time::Duration,
+    };
+
+    /// Has a model call one tool and stops the request as soon as the tool is at work.
+    /// Gives what became of the call, if anything is told of it before the request ends.
+    fn stopped(root: &Path, name: &str, args: Value) -> Option<Step> {
+        let call = json!({"id": "c1", "type": "function",
+            "function": {"name": name, "arguments": args.to_string()}});
+        let turn = json!({"choices": [{"message": {"tool_calls": [call]},
+            "finish_reason": "tool_calls"}]})
+        .to_string();
+        let (mut settings, _server) = scripted_service(vec![("200 OK", "application/json", &turn)]);
+        set_protocol(&mut settings, crate::inference::Api::Chat);
+        settings.model = "fixture".into();
+        let (sender, events) = mpsc::channel();
+        let mut cancel = Some(spawn_chat(
+            settings,
+            vec![Message::text(Role::User, "Go on")],
+            Some(Workspace::open(root).unwrap()),
+            1,
+            1,
+            Arc::new(move |event| drop(sender.send(event))),
+        ));
+        let mut told = None;
+        loop {
+            match events.recv_timeout(Duration::from_secs(60)).unwrap() {
+                Event::Step {
+                    step: StepUpdate::Snapshot(step),
+                    ..
+                } if step.kind == StepKind::Tool => {
+                    if step.status != StepStatus::Running {
+                        told = Some(*step);
+                    } else if step.detail == t!("执行中", "Running")
+                        && let Some(cancel) = cancel.take()
+                    {
+                        let _ = cancel.send(());
+                    }
+                }
+                Event::Finished { error, .. } => {
+                    assert!(cancel.is_none(), "the tool never ran: {error:?}");
+                    return told;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn stopping_a_request_ends_its_search() {
+        let root = crate::workspace::fixture();
+        // Four gigabytes to look through, on the disk only once.
+        let line = "Nothing here is what the search is for.\n";
+        fs::write(root.join("0.log"), line.repeat((40 << 20) / line.len())).unwrap();
+        for copy in 1..100 {
+            fs::hard_link(root.join("0.log"), root.join(format!("{copy}.log"))).unwrap();
+        }
+        let told = stopped(&root, "search_files", json!({"pattern": "needle"}));
+        assert!(
+            told.is_none(),
+            "searched to its end: {}",
+            told.unwrap().output
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_change_that_has_begun_when_its_request_is_stopped_is_told() {
+        let root = crate::workspace::fixture();
+        for round in 0..12 {
+            let name = format!("{round}.txt");
+            let told = stopped(
+                &root,
+                "write_file",
+                json!({"path": name, "content": "written\n".repeat(20_000)}),
+            );
+            let changed = told.is_some_and(|step| step.change.is_some());
+            assert_eq!(root.join(&name).exists(), changed, "{name}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn a_request_that_panics_ends_with_an_error_instead_of_never_ending() {
         let result = super::run_request::<()>(async {

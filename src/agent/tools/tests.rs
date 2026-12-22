@@ -1429,3 +1429,122 @@ async fn a_read_brings_the_rules_of_its_folder_and_a_change_waits_for_them_unask
     let right = run("list_directory", json!({"path": "late"})).await;
     assert_eq!(right["folder_rules"][0]["text"], "Rule of late", "{right}");
 }
+
+#[test]
+fn tools_that_only_read_are_told_from_those_that_change_something() {
+    let names = catalog::TOOLS.iter().map(|tool| tool.name.as_str());
+    let mut reading: Vec<&str> = names.filter(|name| catalog::reads_only(name)).collect();
+    reading.sort_unstable();
+    let known = [
+        "fetch_url",
+        "glob_files",
+        "list_directory",
+        "read_file",
+        "search_files",
+        "view_image",
+        "web_search",
+    ];
+    assert_eq!(reading, known);
+    assert!(catalog::reads_only("load_skill") && catalog::reads_only("load_project_instructions"));
+    // What a server says of its own tools is its word.
+    assert!(!catalog::reads_only("mcp__files__read_file"));
+}
+
+#[tokio::test]
+async fn tools_that_only_read_give_the_same_side_by_side_as_one_by_one() {
+    let fixture = Fixture::new();
+    let root = fixture.session.workspace().root.clone();
+    for folder in 0..20 {
+        let folder = root.join(format!("f{folder}"));
+        fs::create_dir(&folder).unwrap();
+        for file in 0..20 {
+            let text = format!("line {file}\nneedle {file}\n").repeat(file + 1);
+            fs::write(folder.join(format!("{file}.txt")), text).unwrap();
+        }
+    }
+    fs::write(root.join("f3/AGENTS.md"), "Rule of f3").unwrap();
+    let calls = [
+        ("search_files", json!({"pattern": "needle 1[0-9]"})),
+        ("read_file", json!({"path": "f3/7.txt"})),
+        ("glob_files", json!({"pattern": "**/1*.txt"})),
+        ("list_directory", json!({"path": "f3"})),
+        (
+            "search_files",
+            json!({"pattern": "line", "output": "count"}),
+        ),
+        ("read_file", json!({"path": "f3/19.txt"})),
+    ];
+    let session = async || {
+        let session = SessionTools::new(Workspace::open(&root).unwrap());
+        session.prepare().await.unwrap();
+        assert!(!session.next_round());
+        session
+    };
+    let run = async |session: &SessionTools, at: usize| {
+        let (name, args) = &calls[at];
+        session
+            .execute(name, &args.to_string(), None, |_| {})
+            .await
+            .output
+    };
+    let alone = session().await;
+    let mut one_by_one = Vec::new();
+    for at in 0..calls.len() {
+        one_by_one.push(run(&alone, at).await);
+    }
+    let together = session().await;
+    let results = tokio::join!(
+        run(&together, 0),
+        run(&together, 1),
+        run(&together, 2),
+        run(&together, 3),
+        run(&together, 4),
+        run(&together, 5),
+    );
+    let (a, b, c, d, e, f) = results;
+    // Whichever comes first there brings the rules of the folder, and only that one.
+    let apart = |results: Vec<String>| -> (Vec<Value>, usize) {
+        let mut results: Vec<Value> = results
+            .iter()
+            .map(|result| serde_json::from_str(result).unwrap())
+            .collect();
+        let given = results.iter_mut().filter_map(|result| {
+            let fields = result.as_object_mut().unwrap();
+            fields.remove("folder_rules")
+        });
+        let given = given.count();
+        (results, given)
+    };
+    let (one_by_one, given) = apart(one_by_one);
+    assert_eq!(given, 1);
+    assert_eq!(apart(vec![a, b, c, d, e, f]), (one_by_one, given));
+}
+
+#[tokio::test]
+async fn a_stop_waits_for_the_change_that_has_begun() {
+    let fixture = Fixture::new();
+    let session = &fixture.session;
+    let root = session.workspace().root.clone();
+    let args = json!({"path": "a.txt", "content": "a"}).to_string();
+    let told = std::cell::RefCell::new(None);
+    let mut work = std::pin::pin!(async {
+        let result = session.execute("write_file", &args, None, |_| {}).await;
+        *told.borrow_mut() = Some(result);
+        std::future::pending::<()>().await
+    });
+    while session.0.changing.try_lock().is_ok() {
+        tokio::select! {
+            biased;
+            _ = &mut work => unreachable!(),
+            _ = tokio::task::yield_now() => {}
+        }
+    }
+    // As a request that is stopped waits for it.
+    tokio::select! {
+        biased;
+        _ = session.finish_change() => {}
+        _ = &mut work => unreachable!(),
+    }
+    let result = told.take().expect("told before the request ends");
+    assert_eq!(result.change.is_some(), root.join("a.txt").exists());
+}

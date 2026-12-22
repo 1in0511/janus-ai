@@ -1507,3 +1507,23 @@ fn an_edit_of_every_match_that_would_pass_the_limit_is_refused() {
     assert_eq!(fs::read(root.join("many.txt")).unwrap().len(), 300_000);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn a_tool_nobody_waits_for_any_more_is_told_to_stop() {
+    let root = fixture();
+    fs::write(root.join("a.txt"), "a\n").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let stop = Stop::default();
+    let read = r#"{"path":"a.txt"}"#;
+    let call = workspace.execute_until("read_file", read, stop.clone(), |_| {});
+    let _ = tokio::time::timeout(std::time::Duration::ZERO, call).await;
+    assert!(stop.is_set());
+    // One told so before it starts does nothing.
+    let write = r#"{"path":"b.txt","content":"b"}"#;
+    let result = workspace
+        .execute_until("write_file", write, stop, |_| {})
+        .await;
+    assert!(result.output.contains("已停止"), "{}", result.output);
+    assert!(result.change.is_none() && !root.join("b.txt").exists());
+    fs::remove_dir_all(root).unwrap();
+}
