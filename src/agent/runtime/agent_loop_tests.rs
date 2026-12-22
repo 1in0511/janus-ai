@@ -122,12 +122,15 @@ fn tool_results(body: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The folded-label block of a request body, if any.
+/// The folded-label block of a request body, if any. It ends the message of the request.
 fn labels(body: &Value) -> Option<String> {
     messages_of(body)
         .iter()
         .filter_map(|m| m["content"].as_str())
-        .find(|c| c.starts_with("Earlier tool calls in this request"))
+        .find_map(|c| {
+            c.find("Earlier tool calls in this request")
+                .map(|at| &c[at..])
+        })
         .map(str::to_owned)
 }
 

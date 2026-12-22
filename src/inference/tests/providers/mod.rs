@@ -1,3 +1,4 @@
+mod alternation;
 mod anthropic;
 mod binding;
 mod cache;

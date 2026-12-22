@@ -133,6 +133,41 @@ fn parts(content: &Value, role: &Value, api: Api) -> Result<Vec<Value>, String> 
         _=>return Err("Unsupported canonical attachment".into()),
     })).collect()
 }
+/// Adds `message` to a chat, one of the user's to the message before it where that is the
+/// user's too. A stopped reply leaves two in a row, and the labels of folded steps stand
+/// behind the request they belong to: the chat templates of many local models refuse that.
+fn add(output: &mut Vec<Value>, mut message: Value) {
+    let before = output.last_mut();
+    let Some(before) = before.filter(|b| b["role"] == "user" && message["role"] == "user") else {
+        output.push(message);
+        return;
+    };
+    before["content"] = match (before["content"].take(), message["content"].take()) {
+        (Value::String(text), Value::String(more)) => {
+            let texts = [text, more].into_iter().filter(|t| !t.trim().is_empty());
+            json!(texts.collect::<Vec<_>>().join("\n\n"))
+        }
+        (mut content, mut more) => {
+            cache::split(&mut content);
+            cache::split(&mut more);
+            let parts = [content, more]
+                .into_iter()
+                .filter_map(|content| match content {
+                    Value::Array(parts) => Some(parts),
+                    _ => None,
+                });
+            Value::Array(parts.flatten().collect())
+        }
+    };
+    // Ollama takes pictures beside the text.
+    let images = message.as_object_mut().and_then(|m| m.remove("images"));
+    if let Some(Value::Array(mut more)) = images {
+        match before["images"].as_array_mut() {
+            Some(images) => images.append(&mut more),
+            None => before["images"] = Value::Array(more),
+        }
+    }
+}
 fn native(history: &Value, index: usize) -> Vec<Value> {
     let Some(output) = history.get(index).and_then(|h| h["output"].as_array()) else {
         return vec![];
@@ -269,7 +304,7 @@ pub(crate) fn request(
                         cache::mark(parts);
                     }
                 }
-                output.push(m);
+                add(&mut output, m);
             }
             Api::Responses => {
                 if role == "tool" {
@@ -496,7 +531,7 @@ pub(crate) fn request(
                         .cloned()
                         .unwrap_or_default();
                 }
-                output.push(m);
+                add(&mut output, m);
             }
         }
     }

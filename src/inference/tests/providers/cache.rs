@@ -189,7 +189,7 @@ fn openrouter_is_sent_marks_for_the_models_it_caches_no_other_way() {
             ],
             "{model}"
         );
-        assert_eq!(body["messages"][5]["content"], "");
+        assert_eq!(body["messages"][4]["content"], "");
     }
     // The address chosen under another preset is OpenRouter's all the same.
     let mut settings = openrouter("anthropic/claude-opus-5.6");
