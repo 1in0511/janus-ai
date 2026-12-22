@@ -184,11 +184,11 @@ pub(crate) fn request(
             continue;
         }
         let calls = message["tool_calls"].as_array();
-        let (mut opaque, prefix) = if calls.is_some() {
+        let (mut opaque, record) = if calls.is_some() {
             let o = native(&history, turn);
-            let prefix = binding::recorded(&history, turn).filter(|_| binds);
+            let record = binding::recorded(&history, turn).filter(|_| binds);
             turn += 1;
-            (o, prefix)
+            (o, record)
         } else {
             (vec![], None)
         };
@@ -285,7 +285,7 @@ pub(crate) fn request(
                 }
             }
             Api::Anthropic => {
-                let (role, blocks) = if role == "tool" {
+                let (role, mut blocks) = if role == "tool" {
                     (
                         "user",
                         vec![
@@ -342,11 +342,13 @@ pub(crate) fn request(
                 }
                 if let Some(previous) = output.last_mut().filter(|m: &&mut Value| m["role"] == role)
                 {
+                    // A reply that joins another message was not written there.
+                    blocks.retain(|block| !binds || !binding::thinking(block));
                     previous["content"].as_array_mut().unwrap().extend(blocks);
                 } else {
                     let mut message = json!({"role":role,"content":blocks});
-                    if let Some(prefix) = prefix {
-                        message[binding::MARK] = json!(prefix);
+                    if let Some(record) = record {
+                        message[binding::MARK] = record;
                     }
                     output.push(message);
                 }

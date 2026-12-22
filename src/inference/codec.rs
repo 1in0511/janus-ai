@@ -13,15 +13,16 @@ pub(super) struct Codec {
     state: Value,
     pub framing: Framing,
     pub opaque: Option<Value>,
-    /// The digest of the conversation the last request sent to Claude, which its reply's
-    /// thinking is bound to.
-    pub prefix: Option<String>,
+    /// What the reply to the last request is bound to, for a service that checks it.
+    pub binding: Option<Value>,
     connection: ModelService,
     api: Api,
     retried: bool,
     /// What the service refused to do for this model and account, and is no longer
     /// asked for.
     refused: Refused,
+    /// Whether no thinking is sent back in this request, as the service refused some.
+    unbound: bool,
     /// The optional fields the last request carried, which only a refusal naming one
     /// of them takes out.
     sent: Sent,
@@ -57,11 +58,12 @@ impl Codec {
             api,
             retried: false,
             refused,
+            unbound: refused.bound > 1,
             sent: Sent::default(),
             state: Value::Null,
             framing: Framing::Sse,
             opaque: None,
-            prefix: None,
+            binding: None,
             complete_done: None,
             opaque_bytes: 0,
             session_key,
@@ -118,7 +120,7 @@ impl Codec {
         {
             body.remove("stream_options");
         }
-        if self.refused.bound {
+        if self.unbound {
             native::binding::unbind_all(&mut request.body);
         }
         if self.refused.display
@@ -129,9 +131,8 @@ impl Codec {
         {
             thinking.remove("display");
         }
-        self.prefix = (self.api == Api::Anthropic && native::binding::binds(&self.connection))
-            .then(|| native::binding::prefixes(&request.body).pop())
-            .flatten();
+        self.binding = (self.api == Api::Anthropic && native::binding::binds(&self.connection))
+            .then(|| native::binding::record(&request.body));
         let messages = request
             .body
             .get_mut("messages")
@@ -205,6 +206,7 @@ impl Codec {
         error: &str,
     ) -> Result<Option<WireRequest>> {
         let detail = error.to_ascii_lowercase();
+        let bound = !self.unbound && detail.contains("bound to a different conversation");
         // OpenAI streams o3 and the GPT-5 models, and summarizes their thinking, only for
         // verified organizations, and refuses the request otherwise; the same request
         // without what was refused is answered.
@@ -220,7 +222,7 @@ impl Codec {
                 || self.sent.usage && refuses_field(&detail, "stream_options"),
             thinking: self.refused.thinking
                 || self.sent.thinking && refuses_field(&detail, "reasoning_content"),
-            bound: self.refused.bound || detail.contains("bound to a different conversation"),
+            bound: self.refused.bound + u8::from(bound),
             // A gateway that does not know the summary of Claude's thinking asked for.
             display: self.refused.display || self.sent.display && refuses_field(&detail, "display"),
             // A limit the service will not take, one that with the request exceeds the
@@ -241,6 +243,7 @@ impl Codec {
         };
         if matches!(status, 400 | 402 | 413 | 422) && refused != self.refused {
             self.refused = refused;
+            self.unbound |= bound;
             if refused.output {
                 self.connection.default_output = None;
             }
@@ -280,13 +283,23 @@ impl Codec {
             }
             cache.insert(self.session_key.clone(), self.api);
         }
-        if self.refused != Refused::default()
-            && let Ok(mut refusals) = refusals().lock()
-        {
-            if refusals.len() >= 256 {
-                refusals.clear();
+        let mut refused = self.refused;
+        let taken = self
+            .binding
+            .as_ref()
+            .is_some_and(native::binding::sent_thinking);
+        if taken {
+            refused.bound = 0;
+        }
+        if let Ok(mut refusals) = refusals().lock() {
+            if refused != Refused::default() {
+                if refusals.len() >= 256 {
+                    refusals.clear();
+                }
+                refusals.insert(self.session_key.clone(), refused);
+            } else if taken && let Some(refused) = refusals.get_mut(&self.session_key) {
+                refused.bound = 0;
             }
-            refusals.insert(self.session_key.clone(), self.refused);
         }
     }
     pub(super) fn auth(&self) -> super::wire_types::Auth {
@@ -407,8 +420,11 @@ struct Refused {
     usage: bool,
     /// The thinking handed back with earlier replies.
     thinking: bool,
-    /// Claude's thinking sent back, refused as written in another conversation.
-    bound: bool,
+    /// How many requests in a row were refused for the thinking sent back in them, as
+    /// written in another conversation. One refusal is a change no record showed, and the
+    /// next request sends only what was written since. After a second the service, or a
+    /// gateway before it, changes every conversation, and gets no thinking back.
+    bound: u8,
     /// The summary of Claude's thinking asked for.
     display: bool,
 }

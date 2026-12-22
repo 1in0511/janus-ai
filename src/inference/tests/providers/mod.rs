@@ -1,4 +1,5 @@
 mod anthropic;
+mod binding;
 mod compatibility;
 mod discovery;
 mod gemini;
