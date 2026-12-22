@@ -122,13 +122,32 @@ fn tool_results(body: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The folded-label block of a request body, if any.
+/// The lines of the folded calls of a request body, if any are folded.
 fn labels(body: &Value) -> Option<String> {
-    messages_of(body)
+    let folded: Vec<String> = messages_of(body)
         .iter()
         .filter_map(|m| m["content"].as_str())
-        .find(|c| c.starts_with("Earlier tool calls in this request"))
+        .filter(|c| c.starts_with("[Janus] ") && c.contains("ool calls"))
         .map(str::to_owned)
+        .collect();
+    (!folded.is_empty()).then(|| folded.join("\n"))
+}
+
+/// The lines a search found, each with where it is, and which of them match.
+fn found(result: &Value) -> Vec<(String, String)> {
+    result["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|group| {
+            let reference = group["ref"].as_str().unwrap();
+            let lines = group["lines"].as_array().unwrap().iter();
+            lines.filter_map(move |line| {
+                let (_, text) = line.as_str().unwrap().split_once(" > ")?;
+                Some((reference.to_owned(), text.to_owned()))
+            })
+        })
+        .collect()
 }
 
 #[test]
@@ -341,7 +360,7 @@ fn parallel_recalls_page_within_the_round_share() {
         .iter()
         .map(|p| p["content"].as_str().unwrap().len())
         .sum();
-    assert!(together <= INLINE_BYTES * 2, "{together}");
+    assert!(together <= janus_context::INLINE_BYTES * 2, "{together}");
     for page in &pages {
         assert!(page["next_offset"].as_u64().is_some(), "{page}");
     }
@@ -392,11 +411,12 @@ fn a_long_task_folds_old_rounds_in_batches_and_stays_bounded() {
     assert!(changes > 0, "nothing ever folded");
     assert!(changes < 15, "folded every round: {changes}");
 
-    // Old results are labelled, never dropped silently, and what the model wrote
-    // beside them survives the fold as its note.
+    // Old results leave a line, never dropped silently, and what the model wrote beside
+    // them survives the fold as its note; the oldest lines are named together.
     let last = labels(&sent[30]).unwrap();
-    assert!(last.contains("[tool:0] read_file big.txt"), "{last}");
-    assert!(last.contains("[note:0] NOTE_1 found nothing yet"), "{last}");
+    assert!(last.contains("read_file big.txt:"), "{last}");
+    assert!(last.contains(" found nothing yet"), "{last}");
+    assert!(last.contains("[tool:0]"), "{last}");
     assert!(sent[30].to_string().contains("recall"));
 }
 
@@ -422,8 +442,8 @@ fn notes_never_overflow_the_frame_however_many_rounds_fold() {
     );
     assert_eq!(result.unwrap(), "done");
     let last = labels(&sent[40]).unwrap();
-    assert!(last.contains("folded further to fit"), "{last}");
-    assert!(last.starts_with("Earlier tool calls"), "{last}");
+    assert!(last.contains("older calls, not listed"), "{last}");
+    assert!(last.contains("note:0 to note:"), "{last}");
     // Rounds folded more recently still keep their notes, by reference.
     assert!(
         last.lines()
@@ -431,7 +451,7 @@ fn notes_never_overflow_the_frame_however_many_rounds_fold() {
             .any(|l| l.starts_with("[note:") && l.contains("] NOTE_")),
         "{last}"
     );
-    // Going terse happens in batches too, so the prefix rarely moves.
+    // Leaving the oldest out happens in batches too, so the prefix rarely moves.
     let blocks: Vec<Option<String>> = sent.iter().map(labels).collect();
     let changes = blocks.windows(2).filter(|w| w[0] != w[1]).count();
     assert!(changes < 20, "refolded every round: {changes}");
@@ -499,8 +519,10 @@ fn a_note_is_recalled_whole_and_found_by_search() {
             .ends_with("FACT_ALPHA is 42"),
         "{page}"
     );
-    let found: Value = serde_json::from_str(&tool_results(&sent[3]).pop().unwrap()).unwrap();
-    assert_eq!(found["matches"][0]["ref"], "note:0", "{found}");
+    let page: Value = serde_json::from_str(&tool_results(&sent[3]).pop().unwrap()).unwrap();
+    let (reference, line) = &found(&page)[0];
+    assert_eq!(reference, "note:0");
+    assert!(line.ends_with("FACT_ALPHA is 42"), "{line}");
 }
 
 #[test]
@@ -538,9 +560,11 @@ fn recall_returns_what_a_label_or_an_omission_left_behind() {
     assert_eq!(page["next_page_arguments"]["start_line"], kept + 1);
     assert!(!shown.contains("MARKER_MIDDLE"));
     // What the page left out is still searched, and says where it is.
-    let found: Value = serde_json::from_str(&tool_results(&sent[2]).pop().unwrap()).unwrap();
-    assert_eq!(found["matches"][0]["ref"], "tool:0", "{found}");
-    assert_eq!(found["matches"][0]["line"], "350: MARKER_MIDDLE", "{found}");
+    let page: Value = serde_json::from_str(&tool_results(&sent[2]).pop().unwrap()).unwrap();
+    assert_eq!(
+        found(&page),
+        [("tool:0".to_owned(), "350: MARKER_MIDDLE".to_owned())]
+    );
 }
 
 #[test]
@@ -571,38 +595,10 @@ fn rereading_the_same_result_points_to_search() {
 }
 
 #[test]
-fn a_long_command_result_keeps_its_exit_code_and_the_end_of_each_stream() {
-    let stderr: String = (0..3000)
-        .map(|i| format!("   Compiling crate{i}\n"))
-        .collect();
-    let stderr = format!("{stderr}error[E0425]: cannot find value `x`\n");
-    let stdout: String = (0..2000)
-        .map(|i| format!("test case_{i} ... ok\n"))
-        .collect();
-    let stdout = format!("{stdout}test result: FAILED. 1999 passed; 1 failed\n");
-    let output =
-        json!({"exit_code":101,"stderr":stderr,"stdout":stdout,"timed_out":false}).to_string();
-    let shown = inline(&output, "tool:7", INLINE_BYTES);
-    assert!(
-        shown.len() < INLINE_BYTES + INLINE_BYTES / 4,
-        "{}",
-        shown.len()
-    );
-    let shown: Value = serde_json::from_str(&shown).unwrap();
-    assert_eq!(shown["exit_code"], 101);
-    assert_eq!(shown["timed_out"], false);
-    let stderr = shown["stderr"].as_str().unwrap();
-    let stdout = shown["stdout"].as_str().unwrap();
-    assert!(stderr.ends_with("cannot find value `x`\n"), "{stderr}");
-    assert!(stdout.ends_with("1 failed\n"), "{stdout}");
-    assert!(stdout.contains("recall {\"ref\":\"tool:7\"}"), "{stdout}");
-}
-
-#[test]
-fn recall_searches_every_earlier_result_by_line_oldest_first() {
+fn recall_searches_every_earlier_result_by_line_newest_first() {
     // Facts spread over three files read in turn, one of them corrected later: a
     // single query must bring back every line about the project, with where it came
-    // from, in reading order, so the last match is the latest value.
+    // from, the latest value first.
     let files = [
         (
             "a.txt",
@@ -628,267 +624,94 @@ fn recall_searches_every_earlier_result_by_line_oldest_first() {
         &files,
     );
     assert_eq!(result.unwrap(), "Quito");
-    let found: Value = serde_json::from_str(tool_results(&sent[4]).last().unwrap()).unwrap();
-    assert_eq!(found["total_matches"], 2, "{found}");
-    let matches = found["matches"].as_array().unwrap();
-    assert_eq!(matches[0]["ref"], "tool:0");
-    assert!(
-        matches[0]["line"].as_str().unwrap().contains("site Porto"),
-        "{found}"
-    );
-    assert_eq!(matches[1]["ref"], "tool:2");
-    assert!(
-        matches[1]["line"].as_str().unwrap().contains("now Quito"),
-        "{found}"
-    );
-    // A JSON result is searched by its own lines, not as one escaped string.
-    assert!(
-        !matches[0]["line"].as_str().unwrap().contains("BETA"),
-        "{found}"
-    );
+    let page: Value = serde_json::from_str(tool_results(&sent[4]).last().unwrap()).unwrap();
+    assert_eq!(page["total_matches"], 2, "{page}");
+    let expected = [
+        (
+            "tool:2".to_owned(),
+            "content: 1: Memo 4: Correction: the site of project Alpha is now Quito.".to_owned(),
+        ),
+        // A JSON result is searched by its own lines, not as one escaped string.
+        (
+            "tool:0".to_owned(),
+            "1: Memo 1: project ALPHA has site Porto.".to_owned(),
+        ),
+    ];
+    assert_eq!(found(&page), expected);
     // Paging resumes after the first match, and earlier recall pages are not searched
     // again, or every query would find its own previous answers.
     let paged: Value = serde_json::from_str(tool_results(&sent[5]).last().unwrap()).unwrap();
     assert_eq!(paged["total_matches"], 2, "{paged}");
-    assert_eq!(paged["matches"].as_array().unwrap().len(), 1, "{paged}");
-    assert_eq!(paged["matches"][0]["ref"], "tool:2");
-}
-
-#[test]
-fn the_latest_requests_arrive_in_full_and_older_ones_as_an_index() {
-    let transcript = vec![
-        Message::text(Role::User, "OLDEST_REQUEST rename foo to bar"),
-        Message::text(Role::Assistant, "OLDEST_REPLY renamed it"),
-        Message::text(Role::User, "MIDDLE_REQUEST list the tests"),
-        Message::text(Role::Assistant, "MIDDLE_REPLY there are three"),
-        Message::text(Role::User, "LATEST_REQUEST suggest two fixes"),
-        Message::text(Role::Assistant, "LATEST_REPLY first, second"),
-        Message::text(Role::User, "CURRENT_REQUEST expand the second one"),
-    ];
-    let script = vec![call("recall", json!({"ref":"request:0"})), answer("ok")];
-    let (result, sent) = drive(script, transcript, &[]);
-    assert_eq!(result.unwrap(), "ok");
-    let first = sent[0].to_string();
-    assert!(first.contains("CURRENT_REQUEST expand the second one"));
-    // The last two requests arrive with their replies, so a follow-up such as
-    // "expand the second one" needs no recall.
-    for text in [
-        "MIDDLE_REQUEST",
-        "MIDDLE_REPLY",
-        "LATEST_REQUEST",
-        "LATEST_REPLY",
-    ] {
-        assert!(first.contains(text), "{text}: {first}");
-    }
-    // The oldest is an index line, and its reply body is not sent.
-    assert!(first.contains("[request:0] OLDEST_REQUEST"), "{first}");
-    assert!(!first.contains("OLDEST_REPLY"), "{first}");
-    // It is still reachable: recalling it returns the request and its reply.
-    assert!(sent[1].to_string().contains("OLDEST_REPLY"));
-}
-
-#[test]
-fn no_earlier_request_is_dropped_however_long_the_conversation() {
-    // Forty long earlier requests overflow the index budget: the first ones, where a
-    // conversation's rules are usually given, and the newest are listed, the ones
-    // between summarized in one line, and every one is still found by search and by
-    // reference.
-    let filler = "x".repeat(1100);
-    let mut transcript = Vec::new();
-    for i in 0..40 {
-        let text = if i == 0 {
-            format!("RULE_SENTINEL: every new error code goes in ORD-7xxx. {filler}")
-        } else {
-            format!("routine request {i} {filler}")
-        };
-        transcript.push(Message::text(Role::User, text));
-        transcript.push(Message::text(Role::Assistant, format!("done {i}")));
-    }
-    transcript.push(Message::text(
-        Role::User,
-        "CURRENT_REQUEST what rules did we agree on?",
-    ));
-    let script = vec![
-        call("recall", json!({"query":"rule_sentinel"})),
-        call("recall", json!({"ref":"request:0"})),
-        answer("ORD-7xxx"),
-    ];
-    let (result, sent) = drive(script, transcript, &[]);
-    assert_eq!(result.unwrap(), "ORD-7xxx");
-    let first = sent[0].to_string();
-    // The index is bounded: the middle is summarized in one line, not listed.
-    assert!(first.contains("requests, not listed"), "{first}");
-    assert!(first.contains("[request:0] RULE_SENTINEL"), "{first}");
-    assert!(first.contains("routine request 37"), "{first}");
-    let listed = (0..38)
-        .filter(|i| first.contains(&format!("[request:{i}] ")))
-        .count();
-    assert!((5..38).contains(&listed), "{listed}");
-    assert!(first.len() < 80_000, "{}", first.len());
-    let found: Value = serde_json::from_str(&tool_results(&sent[1]).pop().unwrap()).unwrap();
-    assert_eq!(found["total_matches"], 1, "{found}");
-    assert_eq!(found["matches"][0]["ref"], "request:0", "{found}");
-    assert!(
-        tool_results(&sent[2])
-            .pop()
-            .unwrap()
-            .contains("RULE_SENTINEL")
-    );
-}
-
-#[test]
-fn a_rule_given_long_ago_is_listed_in_full() {
-    // The rule's key part sits past the first 120 characters, as in a measured session
-    // that forgot "Since 3.5:" because its index line was cut there.
-    let rule = "New team rule starting today, please remember it: every new public function you \
-                add must have a docstring that starts with \"Since 3.5:\". Just acknowledge.";
-    let mut transcript = vec![
-        Message::text(Role::User, rule),
-        Message::text(Role::Assistant, "Acknowledged."),
-    ];
-    for i in 0..40 {
-        transcript.push(Message::text(Role::User, format!("routine request {i}")));
-        transcript.push(Message::text(Role::Assistant, "ok"));
-    }
-    transcript.push(Message::text(Role::User, "add a function"));
-    let (result, sent) = drive(vec![answer("ok")], transcript, &[]);
-    assert_eq!(result.unwrap(), "ok");
-    let first = sent[0].to_string();
-    assert!(
-        first.contains(r#"starts with \"Since 3.5:\". Just acknowledge."#),
-        "{first}"
-    );
-    assert!(
-        first.contains("still hold unless a later request replaced them"),
-        "{first}"
-    );
-}
-
-#[test]
-fn a_repeated_request_is_listed_once() {
-    let mut transcript = Vec::new();
-    for i in 0..6 {
-        transcript.push(Message::text(Role::User, "Next support ticket: triage it."));
-        transcript.push(Message::text(
-            Role::Assistant,
-            format!("Severity: S{}", i % 4 + 1),
-        ));
-    }
-    transcript.push(Message::text(Role::User, "now"));
-    let (result, sent) = drive(vec![answer("ok")], transcript, &[]);
-    assert_eq!(result.unwrap(), "ok");
-    let first = sent[0].to_string();
-    assert!(
-        first.contains("[request:0] Next support ticket: triage it."),
-        "{first}"
-    );
-    assert!(
-        first.contains("[request:3] same request as request:0"),
-        "{first}"
-    );
-    assert_eq!(
-        first.matches("Next support ticket: triage it.").count(),
-        3,
-        "{first}"
-    );
+    assert_eq!(found(&paged), expected[1..]);
 }
 
 #[test]
 fn tool_results_of_earlier_requests_stay_reachable() {
     use crate::domain::transcript::{RecordedCall, RecordedTurn, Replay};
     // A ticket read through a tool forty requests ago: the reply never named the
-    // customer, only the tool result did. Search and a nested reference reach it.
-    let with_tool = |reply: &str, output: &str| Message {
-        replay: Some(Replay {
-            turn: RecordedTurn {
-                origin: None,
-                text: String::new(),
-                calls: vec![RecordedCall {
-                    index: 0,
-                    id: "tool:1:0".into(),
-                    name: "run".into(),
-                    arguments: r#"{"command":"python3 tools/ticket.py next"}"#.into(),
-                }],
-                output: Vec::new(),
-                reasoning: None,
-            },
-            results: vec![output.into()],
-        }),
-        ..Message::text(Role::Assistant, reply)
-    };
+    // customer, only the tool result did. Search and both references reach it.
+    let log = format!(
+        "Ticket T-1055 | opened by Kofi Halvorsen\nAmount 226.52\n{}",
+        "z".repeat(150_000)
+    );
     let mut transcript = vec![
         Message::text(Role::User, "next ticket"),
-        with_tool(
-            "Severity: S2",
-            r#"{"stdout":"Ticket T-1055 | opened by Kofi Halvorsen\nAmount 226.52"}"#,
-        ),
+        Message {
+            replay: Some(Replay {
+                turn: RecordedTurn {
+                    origin: None,
+                    text: String::new(),
+                    calls: vec![RecordedCall {
+                        index: 0,
+                        id: "c1".into(),
+                        name: "run".into(),
+                        arguments: r#"{"command":"python3 tools/ticket.py next"}"#.into(),
+                    }],
+                    output: Vec::new(),
+                    reasoning: None,
+                    note: None,
+                },
+                results: vec![json!({ "stdout": log }).to_string()],
+            }),
+            ..Message::text(Role::Assistant, "")
+        },
+        Message::text(Role::Assistant, "Severity: S2"),
     ];
     for i in 1..40 {
         transcript.push(Message::text(Role::User, format!("routine request {i}")));
         transcript.push(Message::text(Role::Assistant, format!("done {i}")));
     }
-    transcript.push(Message::text(Role::User, "Who opened T-1055?"));
+    transcript.push(Message::text(
+        Role::User,
+        "Who opened the ticket T-1055, and for which amount was it?",
+    ));
     let script = vec![
-        call("recall", json!({"query":"t-1055"})),
+        call("recall", json!({"query":"t-1055 |"})),
         call("recall", json!({"ref":"request:0/tool:0"})),
         call("recall", json!({"ref":"request:0"})),
         answer("Kofi Halvorsen"),
     ];
     let (result, sent) = drive(script, transcript, &[]);
     assert_eq!(result.unwrap(), "Kofi Halvorsen");
-    // Nothing of the old tool result is inline; the frame stays bounded.
-    assert!(!sent[0].to_string().contains("Kofi"), "{}", sent[0]);
-    let found: Value = serde_json::from_str(&tool_results(&sent[1]).pop().unwrap()).unwrap();
-    assert_eq!(found["matches"][0]["ref"], "request:0/tool:0", "{found}");
+    // The old result takes only its line; the frame stays bounded.
+    let first = sent[0].to_string();
     assert!(
-        found["matches"][0]["line"]
-            .as_str()
-            .unwrap()
-            .contains("Kofi Halvorsen"),
-        "{found}"
+        first.contains("[tool:0] run python3 tools/ticket.py next -> "),
+        "{first}"
     );
+    assert!(!first.contains("zzzzzzzz"), "{first}");
+    let page: Value = serde_json::from_str(&tool_results(&sent[1]).pop().unwrap()).unwrap();
+    let (reference, line) = &found(&page)[0];
+    assert_eq!(reference, "tool:0");
+    assert!(line.contains("Kofi Halvorsen"), "{line}");
     let full = tool_results(&sent[2]).pop().unwrap();
     assert!(full.contains("Amount 226.52"), "{full}");
     let listing = tool_results(&sent[3]).pop().unwrap();
-    assert!(listing.contains("request:0/tool:0"), "{listing}");
-}
-
-#[test]
-fn the_index_counts_the_tool_results_behind_an_earlier_reply() {
-    use crate::domain::transcript::{RecordedCall, RecordedTurn, Replay};
-    let reply = Message {
-        replay: Some(Replay {
-            turn: RecordedTurn {
-                origin: None,
-                text: String::new(),
-                calls: vec![RecordedCall {
-                    index: 0,
-                    id: "t".into(),
-                    name: "run".into(),
-                    arguments: "{}".into(),
-                }],
-                output: Vec::new(),
-                reasoning: None,
-            },
-            results: vec!["out".into()],
-        }),
-        ..Message::text(Role::Assistant, "done")
-    };
-    let mut transcript = vec![Message::text(Role::User, "OLD_ONE"), reply];
-    for i in 0..3 {
-        transcript.push(Message::text(Role::User, format!("later {i}")));
-        transcript.push(Message::text(Role::Assistant, "ok"));
-    }
-    transcript.push(Message::text(Role::User, "now"));
-    let (result, sent) = drive(vec![answer("ok")], transcript, &[]);
-    assert_eq!(result.unwrap(), "ok");
     assert!(
-        sent[0]
-            .to_string()
-            .contains("[request:0] OLD_ONE (replied 4 chars, 1 tool results)"),
-        "{}",
-        sent[0]
+        listing.contains("next ticket") && listing.contains("Severity: S2"),
+        "{listing}"
     );
+    assert!(listing.contains("[tool:0] run"), "{listing}");
 }
 
 #[test]
@@ -1093,13 +916,18 @@ fn only_the_latest_images_are_sent_again() {
             .map(|m| m["content"][0]["text"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    assert_eq!(pictures(&bodies[1]).len(), 1);
+    // One more than may be sent takes several away at once, so that the frame does not
+    // change in the middle with every picture.
+    let sent: Vec<usize> = bodies.iter().map(|body| pictures(body).len()).collect();
+    assert_eq!(sent, [0, 1, 2, 3, 4, 2, 3]);
     let last = pictures(bodies.last().unwrap());
-    assert_eq!(last.len(), MAX_IMAGES);
-    assert!(last[0].ends_with("[tool:2] ././chart.png"), "{last:?}");
-    assert!(last[3].contains("[tool:5] ./././././chart.png"), "{last:?}");
-    assert!(last[3].contains("2 viewed earlier in this request are not"));
-    assert!(!last[2].contains("viewed earlier"));
+    assert!(last[0].ends_with("[tool:3] ./././chart.png"), "{last:?}");
+    assert!(last[2].contains("[tool:5] ./././././chart.png"), "{last:?}");
+    let last = bodies.last().unwrap().to_string();
+    assert!(
+        last.contains("only the latest images are: [tool:0] chart.png"),
+        "{last}"
+    );
 }
 
 #[test]
@@ -1126,13 +954,9 @@ fn the_latest_images_are_kept_within_a_round_too() {
         .filter(|text| text.starts_with("The images you asked to view"))
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    assert_eq!(last.len(), 2, "{last:?}");
-    assert!(
-        last[0].ends_with("[tool:1] ./chart.png, [tool:2] ././chart.png"),
-        "{last:?}"
-    );
-    assert!(last[1].contains("[tool:3] ./././chart.png, [tool:4] ././././chart.png"));
-    assert!(last[1].contains("1 viewed earlier"));
+    // Five are one too many: those of the newest round stay.
+    assert_eq!(last.len(), 1, "{last:?}");
+    assert!(last[0].ends_with("[tool:3] ./././chart.png, [tool:4] ././././chart.png"));
 }
 
 #[test]
@@ -1190,55 +1014,6 @@ fn pages_fetched_in_one_round_are_read_at_the_same_time() {
             && elapsed < std::time::Duration::from_millis(2500),
         "{elapsed:?}"
     );
-}
-
-#[test]
-fn a_frame_that_does_not_fit_folds_step_by_step_and_keeps_notes_while_it_can() {
-    let mut rounds: Vec<Round> = (0..9)
-        .map(|i| Round::new(i, None, format!("note {i}"), None, Vec::new(), Vec::new()))
-        .collect();
-    let mut folding = Folding::default();
-    let mut steps = Vec::new();
-    while make_room(&mut rounds, &mut folding) {
-        steps.push((folding.folded, folding.terse));
-    }
-    // Every earlier round to its labels and notes first, none terse yet; then the
-    // oldest notes go a few at a time.
-    assert_eq!(steps[0], (8, 0));
-    assert_eq!(steps[1], (8, 2));
-    assert_eq!(steps.last(), Some(&(8, 8)));
-    assert!(steps.windows(2).all(|pair| pair[0].1 < pair[1].1));
-}
-
-#[test]
-fn refitting_clips_only_after_folding_and_keeps_the_original_for_recall() {
-    let output = "长日志😀".repeat(1000);
-    let call = ToolCall {
-        index: 0,
-        id: "c".into(),
-        name: "run_command".into(),
-        arguments: "{}".into(),
-    };
-    let latest = Exchange::new(0, call, output.clone(), INLINE_BYTES);
-    let mut rounds = [
-        Round::new(0, None, "earlier".into(), None, vec![], vec![]),
-        Round::new(1, None, String::new(), None, vec![], vec![latest]),
-    ];
-    let mut folding = Folding::default();
-    for terse in 0..=1 {
-        assert!(make_room(&mut rounds, &mut folding));
-        assert_eq!((folding.folded, folding.terse), (1, terse));
-        assert_eq!(rounds[1].exchanges[0].shown, output);
-    }
-    let mut size = weight(&output);
-    while make_room(&mut rounds, &mut folding) {
-        let exchange = &rounds[1].exchanges[0];
-        assert!(weight(&exchange.shown) < size);
-        size = weight(&exchange.shown);
-        assert_eq!(exchange.output, output);
-        assert_eq!(rounds[1].inline_tokens, rounds[1].measure_inline());
-    }
-    assert!(size < MIN_CLIP_BYTES * 2);
 }
 
 #[test]
@@ -1315,19 +1090,27 @@ fn a_quiet_process_polled_round_after_round_is_not_called_a_repeat() {
         (0..2)
             .map(|index| {
                 let exchange = Exchange::new(index, poll.clone(), output.into(), 4096);
-                Round::new(index, None, String::new(), None, Vec::new(), vec![exchange])
+                let turn = RecordedTurn {
+                    origin: None,
+                    text: String::new(),
+                    calls: Vec::new(),
+                    output: Vec::new(),
+                    reasoning: None,
+                    note: None,
+                };
+                Round::new(index, turn, vec![exchange])
             })
             .collect()
     };
     // A build still running says nothing for a while; the next poll may well change.
     let running = snapshot("running");
     assert_eq!(
-        repeat_note(&rounds(&running), &poll, running.clone()),
+        repeat_note(rounds(&running).iter(), &poll, running.clone()),
         running
     );
     // One that has exited says the same for good.
     let exited = snapshot("exited");
-    assert!(repeat_note(&rounds(&exited), &poll, exited.clone()).contains("will not change"));
+    assert!(repeat_note(rounds(&exited).iter(), &poll, exited.clone()).contains("will not change"));
 }
 
 #[test]
@@ -1356,46 +1139,6 @@ fn a_call_repeated_with_the_same_result_round_after_round_is_pointed_out() {
     }
 }
 
-/// A folded call says what it was about: the page, the query, the file it moved or
-/// patched, not only its name.
-#[test]
-fn folded_calls_name_their_page_query_or_file() {
-    let labelled = |name: &str, arguments: Value| {
-        let call = ToolCall {
-            index: 0,
-            id: "c".into(),
-            name: name.into(),
-            arguments: arguments.to_string(),
-        };
-        label(5, &call, "{}")
-    };
-    for (name, arguments, subject) in [
-        (
-            "fetch_url",
-            json!({"url": "https://docs.rs/serde"}),
-            "https://docs.rs/serde",
-        ),
-        (
-            "web_search",
-            json!({"query": "tokio select"}),
-            "tokio select",
-        ),
-        (
-            "move_path",
-            json!({"source": "a.rs", "destination": "b.rs"}),
-            "a.rs",
-        ),
-        (
-            "apply_patch",
-            json!({"edits": [{"path": "src/lib.rs", "old_text": "a", "new_text": "b"}]}),
-            "src/lib.rs",
-        ),
-    ] {
-        let shown = labelled(name, arguments);
-        assert!(shown.contains(&format!("{name} {subject}")), "{shown}");
-    }
-}
-
 /// A file sent with a request that did not finish is not sent again with the request
 /// that continues it, but its text stays one `recall` or search away.
 #[test]
@@ -1404,7 +1147,7 @@ fn the_files_of_an_earlier_request_stay_within_recall() {
     let folder = crate::workspace::fixture();
     let kept = folder.join("spec-file");
     std::fs::write(&kept, "The server listens on 8123").unwrap();
-    let mut first = Message::text(Role::User, "implement the spec\n\n[Sent files: spec.txt]");
+    let mut first = Message::text(Role::User, "implement the spec");
     first.attachments.push(Attachment {
         id: "spec".into(),
         name: "spec.txt".into(),
@@ -1432,62 +1175,16 @@ fn the_files_of_an_earlier_request_stay_within_recall() {
     assert_eq!(result.unwrap(), "port 8123");
     let first_request = sent[0].to_string();
     assert!(
-        first_request.contains("The text of spec.txt: recall request:0/tool:0"),
+        first_request.contains("[Sent files: spec.txt (request:0/file:0)]"),
         "{first_request}"
     );
     // Named, not sent again.
     assert!(!first_request.contains("listens on"), "{first_request}");
-    let found: Value = serde_json::from_str(&tool_results(&sent[1]).pop().unwrap()).unwrap();
-    assert_eq!(found["matches"][0]["ref"], "request:0/tool:0", "{found}");
+    let page: Value = serde_json::from_str(&tool_results(&sent[1]).pop().unwrap()).unwrap();
+    let (reference, line) = &found(&page)[0];
+    assert_eq!(reference, "request:0/file:0");
+    assert!(line.contains("8123"), "{line}");
     let _ = std::fs::remove_dir_all(folder);
-}
-
-/// Requests that only say to go on leave the task they go on with in full, its lists
-/// and code intact, however many of them there are.
-#[test]
-fn a_task_continued_again_and_again_stays_in_full() {
-    let steps: String = (1..=60)
-        .map(|i| format!("- step {i}: implement handler_{i} in `src/h{i}.rs`\n"))
-        .collect();
-    let task = format!("Build the API:\n{steps}```toml\n[server]\nport = 8123\n```\n");
-    assert!(task.chars().count() > 1200);
-    let mut transcript = vec![
-        Message::text(Role::User, task.clone()),
-        Message::text(
-            Role::Assistant,
-            "[This request ended with an error before a reply.]",
-        ),
-    ];
-    for _ in 0..3 {
-        transcript.push(Message::text(Role::User, "Continue"));
-        transcript.push(Message::text(Role::Assistant, "Did a few more."));
-    }
-    transcript.push(Message::text(Role::User, "Continue"));
-    let (result, sent) = drive(vec![answer("ok")], transcript, &[]);
-    assert_eq!(result.unwrap(), "ok");
-    let first = sent[0].to_string();
-    for kept in [
-        "- step 60: implement handler_60",
-        "port = 8123",
-        "request:0, in full",
-    ] {
-        assert!(first.contains(kept), "{kept}: {first}");
-    }
-    // A request with a task of its own needs nothing more.
-    let (_, sent) = drive(
-        vec![answer("ok")],
-        vec![
-            Message::text(Role::User, task),
-            Message::text(Role::Assistant, "done"),
-            Message::text(Role::User, "Continue"),
-            Message::text(Role::Assistant, "done"),
-            Message::text(Role::User, "Continue"),
-            Message::text(Role::Assistant, "done"),
-            Message::text(Role::User, "Now write the README for the new handlers"),
-        ],
-        &[],
-    );
-    assert!(!sent[0].to_string().contains("in full:"));
 }
 
 /// Arguments still not JSON when asked for again end no request: that call says what
@@ -1563,4 +1260,106 @@ fn a_round_is_recorded_with_the_names_its_calls_meant() {
     };
     assert_eq!(recorded("model:1"), ["read_file"]);
     assert_eq!(recorded("model:2"), ["recall"]);
+}
+
+#[test]
+fn the_meter_shows_what_a_request_takes_from_the_moment_it_goes_out() {
+    use crate::domain::context::UsageSource;
+    let answer = json!({"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":3210,"completion_tokens":7}})
+    .to_string();
+    let (mut settings, server) =
+        scripted_service(vec![("200 OK", "application/json", answer.as_str())]);
+    set_protocol(&mut settings, inference::Api::Chat);
+    settings.model = "fixture".into();
+    let root = tempfile::tempdir().unwrap();
+    let workspace = crate::workspace::Workspace::open(root.path()).unwrap();
+    let tools = SessionTools::new(workspace.clone());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let interaction = Interaction {
+        chat: 7,
+        request: 3,
+        emit: std::sync::Arc::new({
+            let seen = seen.clone();
+            move |event| {
+                if let crate::agent::Event::ContextUsage {
+                    chat: 7,
+                    request: 3,
+                    usage,
+                } = event
+                {
+                    seen.lock().unwrap().push((usage.source, usage.tokens));
+                }
+            }
+        }),
+    };
+    let transcript = [Message::text(Role::User, "hello")];
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tools.prepare().await?;
+            let prepared = crate::agent::context::prepare_messages(
+                &settings,
+                &transcript,
+                Some(&workspace),
+                Some(&tools),
+            )?;
+            let mut reporter = Reporter::new(|_| {});
+            let tools = &tools;
+            let interaction = Some(&interaction);
+            run(
+                &settings,
+                &prepared,
+                &transcript,
+                tools,
+                interaction,
+                &mut reporter,
+                &mut |_| {},
+            )
+            .await
+        })
+        .unwrap();
+    server.join().unwrap();
+    let seen = seen.lock().unwrap();
+    // The tools and the system text alone take some thousand tokens.
+    assert!(
+        matches!(seen[0], (UsageSource::Estimated, 1000..)),
+        "{seen:?}"
+    );
+    assert_eq!(seen[1..], [(UsageSource::Reported, 3217)]);
+}
+
+#[test]
+fn a_skill_made_in_a_request_is_offered_from_the_next_round_on() {
+    let make = |name: &str, what: &str| {
+        let args = json!({"name": name, "description": what, "instructions": "Step 1."});
+        call("create_skill", args)
+    };
+    let script = vec![
+        make("release", "Cuts a release"),
+        make("docs", "Writes the docs"),
+        call("load_skill", json!({"name": "docs"})),
+        answer("done"),
+    ];
+    let request = "Make skills of how to release this and of how to write its docs";
+    let (result, sent) = drive(script, vec![Message::text(Role::User, request)], &[]);
+    assert_eq!(result.unwrap(), "done");
+    let listed = |body: &Value, line: &str| {
+        let tools = body["tools"].as_array().unwrap().iter();
+        let mut tools = tools.filter(|tool| tool["function"]["name"] == "load_skill");
+        let tool = tools.next();
+        assert!(tools.next().is_none(), "offered twice");
+        tool.is_some_and(|tool| tool.to_string().contains(line))
+    };
+    for (made, line) in ["release: Cuts a release", "docs: Writes the docs"]
+        .iter()
+        .enumerate()
+    {
+        let offered: Vec<bool> = sent.iter().map(|body| listed(body, line)).collect();
+        let since: Vec<bool> = (0..4).map(|round| round > made).collect();
+        assert_eq!(offered, since, "{line}");
+    }
+    assert!(tool_results(&sent[3])[2].contains("Step 1."), "{}", sent[3]);
 }

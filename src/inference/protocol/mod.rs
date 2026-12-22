@@ -43,6 +43,36 @@ pub(crate) fn cache_key(settings: &Settings, chat: u64) -> String {
     );
     format!("janus-{}", &digest[..32])
 }
+/// Whether the service charges more for input it stores than for plain input: Claude's
+/// protocol, and OpenAI's models from 5.6 on.
+pub(crate) fn charges_for_writing(settings: &Settings) -> bool {
+    use crate::inference::native::model::{Api as Protocol, ModelService};
+    ModelService::from(&settings.connection).api() == Protocol::Anthropic
+        || openai_version(&settings.model).is_some_and(|version| version >= (5, 6))
+}
+/// How long a service keeps a request it was sent, counted from the last time it was read.
+pub(crate) fn cache_lifetime(settings: &Settings) -> std::time::Duration {
+    let minutes = if settings.base_url.contains("deepseek.com") {
+        // Kept on disk for hours to days.
+        120
+    } else if openai_version(&settings.model).is_some_and(|version| version >= (5, 6)) {
+        30
+    } else {
+        5
+    };
+    std::time::Duration::from_secs(minutes * 60)
+}
+/// The version in a name such as `gpt-5.6-mini` or `openai/gpt-6`.
+fn openai_version(model: &str) -> Option<(u32, u32)> {
+    let name = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    let version = name.strip_prefix("gpt-")?.split('-').next()?;
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
 /// A failover may use the same canonical messages, but signatures and encrypted
 /// reasoning are valid only at the connection which produced them.
 pub(crate) fn for_route(mut body: Value, settings: &Settings) -> Value {

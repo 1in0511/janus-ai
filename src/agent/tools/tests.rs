@@ -1402,7 +1402,7 @@ async fn a_read_brings_the_rules_of_its_folder_and_a_change_waits_for_them_unask
     // having read them, and wait as well; those of its next turn go ahead.
     fs::create_dir(root.join("web")).unwrap();
     fs::write(root.join("web/AGENTS.md"), "Rule of web").unwrap();
-    fixture.session.next_round(&mut Vec::new());
+    assert!(!fixture.session.next_round());
     let page = |name: &str| json!({"path": format!("web/{name}.html"), "content": "<p>\n"});
     let looked = run("list_directory", json!({"path": "web"})).await;
     assert_eq!(looked["folder_rules"][0]["text"], "Rule of web", "{looked}");
@@ -1415,7 +1415,7 @@ async fn a_read_brings_the_rules_of_its_folder_and_a_change_waits_for_them_unask
             "{paused}"
         );
     }
-    fixture.session.next_round(&mut Vec::new());
+    assert!(!fixture.session.next_round());
     for name in ["a", "b"] {
         let written = run("write_file", page(name)).await;
         assert!(written.get("error").is_none(), "{written}");
@@ -1428,36 +1428,4 @@ async fn a_read_brings_the_rules_of_its_folder_and_a_change_waits_for_them_unask
     assert!(run("read_file", wrong).await["error"].is_string());
     let right = run("list_directory", json!({"path": "late"})).await;
     assert_eq!(right["folder_rules"][0]["text"], "Rule of late", "{right}");
-}
-
-#[tokio::test]
-async fn a_skill_made_in_a_request_is_offered_in_the_same_request() {
-    let fixture = Fixture::new();
-    fixture.session.prepare().await.unwrap();
-    let spec = |definition| json!({"type": "function", "function": definition});
-    let mut specs: Vec<Value> = fixture
-        .session
-        .definitions()
-        .into_iter()
-        .map(spec)
-        .collect();
-    let before = specs.clone();
-    fixture.session.next_round(&mut specs);
-    assert_eq!(specs, before);
-    for (name, description) in [("release", "Cuts a release"), ("docs", "Writes docs")] {
-        let args = json!({"name": name, "description": description, "instructions": "Step 1."});
-        let made = fixture.call("create_skill", args).await;
-        assert_eq!(made["created"], true, "{made}");
-        fixture.session.next_round(&mut specs);
-        let offered: Vec<&Value> = specs
-            .iter()
-            .map(|spec| &spec["function"])
-            .filter(|tool| tool["name"] == "load_skill")
-            .collect();
-        assert_eq!(offered.len(), 1);
-        let line = format!("{name}: {description}");
-        assert!(offered[0]["description"].as_str().unwrap().contains(&line));
-        let loaded = fixture.call("load_skill", json!({"name": name})).await;
-        assert!(loaded["content"].as_str().unwrap().contains("Step 1."));
-    }
 }

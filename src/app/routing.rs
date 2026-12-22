@@ -2,20 +2,31 @@ use super::JanusApp;
 use crate::domain::{Settings, settings::ReasoningProfile};
 
 impl JanusApp {
-    /// Previewing a route never advances the round-robin cursor.
-    pub(super) fn next_route(&self) -> Option<Settings> {
-        self.next_route_for(self.state.settings.selected_model())
+    /// Where the next message of chat `id` goes with the model in use. Previewing a route
+    /// never advances the round-robin cursor.
+    pub(super) fn next_route(&self, id: Option<u64>) -> Option<Settings> {
+        self.next_route_for(id, self.state.settings.selected_model())
     }
 
     /// The next route for `model`, as `next_route` is for the model in use.
-    pub(super) fn next_route_for(&self, model: &str) -> Option<Settings> {
+    ///
+    /// A chat stays with the service that answered it last: that one still holds the
+    /// chat in its prompt cache, and thinking is signed by the service that wrote it.
+    /// Chats take turns: a new one starts with the next service.
+    pub(super) fn next_route_for(&self, id: Option<u64>, model: &str) -> Option<Settings> {
         let settings = &self.state.settings;
         let services = settings.model_services(model);
-        let index = self
-            .route_cursor
-            .get(model)
-            .and_then(|last| services.iter().position(|service| service.id == *last))
-            .map_or(0, |index| (index + 1) % services.len().max(1));
+        let place = |id: u64| services.iter().position(|service| service.id == id);
+        let answered = id
+            .and_then(|id| self.state.chats.iter().find(|chat| chat.id == id))
+            .and_then(|chat| chat.context_usage.as_ref()?.service(model))
+            .and_then(place);
+        let index = answered.unwrap_or_else(|| {
+            self.route_cursor
+                .get(model)
+                .and_then(|last| place(*last))
+                .map_or(0, |index| (index + 1) % services.len().max(1))
+        });
         let selected = (0..services.len())
             .map(|offset| services[(index + offset) % services.len()])
             .find(|service| crate::inference::service_healthy(&settings.routed_to(service, model)))
@@ -28,16 +39,16 @@ impl JanusApp {
         Some(routed)
     }
 
-    pub(super) fn take_route_for(&mut self, model: &str) -> Option<Settings> {
-        let settings = self.next_route_for(model)?;
+    pub(super) fn take_route_for(&mut self, id: u64, model: &str) -> Option<Settings> {
+        let settings = self.next_route_for(Some(id), model)?;
         self.route_cursor
             .insert(settings.model.clone(), settings.id);
         Some(settings)
     }
 
-    pub(super) fn display_settings(&self, chat: u64) -> Settings {
+    pub(super) fn display_settings(&self, id: u64) -> Settings {
         let settings = &self.state.settings;
-        let chat = self.state.chats.iter().find(|item| item.id == chat);
+        let chat = self.state.chats.iter().find(|item| item.id == id);
         let instructions = chat.map_or("", |chat| chat.instructions.as_str());
         let read_only =
             settings.preferences.read_only && chat.is_some_and(|chat| chat.workspace.is_some());
@@ -53,7 +64,7 @@ impl JanusApp {
                 }
             }
         }
-        let mut settings = self.next_route().unwrap_or_else(|| {
+        let mut settings = self.next_route(Some(id)).unwrap_or_else(|| {
             let mut settings = settings.clone();
             settings.model = settings.selected_model().into();
             settings

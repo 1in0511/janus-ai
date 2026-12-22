@@ -59,7 +59,7 @@ pub(crate) struct Knowledge {
     /// The round of the request, counted from 1; 0 for calls made without any.
     round: usize,
     instruction_tool: bool,
-    /// Whether a skill was made since the request listed its tools.
+    /// Whether a skill was made in the last round.
     authored: bool,
 }
 impl Knowledge {
@@ -110,19 +110,11 @@ impl Knowledge {
         self.authored = true;
     }
 
-    /// The model makes calls again, having read what those before them brought.
-    pub(crate) fn next_round(&mut self) {
+    /// The model makes calls again, having read what those before them brought. Whether a
+    /// skill was made since the last time.
+    pub(crate) fn next_round(&mut self) -> bool {
         self.round += 1;
-    }
-
-    /// The definition of `load_skill` once more, where a skill was made since the last
-    /// time this was asked.
-    pub(crate) fn renewed(&mut self) -> Option<Value> {
-        if !std::mem::take(&mut self.authored) {
-            return None;
-        }
-        let mut definitions = self.definitions().into_iter();
-        definitions.find(|definition| definition["name"] == "load_skill")
+        std::mem::take(&mut self.authored)
     }
 
     fn scan(&mut self, directory: &std::path::Path, boundary: Option<&std::path::Path>) {

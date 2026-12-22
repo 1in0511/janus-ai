@@ -1,4 +1,4 @@
-use super::weight;
+use super::{Policy, policy::Limits, weight};
 
 /// The omitted interval between a retained prefix and suffix, in message or
 /// index-line positions. No tool result or message body is stored here.
@@ -48,6 +48,29 @@ pub fn history_gap(
         });
     }
     None
+}
+
+/// The exchange a chat that outgrew its window goes on from after its first one, or
+/// after nothing when there is no `first`. `exchanges` are the sizes of the others.
+///
+/// It goes through the chat as it grew: whenever one more exchange would not fit, the
+/// oldest leave until a quarter of `room` is free. The same history gives the same
+/// answer, so for a while each message only adds to the request before it, and the
+/// service still holds the rest.
+pub fn settled_start(first: usize, exchanges: &[usize], room: usize) -> usize {
+    let (room, lower) = (room as u128, Limits::three_quarters(room) as u128);
+    let mut used = first as u128;
+    let mut start = 0;
+    for (i, &size) in exchanges.iter().enumerate() {
+        used += size as u128;
+        if used > room {
+            while start < i && used > lower {
+                used -= exchanges[start] as u128;
+                start += 1;
+            }
+        }
+    }
+    start
 }
 
 /// The first requests often set rules. They get a quarter of the index and
