@@ -343,10 +343,10 @@ pub(super) async fn http_error(response: reqwest::Response, secrets: &Secrets) -
 /// What a service said when it refused a request.
 pub(super) struct Refusal {
     pub message: String,
-    /// It is out of credit or a day's quota: trying again soon will not help.
+    /// The account is out of credit, or reached a limit on what it may spend or use:
+    /// trying again soon will not help.
     pub quota: bool,
-    /// How long it said to wait before trying again, in its body.
-    pub delay: Option<std::time::Duration>,
+    pub advice: super::recovery::Advice,
 }
 
 pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> Refusal {
@@ -357,7 +357,33 @@ pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> R
     let region = matches!(status.as_u16(), 401 | 403)
         .then(|| other_region_hint(response.url()))
         .flatten();
+    let mut advice = super::recovery::Advice::of(response.headers());
+    let bytes = head(response).await;
+    let body = String::from_utf8_lossy(&bytes);
+    let raw = serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| {
+        if body.trim_start().starts_with('<') {
+            Value::Null
+        } else {
+            Value::String(body.into_owned())
+        }
+    });
+    let sanitized = redact(&raw, secrets);
+    let value = super::native::decode::http_error(&serde_json::json!({
+        "status":status.as_u16(),
+        "body":sanitized,
+        "wait":advice.wait.map(|wait| wait.as_secs_f64()),
+    }));
+    advice.wait = advice.wait.or_else(|| {
+        let seconds = value["retry_seconds"].as_f64()?;
+        std::time::Duration::try_from_secs_f64(seconds).ok()
+    });
+    let quota = value["quota"] == true;
     let hint = match status.as_u16() {
+        _ if quota => t!(
+            "额度或消费限额已用完",
+            "The quota or spend limit is used up"
+        ),
+        402 => t!("余额不足", "The balance does not cover the request"),
         401 | 403 => t!(
             "认证失败或没有访问权限",
             "Authentication failed or access is denied"
@@ -387,19 +413,6 @@ pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> R
         message.push_str(&note);
         message.push_str(t!("）", ")"));
     }
-    let bytes = head(response).await;
-    let body = String::from_utf8_lossy(&bytes);
-    let raw = serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| {
-        if body.trim_start().starts_with('<') {
-            Value::Null
-        } else {
-            Value::String(body.into_owned())
-        }
-    });
-    let sanitized = redact(&raw, secrets);
-    let value = super::native::decode::http_error(
-        &serde_json::json!({"status":status.as_u16(),"body":sanitized}),
-    );
     if value["context_limit"] == true {
         message.push(' ');
         message.push_str(CONTEXT_LIMIT_TAG);
@@ -418,12 +431,24 @@ pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> R
             "If the service takes less than the window Janus detected, choose Set manually under Settings → Model services → Advanced connection → Context window and enter it; LM Studio and llama.cpp need the model loaded with a longer context length."
         ));
     }
+    if quota || status.as_u16() == 402 {
+        message.push('\n');
+        if let Some(wait) = advice.wait {
+            let wait = super::recovery::spoken(wait);
+            message.push_str(&tf!(
+                "服务要求等待 {wait} 后再试。",
+                "The service asks to wait {wait} before trying again. "
+            ));
+        }
+        message.push_str(t!(
+            "请在服务商的控制台充值或调高限额，等额度恢复，或换一个模型服务，然后重试。",
+            "Top up or raise the limit in the provider's console, wait until it renews, or pick another model service, then retry."
+        ));
+    }
     Refusal {
         message,
-        quota: value["quota"] == true,
-        delay: value["retry_seconds"]
-            .as_f64()
-            .and_then(|seconds| std::time::Duration::try_from_secs_f64(seconds).ok()),
+        quota,
+        advice,
     }
 }
 

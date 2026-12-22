@@ -895,21 +895,40 @@ pub(crate) fn http_error(args: &Value) -> Value {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    // Kimi's for an account out of credit, Zhipu's 1113 for a balance used up and
-    // DashScope's for one in arrears; Claude's says so only in words.
-    let quota = [code, kind].iter().any(|word| {
+    // Anthropic tells the limit on a month's spend from a rate limit by a code of its own.
+    let own_code = body
+        .pointer("/error/details/error_code")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let words = detail.to_ascii_lowercase();
+    // A limit on use that lifts within a minute is one on the rate of requests.
+    let passing = args["wait"].as_f64().is_some_and(|seconds| seconds <= 60.);
+    // Moonshot's for an account out of credit, Zhipu's for a balance or plan used up, which
+    // say when access returns, and DashScope's for an account in arrears. Anthropic,
+    // Moonshot and MiniMax say only in words that the use an account or plan includes is
+    // over.
+    let quota = [code, kind, own_code].iter().any(|word| {
         matches!(
             *word,
             "insufficient_quota"
                 | "billing_hard_limit_reached"
                 | "billing_not_active"
                 | "exceeded_current_quota_error"
+                | "enforced_spend_limit_reached"
                 | "1113"
+                | "1308"
+                | "1309"
+                | "1310"
+                | "1316"
+                | "1317"
+                | "1318"
+                | "1319"
+                | "1320"
+                | "1321"
                 | "Arrearage"
         )
-    }) || detail
-        .to_ascii_lowercase()
-        .contains("credit balance is too low")
+    }) || words.contains("credit balance is too low")
+        || !passing && words.contains("usage limit")
         || details.iter().any(|detail| {
             detail["violations"].as_array().is_some_and(|violations| {
                 violations.iter().any(|violation| {

@@ -257,7 +257,11 @@ async fn recover(
                         .is_some_and(|wait| wait > super::recovery::QUICK_WAIT);
                     let switch = !final_route && again_here && (long_wait || delay >= left);
                     if final_route && delay >= left {
-                        return given_up(kept, spent(last));
+                        let error = match error.delay {
+                            Some(wait) => super::recovery::asks_to_wait(&last, wait),
+                            None => spent(last),
+                        };
+                        return given_up(kept, error);
                     }
                     if switch && long_wait && back_at.is_none() && delay < left {
                         routes.push((route.clone(), Some(tokio::time::Instant::now() + delay)));
@@ -330,10 +334,8 @@ async fn attempt_turn(
     let (mut response, mut codec) = send_chat_request(&http, settings, &body).await?;
     if !response.status().is_success() {
         let status = response.status();
-        let retry_after = super::recovery::retry_after(response.headers());
         let refusal = super::errors::refusal(response, &Secrets::of(settings)).await;
-        let (error, quota) = (refusal.message, refusal.quota);
-        let retry_after = retry_after.or(refusal.delay);
+        let (error, quota, advice) = (refusal.message, refusal.quota, refusal.advice);
         // Decided by the first refusal: another protocol tried after it may fail for
         // reasons of its own.
         let first_hint = super::errors::picture_hint(settings, &body, status.as_u16(), &error);
@@ -353,7 +355,7 @@ async fn attempt_turn(
             return Err(super::recovery::Failure::http(
                 status.as_u16(),
                 explained(status.as_u16(), error),
-                retry_after,
+                advice,
             )
             .out_of_quota(quota));
         };
@@ -370,11 +372,10 @@ async fn attempt_turn(
                 return Err(super::recovery::Failure::http(
                     status.as_u16(),
                     explained(status.as_u16(), error),
-                    retry_after,
+                    advice,
                 )
                 .out_of_quota(quota));
             }
-            let retry_after = super::recovery::retry_after(response.headers());
             let refusal = super::errors::refusal(response, &Secrets::of(settings)).await;
             if resent < 3
                 && let Some(wire) = codec.retry(settings, &body, second, &refusal.message)?
@@ -387,7 +388,7 @@ async fn attempt_turn(
             return Err(super::recovery::Failure::http(
                 second,
                 explained(second, refusal.message),
-                retry_after.or(refusal.delay),
+                refusal.advice,
             )
             .out_of_quota(refusal.quota));
         }

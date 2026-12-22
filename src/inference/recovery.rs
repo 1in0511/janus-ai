@@ -30,6 +30,41 @@ impl std::fmt::Debug for Fallback {
         formatter.write_str("Fallback")
     }
 }
+/// What a service says about trying a refused request again.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Advice {
+    /// Whether to, which counts for more than what the status suggests.
+    pub again: Option<bool>,
+    /// How long to wait before.
+    pub wait: Option<Duration>,
+}
+
+impl Advice {
+    pub(super) fn of(headers: &reqwest::header::HeaderMap) -> Self {
+        let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+        // Some services give fractions of a second, or milliseconds in a header apart.
+        let number = |name: &str, unit: f64| {
+            let number = text(name)?.trim().parse::<f64>().ok()?;
+            Duration::try_from_secs_f64(number * unit).ok()
+        };
+        let date = || {
+            let at = httpdate::parse_http_date(text("retry-after")?).ok()?;
+            at.duration_since(std::time::SystemTime::now()).ok()
+        };
+        Self {
+            again: match text("x-should-retry") {
+                Some("true") => Some(true),
+                Some("false") => Some(false),
+                _ => None,
+            },
+            wait: number("retry-after-ms", 0.001)
+                .or_else(|| number("retry-after", 1.0))
+                .or_else(date)
+                .filter(|wait| !wait.is_zero()),
+        }
+    }
+}
+
 impl Failure {
     pub(super) fn transient(message: impl Into<String>) -> Self {
         Self {
@@ -47,22 +82,27 @@ impl Failure {
             ..Self::transient(message)
         }
     }
-    pub(super) fn http(status: u16, message: String, retry_after: Option<Duration>) -> Self {
+    pub(super) fn http(status: u16, message: String, advice: Advice) -> Self {
+        // llama.cpp refuses tools with a 500 when started without `--jinja`, which no
+        // later try changes.
         let settled = message.contains("requires --jinja");
+        // 409 is a request that met another one at work on the same thing; 529 is
+        // Anthropic's "overloaded"; 520-524 are a proxy (Cloudflare) failing to reach the
+        // service.
+        let passing =
+            !settled && matches!(status, 408 | 409 | 429 | 500 | 502..=504 | 520..=524 | 529);
+        let retryable = advice.again.unwrap_or(passing) && !settled;
         Self {
             message,
-            // 529 is Anthropic's "overloaded"; 520-524 are a proxy (Cloudflare) failing
-            // to reach the service.
-            // llama.cpp refuses tools with a 500 when started without `--jinja`, which
-            // no later try changes.
-            retryable: matches!(status, 408 | 429 | 500 | 502..=504 | 520..=524 | 529) && !settled,
-            delay: retry_after,
+            retryable,
+            delay: advice.wait,
             unusable: false,
-            elsewhere: matches!(status, 401..=404),
+            elsewhere: matches!(status, 401..=404) || passing && !retryable,
             fallback: None,
         }
     }
-    /// Out of credit, or a day's quota used up: no try soon goes through on this service.
+    /// Out of credit, or a limit on what may be spent or used in a day, week or month
+    /// reached: no try soon goes through on this service.
     pub(super) fn out_of_quota(mut self, quota: bool) -> Self {
         if quota {
             self.retryable = false;
@@ -169,21 +209,43 @@ pub(super) const QUICK_WAIT: Duration = if cfg!(test) {
     Duration::from_secs(4)
 };
 
-/// Wait before the next try: what the service asked for, else 1, 2, 4, 8, 16 seconds.
+/// The longest wait a service did not ask for.
+const LONGEST: Duration = Duration::from_secs(60);
+
+/// Wait before the next try: what the service asked for, else 1, 2, 4, 8, 16 seconds, less
+/// up to a quarter, so that requests that failed together do not come back together.
 pub(super) fn delay(attempt: usize, requested: Option<Duration>) -> Duration {
-    requested.unwrap_or(BACKOFF * (1u32 << attempt.min(4)))
+    requested.unwrap_or_else(|| {
+        let wait = (BACKOFF * (1u32 << attempt.min(16))).min(LONGEST);
+        wait.mul_f64(1.0 - 0.25 * random())
+    })
 }
 
-pub(super) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
-    let value = headers.get("retry-after")?.to_str().ok()?;
-    value
-        .parse::<u64>()
-        .ok()
-        .map(Duration::from_secs)
-        .or_else(|| {
-            httpdate::parse_http_date(value).ok().map(|at| {
-                at.duration_since(std::time::SystemTime::now())
-                    .unwrap_or_default()
-            })
-        })
+/// A number from 0 to 1.
+fn random() -> f64 {
+    let mut bytes = [0; 4];
+    // Without one the wait is only not shortened.
+    let _ = getrandom::getrandom(&mut bytes);
+    f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX)
+}
+
+/// What a request ends with when the service asks for a longer wait than recovery may
+/// take: the refusal, how long that is, and what to do.
+pub(super) fn asks_to_wait(error: &str, wait: Duration) -> String {
+    let wait = spoken(wait);
+    tf!(
+        "{error}\n服务要求等待 {wait} 后再试，超出了自动恢复的时限：请到时点击重试，或换一个模型服务。",
+        "{error}\nThe service asks to wait {wait} before trying again, longer than automatic recovery goes on: click Retry then, or pick another model service."
+    )
+}
+
+/// A wait in the unit a person would say it in.
+pub(super) fn spoken(wait: Duration) -> String {
+    let seconds = wait.as_secs().max(1);
+    match seconds {
+        0..120 => tf!("{seconds} 秒", "{seconds} seconds"),
+        120..7200 => tf!("{} 分钟", "{} minutes", seconds.div_ceil(60)),
+        7200..172_800 => tf!("{} 小时", "{} hours", seconds.div_ceil(3600)),
+        _ => tf!("{} 天", "{} days", seconds.div_ceil(86_400)),
+    }
 }
