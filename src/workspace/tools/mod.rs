@@ -1,5 +1,6 @@
 mod authoring;
 mod directories;
+mod edit;
 mod files;
 mod ignore;
 pub(crate) mod image;
@@ -7,6 +8,7 @@ mod journal;
 pub(crate) mod kept;
 mod patch;
 pub(super) mod search;
+pub(super) mod seen;
 mod transfer;
 mod undo;
 mod web;

@@ -35,6 +35,8 @@ pub(crate) struct Workspace {
     /// Where snapshots taken around each command are kept, so its changes can be
     /// undone; without it they are not taken.
     pub snapshots: Option<PathBuf>,
+    /// What the model last saw of the files here.
+    pub seen: super::tools::seen::Seen,
 }
 
 impl Workspace {
@@ -101,6 +103,7 @@ impl Workspace {
             network: Default::default(),
             guest: None,
             snapshots: None,
+            seen: Default::default(),
         })
     }
 

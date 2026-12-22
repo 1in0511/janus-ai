@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use similar::{ChangeTag, TextDiff};
+use similar::{ChangeTag, DiffTag, TextDiff};
 use std::{ops::Range, time::Duration};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Hash)]
@@ -28,11 +28,26 @@ pub(crate) struct Diff {
     pub removed: usize,
 }
 
+fn compared<'a>(before: &'a str, after: &'a str) -> TextDiff<'a, 'a, 'a, str> {
+    TextDiff::configure()
+        .timeout(Duration::from_millis(100))
+        .diff_lines(before, after)
+}
+
+/// How many lines a change adds and removes, as its diff shows them.
+pub(crate) fn line_counts(before: &str, after: &str) -> (usize, usize) {
+    compared(before, after)
+        .ops()
+        .iter()
+        .filter(|op| op.tag() != DiffTag::Equal)
+        .fold((0, 0), |(added, removed), op| {
+            (added + op.new_range().len(), removed + op.old_range().len())
+        })
+}
+
 impl Diff {
     pub(crate) fn between(before: &str, after: &str) -> Self {
-        let changes = TextDiff::configure()
-            .timeout(Duration::from_millis(100))
-            .diff_lines(before, after);
+        let changes = compared(before, after);
         let mut source = String::new();
         let mut lines = Vec::new();
         let mut added = 0;
