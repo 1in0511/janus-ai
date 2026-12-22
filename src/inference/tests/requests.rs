@@ -896,3 +896,156 @@ fn request_parameters_merge_objects_level_by_level() {
         })
     );
 }
+
+#[test]
+fn tool_arguments_are_asked_for_as_they_are_written_where_a_service_takes_that() {
+    use crate::domain::settings::Provider;
+    use crate::inference::{Api, codec::Codec};
+    let tools = json!([
+        {"type":"function","function":{"name":"write_file","description":"Writes.","parameters":{"type":"object","properties":{"content":{"type":"string"}}}}},
+        {"type":"function","function":{"name":"read_file","description":"Reads.","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}}
+    ]);
+    let at = |provider: Provider, address: &str, model: &str, api: Api| {
+        let mut settings = Settings {
+            connection: crate::domain::settings::ModelService {
+                provider,
+                base_url: address.into(),
+                model: model.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        set_protocol(&mut settings, api);
+        settings
+    };
+    let body = |settings: &Settings, tools: &Value| {
+        let mut body = crate::inference::protocol::request_body(settings, &[]);
+        body["tools"] = tools.clone();
+        body
+    };
+    let sent = |settings: &Settings, body: &Value| {
+        let mut codec = Codec::new(settings).unwrap();
+        codec.request(settings, body).unwrap().body
+    };
+    let anthropic = Provider::Anthropic.base_url();
+    let claude = at(
+        Provider::Anthropic,
+        anthropic,
+        "claude-opus-5-5",
+        Api::Anthropic,
+    );
+    let written = sent(&claude, &body(&claude, &tools));
+    for tool in written["tools"].as_array().unwrap() {
+        assert_eq!(tool["eager_input_streaming"], true, "{tool}");
+        assert!(tool["input_schema"].is_object(), "{tool}");
+    }
+    // A reply that comes in one piece has nothing to send early.
+    let mut whole = body(&claude, &tools);
+    whole["stream"] = json!(false);
+    let whole = sent(&claude, &whole).to_string();
+    assert!(!whole.contains("eager_input_streaming"), "{whole}");
+
+    let dashscope = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+    for (provider, address, model, api, asked) in [
+        (
+            Provider::Zhipu,
+            Provider::Zhipu.base_url(),
+            "glm-5.3",
+            Api::Chat,
+            true,
+        ),
+        (
+            Provider::Zai,
+            Provider::Zai.base_url(),
+            "glm-4.7",
+            Api::Chat,
+            true,
+        ),
+        // Not documented for these.
+        (
+            Provider::Zhipu,
+            Provider::Zhipu.base_url(),
+            "glm-4.5",
+            Api::Chat,
+            false,
+        ),
+        (Provider::Qwen, dashscope, "glm-5.3", Api::Chat, true),
+        (Provider::Qwen, dashscope, "glm-4.7", Api::Chat, false),
+        (Provider::Qwen, dashscope, "qwen3.8-max", Api::Chat, false),
+        (
+            Provider::OpenAi,
+            "https://gateway.example/v1",
+            "glm-5.3",
+            Api::Chat,
+            false,
+        ),
+        // Another vendor's models in Anthropic's format.
+        (
+            Provider::Zhipu,
+            "https://open.bigmodel.cn/api/anthropic",
+            "glm-5.3",
+            Api::Anthropic,
+            false,
+        ),
+        (
+            Provider::MiniMax,
+            Provider::MiniMax.base_url(),
+            "minimax-m3.1",
+            Api::Anthropic,
+            false,
+        ),
+    ] {
+        let settings = at(provider, address, model, api);
+        let written = sent(&settings, &body(&settings, &tools));
+        assert_eq!(
+            written["tool_stream"] == true,
+            asked,
+            "{address} {model}: {written}"
+        );
+        assert!(
+            !written.to_string().contains("eager_input_streaming"),
+            "{address} {model}: {written}"
+        );
+        // Without tools there is nothing to ask for.
+        let plain = sent(&settings, &body(&settings, &json!([])));
+        assert!(plain.get("tool_stream").is_none(), "{plain}");
+    }
+
+    // A gateway that does not know the field is asked without it from then on.
+    for (settings, refusal) in [
+        (
+            at(
+                Provider::Anthropic,
+                "https://relay.example",
+                "claude-opus-5-5",
+                Api::Anthropic,
+            ),
+            "tools.0.custom.eager_input_streaming: Extra inputs are not permitted",
+        ),
+        (
+            at(
+                Provider::Zhipu,
+                "https://relay.example/v4",
+                "glm-5.3",
+                Api::Chat,
+            ),
+            "Unrecognized request argument supplied: tool_stream",
+        ),
+    ] {
+        let body = body(&settings, &tools);
+        let asks = |body: &Value| {
+            let body = body.to_string();
+            body.contains("eager_input_streaming") || body.contains("tool_stream")
+        };
+        let mut codec = Codec::new(&settings).unwrap();
+        assert!(asks(&codec.request(&settings, &body).unwrap().body));
+        let again = codec
+            .retry(&settings, &body, 400, refusal)
+            .unwrap()
+            .unwrap();
+        assert!(!asks(&again.body), "{}", again.body);
+        assert_eq!(again.body["tools"].as_array().unwrap().len(), 2);
+        codec.remember();
+        assert!(!asks(&sent(&settings, &body)));
+    }
+}

@@ -608,6 +608,9 @@ pub(crate) fn request(
             Api::Anthropic=>json!(defs.map(|d|json!({"name":d["name"],"description":d["description"],"input_schema":d["parameters"]})).collect::<Vec<_>>()),
             Api::Gemini=>json!([{"functionDeclarations":defs.map(|d|json!({"name":d["name"],"description":d["description"],"parametersJsonSchema":d["parameters"]})).collect::<Vec<_>>()}]),
         };
+        if stream && !service.whole_arguments {
+            stream_arguments(service, api, &mut body);
+        }
         // With store:false, reasoning goes back only as its encrypted content; xAI's
         // Grok reasoning models document the same.
         if api == Api::Responses && matches!(service.provider, Provider::OpenAi | Provider::Xai) {
@@ -659,6 +662,26 @@ pub(crate) fn request(
             Framing::Sse
         },
     })
+}
+
+/// Asks for tool arguments as they are written, where a service otherwise sends each once
+/// it is complete: a long file would arrive at once, after a silence like a stall.
+fn stream_arguments(service: &ModelService, api: Api, body: &mut Value) {
+    match api {
+        // What serves these models elsewhere takes the field too, or refuses it by name.
+        Api::Anthropic if service.names(&["claude"]) => {
+            for tool in body["tools"].as_array_mut().into_iter().flatten() {
+                tool["eager_input_streaming"] = json!(true);
+            }
+        }
+        Api::Chat
+            if service.names(&["glm-5"]) && (service.zhipu() || service.dashscope())
+                || service.names(&["glm-4.6", "glm-4.7"]) && service.zhipu() =>
+        {
+            body["tool_stream"] = json!(true);
+        }
+        _ => {}
+    }
 }
 
 /// Put a moving Claude cache breakpoint on the last block of the conversation. The tool

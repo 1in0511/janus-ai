@@ -26,6 +26,8 @@ pub(crate) struct ModelService {
     pub most_output: Option<u32>,
     /// Set once the service asked for the thinking behind every answer handed back to it.
     pub wants_thinking: bool,
+    /// Set once the service refused to be asked for tool arguments as they are written.
+    pub whole_arguments: bool,
     pub reasoning: BTreeMap<String, ReasoningEffort>,
     pub reasoning_profiles: BTreeMap<String, ReasoningProfile>,
 }
@@ -48,6 +50,7 @@ impl From<&crate::domain::settings::ModelService> for ModelService {
                 })
                 .flatten(),
             wants_thinking: false,
+            whole_arguments: false,
             reasoning: source
                 .reasoning
                 .get_key_value(&source.model)
@@ -109,6 +112,13 @@ impl ModelService {
     pub(crate) fn names(&self, names: &[&str]) -> bool {
         let model = self.model.to_ascii_lowercase();
         names.iter().any(|name| model.contains(name))
+    }
+    /// Zhipu's own service, also as Z.ai.
+    pub(crate) fn zhipu(&self) -> bool {
+        matches!(self.provider, Provider::Zhipu | Provider::Zai)
+            || ["bigmodel.cn", "://api.z.ai"]
+                .iter()
+                .any(|host| self.base_url.contains(host))
     }
     /// Moonshot's own service.
     pub(crate) fn moonshot(&self) -> bool {

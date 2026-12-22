@@ -464,7 +464,7 @@ async fn attempt_turn(
             )
             .into());
         }
-        let turn = checked(decoder.into_turn(text))?;
+        let turn = checked(decoder.into_turn(text), false)?;
         if !turn.thinking.is_empty() {
             progress(TurnProgress::Reasoning(
                 crate::domain::execution::TextUpdate {
@@ -486,6 +486,7 @@ async fn attempt_turn(
         return Ok(turn);
     }
     let quiet = codec.thinks_quietly();
+    let unchecked = codec.unchecked_arguments();
     let mut decoder = Decoder::with_codec(codec);
     let mut received = false;
     let mut answer = String::new();
@@ -618,7 +619,7 @@ async fn attempt_turn(
     if !decoder.done {
         return Err(ended_early());
     }
-    let turn = checked(decoder.into_turn(answer))?;
+    let turn = checked(decoder.into_turn(answer), unchecked)?;
     // Thinking that streamed as text and was then taken out of it, or only blank lines,
     // is no reply either, where the turn may go once more: shown, it is replaced. A
     // turn that cannot keeps it, and shows nothing as the reply.
@@ -640,8 +641,9 @@ async fn attempt_turn(
 /// that say the service failed partway, are tried again, as the next try usually goes
 /// through, and tool calls whose arguments are not JSON are asked for once more, as a
 /// model that garbled them once seldom does so twice. A reply cut off by the output limit
-/// is not asked for again, as it would be cut off at the same place.
-fn checked(mut turn: Turn) -> super::recovery::Result<Turn> {
+/// is not asked for again, as it would be cut off at the same place. Arguments that came
+/// `unchecked`, as Anthropic's models write them, are marked at once, as it documents.
+fn checked(mut turn: Turn, unchecked: bool) -> super::recovery::Result<Turn> {
     let busy = matches!(
         turn.finish_reason.as_deref(),
         Some("insufficient_system_resource" | "network_error" | "abort" | "error")
@@ -664,7 +666,7 @@ fn checked(mut turn: Turn) -> super::recovery::Result<Turn> {
                 call.arguments = crate::agent::tools::unreadable(&call.arguments, false);
             }
         }
-        if !cut_off {
+        if !cut_off && !unchecked {
             return Err(match turn.validate() {
                 Ok(marked) => super::recovery::Failure {
                     fallback: Some(super::recovery::Fallback(Box::new(marked))),

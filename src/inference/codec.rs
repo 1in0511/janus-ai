@@ -157,6 +157,9 @@ impl Codec {
             bare,
             display: request.body.pointer("/thinking/display").is_some(),
             level: level(&request.body),
+            eager: ["/tools/0/eager_input_streaming", "/tool_stream"]
+                .iter()
+                .any(|path| request.body.pointer(path).is_some()),
         };
         self.state = json!({"api":self.api,"retried":self.retried});
         self.framing = request.framing;
@@ -263,6 +266,11 @@ impl Codec {
             // A service that will not have an answer back without the thinking behind it.
             bare: self.refused.bare || self.sent.bare && asks_for(&detail, "reasoning_content"),
             level: self.other_level(status, &detail).or(self.refused.level),
+            eager: self.refused.eager
+                || self.sent.eager
+                    && ["eager_input_streaming", "tool_stream"]
+                        .iter()
+                        .any(|field| refuses_field(&detail, field)),
             output: self.refused.output || long && !longest,
             longest: self.refused.longest || long && longest,
         };
@@ -327,6 +335,11 @@ impl Codec {
         named
             .contains(&asked)
             .then(|| asked.nearest(&others).map(Level::Of))?
+    }
+    /// Whether tool arguments come as the model writes them, without the check that they are
+    /// JSON which Anthropic's service otherwise makes.
+    pub(super) fn unchecked_arguments(&self) -> bool {
+        self.api == Api::Anthropic && self.sent.eager
     }
     /// Whether the model may think for long before anything arrives.
     pub(super) fn thinks_quietly(&self) -> bool {
@@ -478,6 +491,8 @@ struct Refused {
     bare: bool,
     /// The thinking level, and what to ask for in its place.
     level: Option<Level>,
+    /// Tool arguments as they are written.
+    eager: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -497,6 +512,7 @@ impl Refused {
             connection.most_output = None;
         }
         connection.wants_thinking = self.bare;
+        connection.whole_arguments = self.eager;
         if let Some(level) = self.level
             && let Some(mut profile) = native::reasoning::profile(connection)
         {
@@ -519,6 +535,7 @@ struct Sent {
     bare: bool,
     display: bool,
     level: Option<ReasoningEffort>,
+    eager: bool,
 }
 
 /// The thinking level a request asks for, wherever its format has it.
