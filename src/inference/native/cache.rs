@@ -5,6 +5,7 @@ use super::{
     model::{Api, ModelService},
     provider,
 };
+use crate::inference::protocol::openai_version;
 use serde_json::{Map, Value, json};
 
 const KEY: &str = "cache_control";
@@ -54,17 +55,17 @@ pub(super) fn takes_marks(service: &ModelService) -> bool {
         || own.is_some_and(|name| served_by_alibaba(name) && !name.split(['-', ':']).any(dated))
 }
 
-/// Whether the service takes marks for the parts of a request that later ones repeat. OpenAI
-/// documents them from version 5.6 of its models on: it marks the end of a request itself,
-/// and without others keeps that alone.
+/// Whether the service takes marks for the parts of a request that later ones repeat, as
+/// OpenAI documents them for its models that keep a request only up to a mark: it marks the
+/// end of each itself, and without others keeps that alone.
 pub(super) fn takes_points(service: &ModelService) -> bool {
-    let model = service.model.to_ascii_lowercase();
-    let version = model.strip_prefix("gpt-").and_then(|name| {
-        let version = name.split('-').next()?;
-        let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
-        Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?))
-    });
-    service.official_openai() && version.is_some_and(|version| version >= (5, 6))
+    service.official_openai() && kept_up_to_marks(&service.model)
+}
+
+/// Whether the model is one of OpenAI's from version 5.6 on, whose requests are kept up to
+/// marks, for a charge.
+fn kept_up_to_marks(model: &str) -> bool {
+    openai_version(model).is_some_and(|version| version >= (5, 6))
 }
 
 /// Whether the service is Alibaba itself, with a model it caches up to marks. Some of
@@ -101,8 +102,8 @@ pub(crate) fn rates(
 ) -> (Option<f64>, f64) {
     let mut service = ModelService::from(service);
     service.model = model.into();
-    let marked = service.api() == Api::Anthropic && claude::named(model);
-    if marked || takes_points(&service) {
+    let claude = service.api() == Api::Anthropic && claude::named(model);
+    if claude || kept_up_to_marks(model) {
         (None, 1.25)
     } else if alibaba(&service, &model.to_ascii_lowercase()) {
         (Some(0.1), 1.25)

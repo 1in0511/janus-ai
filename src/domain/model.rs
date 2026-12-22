@@ -145,13 +145,11 @@ impl Price {
     }
 
     /// What an input token read from the cache costs relative to a plain one.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn read_rate(&self) -> f64 {
         self.relative(self.cache_read)
     }
 
     /// What an input token written to the cache costs relative to a plain one.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn write_rate(&self) -> f64 {
         self.relative(self.cache_write)
     }

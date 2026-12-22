@@ -1,5 +1,8 @@
 //! What a service charges for input it still holds, and how long it holds it.
-use crate::{domain::Settings, inference};
+use crate::{
+    domain::{Settings, model::Price},
+    inference,
+};
 use janus_context::CachePrice;
 use std::time::Duration;
 
@@ -25,15 +28,15 @@ pub(in crate::agent) fn cache(settings: &Settings) -> Cache {
     let rate = |rate: f64| (rate.clamp(0., 4.) * 1000.).round() as u32;
     let price = settings.model_price(&settings.model);
     let read = price
-        .and_then(|price| Some(price.cache_read? / price.input).filter(|rate| rate.is_finite()))
-        .unwrap_or(0.1)
+        .as_ref()
+        .filter(|price| price.cache_read.is_some())
+        .map_or(0.1, Price::read_rate)
         // Reading is never quite free: a frame that only grows is also slower to answer.
         .max(0.02);
-    let write = if inference::charges_for_writing(settings) {
-        1.25
-    } else {
-        1.0
-    };
+    let write = price.map_or_else(
+        || inference::cache_rates(&settings.connection, &settings.model).1,
+        |price| price.write_rate(),
+    );
     Cache {
         price: CachePrice {
             read: rate(read),

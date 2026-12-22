@@ -27,7 +27,7 @@ pub(crate) use models::{fetch_models, test_connection};
 pub(crate) use protocol::Api;
 pub(crate) use protocol::text_fits_window;
 pub(crate) use protocol::{attachment_text, prepare_attachments};
-pub(crate) use protocol::{cache_key, cache_lifetime, charges_for_writing, origin, request_body};
+pub(crate) use protocol::{cache_key, cache_lifetime, origin, request_body};
 
 pub(crate) use transport::endpoint;
 /// Whether the model runs on a server of the user's own.

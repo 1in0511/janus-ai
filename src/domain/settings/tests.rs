@@ -681,6 +681,8 @@ fn the_cache_has_the_prices_its_service_is_known_for_where_no_list_says_them() {
     let openai = Provider::OpenAi.base_url();
     let price = settings(Provider::OpenAi, openai, "gpt-5.6-sol", &listed);
     assert_eq!((price.write_rate(), price.read_rate()), (1.25, 1.));
+    let price = settings(Provider::OpenAi, gateway, "openai/gpt-5.6-sol", &listed);
+    assert_eq!(price.write_rate(), 1.25);
     let price = settings(Provider::OpenAi, openai, "gpt-5.5", &listed);
     assert_eq!(price.write_rate(), 1.);
     // Alibaba lists what a write costs for some models, and no reading price.
