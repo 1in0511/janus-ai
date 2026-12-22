@@ -656,9 +656,78 @@ fn edit_at_line(before: &str, first: u64, old: &str, new: &str) -> Option<String
     ))
 }
 
-/// The most of one line `read_file` shows: less than a page, so a file whose lines are
-/// all longer (minified code, data on one line) can still be read a line at a time.
-const MAX_LINE_BYTES: usize = 48 * 1024;
+/// The most lines `read_file` shows at once, and as many as it does where no number is
+/// given.
+const MAX_LINES: u64 = 2_000;
+
+/// How much of one line a page shows. Minified code or data on one line would fill it on
+/// its own: a longer line is read in parts, each small enough to be sent to the model
+/// whole.
+const PART_BYTES: usize = 8 * 1024;
+
+/// A page of a file: its lines as they are shown, each with its number.
+struct Page {
+    lines: Vec<String>,
+    /// The line to go on from, and how far into it where the page ends within one.
+    next: (u64, usize),
+    /// Whether it stopped at the most a result holds.
+    full: bool,
+    /// Whether a line is shown in part.
+    parts: bool,
+}
+
+/// The page of `text` from line `start` on, at most `count` lines and 64 KiB. `offset`
+/// is how far into its first line to begin.
+fn page(text: &str, start: u64, offset: usize, count: u64) -> Page {
+    let boundary = |line: &str, at: usize| {
+        let mut at = at.min(line.len());
+        while !line.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    let mut page = Page {
+        lines: Vec::new(),
+        next: (start, 0),
+        full: false,
+        parts: false,
+    };
+    let mut size = 0;
+    let skipped = usize::try_from(start - 1).unwrap_or(usize::MAX);
+    for (at, line) in text.lines().enumerate().skip(skipped).take(count as usize) {
+        let number = at as u64 + 1;
+        let from = match page.lines.is_empty() {
+            true => boundary(line, offset),
+            false => 0,
+        };
+        let to = boundary(line, from.saturating_add(PART_BYTES));
+        let mut shown = format!("{number}: ");
+        if from > 0 {
+            shown += &format!("[… {from} bytes before …] ");
+        }
+        shown += &line[from..to];
+        let left = line.len() - to;
+        if left > 0 {
+            shown += &format!(" …[{left} more bytes on this line; line_offset {to} goes on]");
+        }
+        size += shown.len() + 1;
+        if size > MAX_OUTPUT_BYTES && !page.lines.is_empty() {
+            page.full = true;
+            break;
+        }
+        page.lines.push(shown);
+        page.parts |= from > 0 || left > 0;
+        page.next = match left {
+            0 => (number + 1, 0),
+            _ => (number, to),
+        };
+        // Reading on in a line, the lines after it wait for its end.
+        if from > 0 && left > 0 {
+            break;
+        }
+    }
+    page
+}
 
 /// Text shown back to the model from the file: at most this many bytes.
 const SHOWN_BYTES: usize = 4096;
@@ -1045,9 +1114,8 @@ pub(super) fn execute(
             }
         };
         let start = super::number(args, "start_line").unwrap_or(1).max(1);
-        let count = super::number(args, "line_count")
-            .unwrap_or(200)
-            .clamp(1, 400);
+        let offset = super::number(args, "line_offset").unwrap_or(0);
+        let count = super::number(args, "line_count").map(|count| count.clamp(1, MAX_LINES));
         let mut left_out = 0;
         let whole = text.len();
         let text = if crate::office::notebook::notebook(&path.to_string_lossy()) {
@@ -1059,45 +1127,30 @@ pub(super) fn execute(
         };
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let total = text.lines().count();
-        let mut clipped = false;
-        // A page of long lines stops at 64 KiB; the next page goes on from there.
-        let mut size = 0;
-        let content: Vec<_> = text
-            .lines()
-            .enumerate()
-            .skip((start - 1).min(usize::MAX as u64) as usize)
-            .take(count as usize)
-            .map(|(i, line)| {
-                // A line of minified code or data would fill the page on its own.
-                if line.len() <= MAX_LINE_BYTES {
-                    return format!("{}: {line}", i + 1);
-                }
-                clipped = true;
-                let mut end = MAX_LINE_BYTES;
-                while !line.is_char_boundary(end) {
-                    end -= 1;
-                }
-                format!(
-                    "{}: {} …[{} more bytes on this line]",
-                    i + 1,
-                    &line[..end],
-                    line.len() - end
-                )
-            })
-            .take_while(|line| {
-                size += line.len() + 1;
-                size <= MAX_OUTPUT_BYTES || size == line.len() + 1
-            })
-            .collect();
-        let mut page = json!({"content":content.join("\n"),"total_lines":total,"start_line":start});
-        if content.len() < count as usize && start - 1 + (content.len() as u64) < total as u64 {
+        let offset = usize::try_from(offset).unwrap_or(usize::MAX);
+        let Page {
+            lines,
+            next: (next, within),
+            full,
+            parts,
+        } = page(text, start, offset, count.unwrap_or(MAX_LINES));
+        let mut page = json!({"content":lines.join("\n"),"total_lines":total,"start_line":start});
+        let mut notes = Vec::new();
+        if total == 0 {
+            notes.push("The file is empty.".to_owned());
+        } else if start > total as u64 {
+            notes.push(format!(
+                "start_line {start} is past the end; the last line is {total}."
+            ));
+        }
+        if full {
             page["page_cut"] = json!("This page stopped at 64 KiB; next_page_arguments goes on.");
         }
         if uses_crlf(text) {
             page["line_endings"] = json!("crlf");
         }
         if let Some(kind) = document(&path) {
-            page["note"] = json!(format!(
+            notes.push(format!(
                 "This is the text of {kind}, taken out by Janus: edit_file and write_file cannot change the document itself."
             ));
         }
@@ -1108,24 +1161,32 @@ pub(super) fn execute(
                 "Pictures and other base64 outputs, and very long outputs, are left out of this view as [… left out] notes. Change the notebook with edit_file on the lines shown; write_file from this view would lose what is left out."
             });
         }
-        if clipped {
+        if parts {
             page["long_lines"] = json!(
-                "Lines longer than 48 KiB are cut short here. search_files with a regex shows the part of a long line around a match."
+                "A line over 8 KiB is shown in part; its number as start_line with the line_offset named there goes on in it. search_files shows the part around a match."
             );
         }
         if let Some(encoding) = encoding {
             page["encoding"] = json!(encoding);
-            page["note"] = json!(match encoding {
+            notes.push(match encoding {
                 "UTF-8" => "A few bytes are not valid UTF-8, such as a character cut off at the end, and are shown as U+FFFD; edit_file and write_file would not keep them.".to_owned(),
                 _ => format!(
                     "Decoded from {encoding}. edit_file and write_file work in UTF-8: convert the file with a command first if it must keep {encoding}."
                 ),
             });
         }
-        let next = start.saturating_add(content.len() as u64);
-        if next <= total as u64 {
-            page["next_page_arguments"] =
-                json!({"path":relative,"start_line":next,"line_count":count});
+        if !notes.is_empty() {
+            page["note"] = json!(notes.join(" "));
+        }
+        if within > 0 || next <= total as u64 {
+            let mut arguments = json!({"path":relative,"start_line":next});
+            if within > 0 {
+                arguments["line_offset"] = json!(within);
+            }
+            if let Some(count) = count {
+                arguments["line_count"] = json!(count);
+            }
+            page["next_page_arguments"] = arguments;
         }
         return Ok(page);
     }

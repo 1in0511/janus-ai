@@ -183,9 +183,11 @@ fn a_round_result_too_large_for_the_window_is_clipped_with_a_recall_reference_no
     // clipped into the frame (with a reference to the rest), and the request goes on.
     let big = "日志行 😀 ".repeat(30_000);
     let root_files = [("big.log", big.as_str())];
+    let parts = [0, 8_000, 16_000, 24_000]
+        .map(|part| ("read_file", json!({"path":"big.log","line_offset":part})));
     let (result, sent) = drive_model(
         "fixture",
-        vec![call("read_file", json!({"path":"big.log"})), answer("done")],
+        vec![calls("", &parts), answer("done")],
         vec![Message::text(Role::User, "看看日志")],
         &root_files,
     );
@@ -218,21 +220,21 @@ fn long_earlier_replies_do_not_make_a_small_new_request_fail() {
 
 #[test]
 fn long_chinese_lines_read_and_recalled_fit_a_small_window() {
-    // Two lines of Chinese with no break, read in parallel and then recalled in parallel:
-    // each character estimates at about 1.75 tokens against three bytes, so caps counted
-    // in plain bytes let one round take more than the whole 32K window.
-    let line = "数据记录：用户编号、订单金额、发货城市和备注，全部写在同一行里。".repeat(400);
-    let feed: String = (1..=6).map(|i| format!("{i}:{line}\n")).collect();
+    // Long lines of Chinese, read in parallel and then recalled in parallel: each
+    // character estimates at about 1.75 tokens against three bytes, so caps counted in
+    // plain bytes let one round take more than the whole 32K window.
+    let line = "数据记录：用户编号、订单金额、发货城市和备注，全部写在同一行里。".repeat(80);
+    let feed: String = (1..=12).map(|i| format!("{i}:{line}\n")).collect();
     let (result, sent) = drive_files_with(
         window(32_768),
         vec![
             calls(
                 "",
                 &[
-                    ("read_file", json!({"path":"feed.txt","line_count":1})),
+                    ("read_file", json!({"path":"feed.txt","line_count":5})),
                     (
                         "read_file",
-                        json!({"path":"feed.txt","start_line":2,"line_count":1}),
+                        json!({"path":"feed.txt","start_line":6,"line_count":5}),
                     ),
                 ],
             ),

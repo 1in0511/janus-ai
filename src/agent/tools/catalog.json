@@ -817,7 +817,7 @@
   },
   {
     "name": "read_file",
-    "description": "Read text with line numbers (UTF-8; GBK, Big5, Shift-JIS, EUC-KR and UTF-16 files are decoded and say so). Defaults to 200 lines, at most 400 lines/64 KiB per call and 50 MiB per file (files over 1 MiB can be read but not edited); a line over 48 KiB is cut short. Jupyter notebooks (.ipynb) are shown as their JSON with picture data and very long outputs left out. line_endings: 'crlf' marks Windows line endings, which the lines are shown without. Documents (up to 50 MiB) are read as their text: PDFs with [Page n] lines between pages; Word, Excel and PowerPoint files (old .doc/.xls/.ppt too), OpenDocument, EPUB and RTF, with workbooks as comma-separated rows numbered as in Excel; e-mail (.eml, .msg) with the text of its attached files; ZIP, tar and gzip archives as the list of their files and the text of each, with no need to unpack them.",
+    "description": "Read text with line numbers (UTF-8; GBK, Big5, Shift-JIS, EUC-KR and UTF-16 files are decoded and say so). Returns up to 2000 lines or 64 KiB from start_line on, fewer with line_count, and next_page_arguments when there is more. A line over 8 KiB is shown in part; line_offset goes on within start_line. Files may be up to 50 MiB (over 1 MiB they can be read but not edited). Jupyter notebooks (.ipynb) are shown as their JSON with picture data and very long outputs left out. line_endings: 'crlf' marks Windows line endings, which the lines are shown without. Documents (up to 50 MiB) are read as their text: PDFs with [Page n] lines between pages; Word, Excel and PowerPoint files (old .doc/.xls/.ppt too), OpenDocument, EPUB and RTF, with workbooks as comma-separated rows numbered as in Excel; e-mail (.eml, .msg) with the text of its attached files; ZIP, tar and gzip archives as the list of their files and the text of each, with no need to unpack them.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -826,8 +826,12 @@
       "type": "object",
       "properties": {
         "line_count": {
-          "maximum": 400,
+          "maximum": 2000,
           "minimum": 1,
+          "type": "integer"
+        },
+        "line_offset": {
+          "minimum": 0,
           "type": "integer"
         },
         "path": {

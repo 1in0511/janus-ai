@@ -269,7 +269,7 @@ fn a_call_that_cannot_run_says_everything_that_is_wrong_with_it_at_once() {
         (
             "read_file",
             json!({"path":"a.txt","start_line":"two","line_count":long}),
-            "line_count: expected a whole number, got 7000 characters of text; start_line: expected a whole number, got \"two\". read_file takes path, line_count?, start_line?",
+            "line_count: expected a whole number, got 7000 characters of text; start_line: expected a whole number, got \"two\". read_file takes path, line_count?, line_offset?, start_line?",
         ),
         (
             "apply_patch",

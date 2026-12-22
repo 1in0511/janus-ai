@@ -197,8 +197,8 @@ fn a_file_with_very_long_lines_can_still_be_read() {
     let content = read["content"].as_str().unwrap();
     assert!(content.starts_with("1: // header\n2: xxx"), "{read}");
     assert!(content.contains(&format!(
-        " …[{} more bytes on this line]\n3: end",
-        200_000 - 48 * 1024
+        " …[{} more bytes on this line; line_offset 8192 goes on]\n3: end",
+        200_000 - 8 * 1024
     )));
     assert!(read["long_lines"].is_string());
     fs::remove_dir_all(root).unwrap();
