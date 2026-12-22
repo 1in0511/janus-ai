@@ -228,6 +228,9 @@ pub(crate) fn boolean(value: &Value) -> Option<bool> {
     }
 }
 
+/// How many of the files a command changed its result names, beside how many there were.
+const PATHS_TOLD: usize = 20;
+
 impl Workspace {
     /// A path as a model wrote it, made relative where it is one in full inside the
     /// workspace, so changes are recorded as the path within it, and, outside Windows,
@@ -346,11 +349,9 @@ impl Workspace {
                     }
                     // Large and ignored files it changed or removed are not in the
                     // snapshots, and undo cannot put them back either.
-                    changed.untracked += outside
-                        .changed(&root)
-                        .iter()
-                        .filter(|path| !changed.created.contains(path))
-                        .count();
+                    let mut outside = outside.changed(&root);
+                    outside.retain(|path| !changed.created.contains(path));
+                    changed.untracked.extend(outside);
                     // What undo cannot put back is copied from the snapshot before it.
                     let mut keeper = kept::Keeper::new(&root);
                     for (path, bytes) in std::mem::take(&mut changed.lost) {
@@ -378,6 +379,9 @@ impl Workspace {
                     .changes
                     .retain(|change| !seen.written.contains(&change.path));
                 changed.created.retain(|path| !seen.written.contains(path));
+                changed
+                    .untracked
+                    .retain(|path| !seen.written.contains(path));
                 Some((changed, note))
             });
             match (changed, &mut result) {
@@ -385,15 +389,20 @@ impl Workspace {
                     if let (Value::Object(output), Value::Object(note)) = (&mut *output, note) {
                         output.extend(note);
                     }
-                    let count = changed.changes.len() + changed.created.len() + changed.untracked;
+                    let known = changed.changes.iter().map(|change| &change.path);
+                    let paths: Vec<&String> = known.chain(&changed.untracked).collect();
+                    let count = paths.len() + changed.created.len();
                     if count > 0 {
                         output["files_changed"] = json!(count);
+                    }
+                    if !paths.is_empty() {
+                        output["changed_paths"] = json!(paths[..paths.len().min(PATHS_TOLD)]);
                     }
                     if !changed.created.is_empty() {
                         output["files_created"] = json!(changed.created);
                     }
                     // Undo leaves new files, and those it could not keep, as they are.
-                    let left = changed.created.len() + changed.untracked;
+                    let left = changed.created.len() + changed.untracked.len();
                     if left > 0 {
                         output["not_undoable"] = json!(left);
                     }

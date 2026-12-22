@@ -136,13 +136,37 @@ impl TerminalManager {
     }
 
     fn session(&self, id: &str) -> Result<Arc<Session>, String> {
-        self.0.sessions.locked().get(id).cloned().ok_or_else(|| {
-            t!(
-                "此对话中没有这个终端会话",
-                "This chat has no such terminal session"
-            )
-            .into()
-        })
+        let session = self.0.sessions.locked().get(id).cloned();
+        session.ok_or_else(|| self.unknown(id))
+    }
+
+    /// Why there is no session `id`, with those there are.
+    fn unknown(&self, id: &str) -> String {
+        let (running, ended): (Vec<_>, Vec<_>) = self
+            .snapshots()
+            .into_iter()
+            .partition(|session| session.status.active());
+        let ids = |sessions: &[TerminalSnapshot]| {
+            let ids = sessions.iter().map(|session| session.session_id.as_str());
+            ids.collect::<Vec<_>>().join(", ")
+        };
+        let id: String = id.chars().take(40).collect();
+        match (&running[..], &ended[..]) {
+            ([], []) => tf!(
+                "此对话中没有终端会话 {id}，也没有别的会话：还没有启动过，或者 Janus 重启后已经结束。用 start_process 启动",
+                "This chat has no terminal session {id}, nor any other: none was started, or Janus was restarted since, which ends them. Start one with start_process"
+            ),
+            ([], ended) => tf!(
+                "此对话中没有终端会话 {id}，也没有正在运行的；已结束、仍可读取输出的有：{}",
+                "This chat has no terminal session {id}, and none is running. Ended, with output that can still be read: {}",
+                ids(ended)
+            ),
+            (running, _) => tf!(
+                "此对话中没有终端会话 {id}；正在运行的有：{}",
+                "This chat has no terminal session {id}. Running: {}",
+                ids(running)
+            ),
+        }
     }
 
     pub(crate) async fn execute(
@@ -199,11 +223,11 @@ impl TerminalManager {
                         view
                     };
                     if cursor > view.cursor {
-                        return Err(t!(
-                            "cursor 超出当前输出范围",
-                            "cursor is beyond the current output"
-                        )
-                        .into());
+                        return Err(tf!(
+                            "cursor {cursor} 超出当前输出范围，现在到 {}：从这里读之后的输出，或不带 cursor 读取保留的全部输出",
+                            "cursor {cursor} is beyond the current output, which is at {}: read on from there, or without a cursor for all that is kept",
+                            view.cursor
+                        ));
                     }
                     if view.cursor > cursor
                         || !view.status.active()

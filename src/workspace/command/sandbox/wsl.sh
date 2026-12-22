@@ -29,10 +29,17 @@ if [ -d "${HOME:-}/.rustup" ] && [ -d "$HOME/.cargo/bin" ]; then
     --ro-bind "$HOME/.cargo/bin" "$HOME/.cargo/bin" --setenv RUSTUP_HOME "$HOME/.rustup"
   path=$path:$HOME/.cargo/bin
 fi
+# Models write bash.
+shell=/bin/sh
+for bash in /usr/bin/bash /bin/bash; do
+  if [ -x "$bash" ]; then
+    shell=$bash
+  fi
+done
 # The user by name, as whoami, Python's getpass and ssh look them up, without every
 # account on the machine.
 user=$(id -un 2>/dev/null || echo user)
-printf '%s:x:%s:%s::/janus-tmp/home:/bin/sh\n' "$user" "$(id -u)" "$(id -g)" > "$base/passwd"
+printf '%s:x:%s:%s::/janus-tmp/home:%s\n' "$user" "$(id -u)" "$(id -g)" "$shell" > "$base/passwd"
 printf '%s:x:%s:\n' "$user" "$(id -g)" > "$base/group"
 set -- "$@" --bind "$workspace" /workspace --bind "$base/guest" /janus-tmp \
   --ro-bind "$base/command.sh" /janus-command --chdir "$workdir" \
@@ -72,7 +79,7 @@ EOF
 # A dedicated PID namespace reaps the command's descendants when bwrap exits.
 # The file lease also works if Windows terminates the wsl.exe relay abruptly.
 exec 3<&0
-/usr/bin/bwrap "$@" -- /bin/sh /janus-command <&3 &
+/usr/bin/bwrap "$@" -- "$shell" /janus-command <&3 &
 child=$!
 (
   last=

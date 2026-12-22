@@ -124,7 +124,10 @@ fn a_small_window_gets_the_tools_in_short_and_one_too_small_for_them_is_named() 
     assert_eq!(result.unwrap(), "ok");
     assert_eq!(
         described(&sent[0], "run_command"),
-        "Run a non-interactive /bin/sh command in the workspace OS filesystem sandbox."
+        format!(
+            "Run a non-interactive {} command in the workspace OS filesystem sandbox.",
+            crate::workspace::shell_name()
+        )
     );
     let glob = described(&sent[0], "glob_files");
     assert!(

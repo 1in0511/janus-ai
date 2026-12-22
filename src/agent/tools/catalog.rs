@@ -38,6 +38,9 @@ pub(crate) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             let mut english = tool["behavior"].clone();
             localize(&mut english, true);
             localize(&mut tool["behavior"], false);
+            if let Some(Value::String(description)) = tool.get_mut("description") {
+                *description = description.replace("{shell}", crate::workspace::shell_name());
+            }
             let mut tool: Tool =
                 serde_json::from_value(tool).expect("invalid built-in tool catalog");
             tool.behavior_en =

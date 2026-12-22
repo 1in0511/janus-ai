@@ -43,7 +43,7 @@ fn changes_between_snapshots_are_text_file_changes_byte_for_byte() {
         fs::set_permissions(root.join("same.txt"), executable).unwrap();
     }
     let after = snapshots.take().unwrap();
-    let changed = snapshots.changes(&before, &after);
+    let mut changed = snapshots.changes(&before, &after);
     let mut changes: Vec<_> = changed
         .changes
         .iter()
@@ -69,10 +69,9 @@ fn changes_between_snapshots_are_text_file_changes_byte_for_byte() {
     );
     // New files are named, not undone; only the mode of same.txt changed.
     assert_eq!(changed.created, ["renamed.bin", "src/新文件.rs"]);
-    assert_eq!(
-        changed.untracked, 3,
-        "the binary files and the one with a NUL byte"
-    );
+    // The binary files, and the one with a NUL byte.
+    changed.untracked.sort();
+    assert_eq!(changed.untracked, ["moved.bin", "picture.bin", "zeros.txt"]);
     // What those held is there for a copy, but for the moved file's, which is still here.
     let mut lost = changed.lost.clone();
     lost.sort();
@@ -108,7 +107,7 @@ fn a_file_grown_too_large_is_not_reported_as_deleted() {
     let after = snapshots.take().unwrap();
     let changed = snapshots.changes(&before, &after);
     assert!(changed.changes.is_empty());
-    assert_eq!(changed.untracked, 1);
+    assert_eq!(changed.untracked, ["data.csv"]);
     // What it held is kept as a copy, as no file holds it now.
     assert_eq!(changed.lost, [("data.csv".to_owned(), b"a,b\n".to_vec())]);
     fs::remove_dir_all(root).unwrap();
@@ -174,6 +173,10 @@ fn a_command_reports_the_files_it_changed_and_they_can_be_undone() {
     let output: serde_json::Value = serde_json::from_str(&result.output).unwrap();
     assert_eq!(output["exit_code"], 0, "{output}");
     assert_eq!(output["files_changed"], 4);
+    assert_eq!(
+        output["changed_paths"],
+        serde_json::json!(["notes.txt", "old.txt", "logo.png"])
+    );
     assert_eq!(output["files_created"], serde_json::json!(["made.txt"]));
     assert_eq!(
         output["not_undoable"], 2,
@@ -210,6 +213,30 @@ fn a_command_reports_the_files_it_changed_and_they_can_be_undone() {
     .unwrap();
     assert!(result.change.is_none());
     assert!(!result.output.contains("files_changed"));
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(store).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_that_changes_many_files_names_the_first_of_them() {
+    let Some((workspace, store)) = workspace() else {
+        return;
+    };
+    let root = workspace.root.clone();
+    for index in 0..30 {
+        fs::write(root.join(format!("file-{index:02}.txt")), "a\n").unwrap();
+    }
+    let args = json_args("for file in *.txt; do echo b >> $file; done; exit 3");
+    let result = crate::agent::run_request(async {
+        Ok(workspace.execute_async("run_command", &args, |_| {}).await)
+    })
+    .unwrap();
+    let output: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    assert_eq!(output["files_changed"], 30, "{output}");
+    let named: Vec<String> = (0..20).map(|n| format!("file-{n:02}.txt")).collect();
+    assert_eq!(output["changed_paths"], serde_json::json!(named));
+    assert_eq!(1 + result.additional_changes.len(), 30);
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(store).unwrap();
 }
@@ -266,7 +293,7 @@ fn snapshots_go_on_after_a_file_becomes_a_folder_or_git_was_stopped() {
     let changed = snapshots.changes(&before, &after);
     // The file cannot come back while a folder stands in its place.
     assert!(changed.changes.is_empty());
-    assert_eq!(changed.untracked, 1);
+    assert_eq!(changed.untracked, ["docs"]);
     assert_eq!(changed.created, ["docs/index.md"]);
     // A lock left by a Git that was stopped.
     fs::write(workspace.snapshots.as_ref().unwrap().join("index.lock"), "").unwrap();

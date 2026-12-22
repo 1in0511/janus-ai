@@ -271,3 +271,51 @@ fn stopping_a_process_gives_what_was_not_read_and_lets_it_end_on_its_own() {
     drop(manager);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_session_or_a_cursor_that_is_not_there_is_answered_with_those_that_are() {
+    crate::i18n::english_on_this_thread(true);
+    let root = fixture();
+    let manager = TerminalManager::new(Workspace::open(&root).unwrap());
+    let refused = |name: &str, args: Value| {
+        run_request(manager.execute(name, &args, Arc::new(|| {}))).unwrap_err()
+    };
+    let read = |id: &str| refused("read_process_output", json!({"session_id":id}));
+    assert_eq!(
+        read("term-0"),
+        "This chat has no terminal session term-0, nor any other: none was started, or Janus was restarted since, which ends them. Start one with start_process"
+    );
+    let start = |script: &str| {
+        let started = call(&manager, "start_process", json!({"command":script}));
+        started["session_id"].as_str().unwrap().to_owned()
+    };
+    let ended = start("echo done");
+    finished(&manager, &ended);
+    assert_eq!(
+        read("term-0"),
+        format!(
+            "This chat has no terminal session term-0, and none is running. Ended, with output that can still be read: {ended}"
+        )
+    );
+    let (first, second) = (start("sleep 30"), start("sleep 30"));
+    let error = refused("stop_process", json!({"session_id":"1"}));
+    assert_eq!(
+        error,
+        format!("This chat has no terminal session 1. Running: {first}, {second}")
+    );
+    let output = call(&manager, "read_process_output", json!({"session_id":ended}));
+    let cursor = output["cursor"].as_u64().unwrap();
+    let error = refused(
+        "read_process_output",
+        json!({"session_id":ended,"cursor":cursor + 7}),
+    );
+    assert!(
+        error.starts_with(&format!(
+            "cursor {} is beyond the current output, which is at {cursor}:",
+            cursor + 7
+        )),
+        "{error}"
+    );
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}

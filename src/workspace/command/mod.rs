@@ -2,8 +2,10 @@
 mod guard;
 #[cfg(target_os = "macos")]
 mod marked;
+mod outcome;
 mod process;
 mod sandbox;
+pub(crate) use sandbox::shell_name;
 #[cfg(all(test, unix))]
 pub(in crate::workspace) use sandbox::{MANAGERS, MIRROR_VARIABLES};
 
@@ -277,13 +279,17 @@ pub(super) async fn run(
         );
     }
     let status = status.unwrap();
-    let mut result = json!({"stdout":terminal_text(&out.text()),"stderr":terminal_text(&err.text()),"exit_code":status.code(),"timed_out":timed_out,"truncated":out.truncated()||err.truncated(),"elapsed_ms":started.elapsed().as_millis() as u64});
+    let (stdout, stderr) = (terminal_text(&out.text()), terminal_text(&err.text()));
+    let mut result = json!({"stdout":stdout,"stderr":stderr,"exit_code":status.code(),"timed_out":timed_out,"truncated":out.truncated()||err.truncated(),"elapsed_ms":started.elapsed().as_millis() as u64});
+    // A search that found nothing did not fail.
+    let answered =
+        status.code() == Some(1) && stderr.trim().is_empty() && outcome::answers(&prepared.source);
     if timed_out {
         result["error"] = json!(tf!(
-            "命令执行超过 {timeout} ms，已停止进程组",
-            "Command ran longer than {timeout} ms and its process group was stopped"
+            "命令执行超过 {timeout} ms，已停止进程组。需要更久就调高 timeout_ms（最多 600000），或用 start_process 在后台运行，再用 read_process_output 读取输出",
+            "Command ran longer than {timeout} ms and its process group was stopped. If it needs longer, raise timeout_ms (at most 600000), or run it in the background with start_process and read it with read_process_output"
         ));
-    } else if !status.success() {
+    } else if !status.success() && !answered {
         result["error"] = json!(match (status.code(), signal(&status)) {
             (Some(c), _) => tf!("命令退出码：{c}", "Command exit code: {c}"),
             (None, Some(s)) => tf!(
@@ -293,19 +299,26 @@ pub(super) async fn run(
             (None, None) => t!("命令被信号终止", "Command was terminated by a signal").into(),
         });
     }
-    let mut notes = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     if left_open {
         notes.push(
-            "The command ended but a process it started in the background still holds its output, so later output is not shown. Use start_process for servers and watchers.",
+            "The command ended but a process it started in the background still holds its output, so later output is not shown. Use start_process for servers and watchers.".into(),
         );
     }
-    if !status.success() && (refused(&out.text()) || refused(&err.text())) {
-        notes.push(SANDBOX_REFUSED);
-    }
-    if !status.success()
-        && (out.text().contains("sandbox_apply") || err.text().contains("sandbox_apply"))
-    {
-        notes.push(NESTED_SANDBOX);
+    if !status.success() {
+        let output = [stdout.as_str(), stderr.as_str()];
+        if output.iter().any(|text| refused(text)) {
+            notes.push(SANDBOX_REFUSED.into());
+        }
+        if output.iter().any(|text| text.contains("sandbox_apply")) {
+            notes.push(NESTED_SANDBOX.into());
+        }
+        let hides = |path: &str| prepared.sandbox.hides(path);
+        notes.extend(outcome::hidden(&prepared.source, &output, hides));
+        #[cfg(unix)]
+        if sandbox::shell() == "/bin/sh" && outcome::needs_bash(&stderr) {
+            notes.push(outcome::PLAIN_SHELL.into());
+        }
     }
     if !notes.is_empty() {
         result["note"] = json!(notes.join(" "));

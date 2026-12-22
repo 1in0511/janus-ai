@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::run_request;
 use serde_json::Value;
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 fn command(workspace: &Workspace, args: Value) -> Value {
     let result = run_request(async {
@@ -867,6 +867,119 @@ fn progress_lines_and_colours_reach_the_model_as_a_terminal_shows_them() {
     );
     assert_eq!(result["stdout"], "3000%done\n", "{result}");
     assert_eq!(result["stderr"], "red\n", "{result}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn commands_run_in_bash_where_it_is_installed() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let name = crate::workspace::shell_name();
+    let bash = ["/bin/bash", "/usr/bin/bash"];
+    if !bash.iter().any(|bash| Path::new(bash).is_file()) {
+        assert_eq!(name, "/bin/sh");
+        return;
+    }
+    assert!(name.starts_with("bash"), "{name}");
+    let result = command(
+        &workspace,
+        json!({"command":"set -o pipefail; list=(a b); [[ ${list[1]} == b* ]] && echo {1..3} && diff <(echo x) <(echo x) && source /dev/null && echo \"${BASH_VERSION%%.*}\""}),
+    );
+    let stdout = result["stdout"].as_str().unwrap();
+    assert!(
+        stdout.starts_with("1 2 3\n") && stdout.len() > 6,
+        "{result}"
+    );
+    assert_eq!(result["exit_code"], 0, "{result}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_search_that_finds_nothing_did_not_fail() {
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    fs::write(root.join("b.txt"), "two\n").unwrap();
+    for (script, stdout) in [
+        ("grep three a.txt", ""),
+        ("test -d a.txt", ""),
+        ("diff a.txt b.txt", "1c1\n< one\n---\n> two\n"),
+    ] {
+        let result = command(&workspace, json!({"command":script}));
+        assert_eq!(result["exit_code"], 1, "{script}: {result}");
+        assert_eq!(result["stdout"], stdout, "{script}: {result}");
+        assert!(result.get("error").is_none(), "{script}: {result}");
+    }
+    for script in ["grep one missing.txt", "false", "grep one a.txt && false"] {
+        let result = command(&workspace, json!({"command":script}));
+        assert!(result["error"].is_string(), "{script}: {result}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A file outside the sandbox reads as missing under Bubblewrap; macOS says that it may
+/// not be read.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_path_the_sandbox_hides_is_explained() {
+    let root = fixture();
+    let outside = fixture();
+    fs::write(outside.join("notes.txt"), "x").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let hidden = Path::new("/var/lib/janus-test/notes.txt");
+    for (script, told) in [
+        (
+            format!("cat {}", hidden.display()),
+            Some("outside what the sandbox shows"),
+        ),
+        (
+            format!("test -f {}", hidden.display()),
+            Some("outside what the sandbox shows"),
+        ),
+        ("cat ~/.ssh/config".into(), Some("a HOME of their own")),
+        (
+            format!("cat {}/notes.txt", outside.display()),
+            Some("empty at the start of every command"),
+        ),
+        // Really not there.
+        ("cat missing.txt".into(), None),
+        (format!("cat {}/missing.txt", root.display()), None),
+        ("cat /usr/share/janus-test/missing.txt".into(), None),
+        // The path is not why it failed.
+        (format!("echo {}; exit 1", hidden.display()), None),
+        // It did not fail.
+        (format!("cat {} || true", hidden.display()), None),
+    ] {
+        let result = command(&workspace, json!({"command":script}));
+        let note = result["note"].as_str();
+        match told {
+            Some(told) => assert!(
+                note.is_some_and(|note| note.contains(told)),
+                "{script}: {result}"
+            ),
+            None => assert_eq!(note, None, "{script}: {result}"),
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outside).unwrap();
+}
+
+#[test]
+fn a_command_that_ran_too_long_is_told_how_to_go_on() {
+    crate::i18n::english_on_this_thread(true);
+    let root = fixture();
+    let workspace = Workspace::open(&root).unwrap();
+    let result = command(
+        &workspace,
+        json!({"command":"echo begun; sleep 5","timeout_ms":300}),
+    );
+    let error = result["error"].as_str().unwrap();
+    assert!(
+        error.contains("raise timeout_ms (at most 600000)") && error.contains("start_process"),
+        "{result}"
+    );
+    assert_eq!(result["stdout"], "begun\n", "{result}");
     fs::remove_dir_all(root).unwrap();
 }
 

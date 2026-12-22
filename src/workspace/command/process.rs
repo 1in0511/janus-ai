@@ -6,7 +6,7 @@ use tokio::process::Command;
 
 pub(super) struct Prepared {
     pub command: Command,
-    pub _sandbox: sandbox::Runtime,
+    pub sandbox: sandbox::Runtime,
     pub source: String,
     pub directory: String,
     #[cfg(unix)]
@@ -84,7 +84,7 @@ pub(super) fn prepare(
     };
     Ok(Prepared {
         command,
-        _sandbox: sandbox,
+        sandbox,
         source: source.into(),
         directory: directory.into(),
         #[cfg(unix)]
@@ -117,7 +117,7 @@ impl Prepared {
             #[cfg(target_os = "windows")]
             job,
             #[cfg(target_os = "macos")]
-            directory: self._sandbox.directory().to_path_buf(),
+            directory: self.sandbox.directory().to_path_buf(),
             #[cfg(target_os = "macos")]
             swept: std::sync::atomic::AtomicBool::new(false),
         };

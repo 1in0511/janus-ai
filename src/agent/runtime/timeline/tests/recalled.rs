@@ -484,3 +484,11 @@ fn the_results_of_an_interrupted_request_stay_reachable_in_the_next_one() {
         assert!(encoded(&timeline.messages().0).concat().contains(mark));
     }
 }
+
+#[test]
+fn the_files_a_command_changed_or_created_count_as_changed_by_it() {
+    let result = json!({"exit_code": 1, "error": "x", "files_changed": 3,
+        "changed_paths": ["a.rs", "b.rs"], "files_created": ["c.rs"]});
+    let changed = super::super::label::changed("run_command", &json!({"command": "make"}), &result);
+    assert_eq!(changed, ["a.rs", "b.rs", "c.rs"]);
+}
