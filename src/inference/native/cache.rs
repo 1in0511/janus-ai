@@ -1,6 +1,10 @@
 //! Marks for the services that cache a request only as far as marks in it say, and read a
 //! later one from the cache as far as it begins with the same blocks.
-use super::{claude, model::ModelService, provider};
+use super::{
+    claude,
+    model::{Api, ModelService},
+    provider,
+};
 use serde_json::{Map, Value, json};
 
 const KEY: &str = "cache_control";
@@ -14,6 +18,26 @@ pub(super) fn ephemeral() -> Value {
 /// Whether the service is OpenRouter, chosen as such or by its address.
 pub(super) fn openrouter(service: &ModelService) -> bool {
     provider::catalog_id(service) == Some("openrouter")
+}
+
+/// Whether the service takes a key with the requests of a chat, by which it sends them where
+/// its cache holds the earlier ones. OpenAI documents one, and Moonshot, Mistral and Cerebras
+/// name it in the clients they publish; another that speaks OpenAI's format may refuse it.
+pub(super) fn takes_key(service: &ModelService, api: Api) -> bool {
+    match api {
+        Api::Responses => true,
+        Api::Chat => {
+            let known = provider::catalog_id(service);
+            matches!(known, Some("openai" | "moonshotai" | "mistral"))
+                || reqwest::Url::parse(&service.base_url).is_ok_and(|url| {
+                    matches!(
+                        url.host_str(),
+                        Some("api.cerebras.ai" | "api.kimi.com" | "api.moonshot.cn")
+                    )
+                })
+        }
+        _ => false,
+    }
 }
 
 /// Whether the service takes marks on the parts of a chat's messages for its model.

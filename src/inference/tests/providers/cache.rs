@@ -277,6 +277,47 @@ fn a_conversation_stays_at_one_of_openrouter_s_providers() {
 }
 
 #[test]
+fn the_cache_key_reaches_the_chat_services_whose_own_clients_send_it() {
+    let chat = |provider: Provider, address: &str| {
+        let mut settings = codec_settings(Api::Chat);
+        settings.connection.provider = provider;
+        settings.connection.base_url = address.into();
+        settings
+    };
+    for settings in [
+        chat(Provider::Moonshot, Provider::Moonshot.base_url()),
+        chat(Provider::Moonshot, "https://api.moonshot.cn/v1"),
+        chat(Provider::Mistral, Provider::Mistral.base_url()),
+        // Set up by their addresses under OpenAI's name.
+        chat(Provider::OpenAi, Provider::Mistral.base_url()),
+        chat(Provider::OpenAi, "https://api.moonshot.cn/v1"),
+        chat(Provider::OpenAi, "https://api.kimi.com/coding/v1"),
+        chat(Provider::OpenAi, "https://api.cerebras.ai/v1"),
+    ] {
+        let key = crate::inference::cache_key(&settings, 7);
+        let body = encoded(&settings, &keyed(&settings));
+        assert_eq!(
+            body["prompt_cache_key"],
+            json!(key),
+            "{}",
+            settings.base_url
+        );
+        assert!(body.get("session_id").is_none(), "{body}");
+    }
+    for provider in Provider::ALL {
+        if matches!(
+            provider,
+            Provider::OpenAi | Provider::Moonshot | Provider::Mistral
+        ) {
+            continue;
+        }
+        let settings = chat(provider, provider.base_url());
+        let body = encoded(&settings, &keyed(&settings));
+        assert!(body.get("prompt_cache_key").is_none(), "{provider:?}");
+    }
+}
+
+#[test]
 fn what_the_service_s_own_parameters_set_for_the_cache_holds_for_every_mark() {
     let mut settings = anthropic();
     let own = |settings: &mut Settings, parameters: &str| {

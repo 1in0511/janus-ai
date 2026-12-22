@@ -594,9 +594,7 @@ pub(crate) fn request(
         }
     };
     if let Some(key) = source.get("_janus_cache_key").and_then(Value::as_str) {
-        // Only where the field is known to be accepted: an OpenAI-compatible Chat endpoint
-        // elsewhere may reject unknown fields.
-        if api == Api::Responses || api == Api::Chat && service.official_openai() {
+        if cache::takes_key(service, api) {
             body["prompt_cache_key"] = json!(key);
         }
         // OpenRouter has several providers for most models, each with a cache of its own,
