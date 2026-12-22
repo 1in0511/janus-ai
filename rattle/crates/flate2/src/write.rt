@@ -1,0 +1,113 @@
+//! Encoders that are written to, which only tests use.
+
+use crate::Compression;
+use crate::checksum::{Adler32, Crc32};
+use crate::deflate::deflate;
+use std::io::{Result, Write};
+
+pub struct DeflateEncoder {
+    out: Vec<u8>,
+    bytes: Vec<u8>,
+}
+
+impl DeflateEncoder {
+    pub fn new(out: Vec<u8>, _level: Compression) -> DeflateEncoder {
+        DeflateEncoder {
+            out,
+            bytes: Vec::new(),
+        }
+    }
+
+    pub fn finish(self) -> Result<Vec<u8>> {
+        Ok(deflate(&self.bytes, self.out))
+    }
+}
+
+impl Write for DeflateEncoder {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+pub struct ZlibEncoder {
+    out: Vec<u8>,
+    bytes: Vec<u8>,
+}
+
+impl ZlibEncoder {
+    pub fn new(out: Vec<u8>, _level: Compression) -> ZlibEncoder {
+        ZlibEncoder {
+            out,
+            bytes: Vec::new(),
+        }
+    }
+
+    pub fn finish(self) -> Result<Vec<u8>> {
+        let mut out = self.out;
+        out.extend_from_slice(&[0x78, 0x9c]);
+        let mut out = deflate(&self.bytes, out);
+        let mut sum = Adler32::new();
+        sum.add(&self.bytes);
+        out.extend_from_slice(&sum.value().to_be_bytes());
+        Ok(out)
+    }
+}
+
+impl Write for ZlibEncoder {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+pub struct GzEncoder {
+    out: Vec<u8>,
+    bytes: Vec<u8>,
+    name: Option<Vec<u8>>,
+}
+
+impl GzEncoder {
+    pub(crate) fn with_name(out: Vec<u8>, name: Option<Vec<u8>>) -> GzEncoder {
+        GzEncoder {
+            out,
+            bytes: Vec::new(),
+            name,
+        }
+    }
+
+    pub fn finish(self) -> Result<Vec<u8>> {
+        let mut out = self.out;
+        let flags = if self.name.is_some() { 8 } else { 0 };
+        out.extend_from_slice(&[0x1f, 0x8b, 8, flags, 0, 0, 0, 0, 0, 255]);
+        if let Some(name) = &self.name {
+            out.extend_from_slice(name);
+            out.push(0);
+        }
+        let mut out = deflate(&self.bytes, out);
+        let mut sum = Crc32::new();
+        sum.add(&self.bytes);
+        out.extend_from_slice(&sum.value().to_le_bytes());
+        out.extend_from_slice(&(self.bytes.len() as u32).to_le_bytes());
+        Ok(out)
+    }
+}
+
+impl Write for GzEncoder {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+}

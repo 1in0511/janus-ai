@@ -1,0 +1,28 @@
+//! The two functions of the C library that tell the local time.
+
+#![dialect(Rust)]
+
+use std::ffi::{c_char, c_int, c_long};
+
+pub type time_t = i64;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct tm {
+    pub tm_sec: c_int,
+    pub tm_min: c_int,
+    pub tm_hour: c_int,
+    pub tm_mday: c_int,
+    pub tm_mon: c_int,
+    pub tm_year: c_int,
+    pub tm_wday: c_int,
+    pub tm_yday: c_int,
+    pub tm_isdst: c_int,
+    pub tm_gmtoff: c_long,
+    pub tm_zone: *const c_char,
+}
+
+unsafe extern "C" {
+    pub fn time(to: *mut time_t) -> time_t;
+    pub fn localtime_r(time: *const time_t, to: *mut tm) -> *mut tm;
+}

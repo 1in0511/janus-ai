@@ -1,6 +1,7 @@
 # Build output
 /target/
 /dist/
+/rattle/build/
 __pycache__/
 
 # Private drafts

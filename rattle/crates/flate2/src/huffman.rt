@@ -1,0 +1,68 @@
+//! Canonical Huffman codes (RFC 1951, 3.2.2), as a table looked up by the next bits.
+
+/// The longest code of a deflate stream, in bits.
+const LONGEST: usize = 15;
+
+/// Each entry is a symbol, times 16, plus its code's length; 0 where no code leads.
+pub struct Code {
+    table: Vec<u16>,
+    width: u32,
+}
+
+impl Code {
+    /// The code whose symbols have these lengths; `None` if they make no code. Unless it
+    /// has to be `complete`, there may be only one symbol, of one bit, or none, as encoders
+    /// write for blocks with one distance or no matches.
+    pub fn new(lengths: &[u8], complete: bool) -> Option<Code> {
+        let mut counts = [0u32; LONGEST + 1];
+        for &length in lengths {
+            *counts.get_mut(usize::from(length))? += 1;
+        }
+        counts[0] = 0;
+        let mut next = [0u32; LONGEST + 1];
+        let mut first = 0u32;
+        let mut width = 0;
+        for length in 1..=LONGEST {
+            next[length] = first;
+            first += counts[length];
+            if first > 1 << length {
+                return None;
+            }
+            if counts[length] > 0 {
+                width = length;
+            }
+            if length < LONGEST {
+                first <<= 1;
+            }
+        }
+        if first != 1 << LONGEST && (complete || width > 1) {
+            return None;
+        }
+        let mut table = vec![0u16; 1 << width];
+        for (symbol, &length) in lengths.iter().enumerate() {
+            let length = usize::from(length);
+            if length == 0 {
+                continue;
+            }
+            // The stream has a code's first bit lowest.
+            let code = next[length].reverse_bits() >> (32 - length);
+            next[length] += 1;
+            let mut at = code as usize;
+            while at < table.len() {
+                table[at] = (symbol << 4 | length) as u16;
+                at += 1 << length;
+            }
+        }
+        Some(Code {
+            table,
+            width: width as u32,
+        })
+    }
+
+    /// The symbol that `bits` start with and the length of its code; the length is 0 if
+    /// no code leads there.
+    pub fn look(&self, bits: u64) -> (usize, u32) {
+        let entry = self.table[(bits & ((1 << self.width) - 1)) as usize];
+        (usize::from(entry >> 4), u32::from(entry & 15))
+    }
+}

@@ -1,0 +1,31 @@
+//! Prints the text of the document named by the first argument.
+
+#![dialect(Rust)]
+
+use std::io::Write;
+
+/// As much text as the app keeps of a document.
+const BUDGET: usize = 8 << 20;
+
+fn main() -> u8 {
+    let Some(path) = std::env::args().nth(1) else {
+        eprintln!("usage: janus-documents FILE");
+        return 2;
+    };
+    let data = match std::fs::read(&path) {
+        Ok(data) => data,
+        Err(error) => {
+            eprintln!("{path}: {error}");
+            return 1;
+        }
+    };
+    let Some(text) = documents::text(&path, &data, BUDGET) else {
+        eprintln!("{path}: not a document that can be read");
+        return 1;
+    };
+    let mut out = std::io::stdout();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

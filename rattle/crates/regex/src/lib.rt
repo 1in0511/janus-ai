@@ -1,0 +1,274 @@
+//! Regular expressions, under the name that the `regex` crate gives them: the syntax that
+//! the document readers use, matched in time that grows only with the text's length.
+//!
+//! That is characters, `\d`, `\s`, an escaped sign, groups with `|`, the repeats `?`, `*`
+//! and `+`, `^` and `$` for the ends of the text, and `(?i)` at the start.
+
+#![dialect(Rust)]
+
+pub mod bytes;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Error(&'static str);
+
+/// What a character has to be.
+#[derive(Clone, Copy)]
+enum Class {
+    Exactly(char),
+    Digit,
+    Space,
+}
+
+/// One step of the program that a pattern is compiled to. The numbers are of steps.
+#[derive(Clone, Copy)]
+enum Step {
+    Take(Class),
+    Start,
+    End,
+    Go(usize),
+    Either(usize, usize),
+    Match,
+}
+
+pub struct Regex {
+    steps: Vec<Step>,
+    any_case: bool,
+}
+
+struct Parser {
+    pattern: Vec<char>,
+    at: usize,
+    depth: usize,
+}
+
+/// Steps whose numbers count from the first of them.
+type Part = Vec<Step>;
+
+fn moved(part: Part, by: usize) -> impl Iterator<Item = Step> {
+    part.into_iter().map(move |step| match step {
+        Step::Go(to) => Step::Go(to + by),
+        Step::Either(a, b) => Step::Either(a + by, b + by),
+        step => step,
+    })
+}
+
+impl Parser {
+    fn peek(&self) -> Option<char> {
+        self.pattern.get(self.at).copied()
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        let found = self.peek() == Some(c);
+        if found {
+            self.at += 1;
+        }
+        found
+    }
+
+    /// Alternatives, up to a `)` or the end.
+    fn choice(&mut self) -> Result<Part, Error> {
+        let first = self.sequence()?;
+        if !self.eat('|') {
+            return Ok(first);
+        }
+        let second = self.choice()?;
+        let split = first.len() + 2;
+        let mut part = vec![Step::Either(1, split)];
+        part.extend(moved(first, 1));
+        part.push(Step::Go(split + second.len()));
+        part.extend(moved(second, split));
+        Ok(part)
+    }
+
+    fn sequence(&mut self) -> Result<Part, Error> {
+        let mut part = Vec::new();
+        while !matches!(self.peek(), None | Some(')' | '|')) {
+            let next = self.repeated()?;
+            let by = part.len();
+            part.extend(moved(next, by));
+        }
+        Ok(part)
+    }
+
+    fn repeated(&mut self) -> Result<Part, Error> {
+        let one = self.one()?;
+        let over = one.len() + 1;
+        let mut part = Vec::new();
+        if self.eat('?') {
+            part.push(Step::Either(1, over));
+            part.extend(moved(one, 1));
+        } else if self.eat('*') {
+            part.push(Step::Either(1, over + 1));
+            part.extend(moved(one, 1));
+            part.push(Step::Go(0));
+        } else if self.eat('+') {
+            part.extend(one);
+            part.push(Step::Either(0, over));
+        } else {
+            part = one;
+        }
+        if matches!(self.peek(), Some('?' | '*' | '+' | '{')) {
+            return Err(Error("a repeat of a repeat"));
+        }
+        Ok(part)
+    }
+
+    fn one(&mut self) -> Result<Part, Error> {
+        let Some(c) = self.peek() else {
+            return Err(Error("the pattern ends too soon"));
+        };
+        self.at += 1;
+        Ok(vec![match c {
+            '^' => Step::Start,
+            '$' => Step::End,
+            '(' => {
+                self.depth += 1;
+                if self.depth > 32 || self.peek() == Some('?') {
+                    return Err(Error("a kind of group that is not supported"));
+                }
+                let inner = self.choice()?;
+                self.depth -= 1;
+                if !self.eat(')') {
+                    return Err(Error("a group that is not closed"));
+                }
+                return Ok(inner);
+            }
+            '\\' => {
+                let escaped = self.peek().ok_or(Error("nothing after a backslash"))?;
+                self.at += 1;
+                Step::Take(match escaped {
+                    'd' => Class::Digit,
+                    's' => Class::Space,
+                    c if c.is_ascii_punctuation() => Class::Exactly(c),
+                    _ => return Err(Error("an escape that is not supported")),
+                })
+            }
+            '.' | '[' | '{' | '?' | '*' | '+' => {
+                return Err(Error("a sign that is not supported here"));
+            }
+            c => Step::Take(Class::Exactly(c)),
+        }])
+    }
+}
+
+/// The zeros of the scripts that have digits of their own, each before its other nine:
+/// Unicode's decimal digits, which `\d` stands for.
+const ZEROS: [u32; 68] = [
+    0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66,
+    0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
+    0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
+    0xff10, 0x104a0, 0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0,
+    0x11650, 0x116c0, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0, 0x11f50, 0x16a60,
+    0x16ac0, 0x16b50, 0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0,
+    0x1e950, 0x1fbf0,
+];
+
+fn digit(c: char) -> bool {
+    let c = c as u32;
+    ZEROS.iter().any(|&zero| zero <= c && c <= zero + 9)
+}
+
+impl Regex {
+    pub fn new(pattern: &str) -> Result<Regex, Error> {
+        let (any_case, pattern) = match pattern.strip_prefix("(?i)") {
+            Some(rest) => (true, rest),
+            None => (false, pattern),
+        };
+        let mut parser = Parser {
+            pattern: pattern.chars().collect(),
+            at: 0,
+            depth: 0,
+        };
+        let mut steps = parser.choice()?;
+        if parser.at < parser.pattern.len() {
+            return Err(Error("a `)` that closes nothing"));
+        }
+        steps.push(Step::Match);
+        Ok(Regex { steps, any_case })
+    }
+
+    /// Whether the pattern matches somewhere in `text`.
+    pub fn is_match(&self, text: &str) -> bool {
+        let mut waiting = Vec::new();
+        let mut rest = text.chars().peekable();
+        let mut start = true;
+        loop {
+            let end = rest.peek().is_none();
+            // A match may also begin here.
+            waiting.push(0);
+            let Some(now) = self.follow(waiting, start, end) else {
+                return true;
+            };
+            let Some(c) = rest.next() else {
+                return false;
+            };
+            waiting = now
+                .into_iter()
+                .filter(|&at| match self.steps[at] {
+                    Step::Take(class) => self.takes(class, c),
+                    _ => false,
+                })
+                .map(|at| at + 1)
+                .collect();
+            start = false;
+        }
+    }
+
+    fn takes(&self, class: Class, c: char) -> bool {
+        match class {
+            Class::Exactly(wanted) => {
+                wanted == c || self.any_case && wanted.to_lowercase().eq(c.to_lowercase())
+            }
+            Class::Digit => digit(c),
+            Class::Space => c.is_whitespace(),
+        }
+    }
+
+    /// The steps that wait for a character and that `from` leads to with none taken;
+    /// `None` if they lead to a match.
+    fn follow(&self, mut from: Vec<usize>, start: bool, end: bool) -> Option<Vec<usize>> {
+        let mut seen = vec![false; self.steps.len()];
+        let mut waiting = Vec::new();
+        while let Some(at) = from.pop() {
+            if std::mem::replace(&mut seen[at], true) {
+                continue;
+            }
+            match self.steps[at] {
+                Step::Take(_) => waiting.push(at),
+                Step::Start if start => from.push(at + 1),
+                Step::End if end => from.push(at + 1),
+                Step::Start | Step::End => {}
+                Step::Go(to) => from.push(to),
+                Step::Either(a, b) => {
+                    from.push(a);
+                    from.push(b);
+                }
+                Step::Match => return None,
+            }
+        }
+        Some(waiting)
+    }
+}
+
+#[test]
+fn page_numbers_are_told_from_other_lines() {
+    let page = Regex::new(
+        r"(?i)^(page|p\.|第)?\s*\d+\s*(页|頁)?\s*((of|/|共)\s*\d+\s*(页|頁)?)?$",
+    )
+    .unwrap();
+    for text in ["3", "Page 3", "PAGE 3 of 12", "p. 7", "第 3 页", "第3页 共12页", "3 / 12", "３"] {
+        assert!(page.is_match(text));
+    }
+    for text in ["", "Page", "3 of", "Chapter 3", "3a", "page 3 of 12 x", "3 4"] {
+        assert!(!page.is_match(text));
+    }
+}
+
+#[test]
+fn a_pattern_may_match_anywhere_and_bad_ones_are_refused() {
+    let words = Regex::new(r"ab+|cd").unwrap();
+    assert!(words.is_match("xxabbb") && words.is_match("cd") && !words.is_match("a cbd"));
+    for pattern in ["(a", "a)", "a**", "[a]", r"\w", "(?:a)", "a{2}"] {
+        assert!(Regex::new(pattern).is_err());
+    }
+}

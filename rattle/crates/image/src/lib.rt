@@ -1,0 +1,51 @@
+//! Telling pictures from other files, under the name that the `image` crate gives it.
+
+#![dialect(Rust)]
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Unknown;
+
+/// How the picture formats that the `image` crate knows begin, but for WebP and AVIF.
+const STARTS: [&[u8]; 19] = [
+    b"\x89PNG\r\n\x1a\n",
+    b"\xff\xd8\xff",
+    b"GIF89a",
+    b"GIF87a",
+    b"MM\x00*",
+    b"II*\x00",
+    b"DDS ",
+    b"BM",
+    b"\x00\x00\x01\x00",
+    b"#?RADIANCE",
+    b"\x76\x2f\x31\x01",
+    b"qoif",
+    b"P1",
+    b"P2",
+    b"P3",
+    b"P4",
+    b"P5",
+    b"P6",
+    b"P7",
+];
+
+/// Succeeds if `data` begins as a picture does. The `image` crate says which format too.
+pub fn guess_format(data: &[u8]) -> Result<(), Unknown> {
+    let webp = data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice());
+    let avif = data.starts_with(b"\x00\x00") && data.get(4..12) == Some(b"ftypavif".as_slice());
+    let other = STARTS.iter().any(|start| data.starts_with(start));
+    if webp || avif || other || data.starts_with(b"farbfeld") {
+        Ok(())
+    } else {
+        Err(Unknown)
+    }
+}
+
+#[test]
+fn pictures_are_told_from_other_files() {
+    for data in [b"GIF89a..".as_slice(), b"RIFF\x01\x02\x03\x04WEBPVP8 ", b"\0\0\0\x1cftypavif"] {
+        assert!(guess_format(data).is_ok());
+    }
+    for data in [b"".as_slice(), b"RIFF\x01\x02\x03\x04WAVE", b"%PDF-1.7", b"text"] {
+        assert!(guess_format(data).is_err());
+    }
+}

@@ -1,0 +1,85 @@
+//! Base64 (RFC 4648), under the names that the `base64` crate gives it: as much of it as
+//! the email reader uses.
+
+#![dialect(Rust)]
+
+pub mod alphabet {
+    pub struct Alphabet;
+
+    pub const STANDARD: Alphabet = Alphabet;
+}
+
+pub mod engine;
+
+pub use engine::Engine;
+
+const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for group in data.chunks(3) {
+        let mut bits = 0;
+        for at in 0..3 {
+            bits = bits << 8 | u32::from(group.get(at).copied().unwrap_or(0));
+        }
+        for at in 0..4 {
+            if at > group.len() {
+                out.push('=');
+            } else {
+                out.push(char::from(DIGITS[(bits >> (18 - 6 * at) & 63) as usize]));
+            }
+        }
+    }
+    out
+}
+
+/// The value of a digit; `None` for any other byte.
+fn value(digit: u8) -> Option<u32> {
+    Some(u32::from(match digit {
+        b'A'..=b'Z' => digit - b'A',
+        b'a'..=b'z' => digit - b'a' + 26,
+        b'0'..=b'9' => digit - b'0' + 52,
+        b'+' => 62,
+        b'/' => 63,
+        _ => return None,
+    }))
+}
+
+/// The bytes of digits with no padding, whatever bits are left over; a last group of one
+/// digit is refused.
+fn decode(digits: &[u8]) -> Option<Vec<u8>> {
+    if digits.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(digits.len() / 4 * 3 + 2);
+    for group in digits.chunks(4) {
+        let mut bits = 0;
+        for &digit in group {
+            bits = bits << 6 | value(digit)?;
+        }
+        bits <<= 6 * (4 - group.len());
+        let bytes = [(bits >> 16) as u8, (bits >> 8) as u8, bits as u8];
+        out.extend_from_slice(&bytes[..group.len() - 1]);
+    }
+    Some(out)
+}
+
+#[test]
+fn published_examples_go_both_ways() {
+    use engine::general_purpose::STANDARD;
+    for (text, digits) in [
+        ("", ""),
+        ("f", "Zg=="),
+        ("fo", "Zm8="),
+        ("foo", "Zm9v"),
+        ("foob", "Zm9vYg=="),
+        ("fooba", "Zm9vYmE="),
+        ("foobar", "Zm9vYmFy"),
+    ] {
+        assert_eq!(STANDARD.encode(text.as_bytes()), digits);
+        assert_eq!(STANDARD.decode(digits.as_bytes()).unwrap(), text.as_bytes());
+    }
+    // Without padding, and with bits left over.
+    assert_eq!(STANDARD.decode(b"Zh".as_slice()).unwrap(), b"f");
+    assert!(STANDARD.decode(b"Z".as_slice()).is_err() && STANDARD.decode(b"Zm9*".as_slice()).is_err());
+}

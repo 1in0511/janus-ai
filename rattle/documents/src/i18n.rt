@@ -1,0 +1,23 @@
+//! The language of the notes that a reader adds to a document's text, in place of the
+//! app's `i18n`, which follows its settings: Chinese, unless `english_text` says otherwise.
+
+#![dialect(Rust)]
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static ENGLISH: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn english() -> bool {
+    ENGLISH.load(Ordering::Relaxed)
+}
+
+pub fn english_text(on: bool) {
+    ENGLISH.store(on, Ordering::Relaxed);
+}
+
+/// Fixed text in both languages, Chinese first.
+macro_rules! t {
+    ($zh:literal, $en:literal $(,)?) => {
+        if crate::i18n::english() { $en } else { $zh }
+    };
+}

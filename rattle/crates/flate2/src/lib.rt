@@ -1,0 +1,57 @@
+//! Deflate, zlib and gzip streams (RFC 1950, 1951 and 1952), under the names that the
+//! `flate2` crate gives them: as much of it as the document readers use.
+//!
+//! As with `flate2`, reading a stream that is cut off or damaged gives what inflates before
+//! that and then an error. Where one is damaged, `flate2` leaves out what comes after the
+//! last whole 32 KiB, which it has inflated but not yet given; here nothing is left out.
+//! What a match takes from before the start of the data is zeros in both.
+
+#![dialect(Rust)]
+
+mod checksum;
+mod deflate;
+mod huffman;
+mod inflate;
+pub mod read;
+#[cfg(test)]
+mod tests;
+pub mod write;
+
+/// How hard to compress. There is only one way.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Compression;
+
+/// What a gzip file's header says of the file.
+#[derive(Clone, Debug, Default)]
+pub struct GzHeader {
+    name: Option<Vec<u8>>,
+}
+
+impl GzHeader {
+    /// The name of the file it was made from, as the bytes the header keeps.
+    pub fn filename(&self) -> Option<&[u8]> {
+        self.name.as_deref()
+    }
+}
+
+/// Makes a gzip encoder whose header has a file name.
+#[derive(Default)]
+pub struct GzBuilder {
+    name: Option<Vec<u8>>,
+}
+
+impl GzBuilder {
+    pub fn new() -> GzBuilder {
+        GzBuilder { name: None }
+    }
+
+    pub fn filename(self, name: &str) -> GzBuilder {
+        GzBuilder {
+            name: Some(name.as_bytes().to_vec()),
+        }
+    }
+
+    pub fn write(self, out: Vec<u8>, _level: Compression) -> write::GzEncoder {
+        write::GzEncoder::with_name(out, self.name)
+    }
+}

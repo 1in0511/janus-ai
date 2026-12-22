@@ -1,0 +1,18 @@
+//! The files that the app's tests build in with `include_bytes!`, which Rattle lacks. These
+//! tests read them as they run, from the folder that `JANUS_SRC` names.
+
+#![dialect(Rust)]
+
+pub(crate) fn fixture(path: &str) -> &'static [u8] {
+    let source = std::env::var("JANUS_SRC").unwrap();
+    let found = ["office", "pdf"]
+        .iter()
+        .find_map(|module| std::fs::read(format!("{source}/{module}/{path}")).ok());
+    found.unwrap().leak()
+}
+
+macro_rules! include_bytes {
+    ($path:literal $(,)?) => {
+        crate::fixtures::fixture($path)
+    };
+}

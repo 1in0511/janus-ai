@@ -1,0 +1,216 @@
+//! Decoders that are read from.
+
+use crate::GzHeader;
+use crate::checksum::{Adler32, Crc32};
+use crate::inflate::{Inflater, Stop};
+use std::io::{Error, ErrorKind, Read, Result};
+
+fn damaged(what: &'static str) -> Error {
+    Error::new(ErrorKind::InvalidInput, what)
+}
+
+/// The error that a stream stops with, unless it is whole.
+fn stopped(stop: Option<Stop>) -> Result<()> {
+    match stop {
+        Some(Stop::Damaged) => Err(damaged("corrupt deflate stream")),
+        Some(Stop::Cut) => Err(Error::new(
+            ErrorKind::UnexpectedEof,
+            "incomplete deflate stream",
+        )),
+        Some(Stop::End) | None => Ok(()),
+    }
+}
+
+/// A bare deflate stream.
+pub struct DeflateDecoder<'a> {
+    stream: Inflater<'a>,
+}
+
+impl<'a> DeflateDecoder<'a> {
+    pub fn new(data: &'a [u8]) -> DeflateDecoder<'a> {
+        DeflateDecoder {
+            stream: Inflater::new(data),
+        }
+    }
+}
+
+impl<'a> Read for DeflateDecoder<'a> {
+    fn read(&mut self, to: &mut [u8]) -> Result<usize> {
+        let (length, stop) = self.stream.read(to);
+        stopped(stop)?;
+        Ok(length)
+    }
+}
+
+/// A zlib stream: a header, a deflate stream and its checksum.
+pub struct ZlibDecoder<'a> {
+    stream: Inflater<'a>,
+    valid: bool,
+    sum: Adler32,
+}
+
+impl<'a> ZlibDecoder<'a> {
+    pub fn new(data: &'a [u8]) -> ZlibDecoder<'a> {
+        let (valid, rest) = match data {
+            [method, flags, rest @ ..] => (
+                method & 15 == 8
+                    && method >> 4 < 8
+                    && flags & 0x20 == 0
+                    && (u32::from(*method) << 8 | u32::from(*flags)) % 31 == 0,
+                rest,
+            ),
+            // Cut off before it says anything.
+            _ => (true, &data[data.len()..]),
+        };
+        ZlibDecoder {
+            stream: Inflater::new(rest),
+            valid,
+            sum: Adler32::new(),
+        }
+    }
+}
+
+impl<'a> Read for ZlibDecoder<'a> {
+    fn read(&mut self, to: &mut [u8]) -> Result<usize> {
+        if !self.valid {
+            return Err(damaged("corrupt deflate stream"));
+        }
+        let (length, stop) = self.stream.read(to);
+        self.sum.add(&to[..length]);
+        stopped(stop)?;
+        if stop == Some(Stop::End) {
+            let &[a, b, c, d, ..] = self.stream.rest() else {
+                return stopped(Some(Stop::Cut)).map(|()| 0);
+            };
+            if u32::from_be_bytes([a, b, c, d]) != self.sum.value() {
+                return Err(damaged("corrupt deflate stream"));
+            }
+        }
+        Ok(length)
+    }
+}
+
+/// The longest name or comment that a gzip header may have.
+const LONGEST_FIELD: usize = 65_535;
+
+/// A field that ends with a zero byte, and what comes after it.
+fn field(data: &[u8]) -> Option<(&[u8], &[u8])> {
+    let end = data
+        .iter()
+        .take(LONGEST_FIELD + 1)
+        .position(|&byte| byte == 0)?;
+    Some((&data[..end], &data[end + 1..]))
+}
+
+/// The header of a gzip member, and what comes after it.
+fn header(data: &[u8]) -> Option<(GzHeader, &[u8])> {
+    let &[0x1f, 0x8b, 8, flags, ..] = data else {
+        return None;
+    };
+    // Bits with no meaning yet.
+    if flags & 0xe0 != 0 {
+        return None;
+    }
+    let mut rest = data.get(10..)?;
+    if flags & 4 != 0 {
+        let &[low, high, ..] = rest else {
+            return None;
+        };
+        rest = rest.get(2 + usize::from(u16::from_le_bytes([low, high]))..)?;
+    }
+    let mut name = None;
+    if flags & 8 != 0 {
+        let (text, more) = field(rest)?;
+        name = Some(text.to_vec());
+        rest = more;
+    }
+    if flags & 16 != 0 {
+        rest = field(rest)?.1;
+    }
+    if flags & 2 != 0 {
+        let &[low, high, ref more @ ..] = rest else {
+            return None;
+        };
+        let mut sum = Crc32::new();
+        sum.add(&data[..data.len() - rest.len()]);
+        if sum.value() as u16 != u16::from_le_bytes([low, high]) {
+            return None;
+        }
+        rest = more;
+    }
+    Some((GzHeader { name }, rest))
+}
+
+/// A gzip file of one member or more, one after another.
+pub struct MultiGzDecoder<'a> {
+    header: Option<GzHeader>,
+    stream: Option<Inflater<'a>>,
+    sum: Crc32,
+    length: u32,
+}
+
+impl<'a> MultiGzDecoder<'a> {
+    pub fn new(data: &'a [u8]) -> MultiGzDecoder<'a> {
+        let mut decoder = MultiGzDecoder {
+            header: None,
+            stream: None,
+            sum: Crc32::new(),
+            length: 0,
+        };
+        decoder.open(data);
+        decoder
+    }
+
+    /// Goes on to the member that `data` starts with.
+    fn open(&mut self, data: &'a [u8]) {
+        match header(data) {
+            Some((header, rest)) => {
+                self.header = Some(header);
+                self.stream = Some(Inflater::new(rest));
+                self.sum = Crc32::new();
+                self.length = 0;
+            }
+            None => {
+                self.header = None;
+                self.stream = None;
+            }
+        }
+    }
+
+    /// The header of the member being read.
+    pub fn header(&self) -> Option<&GzHeader> {
+        self.header.as_ref()
+    }
+}
+
+impl<'a> Read for MultiGzDecoder<'a> {
+    fn read(&mut self, to: &mut [u8]) -> Result<usize> {
+        if to.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            let Some(stream) = &mut self.stream else {
+                return Err(damaged("invalid gzip header"));
+            };
+            let (length, stop) = stream.read(to);
+            if length > 0 {
+                self.sum.add(&to[..length]);
+                self.length = self.length.wrapping_add(length as u32);
+                return Ok(length);
+            }
+            stopped(stop)?;
+            let &[a, b, c, d, e, f, g, h, ref rest @ ..] = stream.rest() else {
+                return Err(Error::from(ErrorKind::UnexpectedEof));
+            };
+            if u32::from_le_bytes([a, b, c, d]) != self.sum.value()
+                || u32::from_le_bytes([e, f, g, h]) != self.length
+            {
+                return Err(damaged("corrupt gzip stream does not have a matching checksum"));
+            }
+            if rest.is_empty() {
+                return Ok(0);
+            }
+            self.open(rest);
+        }
+    }
+}

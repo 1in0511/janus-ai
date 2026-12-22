@@ -1,0 +1,125 @@
+//! Streams that zlib made, damaged ones and those of the encoder here.
+
+use crate::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
+use crate::write::{DeflateEncoder, ZlibEncoder};
+use crate::{Compression, GzBuilder};
+use std::io::{Read, Write};
+
+/// `hello hello hello` with the fixed codes.
+const FIXED: [u8; 16] = [
+    120, 1, 203, 72, 205, 201, 201, 87, 200, 64, 144, 0, 58, 46, 6, 125,
+];
+
+/// 3300 bytes with codes of its own: see `text`.
+const DYNAMIC: [u8; 829] = [
+    120, 218, 237, 148, 199, 149, 92, 65, 8, 69, 247, 68, 65, 4, 138, 70, 9, 224, 145, 29, 121,
+    23, 189, 46, 173, 44, 116, 122, 51, 115, 250, 87, 21, 60, 7, 175, 183, 244, 243, 247, 55,
+    241, 78, 253, 203, 203, 207, 143, 218, 47, 191, 244, 237, 247, 15, 159, 190, 234, 203, 143,
+    250, 162, 223, 56, 126, 111, 127, 126, 107, 190, 204, 43, 125, 253, 188, 252, 188, 252, 188,
+    252, 188, 252, 188, 252, 188, 252, 127, 93, 14, 241, 242, 221, 157, 244, 181, 25, 177, 173,
+    20, 111, 51, 83, 155, 28, 211, 220, 213, 236, 204, 45, 27, 245, 40, 111, 29, 205, 42, 89,
+    189, 219, 57, 19, 173, 237, 203, 153, 78, 175, 173, 149, 136, 76, 132, 166, 165, 106, 142,
+    182, 52, 45, 133, 231, 113, 191, 109, 91, 52, 117, 182, 167, 77, 85, 56, 21, 203, 80, 9,
+    215, 50, 247, 171, 144, 229, 18, 93, 30, 81, 26, 85, 219, 187, 110, 53, 61, 28, 148, 166,
+    140, 165, 77, 88, 236, 97, 209, 77, 176, 74, 143, 85, 164, 149, 123, 85, 140, 84, 192, 64,
+    82, 54, 228, 152, 180, 243, 74, 114, 125, 74, 215, 90, 166, 44, 178, 105, 114, 37, 193, 168,
+    176, 116, 163, 33, 184, 11, 128, 213, 221, 94, 255, 158, 35, 199, 56, 140, 218, 33, 230,
+    128, 71, 179, 46, 190, 111, 129, 202, 196, 124, 220, 146, 250, 225, 27, 25, 62, 163, 165,
+    128, 246, 60, 29, 11, 130, 32, 119, 111, 217, 171, 168, 219, 117, 77, 18, 76, 72, 239, 210,
+    9, 152, 142, 150, 226, 11, 122, 136, 39, 210, 13, 68, 17, 195, 10, 238, 40, 195, 9, 216, 78,
+    19, 133, 26, 114, 217, 169, 24, 133, 168, 6, 131, 189, 150, 11, 179, 233, 40, 254, 138, 113,
+    30, 130, 126, 53, 224, 162, 228, 90, 28, 75, 186, 46, 166, 53, 85, 210, 40, 123, 72, 170,
+    248, 191, 226, 80, 59, 227, 106, 18, 99, 129, 140, 95, 166, 96, 196, 7, 241, 115, 26, 171,
+    209, 99, 211, 71, 20, 124, 133, 185, 120, 140, 125, 8, 93, 128, 121, 20, 147, 90, 58, 237,
+    156, 224, 32, 51, 23, 211, 58, 6, 82, 167, 115, 27, 113, 235, 34, 43, 200, 49, 131, 117, 40,
+    153, 75, 193, 2, 3, 81, 59, 47, 135, 211, 107, 73, 230, 130, 239, 148, 104, 30, 115, 129,
+    218, 203, 11, 117, 140, 32, 116, 112, 66, 110, 90, 166, 66, 12, 235, 105, 172, 106, 164, 6,
+    15, 65, 55, 188, 64, 223, 146, 52, 121, 164, 39, 161, 178, 8, 83, 123, 114, 130, 131, 220,
+    3, 210, 81, 100, 61, 224, 65, 176, 86, 133, 3, 2, 200, 87, 210, 63, 145, 201, 117, 200, 44,
+    94, 160, 36, 166, 144, 97, 18, 150, 136, 101, 32, 36, 103, 7, 146, 9, 33, 114, 248, 65, 160,
+    156, 50, 81, 137, 138, 168, 68, 243, 11, 154, 128, 236, 49, 60, 167, 29, 17, 10, 26, 50, 14,
+    184, 176, 216, 219, 112, 225, 205, 44, 106, 17, 47, 135, 58, 222, 99, 6, 242, 207, 13, 82,
+    243, 22, 201, 224, 175, 87, 137, 16, 224, 80, 59, 134, 11, 41, 212, 30, 34, 91, 173, 103,
+    89, 16, 94, 228, 43, 132, 38, 175, 198, 36, 44, 104, 133, 175, 83, 43, 220, 97, 116, 248,
+    13, 0, 130, 194, 212, 157, 4, 196, 217, 137, 213, 216, 77, 43, 97, 198, 239, 109, 140, 113,
+    36, 50, 80, 239, 153, 78, 254, 141, 25, 199, 23, 114, 129, 153, 204, 9, 71, 224, 66, 80,
+    220, 71, 89, 198, 245, 210, 215, 51, 143, 89, 166, 31, 162, 245, 172, 111, 199, 77, 44, 148,
+    200, 1, 254, 12, 227, 188, 8, 196, 96, 16, 103, 178, 136, 187, 12, 25, 179, 68, 94, 144,
+    136, 156, 60, 50, 22, 180, 67, 79, 54, 8, 145, 58, 254, 76, 113, 232, 165, 129, 137, 5, 171,
+    19, 13, 248, 193, 65, 235, 225, 200, 165, 146, 18, 162, 36, 135, 238, 69, 19, 162, 150, 244,
+    197, 122, 152, 3, 251, 38, 31, 109, 110, 189, 164, 227, 30, 78, 75, 50, 17, 52, 37, 141,
+    151, 136, 27, 239, 49, 239, 14, 112, 65, 199, 217, 42, 228, 8, 3, 217, 17, 211, 233, 215,
+    20, 211, 142, 12, 91, 1, 230, 132, 141, 181, 69, 125, 132, 36, 49, 80, 196, 148, 91, 3, 113,
+    73, 165, 41, 182, 217, 205, 6, 105, 14, 32, 177, 4, 48, 155, 199, 140, 40, 112, 45, 216,
+    174, 55, 184, 216, 200, 26, 94, 166, 132, 152, 113, 170, 60, 189, 21, 2, 194, 27, 87, 232,
+    146, 41, 2, 199, 136, 212, 125, 165, 227, 237, 6, 182, 138, 63, 214, 113, 92, 162, 187, 9,
+    110, 255, 5, 205, 127, 110, 228,
+];
+
+fn all(mut from: impl Read) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let whole = from.read_to_end(&mut out).is_ok();
+    (out, whole)
+}
+
+#[test]
+fn fixed_and_dynamic_codes_are_read() {
+    assert_eq!(all(ZlibDecoder::new(&FIXED)), (b"hello hello hello".to_vec(), true));
+    assert_eq!(all(DeflateDecoder::new(&FIXED[2..])), (b"hello hello hello".to_vec(), true));
+    // The checksum at the end tells whether every byte is right.
+    let (text, whole) = all(ZlibDecoder::new(&DYNAMIC));
+    assert!(whole && text.len() == 3300);
+    assert!(text.starts_with(b"The quick brown fox jumps over the lazy dog. The quick"));
+}
+
+#[test]
+fn streams_cut_off_or_damaged_give_what_comes_before() {
+    let (text, _) = all(ZlibDecoder::new(&DYNAMIC));
+    for cut in 0..DYNAMIC.len() {
+        let (part, whole) = all(ZlibDecoder::new(&DYNAMIC[..cut]));
+        assert!(!whole && text.starts_with(&part));
+    }
+    // Whatever one byte is changed to, reading ends.
+    for at in 2..DYNAMIC.len() {
+        for change in [1, 0x10, 0xff] {
+            let mut damaged = DYNAMIC;
+            damaged[at] ^= change;
+            let (part, _) = all(ZlibDecoder::new(&damaged).take(1 << 20));
+            assert!(part.len() < 1 << 20);
+        }
+    }
+    let mut wrong = FIXED;
+    wrong[FIXED.len() - 1] ^= 1;
+    assert_eq!(all(ZlibDecoder::new(&wrong)), (b"hello hello hello".to_vec(), false));
+}
+
+#[test]
+fn what_is_written_is_read_back_across_the_window() {
+    let bytes: Vec<u8> = (0..200_000u32).map(|n| (n.wrapping_mul(n) >> 7) as u8).collect();
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&bytes).unwrap();
+    assert_eq!(all(ZlibDecoder::new(&encoder.finish().unwrap())), (bytes.clone(), true));
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&bytes).unwrap();
+    let stream = encoder.finish().unwrap();
+    assert!(stream.len() < bytes.len());
+    let (some, whole) = all(DeflateDecoder::new(&stream).take(70_000));
+    assert!(whole && some == bytes[..70_000]);
+}
+
+#[test]
+fn gzip_members_follow_one_another_and_keep_their_names() {
+    let gzip = |bytes: &[u8], name: &str| {
+        let builder = GzBuilder::new().filename(name);
+        let mut encoder = builder.write(Vec::new(), Compression::default());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    };
+    let mut file = gzip(b"one, ", "a.txt");
+    file.extend_from_slice(&gzip(b"two", "b.txt"));
+    let decoder = MultiGzDecoder::new(&file);
+    assert_eq!(decoder.header().unwrap().filename(), Some(b"a.txt".as_slice()));
+    assert_eq!(all(decoder), (b"one, two".to_vec(), true));
+    assert_eq!(all(MultiGzDecoder::new(&file[..file.len() - 1])), (b"one, two".to_vec(), false));
+    assert_eq!(all(MultiGzDecoder::new(b"not gzip")), (Vec::new(), false));
+}
