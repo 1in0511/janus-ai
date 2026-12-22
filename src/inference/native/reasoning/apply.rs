@@ -19,10 +19,22 @@ pub(crate) fn thinks_quietly(settings: &Settings, api: Api) -> bool {
         && profile.select(settings.reasoning.get(&settings.model).copied()) != ReasoningEffort::Off
 }
 
+/// Whether to ask for thinking between tool calls, which Anthropic's models that take a
+/// thinking budget do only then. Other services may refuse what they do not know.
+pub(crate) fn interleaves(settings: &Settings) -> bool {
+    reqwest::Url::parse(&settings.base_url)
+        .is_ok_and(|url| url.host_str() == Some("api.anthropic.com"))
+        && super::profile(settings).is_some_and(|profile| {
+            profile.kind == ReasoningKind::AnthropicBudget
+                && profile.select(settings.reasoning.get(&settings.model).copied())
+                    != ReasoningEffort::Off
+        })
+}
+
 /// Whether the round in progress began with an answer that calls a tool without
 /// beginning with Claude's thinking. The round starts after the last message from the
-/// user that is more than tool results, and is one turn to Claude: it thinks only at its
-/// start, so later answers of the round call tools without thinking first.
+/// user that is more than tool results, and is one turn to Claude, whose thinking has to be
+/// at its start: later answers of the round may call tools without thinking first.
 fn unsigned_tool_round(body: &Value) -> bool {
     let Some(messages) = body["messages"].as_array() else {
         return false;
@@ -75,7 +87,7 @@ pub(crate) fn requested_output(settings: &Settings) -> Option<u32> {
             return None;
         }
         match profile.kind {
-            AnthropicAdaptive => Some(super::ANTHROPIC_MAX_TOKENS),
+            AnthropicAdaptive | ThinkingEffort | EffortOnly => Some(super::ANTHROPIC_MAX_TOKENS),
             AnthropicBudget => Some(
                 (profile.budget_tokens(effort, settings) + super::ANTHROPIC_REPLY_TOKENS)
                     .min(super::ANTHROPIC_MAX_TOKENS),
@@ -169,14 +181,20 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
                 json!({"max_tokens":profile.budget_tokens(effort, settings)})
             }
         }
-        // `reasoning_effort` has no "on": a level stands for it, as LM Studio takes any.
-        EffortOnly => {
-            body["reasoning_effort"] = json!(if effort == ReasoningEffort::On {
-                ReasoningEffort::Medium.value()
-            } else {
-                effort.value()
-            })
+        // In Anthropic's format other vendors read the level where Anthropic does, and
+        // their thinking counts toward `max_tokens` too.
+        EffortOnly | ThinkingEffort if api == Api::Anthropic => {
+            if off || profile.kind == ThinkingEffort {
+                body["thinking"] = json!({"type":if off {"disabled"} else {"enabled"}});
+            }
+            if !off {
+                body["output_config"] = json!({"effort":graded(effort)});
+                if settings.max_output_tokens.is_none() {
+                    body["max_tokens"] = json!(super::ANTHROPIC_MAX_TOKENS);
+                }
+            }
         }
+        EffortOnly => body["reasoning_effort"] = json!(graded(effort)),
         ThinkingEffort | ThinkingToggle => {
             body["thinking"] = json!({"type":if off {"disabled"} else {"enabled"}});
             if profile.kind == ThinkingEffort && !off {
@@ -227,6 +245,27 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
         // A custom gateway may use OpenAI's wire format for a Claude/Gemini model.
         // Do not send a native-only control through an unrelated protocol.
         _ => {}
+    }
+    // Unless asked to keep it, these are not shown what they thought before the last
+    // message from the user, and what the service has cached of the prompt is lost.
+    if !off && api == Api::Chat {
+        if settings.moonshot() && settings.names(&["kimi-k2.6", "kimi-k2.7"]) {
+            if let Some(thinking) = body.get_mut("thinking") {
+                thinking["keep"] = json!("all");
+            }
+        } else if settings.dashscope() && settings.names(&["qwen3.6", "qwen3.7", "kimi-k2.6"]) {
+            body["preserve_thinking"] = json!(true);
+        }
+    }
+}
+
+/// The level as a word for a model that takes no "on": one stands for it, as LM Studio
+/// takes any.
+fn graded(effort: ReasoningEffort) -> &'static str {
+    if effort == ReasoningEffort::On {
+        ReasoningEffort::Medium.value()
+    } else {
+        effort.value()
     }
 }
 

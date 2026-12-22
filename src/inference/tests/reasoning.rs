@@ -156,7 +156,7 @@ fn heartbeat_only_stream_times_out_but_active_reasoning_can_keep_generating() {
     }
 }
 
-/// What a request to a service with Claude's protocol ends with when it streams
+/// What a request to a service with Anthropic's protocol ends with when it streams
 /// `events`, each a pause apart, and gives up after a second without progress; and
 /// whether the reader was told that the model is thinking though nothing shows it.
 fn paced_claude(events: Vec<Value>) -> (Result<String, String>, bool) {

@@ -89,6 +89,20 @@ impl ModelService {
                     })
             })
     }
+    /// Alibaba's DashScope, in any of its regions, which has controls of its own for the
+    /// models it hosts.
+    pub(crate) fn dashscope(&self) -> bool {
+        self.provider == Provider::Qwen || self.base_url.contains("dashscope")
+    }
+    /// Whether the model is one of `names`, whatever surrounds them.
+    pub(crate) fn names(&self, names: &[&str]) -> bool {
+        let model = self.model.to_ascii_lowercase();
+        names.iter().any(|name| model.contains(name))
+    }
+    /// Moonshot's own service.
+    pub(crate) fn moonshot(&self) -> bool {
+        self.provider == Provider::Moonshot || self.base_url.contains("://api.moonshot.")
+    }
     pub(crate) fn api(&self) -> Api {
         let protocol = self.protocol();
         match protocol {
@@ -143,8 +157,8 @@ fn azure(host: &str) -> bool {
 }
 
 /// OpenAI's models that Chat Completions does not have, the pro ones, or refuses tools
-/// while they think, which is every one from GPT-5.4 on. Going by the name, which a
-/// deployment at Azure usually shares with its model.
+/// while they think, which all the later ones are. Going by the name, which a deployment
+/// at Azure usually shares with its model.
 fn wants_responses(model: &str) -> bool {
     let model = model.to_ascii_lowercase();
     let name = model.rsplit('/').next().unwrap_or(&model);

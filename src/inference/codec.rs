@@ -3,6 +3,7 @@ use super::{Result, native, transport};
 use crate::domain::Settings;
 use crate::inference::wire_types::{Complete, Event, Framing, WireRequest};
 use native::model::{Api, ApiProtocol, ModelService};
+use native::reasoning::ReasoningEffort;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -50,10 +51,7 @@ impl Codec {
             .ok()
             .and_then(|refusals| refusals.get(&session_key).copied())
             .unwrap_or_default();
-        if refused.output {
-            connection.default_output = None;
-        }
-        connection.wants_thinking = refused.bare;
+        refused.heed(&mut connection);
         Ok(Self {
             api,
             retried: false,
@@ -158,6 +156,7 @@ impl Codec {
             thinking,
             bare,
             display: request.body.pointer("/thinking/display").is_some(),
+            level: level(&request.body),
         };
         self.state = json!({"api":self.api,"retried":self.retried});
         self.framing = request.framing;
@@ -247,6 +246,7 @@ impl Codec {
             display: self.refused.display || self.sent.display && refuses_field(&detail, "display"),
             // A service that will not have an answer back without the thinking behind it.
             bare: self.refused.bare || self.sent.bare && asks_for(&detail, "reasoning_content"),
+            level: self.other_level(status, &detail).or(self.refused.level),
             // A limit the service will not take, one that with the request exceeds the
             // model's window, a rate limit counting it or a balance that cannot cover
             // it, is left to the service's own default.
@@ -265,10 +265,7 @@ impl Codec {
         };
         if matches!(status, 400 | 402 | 413 | 422) && refused != self.refused {
             self.refused = refused;
-            if refused.output {
-                self.connection.default_output = None;
-            }
-            self.connection.wants_thinking = refused.bare;
+            refused.heed(&mut self.connection);
             return self.request(settings, body).map(Some);
         }
         let unsupported = matches!(status, 404 | 405 | 501)
@@ -290,6 +287,43 @@ impl Codec {
         };
         self.retried = true;
         self.request(settings, body).map(Some)
+    }
+    /// What to ask for in place of the thinking level a refusal is about: the nearest of
+    /// the levels it names, or else of the others the model is offered. A service that
+    /// does not know the field is no longer sent one.
+    fn other_level(&self, status: u16, detail: &str) -> Option<Level> {
+        let asked = self.sent.level?;
+        // A model that takes tools while it thinks only in OpenAI's other format minds
+        // neither the level nor its field.
+        if super::errors::names_responses(status, detail) {
+            return None;
+        }
+        let about = |part: &str| {
+            [
+                "effort",
+                "thinking level",
+                "thinking_level",
+                "thinkinglevel",
+            ]
+            .iter()
+            .any(|name| part.contains(name))
+        };
+        let taken = levels_taken(detail);
+        if !taken.is_empty() {
+            return (!taken.contains(&asked) && (about(detail) || levels(detail).contains(&asked)))
+                .then(|| Level::Of(asked.nearest(&taken).unwrap_or(taken[0])));
+        }
+        let part = parts(detail)
+            .find(|part| refuses(part, about) || about(part) && part.contains("invalid"))?;
+        let named = levels(part);
+        if named.is_empty() {
+            return Some(Level::Unknown);
+        }
+        let mut others = native::reasoning::profile(&self.connection)?.levels;
+        others.retain(|level| *level != asked);
+        named
+            .contains(&asked)
+            .then(|| asked.nearest(&others).map(Level::Of))?
     }
     /// Whether the model may think for long before anything arrives.
     pub(super) fn thinks_quietly(&self) -> bool {
@@ -437,6 +471,35 @@ struct Refused {
     display: bool,
     /// Earlier replies handed back without the thinking behind them.
     bare: bool,
+    /// The thinking level, and what to ask for in its place.
+    level: Option<Level>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Level {
+    Of(ReasoningEffort),
+    /// The service does not know the field.
+    Unknown,
+}
+
+impl Refused {
+    /// Makes a connection ask for what its service takes.
+    fn heed(self, connection: &mut ModelService) {
+        if self.output {
+            connection.default_output = None;
+        }
+        connection.wants_thinking = self.bare;
+        if let Some(level) = self.level
+            && let Some(mut profile) = native::reasoning::profile(connection)
+        {
+            profile.levels = match level {
+                Level::Of(level) => vec![level],
+                Level::Unknown => Vec::new(),
+            };
+            let model = connection.model.clone();
+            connection.reasoning_profiles.insert(model, profile);
+        }
+    }
 }
 
 /// The optional fields a request carried.
@@ -447,6 +510,63 @@ struct Sent {
     /// An earlier reply went without the thinking behind it.
     bare: bool,
     display: bool,
+    level: Option<ReasoningEffort>,
+}
+
+/// The thinking level a request asks for, wherever its format has it.
+fn level(body: &Value) -> Option<ReasoningEffort> {
+    [
+        "/reasoning_effort",
+        "/reasoning/effort",
+        "/output_config/effort",
+        "/generationConfig/thinkingConfig/thinkingLevel",
+        "/think",
+    ]
+    .iter()
+    .find_map(|path| body.pointer(path)?.as_str())
+    .and_then(ReasoningEffort::named)
+}
+
+/// The levels an error says a service takes: "Supported values are: 'low' and 'high'",
+/// "expected one of `low`, `high`".
+fn levels_taken(detail: &str) -> Vec<ReasoningEffort> {
+    const LISTING: [&str; 10] = [
+        "supported values",
+        "supported levels",
+        "supported efforts",
+        "valid values",
+        "allowed values",
+        "expected",
+        "must be",
+        "should be",
+        "仅支持",
+        "可选值",
+    ];
+    const BETWEEN: [&str; 7] = ["are", "is", "one", "of", "the", "following", "either"];
+    LISTING
+        .iter()
+        .flat_map(|listing| detail.match_indices(listing))
+        .map(|(at, listing)| {
+            let list = &detail[at + listing.len()..];
+            let end = list.find(['.', '\n', '。']).unwrap_or(list.len());
+            words(&list[..end])
+                .skip_while(|word| BETWEEN.contains(word))
+                .filter(|word| !matches!(*word, "and" | "or"))
+                .map_while(ReasoningEffort::named)
+                .collect::<Vec<_>>()
+        })
+        .find(|levels| !levels.is_empty())
+        .unwrap_or_default()
+}
+
+/// The levels a text names.
+fn levels(text: &str) -> Vec<ReasoningEffort> {
+    words(text).filter_map(ReasoningEffort::named).collect()
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|word| !word.is_empty())
 }
 
 /// Whether an error refuses `field` as one the service does not know, in the part of
@@ -459,13 +579,14 @@ fn refuses_field(detail: &str, field: &str) -> bool {
 }
 
 fn refuses(detail: &str, names: impl Fn(&str) -> bool) -> bool {
-    const REFUSING: [&str; 12] = [
+    const REFUSING: [&str; 13] = [
         "extra",
         "not permitted",
         "unknown",
         "unrecognized",
         "unsupported",
-        "not supported",
+        "not support",
+        "not enabled",
         "not allowed",
         "unexpected",
         "不支持",

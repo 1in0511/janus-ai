@@ -1,15 +1,18 @@
 pub(crate) use crate::domain::settings::{
     ReasoningBudget, ReasoningEffort, ReasoningKind, ReasoningProfile,
 };
-use crate::inference::native::model::ModelService;
+use crate::inference::native::model::{Api, ModelService};
 impl ReasoningEffort {
+    /// The tokens a level stands for where a model takes a budget, as Google maps the
+    /// levels of OpenAI's format to the budgets of its own models.
     pub(crate) fn budget(self) -> u32 {
         match self {
             Self::Off => 0,
             Self::Minimal => 512,
             Self::Low => 1024,
-            Self::Medium => 4096,
-            _ => 8192,
+            Self::Medium => 8192,
+            Self::High => 24_576,
+            _ => 32_768,
         }
     }
 }
@@ -54,10 +57,16 @@ impl ReasoningProfile {
             .unwrap_or(u32::MAX);
         let tokens = effort.budget().max(min).min(max.max(min));
         if self.kind == ReasoningKind::AnthropicBudget {
-            // Thinking counts against max_tokens. A limit the user set leaves at least
-            // 1024 tokens for the reply; without one, max_tokens grows to fit the budget.
+            // Thinking counts against max_tokens. A limit the user set leaves the reply its
+            // room, or at least 1024 tokens where the limit is small; without one,
+            // max_tokens grows to fit the budget.
             match service.max_output_tokens {
-                Some(max) => tokens.min(max.saturating_sub(1024)).max(1024),
+                Some(max) => tokens
+                    .min(
+                        max.saturating_sub(ANTHROPIC_REPLY_TOKENS)
+                            .max(max.saturating_sub(1024).min(ANTHROPIC_REPLY_TOKENS)),
+                    )
+                    .max(1024),
                 None => tokens.clamp(1024, ANTHROPIC_MAX_TOKENS - ANTHROPIC_REPLY_TOKENS),
             }
         } else {
@@ -65,7 +74,11 @@ impl ReasoningProfile {
         }
     }
 
-    pub(crate) fn native_field(&self, effort: ReasoningEffort) -> &'static str {
+    pub(crate) fn native_field(
+        &self,
+        effort: ReasoningEffort,
+        service: &ModelService,
+    ) -> &'static str {
         use ReasoningKind::*;
         if effort == ReasoningEffort::Off {
             match self.kind {
@@ -80,6 +93,9 @@ impl ReasoningProfile {
         }
         match self.kind {
             Extension => "reasoning",
+            ThinkingEffort | EffortOnly if service.api() == Api::Anthropic => {
+                "output_config.effort"
+            }
             OpenAi | ThinkingEffort | EffortOnly | QwenEffort => "reasoning_effort",
             OpenRouter => "reasoning.effort",
             OpenRouterBudget => "reasoning.max_tokens",

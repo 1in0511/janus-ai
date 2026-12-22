@@ -16,7 +16,7 @@ pub(crate) fn auth(service: &ModelService, api: Api) -> Auth {
                     Some("api.minimax.io" | "api.minimax.chat" | "api.minimaxi.com")
                 )
             });
-    match api {
+    let mut auth = match api {
         Api::Anthropic => Auth {
             header: if minimax {
                 "authorization"
@@ -33,7 +33,14 @@ pub(crate) fn auth(service: &ModelService, api: Api) -> Auth {
             headers: Default::default(),
         },
         _ => Auth::default(),
+    };
+    if api == Api::Anthropic && reasoning::apply::interleaves(service) {
+        auth.headers.insert(
+            "anthropic-beta".into(),
+            "interleaved-thinking-2025-05-14".into(),
+        );
     }
+    auth
 }
 pub(crate) fn path(service: &ModelService, api: Api, suffix: &str) -> String {
     let url = reqwest::Url::parse(&service.base_url).ok();
@@ -676,7 +683,7 @@ fn mark_cache_tail(messages: &mut Value) {
 }
 
 /// Whether the service refuses, while the model thinks, a conversation in which an answer
-/// comes without the thinking behind it, as DeepSeek and Kimi do.
+/// comes without the thinking behind it, as two of the vendors do.
 fn wants_thinking(service: &ModelService) -> bool {
     service.wants_thinking
         || matches!(service.provider, Provider::DeepSeek | Provider::Moonshot)

@@ -50,7 +50,7 @@ fn reasoning_parameters_follow_the_provider_and_model_not_a_universal_field() {
             Effort::Medium,
             Api::Anthropic,
             "/thinking/budget_tokens",
-            json!(4096),
+            json!(8192),
         ),
         (
             Provider::Gemini,
@@ -82,7 +82,7 @@ fn reasoning_parameters_follow_the_provider_and_model_not_a_universal_field() {
             Effort::High,
             Api::Chat,
             "/thinking_budget",
-            json!(8192),
+            json!(24_576),
         ),
         (
             Provider::Qwen,
@@ -139,6 +139,78 @@ fn reasoning_parameters_follow_the_provider_and_model_not_a_universal_field() {
         assert_eq!(body.pointer(path), Some(&expected), "{provider:?} {model}");
         if matches!(model, "kimi-k3.1-pro" | "glm-5.3") {
             assert!(body.get("thinking").is_none());
+        }
+    }
+}
+
+#[test]
+fn other_vendors_models_are_told_how_to_think_in_claude_s_format_where_claude_is() {
+    let body = |base_url: &str, model: &str, effort| {
+        let mut settings = configured(Provider::OpenAi, model, effort);
+        settings.base_url = base_url.into();
+        assert_eq!(support::wire_api(&settings), Api::Anthropic, "{base_url}");
+        let field = ReasoningProfile::for_service(&settings)
+            .unwrap()
+            .field(effort)
+            .to_owned();
+        (request_body(&settings, &[], Api::Anthropic), field)
+    };
+    for (base_url, model, effort, thinking, level) in [
+        (
+            "https://api.deepseek.com/anthropic",
+            "deepseek-v4-pro",
+            Effort::Max,
+            Some("enabled"),
+            Some("max"),
+        ),
+        (
+            "https://api.deepseek.com/anthropic",
+            "deepseek-v4-pro",
+            Effort::Off,
+            Some("disabled"),
+            None,
+        ),
+        (
+            "https://api.moonshot.ai/anthropic",
+            "kimi-k3",
+            Effort::Low,
+            None,
+            Some("low"),
+        ),
+        (
+            "https://api.z.ai/api/anthropic",
+            "glm-5.3",
+            Effort::High,
+            None,
+            Some("high"),
+        ),
+    ] {
+        let (body, field) = body(base_url, model, effort);
+        assert_eq!(body["thinking"]["type"].as_str(), thinking, "{body}");
+        assert_eq!(body["output_config"]["effort"].as_str(), level, "{body}");
+        assert!(body.get("reasoning_effort").is_none(), "{body}");
+        // The menu names the field that is sent.
+        let named = if level.is_some() {
+            "output_config.effort"
+        } else {
+            "thinking.type"
+        };
+        assert_eq!(field, named, "{model}");
+        // Thinking counts toward the limit, which would cut the reply off at 8192.
+        assert_eq!(body["max_tokens"] == 32_000, level.is_some(), "{body}");
+    }
+    // DashScope takes a budget there as Anthropic does, not its own fields.
+    let dashscope = "https://dashscope.aliyuncs.com/apps/anthropic";
+    for (effort, thinking) in [(Effort::Low, "enabled"), (Effort::Off, "disabled")] {
+        let (body, _) = body(dashscope, "qwen3.7-plus", effort);
+        assert_eq!(body["thinking"]["type"], thinking, "{body}");
+        assert_eq!(
+            body["thinking"]["budget_tokens"].as_u64(),
+            (effort != Effort::Off).then_some(1024),
+            "{body}"
+        );
+        for field in ["enable_thinking", "thinking_budget"] {
+            assert!(body.get(field).is_none(), "{body}");
         }
     }
 }
@@ -488,6 +560,216 @@ fn a_model_starts_at_the_level_its_vendor_recommends_for_agent_work() {
 }
 
 #[test]
+fn only_the_levels_a_model_takes_are_offered() {
+    use Effort::*;
+    for (provider, model, levels) in [
+        (
+            Provider::OpenAi,
+            "gpt-5.5-pro",
+            &[Medium, High, Xhigh] as &[_],
+        ),
+        (
+            Provider::OpenAi,
+            "gpt-5.4-pro-2026-03-05",
+            &[Medium, High, Xhigh],
+        ),
+        (
+            Provider::OpenAi,
+            "gpt-5.6-terra",
+            &[Off, Low, Medium, High, Xhigh, Max],
+        ),
+        (
+            Provider::OpenAi,
+            "gpt-6-sol",
+            &[Off, Low, Medium, High, Xhigh, Max],
+        ),
+        (
+            Provider::OpenAi,
+            "gpt-6-astra",
+            &[Low, Medium, High, Xhigh, Max],
+        ),
+        (
+            Provider::OpenAi,
+            "gpt-6.2-sol",
+            &[Low, Medium, High, Xhigh, Max],
+        ),
+        (Provider::Zai, "glm-5.4", &[Low, High, Max]),
+        (
+            Provider::MiniMax,
+            "MiniMax-M4",
+            &[Low, Medium, High, Xhigh, Max],
+        ),
+    ] {
+        let mut settings = configured(provider, model, Low);
+        settings.base_url = provider.base_url().into();
+        let profile = ReasoningProfile::for_service(&settings).unwrap();
+        assert_eq!(profile.levels, levels, "{model}");
+    }
+}
+
+#[test]
+fn a_refused_level_is_replaced_by_the_nearest_the_service_takes() {
+    use Effort::*;
+    let chat = "/reasoning_effort";
+    let responses = "/reasoning/effort";
+    let claude = "/output_config/effort";
+    let gemini = "/generationConfig/thinkingConfig/thinkingLevel";
+    for (model, asked, api, refusal, path, sent) in [
+        (
+            "gpt-5.5",
+            Low,
+            Api::Chat,
+            "Unsupported value: 'reasoning_effort' does not support 'low' with this model. Supported values are: 'medium'.",
+            chat,
+            Some("medium"),
+        ),
+        // Only the level is named.
+        (
+            "gpt-5.5",
+            Low,
+            Api::Responses,
+            "Unsupported value: 'low' is not supported with the 'gpt-5.5' model. Supported values are: 'medium', 'high', and 'xhigh'.",
+            responses,
+            Some("medium"),
+        ),
+        (
+            "gpt-5.5",
+            Off,
+            Api::Chat,
+            "Invalid reasoning_effort: none. Valid values are: high, low, medium",
+            chat,
+            Some("low"),
+        ),
+        (
+            "deepseek-v4-pro",
+            Max,
+            Api::Chat,
+            "reasoning_effort: unknown variant `max`, expected one of `low`, `medium`, `high`",
+            chat,
+            Some("high"),
+        ),
+        (
+            "claude-opus-5-5",
+            Xhigh,
+            Api::Anthropic,
+            "output_config.effort: Input should be 'low', 'medium', 'high' or 'max'",
+            claude,
+            Some("max"),
+        ),
+        // Without a list, the nearest of the others the model is offered.
+        (
+            "gemini-3-flash-preview",
+            Minimal,
+            Api::Gemini,
+            "Thinking level MINIMAL is not supported for this model. Please retry with other thinking level.",
+            gemini,
+            Some("LOW"),
+        ),
+        // A field the service does not know is no longer sent.
+        (
+            "gpt-5.5",
+            Medium,
+            Api::Chat,
+            "Unrecognized request argument supplied: reasoning_effort",
+            chat,
+            None,
+        ),
+    ] {
+        let provider = match api {
+            Api::Anthropic => Provider::Anthropic,
+            Api::Gemini => Provider::Gemini,
+            _ => Provider::OpenAi,
+        };
+        let mut settings = configured(provider, model, asked);
+        settings.base_url = "https://levels.example/v1".into();
+        set_protocol(&mut settings, api);
+        let body = crate::inference::protocol::request_body(&settings, &[]);
+        let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+        let first = codec.request(&settings, &body).unwrap().body;
+        assert!(first.pointer(path).is_some(), "{first}");
+        let resent = codec
+            .retry(&settings, &body, 400, refusal)
+            .unwrap()
+            .expect(refusal)
+            .body;
+        assert_eq!(
+            resent.pointer(path).and_then(Value::as_str),
+            sent,
+            "{resent}"
+        );
+        // Refused again in the same words, there is nothing else to try.
+        assert!(
+            codec
+                .retry(&settings, &body, 400, refusal)
+                .unwrap()
+                .is_none(),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn a_level_the_service_takes_is_not_given_up_for_a_complaint_about_something_else() {
+    let settings = {
+        let mut settings = configured(Provider::OpenAi, "gpt-5.5", Effort::High);
+        settings.base_url = "https://levels.example/v1".into();
+        settings
+    };
+    let body = crate::inference::protocol::request_body(&settings, &[]);
+    for refusal in [
+        "The request is too large for the high load at the moment",
+        "tools[3].parameters: 'high' is not one of the allowed keywords",
+        "reasoning_effort must be one of 'low', 'medium', 'high' when set",
+        "Reasoning effort high used up the output, raise the limit",
+    ] {
+        let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+        codec.request(&settings, &body).unwrap();
+        assert!(
+            codec
+                .retry(&settings, &body, 400, refusal)
+                .unwrap()
+                .is_none(),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn the_level_a_service_takes_is_remembered_for_the_next_requests() {
+    let refusal = r#"{"error":{"message":"Unsupported value: 'reasoning_effort' does not support 'low' with this model. Supported values are: 'high'.","type":"invalid_request_error","param":"reasoning_effort","code":"unsupported_value"}}"#;
+    let answer =
+        r#"{"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}"#;
+    let (mut settings, server) = scripted_service(vec![
+        ("400 Bad Request", "application/json", refusal),
+        ("200 OK", "application/json", answer),
+        ("200 OK", "application/json", answer),
+    ]);
+    settings.model = "gpt-5.5".into();
+    settings.reasoning.insert("gpt-5.5".into(), Effort::Low);
+    set_protocol(&mut settings, Api::Chat);
+    for _ in 0..2 {
+        run_request(stream_chat(
+            &settings,
+            &[Message::text(Role::User, "question")],
+            |_| {},
+            |_| {},
+        ))
+        .unwrap();
+    }
+    let levels: Vec<String> = server
+        .join()
+        .unwrap()
+        .iter()
+        .map(|request| {
+            let body: Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            body["reasoning_effort"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(levels, ["low", "high", "high"]);
+}
+
+#[test]
 fn a_level_that_is_not_offered_becomes_the_nearest_that_is() {
     use Effort::*;
     let selected = |levels: &[Effort], default, chosen: Option<Effort>| {
@@ -534,16 +816,125 @@ fn missing_choices_use_the_recommended_level_while_internal_requests_can_omit_co
 fn a_claude_thinking_budget_leaves_the_reply_its_own_room() {
     // Without a limit set, max_tokens holds the budget plus room for the reply, so a
     // high budget no longer squeezes the answer and its tool calls into 1024 tokens.
-    let settings = configured(Provider::Anthropic, "claude-sonnet-4-5", Effort::High);
+    let settings = configured(Provider::Anthropic, "claude-sonnet-4-5", Effort::Medium);
     let body = request_body(&settings, &[], Api::Anthropic);
     assert_eq!(body["thinking"]["budget_tokens"], 8192);
     assert_eq!(body["max_tokens"], 8192 + 8192);
-    // A limit the user set is kept, and the budget fits inside it.
-    let mut limited = settings;
-    limited.max_output_tokens = Some(6000);
-    let body = request_body(&limited, &[], Api::Anthropic);
-    assert_eq!(body["max_tokens"], 6000);
-    assert_eq!(body["thinking"]["budget_tokens"], 6000 - 1024);
+    // Enough for complex work at the highest level, within what every model takes.
+    let mut settings = configured(Provider::Anthropic, "claude-sonnet-4-5", Effort::High);
+    let body = request_body(&settings, &[], Api::Anthropic);
+    assert_eq!(body["thinking"]["budget_tokens"], 32_000 - 8192);
+    assert_eq!(body["max_tokens"], 32_000);
+    // A limit the user set is kept, and the budget fits inside it: beside the room of a
+    // reply, or at least 1024 tokens where the limit is small.
+    for (limit, budget) in [(20_000, 20_000 - 8192), (10_000, 8192), (6000, 6000 - 1024)] {
+        settings.max_output_tokens = Some(limit);
+        let body = request_body(&settings, &[], Api::Anthropic);
+        assert_eq!(body["max_tokens"], limit);
+        assert_eq!(body["thinking"]["budget_tokens"], budget, "{limit}");
+    }
+}
+
+#[test]
+fn claude_with_a_thinking_budget_is_asked_to_think_between_tool_calls_too() {
+    let beta = |base_url: &str, model: &str, effort| {
+        let mut settings = configured(Provider::Anthropic, model, effort);
+        settings.base_url = base_url.into();
+        let codec = crate::inference::codec::Codec::new(&settings).unwrap();
+        codec.describe()["auth"]["headers"]["anthropic-beta"].clone()
+    };
+    let claude = Provider::Anthropic.base_url();
+    assert_eq!(
+        beta(claude, "claude-haiku-4-5", Effort::High),
+        "interleaved-thinking-2025-05-14"
+    );
+    // Not where it does not think, does so unasked, or the service may not know it.
+    for (base_url, model, effort) in [
+        (claude, "claude-haiku-4-5", Effort::Off),
+        (claude, "claude-opus-5-6", Effort::High),
+        (
+            "https://gateway.example/v1",
+            "claude-haiku-4-5",
+            Effort::High,
+        ),
+    ] {
+        assert!(
+            beta(base_url, model, effort).is_null(),
+            "{base_url} {model} {effort:?}"
+        );
+    }
+}
+
+#[test]
+fn kimi_and_qwen_are_asked_to_keep_what_they_thought_earlier() {
+    let body = |provider: Provider, base_url: &str, model: &str, effort| {
+        let mut settings = configured(provider, model, effort);
+        settings.base_url = base_url.into();
+        request_body(&settings, &[], Api::Chat)
+    };
+    let kimi = Provider::Moonshot.base_url();
+    for (base_url, model, effort, thinking) in [
+        (
+            kimi,
+            "kimi-k2.6",
+            Effort::On,
+            json!({"type":"enabled","keep":"all"}),
+        ),
+        (kimi, "kimi-k2.6", Effort::Off, json!({"type":"disabled"})),
+        // It cannot be told not to think.
+        (
+            kimi,
+            "kimi-k2.7-code",
+            Effort::Off,
+            json!({"type":"enabled","keep":"all"}),
+        ),
+        // Another host may not know the field.
+        (
+            "https://gateway.example/v1",
+            "kimi-k2.6",
+            Effort::On,
+            json!({"type":"enabled"}),
+        ),
+    ] {
+        let body = body(Provider::OpenAi, base_url, model, effort);
+        assert_eq!(body["thinking"], thinking, "{base_url} {model}");
+    }
+    let qwen = |model: &str, effort| body(Provider::Qwen, Provider::Qwen.base_url(), model, effort);
+    let kept = qwen("qwen3.7-plus", Effort::High);
+    assert_eq!(kept["preserve_thinking"], true, "{kept}");
+    assert_eq!(kept["thinking_budget"], 24_576, "{kept}");
+    let off = qwen("qwen3.7-plus", Effort::Off);
+    assert!(off.get("preserve_thinking").is_none(), "{off}");
+}
+
+#[test]
+fn models_at_dashscope_that_take_a_level_are_sent_one_and_no_budget() {
+    for (model, effort, enabled, level) in [
+        ("qwen3.8-max", Effort::Xhigh, Some(true), "xhigh"),
+        ("qwen3.8-flash", Effort::Low, Some(true), "low"),
+        ("qwen4-max", Effort::High, Some(true), "high"),
+        ("glm-5.4", Effort::Max, None, "max"),
+    ] {
+        let settings = configured(Provider::Qwen, model, effort);
+        let body = request_body(&settings, &[], Api::Chat);
+        assert_eq!(body["reasoning_effort"], level, "{model}: {body}");
+        assert_eq!(
+            body["enable_thinking"].as_bool(),
+            enabled,
+            "{model}: {body}"
+        );
+        assert!(body.get("thinking_budget").is_none(), "{model}: {body}");
+    }
+    // In Anthropic's format only the latest is said to take one.
+    let mut settings = configured(Provider::Qwen, "qwen4-max", Effort::Xhigh);
+    settings.base_url = "https://dashscope-intl.aliyuncs.com/apps/anthropic".into();
+    set_protocol(&mut settings, Api::Anthropic);
+    let body = request_body(&settings, &[], Api::Anthropic);
+    assert_eq!(body["output_config"]["effort"], "xhigh", "{body}");
+    settings.model = "qwen3.8-max".into();
+    let body = request_body(&settings, &[], Api::Anthropic);
+    assert!(body["thinking"]["budget_tokens"].is_number(), "{body}");
+    assert!(body.get("output_config").is_none(), "{body}");
 }
 
 #[test]

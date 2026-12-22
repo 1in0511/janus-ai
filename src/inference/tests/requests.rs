@@ -304,7 +304,7 @@ fn only_a_complaint_about_the_thinking_itself_takes_it_out() {
 #[test]
 fn a_service_that_asks_for_the_thinking_behind_every_answer_is_given_it() {
     let reply = r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"answered"},"finish_reason":"stop"}]}"#;
-    // How DeepSeek and Kimi say it.
+    // How two vendors say it.
     let complaints = [
         r#"{"error":{"message":"The `reasoning_content` in the thinking mode must be passed back to the API.","type":"invalid_request_error"}}"#,
         r#"{"error":{"message":"thinking is enabled but reasoning_content is missing in assistant tool call message at index 1","type":"invalid_request_error"}}"#,

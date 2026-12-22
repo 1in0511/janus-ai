@@ -44,7 +44,7 @@ pub(crate) fn catalog(settings: &ModelService, model: &Value) -> Option<Reasonin
                 return None;
             }
         }
-        _ if settings.provider == Provider::Qwen || settings.base_url.contains("dashscope.") => {
+        _ if settings.dashscope() => {
             if effort.is_some() {
                 QwenEffort
             } else if budget.is_some() {
@@ -90,7 +90,7 @@ pub(crate) fn present(mut profile: ReasoningProfile, service: &ModelService) -> 
             (
                 effort,
                 crate::domain::settings::ReasoningControl {
-                    field: profile.native_field(effort).into(),
+                    field: profile.native_field(effort, service).into(),
                     value: profile.native_value(effort, service),
                     label: profile.native_label(effort, service),
                 },

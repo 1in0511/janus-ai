@@ -29,6 +29,17 @@ impl ReasoningEffort {
         }
     }
 
+    /// The level a service calls by `word`, whatever its case.
+    pub(crate) fn named(word: &str) -> Option<Self> {
+        use ReasoningEffort::*;
+        if word.eq_ignore_ascii_case("off") {
+            return Some(Off);
+        }
+        [Off, Minimal, Low, Medium, High, Xhigh, Max]
+            .into_iter()
+            .find(|level| word.eq_ignore_ascii_case(level.value()))
+    }
+
     /// The one of `levels` nearest to this one, the higher of two as near. Thinking is
     /// turned off only for who chose that, and "on" is no level others are near to.
     pub(crate) fn nearest(self, levels: &[Self]) -> Option<Self> {
