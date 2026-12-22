@@ -192,6 +192,12 @@ pub(crate) fn request(
         } else {
             (vec![], None)
         };
+        // A service may have answered earlier rounds in the other of OpenAI's formats: only
+        // what was written in this one goes back. Responses items carry a type, and a Chat
+        // message does not.
+        if matches!(api, Api::Chat | Api::Responses) {
+            opaque.retain(|item| item["type"].is_string() == (api == Api::Responses));
+        }
         match api {
             Api::Chat => {
                 if content

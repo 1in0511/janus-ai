@@ -337,7 +337,8 @@ async fn attempt_turn(
         let explained = |status: u16, mut error: String| {
             let hint = first_hint
                 .clone()
-                .or_else(|| super::errors::picture_hint(settings, &body, status, &error));
+                .or_else(|| super::errors::picture_hint(settings, &body, status, &error))
+                .or_else(|| super::errors::protocol_hint(settings, status, &error));
             if let Some(hint) = hint {
                 error.push('\n');
                 error.push_str(&hint);

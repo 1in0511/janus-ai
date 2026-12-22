@@ -75,8 +75,16 @@ impl ModelService {
                     .is_some_and(|mut parts| parts.any(|part| part == "openai"))
         })
     }
+    /// OpenAI itself, also at the address of one of its regions or of a private link to
+    /// it, as `eu.api.openai.com`.
     pub(crate) fn official_openai(&self) -> bool {
-        self.provider == Provider::OpenAi && self.base_url.starts_with(Provider::OpenAi.base_url())
+        self.provider == Provider::OpenAi
+            && reqwest::Url::parse(&self.base_url).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.host_str().is_some_and(|host| {
+                        host == "api.openai.com" || host.ends_with(".api.openai.com")
+                    })
+            })
     }
     pub(crate) fn api(&self) -> Api {
         let protocol = self.protocol();
@@ -103,6 +111,7 @@ impl ModelService {
                 Api::Ollama
             }
             _ if self.model.to_ascii_lowercase().contains("codex") => Api::Responses,
+            _ if azure(&host) && wants_responses(&self.model) => Api::Responses,
             _ => Api::Chat,
         }
     }
@@ -117,6 +126,38 @@ impl ModelService {
         };
         service
     }
+}
+
+/// Azure's addresses for OpenAI's models.
+fn azure(host: &str) -> bool {
+    [
+        ".openai.azure.com",
+        ".services.ai.azure.com",
+        ".cognitiveservices.azure.com",
+    ]
+    .iter()
+    .any(|suffix| host.ends_with(suffix))
+}
+
+/// OpenAI's models that Chat Completions does not have, the pro ones, or refuses tools
+/// while they think, which is every one from GPT-5.4 on. Going by the name, which a
+/// deployment at Azure usually shares with its model.
+fn wants_responses(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    let name = model.rsplit('/').next().unwrap_or(&model);
+    let pro = name.split('-').any(|part| part == "pro");
+    if name.starts_with("o1-") || name.starts_with("o3-") {
+        return pro;
+    }
+    let Some(version) = name.strip_prefix("gpt-") else {
+        return false;
+    };
+    let number = version.split('-').next().unwrap_or(version);
+    let (major, minor) = number.split_once('.').unwrap_or((number, "0"));
+    let (Ok(major), Ok(minor)) = (major.parse::<u32>(), minor.parse::<u32>()) else {
+        return false;
+    };
+    (major, minor) >= (5, 4) || major == 5 && pro
 }
 
 /// An address a service gives for Claude's format beside its own, as MiniMax's

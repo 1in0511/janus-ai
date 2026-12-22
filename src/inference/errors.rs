@@ -265,6 +265,36 @@ pub(super) fn picture_hint(
     })
 }
 
+/// Whether a refusal says the request belongs to the other of OpenAI's formats, as for a
+/// model that takes tools while it thinks only there.
+pub(super) fn names_responses(status: u16, error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    matches!(status, 400 | 404 | 405 | 422 | 501)
+        && ["v1/responses", "responses api"]
+            .iter()
+            .any(|name| error.contains(name))
+}
+
+/// A note for a request that belongs to OpenAI's Responses API and did not get there: the
+/// protocol set for the service keeps Janus from it, or the service does not have it.
+pub(super) fn protocol_hint(
+    settings: &crate::domain::Settings,
+    status: u16,
+    error: &str,
+) -> Option<String> {
+    use crate::domain::settings::ApiProtocol;
+    names_responses(status, error).then(|| match settings.protocol {
+        ApiProtocol::Auto => t!(
+            "这个模型需要 Responses 接口，而此服务没有提供：请关闭思考，或换一个模型或服务后重试。",
+            "This model needs the Responses API, which this service does not have: turn thinking off, or pick another model or service, then retry."
+        ),
+        _ => t!(
+            "这个模型需要 Responses 接口：请在“设置 → 模型服务”中把“API 协议”改为“自动”或“Responses”后重试。",
+            "This model needs the Responses API: set API protocol to Auto or Responses under Settings → Model services, then retry."
+        ),
+    }.into())
+}
+
 /// A hint for a 404 from an address with no version in its path, as when `/v1` was left
 /// off an OpenAI-compatible base URL.
 fn missing_version(url: &reqwest::Url) -> Option<&'static str> {

@@ -204,6 +204,19 @@ impl Codec {
         status: u16,
         error: &str,
     ) -> Result<Option<WireRequest>> {
+        let pinned = self.connection.protocol != ApiProtocol::Auto;
+        // A model that takes tools while it thinks only through the other of OpenAI's
+        // formats. Before anything else is made of the refusal, as it may also name a
+        // field, such as the thinking level.
+        if self.api == Api::Chat
+            && !pinned
+            && !self.retried
+            && super::errors::names_responses(status, error)
+        {
+            self.api = Api::Responses;
+            self.retried = true;
+            return self.request(settings, body).map(Some);
+        }
         let detail = error.to_ascii_lowercase();
         // OpenAI streams o3 and the GPT-5 models, and summarizes their thinking, only for
         // verified organizations, and refuses the request otherwise; the same request
@@ -246,7 +259,6 @@ impl Codec {
             }
             return self.request(settings, body).map(Some);
         }
-        let pinned = self.connection.protocol != ApiProtocol::Auto;
         let unsupported = matches!(status, 404 | 405 | 501)
             || [
                 "endpoint not supported",

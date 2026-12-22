@@ -552,6 +552,157 @@ fn unsupported_chat_endpoint_falls_back_once_and_remembers_responses_for_followu
     );
 }
 
+/// How a service refuses a model that takes tools while it thinks only in OpenAI's other
+/// format.
+const ONLY_RESPONSES: &str = r#"{"error":{"message":"Function tools with reasoning_effort are not supported for gpt-5.4 in /v1/chat/completions. Please use /v1/responses instead.","type":"invalid_request_error","param":"reasoning_effort"}}"#;
+
+#[test]
+fn a_model_that_needs_the_responses_api_is_asked_there_once_the_service_says_so() {
+    let reply = |text: &str| {
+        json!({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}]})
+            .to_string()
+    };
+    let (first, second) = (reply("first reply"), reply("second reply"));
+    let (mut settings, server) = scripted_service(vec![
+        ("400 Bad Request", "application/json", ONLY_RESPONSES),
+        ("200 OK", "application/json", &first),
+        ("200 OK", "application/json", &second),
+    ]);
+    settings.model = "gpt-5.4".into();
+    for expected in ["first reply", "second reply"] {
+        let mut answer = String::new();
+        run_request(stream_chat(
+            &settings,
+            &[Message::text(Role::User, "question")],
+            |text| answer.push_str(&text),
+            |_| {},
+        ))
+        .unwrap();
+        assert_eq!(answer, expected);
+    }
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("POST /v1/chat/completions HTTP/1.1"));
+    for request in &requests[1..] {
+        assert!(
+            request.starts_with("POST /v1/responses HTTP/1.1"),
+            "{request}"
+        );
+        let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        // The thinking level was not what the service minded.
+        assert!(body["reasoning"]["effort"].is_string(), "{body}");
+    }
+}
+
+#[test]
+fn a_model_that_needs_the_responses_api_and_cannot_get_it_says_what_to_change() {
+    let ask = |settings: &Settings| {
+        run_request(stream_chat(
+            settings,
+            &[Message::text(Role::User, "question")],
+            |_| {},
+            |_| {},
+        ))
+        .unwrap_err()
+    };
+    // Chosen in Settings, the protocol is kept.
+    let (mut settings, server) = service("400 Bad Request", ONLY_RESPONSES, 1);
+    settings.model = "gpt-5.4".into();
+    set_protocol(&mut settings, crate::inference::Api::Chat);
+    let error = ask(&settings);
+    assert!(
+        error.contains("Please use /v1/responses") && error.contains("API 协议"),
+        "{error}"
+    );
+    server.join().unwrap();
+    // A gateway may not have it.
+    let (mut settings, server) = scripted_service(vec![
+        ("400 Bad Request", "application/json", ONLY_RESPONSES),
+        ("404 Not Found", "application/json", "{}"),
+    ]);
+    settings.model = "gpt-5.4".into();
+    let error = ask(&settings);
+    assert!(
+        error.contains("Please use /v1/responses") && error.contains("关闭思考"),
+        "{error}"
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn a_round_written_in_one_of_openai_s_formats_goes_back_in_the_other_without_its_own_blocks() {
+    use crate::domain::transcript::{RecordedCall, RecordedTurn, Replay};
+    use crate::inference::Api;
+    let mut settings = Settings::default();
+    settings.connection.base_url = "https://gateway.example/v1".into();
+    settings.connection.model = "both-formats-fixture".into();
+    let round = |output: Value| {
+        let mut message = Message::text(Role::Assistant, "");
+        message.replay = Some(Replay {
+            turn: RecordedTurn {
+                origin: Some(crate::inference::protocol::origin(&settings)),
+                text: "Reading it.".into(),
+                calls: vec![RecordedCall {
+                    index: 0,
+                    id: "call_1".into(),
+                    name: "read_file".into(),
+                    arguments: r#"{"path":"a"}"#.into(),
+                }],
+                output: vec![json!({"janus_provider_output":output})],
+                reasoning: None,
+            },
+            results: vec!["contents".into()],
+        });
+        [Message::text(Role::User, "goal"), message]
+    };
+    let chat = round(
+        json!([{"role":"assistant","content":"Reading it.","reasoning_details":[{"type":"reasoning.text","text":"x"}],"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a\"}"}}]}]),
+    );
+    let responses = round(json!([
+        {"type":"reasoning","id":"rs_1","encrypted_content":"sealed","summary":[]},
+        {"type":"function_call","id":"fc_1","call_id":"call_1","name":"read_file","arguments":"{\"path\":\"a\"}"}
+    ]));
+    let types = |body: &Value| -> Vec<String> {
+        body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["type"].as_str().unwrap_or("none").to_owned())
+            .collect()
+    };
+    let body = request_body(&settings, &chat, Api::Responses);
+    assert_eq!(
+        types(&body),
+        [
+            "message",
+            "message",
+            "function_call",
+            "function_call_output"
+        ],
+        "{body}"
+    );
+    let body = request_body(&settings, &responses, Api::Responses);
+    assert_eq!(
+        types(&body),
+        [
+            "message",
+            "reasoning",
+            "function_call",
+            "function_call_output"
+        ],
+        "{body}"
+    );
+    let body = request_body(&settings, &responses, Api::Chat);
+    let answer = &body["messages"][1];
+    assert!(answer.get("type").is_none(), "{answer}");
+    assert!(answer.get("encrypted_content").is_none(), "{answer}");
+    assert_eq!(answer["tool_calls"][0]["id"], "call_1");
+    let body = request_body(&settings, &chat, Api::Chat);
+    assert!(
+        body["messages"][1]["reasoning_details"].is_array(),
+        "{body}"
+    );
+}
+
 #[test]
 fn server_errors_keep_the_remote_reason_redact_credentials_and_do_not_retry_blindly() {
     let (mut settings, server) = service(

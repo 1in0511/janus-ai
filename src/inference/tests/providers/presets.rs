@@ -338,6 +338,72 @@ fn openai_at_another_address_is_a_gateway_with_the_old_custom_behaviour() {
 }
 
 #[test]
+fn openai_keeps_its_protocol_at_its_regional_addresses_and_azure_uses_it_for_models_that_need_it() {
+    let api = |base_url: &str, model: &str| {
+        let mut settings = support::codec_settings(Api::Native);
+        settings.provider = Provider::OpenAi;
+        settings.base_url = base_url.into();
+        settings.model = model.into();
+        support::wire_api(&settings)
+    };
+    for base_url in [
+        "https://eu.api.openai.com/v1",
+        "https://us.api.openai.com/v1/",
+        "https://westeurope.privatelink.api.openai.com/v1",
+    ] {
+        assert_eq!(api(base_url, "gpt-4.1"), Api::Responses, "{base_url}");
+    }
+    // A name that only looks like OpenAI's is a gateway, which is asked in the format
+    // every gateway knows, whatever the model.
+    for base_url in [
+        "https://api.openai.com.example/v1",
+        "https://notapi.openai.com.example/v1",
+        "https://gateway.example/v1",
+    ] {
+        assert_eq!(api(base_url, "gpt-5.4"), Api::Chat, "{base_url}");
+    }
+    for base_url in [
+        "https://fixture.openai.azure.com/openai/v1",
+        "https://fixture.services.ai.azure.com/openai/v1/",
+        "https://fixture.cognitiveservices.azure.com/openai/v1",
+    ] {
+        for model in [
+            "gpt-5.4",
+            "gpt-5.4-mini",
+            "gpt-5.5-2026-04-23",
+            "GPT-5.6-sol",
+            "gpt-6-luna",
+            "gpt-6.1-terra",
+            "gpt-5-pro",
+            "gpt-5.2-pro",
+            "o3-pro",
+            "gpt-5.3-codex",
+        ] {
+            assert_eq!(api(base_url, model), Api::Responses, "{base_url} {model}");
+        }
+        for model in [
+            "gpt-5",
+            "gpt-5-mini",
+            "gpt-5.1",
+            "gpt-5.2",
+            "gpt-4.1",
+            "gpt-oss-120b",
+            "o3-mini",
+            "o3-production",
+            "team-deployment",
+        ] {
+            assert_eq!(api(base_url, model), Api::Chat, "{base_url} {model}");
+        }
+    }
+    // A protocol chosen in Settings stays.
+    let mut settings = support::codec_settings(Api::Chat);
+    settings.provider = Provider::OpenAi;
+    settings.base_url = "https://fixture.openai.azure.com/openai/v1".into();
+    settings.model = "gpt-5.4".into();
+    assert_eq!(support::wire_api(&settings), Api::Chat);
+}
+
+#[test]
 fn openai_and_xai_send_reasoning_back_encrypted_and_others_are_not_asked() {
     let tools = json!([{"type":"function","function":{"name":"read_file","description":"Read","parameters":{"type":"object","properties":{}}}}]);
     for (provider, asked) in [
