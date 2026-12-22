@@ -440,3 +440,73 @@ fn arguments_claude_wrote_wrong_reach_it_as_an_error_and_never_run() {
     assert!(said.contains("error") && said.contains("JSON"), "{said}");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_declined_request_says_what_it_is_about_and_what_to_do() {
+    let explained = "It could enable cyber harm.";
+    for (details, said, unsaid) in [
+        (
+            json!({"type":"refusal","category":"cyber","explanation":explained}),
+            vec!["网络安全", "换一个模型", explained],
+            "null",
+        ),
+        (
+            json!({"type":"refusal","category":null,"explanation":null}),
+            vec!["换一个模型"],
+            "null",
+        ),
+        (Value::Null, vec!["换一个模型"], "null"),
+        (
+            json!({"type":"refusal","category":"a_later_one"}),
+            vec!["a_later_one", "换一个模型"],
+            "null",
+        ),
+        // No other model is asked to write out its thinking either.
+        (
+            json!({"type":"refusal","category":"reasoning_extraction"}),
+            vec!["思考过程"],
+            "换一个模型",
+        ),
+    ] {
+        for streaming in [true, false] {
+            let call = json!({"type":"tool_use","id":"toolu-1","name":"write_file","input":{"path":"native.txt","content":"bad"}});
+            let reply = if streaming {
+                sse(&[
+                    json!({"type":"message_start","message":{"usage":{"input_tokens":23,"output_tokens":0}}}),
+                    json!({"type":"content_block_start","index":0,"content_block":call}),
+                    json!({"type":"content_block_stop","index":0}),
+                    json!({"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":details},"usage":{"output_tokens":31}}),
+                    json!({"type":"message_stop"}),
+                ])
+            } else {
+                json!({"content":[call],"stop_reason":"refusal","stop_details":details}).to_string()
+            };
+            let (mut settings, server) = scripted_service(vec![(
+                "200 OK",
+                if streaming {
+                    "text/event-stream\r\nrequest-id: req_fixture"
+                } else {
+                    "application/json\r\nrequest-id: req_fixture"
+                },
+                &reply,
+            )]);
+            settings.provider = Provider::Anthropic;
+            settings.model = "claude-fixture".into();
+            let error = run_request(crate::inference::request_round(
+                &settings,
+                || json!({"messages":[{"role":"user","content":"hi"}],"stream":streaming}),
+                |_| {},
+                |_| {},
+            ))
+            .err()
+            .unwrap();
+            for words in &said {
+                assert!(error.contains(words), "{details}: {error}");
+            }
+            assert!(!error.contains(unsaid), "{details}: {error}");
+            assert!(error.contains("req_fixture"), "{error}");
+            // The same model would decline it again.
+            assert_eq!(server.join().unwrap().len(), 1);
+        }
+    }
+}

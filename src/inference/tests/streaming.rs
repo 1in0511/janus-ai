@@ -285,13 +285,22 @@ fn a_request_too_long_said_inside_the_stream_is_marked_for_refitting() {
 }
 
 #[test]
-fn a_malformed_gemini_call_is_an_answer_to_ask_for_again() {
-    let mut decoder = Decoder::new(crate::inference::Api::Gemini);
-    decoder
-        .feed(b"data: {\"candidates\":[{\"content\":{\"parts\":[]},\"finishReason\":\"MALFORMED_FUNCTION_CALL\"}]}\n\n")
-        .unwrap();
-    assert!(decoder.error.is_some());
-    assert!(decoder.error_unusable);
+fn an_answer_gemini_got_wrong_is_one_to_ask_for_again() {
+    for reason in [
+        "MALFORMED_FUNCTION_CALL",
+        "UNEXPECTED_TOOL_CALL",
+        "MALFORMED_RESPONSE",
+    ] {
+        let reply = json!({"candidates":[{"content":{"parts":[]},"finishReason":reason}]});
+        let mut decoder = Decoder::new(crate::inference::Api::Gemini);
+        decoder
+            .feed(format!("data: {reply}\n\n").as_bytes())
+            .unwrap();
+        assert!(decoder.error.is_some());
+        assert!(decoder.error_unusable, "{reason}");
+        let whole = decoder.convert_complete(reply).unwrap();
+        assert!(crate::inference::errors::unusable(&whole), "{reason}");
+    }
 }
 
 #[test]

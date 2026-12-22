@@ -206,6 +206,29 @@ impl Codec {
         }
         Ok(result)
     }
+    /// The request for the rest of a reply the service wrote only a part of, handing out
+    /// where to go on from, as Google's does with its longest: the same one again with that.
+    /// What was read so far stays, so that the rest is read as following it.
+    pub(super) fn rest(
+        &mut self,
+        settings: &Settings,
+        body: &Value,
+    ) -> Result<Option<WireRequest>> {
+        let Some(token) = self
+            .state
+            .get_mut("continuation")
+            .map(Value::take)
+            .filter(Value::is_string)
+        else {
+            return Ok(None);
+        };
+        let state = std::mem::take(&mut self.state);
+        let request = self.request(settings, body);
+        self.state = state;
+        let mut request = request?;
+        request.body["continuationToken"] = token;
+        Ok(Some(request))
+    }
     pub(super) fn retry(
         &mut self,
         settings: &Settings,

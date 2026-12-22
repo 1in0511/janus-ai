@@ -17,6 +17,8 @@ pub(super) struct Failure {
     /// refuses, a balance or quota used up, a model it does not have. Not tried again
     /// here, but on the next service that serves the model.
     pub elsewhere: bool,
+    /// The number the service has the request under.
+    pub request: Option<String>,
     /// What to use once asking again is done: a turn whose garbled tool arguments are
     /// marked, so the model is told of them instead of the request ending.
     pub fallback: Option<Fallback>,
@@ -73,6 +75,7 @@ impl Failure {
             delay: None,
             unusable: false,
             elsewhere: false,
+            request: None,
             fallback: None,
         }
     }
@@ -98,7 +101,24 @@ impl Failure {
             delay: advice.wait,
             unusable: false,
             elsewhere: matches!(status, 401..=404) || passing && !retryable,
+            request: None,
             fallback: None,
+        }
+    }
+    /// This failure, of the request the service has under the number `id`.
+    pub(super) fn numbered(mut self, id: Option<String>) -> Self {
+        self.request = id;
+        self
+    }
+    /// What the user is told, with that number.
+    pub(super) fn told(&self) -> String {
+        super::errors::numbered(self.message.clone(), self.request.as_deref())
+    }
+    /// What it says but for that number, which no two requests share.
+    pub(super) fn gist(&self) -> String {
+        match &self.request {
+            Some(id) => self.message.replace(id.as_str(), ""),
+            None => self.message.clone(),
         }
     }
     /// Out of credit, or a limit on what may be spent or used in a day, week or month
@@ -121,6 +141,7 @@ impl Failure {
             delay: None,
             unusable: false,
             elsewhere: false,
+            request: None,
             fallback: None,
         }
     }
@@ -133,6 +154,7 @@ impl From<String> for Failure {
             delay: None,
             unusable: false,
             elsewhere: false,
+            request: None,
             fallback: None,
         }
     }
@@ -144,7 +166,7 @@ impl From<&str> for Failure {
 }
 impl From<Failure> for String {
     fn from(error: Failure) -> Self {
-        error.message
+        error.told()
     }
 }
 pub(super) type Result<T> = std::result::Result<T, Failure>;

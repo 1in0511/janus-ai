@@ -1,9 +1,13 @@
-use crate::inference::{images, native::model::Api};
+use crate::inference::{endings, images, native::model::Api};
 use serde_json::{Value, json};
 /// A Responses reply stopped by its output limit, which goes on like any other reply cut
 /// off at that limit rather than failing.
 fn out_of_tokens(response: &Value) -> bool {
     response.pointer("/incomplete_details/reason") == Some(&json!("max_output_tokens"))
+}
+/// A Responses reply the service's content filter stopped.
+fn filtered(response: &Value) -> bool {
+    response.pointer("/incomplete_details/reason") == Some(&json!("content_filter"))
 }
 fn error(value: &Value) -> Option<Value> {
     if value["type"] == "response.incomplete" && out_of_tokens(&value["response"]) {
@@ -27,6 +31,9 @@ fn error(value: &Value) -> Option<Value> {
     }
     // The code and type come along, so a server error or rate limit is tried again.
     let failure = &value["response"]["error"];
+    if filtered(&value["response"]) {
+        return Some(json!({"message": endings::filtered("content_filter")}));
+    }
     let message = failure["message"]
         .as_str()
         .or_else(|| value["response"]["incomplete_details"]["reason"].as_str())
@@ -83,7 +90,8 @@ fn usage(api: Api, value: &Value) -> Value {
 }
 fn reason(api: Api, reason: &str) -> &str {
     match (api, reason) {
-        (Api::Anthropic, "max_tokens") | (Api::Gemini, "MAX_TOKENS") => "length",
+        // Google's service may write a long reply in parts, and says so where one ends.
+        (Api::Anthropic, "max_tokens") | (Api::Gemini, "MAX_TOKENS" | "CONTINUATION") => "length",
         (Api::Anthropic, "model_context_window_exceeded") => "context_window_exceeded",
         (Api::Anthropic, "tool_use") => "tool_calls",
         (Api::Anthropic, "refusal") => "content_filter",
@@ -235,6 +243,7 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
             let finish = match value["status"].as_str() {
                 Some("completed") => "completed",
                 Some("incomplete") if out_of_tokens(&value) => "length",
+                Some("incomplete") if filtered(&value) => "content_filter",
                 Some(s) => s,
                 None => "",
             };
@@ -269,10 +278,7 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
                 .pointer("/promptFeedback/blockReason")
                 .and_then(Value::as_str)
             {
-                return Err(tf!(
-                    "Gemini 拒绝了请求：{r}",
-                    "Gemini rejected the request: {r}"
-                ));
+                return Err(endings::blocked_by_gemini(r));
             }
             let blocks = candidate["content"]["parts"]
                 .as_array()
@@ -361,16 +367,13 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
         message["tool_calls"] = json!(calls);
     }
     let mut response = json!({"choices":[{"message":message,"finish_reason":if finish.is_empty(){Value::Null}else{json!(finish)}}],"usage":usage(api,&value)});
-    match (
-        api,
-        value
-            .pointer("/candidates/0/finishReason")
-            .and_then(Value::as_str),
-    ) {
-        (Api::Gemini, Some(reason)) if !matches!(reason, "STOP" | "MAX_TOKENS") => {
-            response["error"] = json!({"message":tf!("Gemini 中断了输出（{reason}），未执行本轮工具", "Gemini cut off the output ({reason}), so no tools were run this turn"),"code":gemini_code(reason)});
-        }
-        _ => {}
+    let failure = match api {
+        Api::Anthropic => refusal(&value),
+        Api::Gemini => gemini_failure(&value["candidates"][0]["finishReason"]),
+        _ => None,
+    };
+    if let Some(failure) = failure {
+        response["error"] = failure;
     }
     Ok(
         json!({"response":response,"done":!finish.is_empty() || api==Api::Responses && value["status"].is_null() && value["output"].is_array(),"opaque":opaque}),
@@ -593,6 +596,7 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                 if let Some(r) = value["delta"]["stop_reason"].as_str() {
                     finish = json!(reason(api, r));
                     state["finish"] = finish.clone();
+                    failure = refusal(&value["delta"]);
                 }
             }
             "message_stop" => {
@@ -606,10 +610,7 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                 .pointer("/promptFeedback/blockReason")
                 .and_then(Value::as_str)
             {
-                return Err(tf!(
-                    "Gemini 拒绝了请求：{r}",
-                    "Gemini rejected the request: {r}"
-                ));
+                return Err(endings::blocked_by_gemini(r));
             }
             let candidate = &value["candidates"][0];
             let mut texts = String::new();
@@ -661,15 +662,14 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                 delta["tool_calls"] = json!(calls);
                 finished = true;
             }
+            // Where to go on from, given as the reply is written.
+            if candidate["continuationToken"].is_string() {
+                state["continuation"] = candidate["continuationToken"].clone();
+            }
             if let Some(r) = candidate["finishReason"].as_str() {
-                if !matches!(r, "STOP" | "MAX_TOKENS") {
-                    failure = Some(json!({
-                        "message": tf!(
-                            "Gemini 中断了输出（{r}），未执行本轮工具",
-                            "Gemini cut off the output ({r}), so no tools were run this turn"
-                        ),
-                        "code": gemini_code(r),
-                    }));
+                failure = gemini_failure(&candidate["finishReason"]);
+                if r != "CONTINUATION" {
+                    state["continuation"] = Value::Null;
                 }
                 done = true;
                 finish = json!(reason(api, r));
@@ -845,13 +845,26 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
     )
 }
 
-/// The code an error Gemini's finish reason stands for gets: a malformed function call
-/// is an answer asking again may fix.
-fn gemini_code(reason: &str) -> Value {
-    match reason {
-        "MALFORMED_FUNCTION_CALL" => json!(crate::inference::errors::UNUSABLE),
-        _ => Value::Null,
-    }
+/// The error a reply Anthropic's service declined, or stopped partway, stands for.
+fn refusal(ended: &Value) -> Option<Value> {
+    (ended["stop_reason"] == "refusal")
+        .then(|| json!({"message": endings::refusal(&ended["stop_details"])}))
+}
+
+/// The error a finish reason of Google's stands for, unless the reply is whole or cut off
+/// at a limit. An answer the model got wrong is one that asking again may fix.
+fn gemini_failure(reason: &Value) -> Option<Value> {
+    let reason = reason.as_str()?;
+    let wrong = matches!(
+        reason,
+        "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL" | "MALFORMED_RESPONSE"
+    );
+    (!matches!(reason, "STOP" | "MAX_TOKENS" | "CONTINUATION")).then(|| {
+        json!({
+            "message": endings::stopped_by_gemini(reason),
+            "code": wrong.then_some(crate::inference::errors::UNUSABLE),
+        })
+    })
 }
 
 pub(crate) fn http_error(args: &Value) -> Value {

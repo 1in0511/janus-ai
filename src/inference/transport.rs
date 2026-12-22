@@ -322,7 +322,9 @@ pub(super) async fn send(request: reqwest::RequestBuilder) -> reqwest::Result<re
     let (client, request) = request.build_split();
     let request = request?;
     crate::trace::record(&request);
-    client.execute(request).await
+    let response = client.execute(request).await?;
+    crate::trace::answered(&response);
+    Ok(response)
 }
 
 pub(super) async fn send_chat_request(

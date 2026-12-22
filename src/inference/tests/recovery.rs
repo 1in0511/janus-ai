@@ -1005,3 +1005,81 @@ fn an_empty_answer_is_asked_for_once_more_and_used_up_quota_not_at_all() {
     assert!(result.is_ok_and(|turn| turn.calls.len() == 1));
     assert_eq!(requests, 2);
 }
+
+#[test]
+fn an_error_names_the_request_for_the_service_s_support() {
+    let refused = r#"{"error":{"message":"bad field"}}"#;
+    for (status, kind, body, id) in [
+        (
+            "400 Bad Request",
+            "application/json\r\nx-request-id: req-header",
+            refused,
+            "req-header",
+        ),
+        (
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"bad field"},"request_id":"req_body"}"#,
+            "req_body",
+        ),
+        (
+            "400 Bad Request",
+            "application/json\r\nx-request-id: req-said",
+            r#"{"error":{"message":"bad field, see req-said"}}"#,
+            "req-said",
+        ),
+        (
+            "200 OK",
+            "application/json\r\nrequest-id: req_whole",
+            refused,
+            "req_whole",
+        ),
+        (
+            "200 OK",
+            "text/event-stream\r\nrequest-id: req_stream",
+            "data: {\"error\":{\"message\":\"bad field\"}}\n\n",
+            "req_stream",
+        ),
+    ] {
+        let (mut settings, server) = scripted_service(vec![(status, kind, body)]);
+        settings.model = "numbered-fixture".into();
+        let error = run_request(crate::inference::request_round(
+            &settings,
+            || serde_json::json!({"messages":[],"stream":true}),
+            |_| {},
+            |_| {},
+        ))
+        .err()
+        .unwrap();
+        assert!(error.contains("bad field"), "{error}");
+        assert_eq!(error.matches(id).count(), 1, "{error}");
+        server.join().unwrap();
+    }
+
+    // One that comes again is told once, though each request has a number of its own.
+    let tries: Vec<_> = (0..super::super::recovery::ATTEMPTS)
+        .map(|n| {
+            (
+                format!("application/json\r\nx-request-id: req-{n}"),
+                format!(r#"{{"error":{{"message":"it failed, see req-{n}"}}}}"#),
+            )
+        })
+        .collect();
+    let (mut settings, server) = scripted_service(
+        tries
+            .iter()
+            .map(|(kind, body)| ("500 Internal Server Error", kind.as_str(), body.as_str()))
+            .collect(),
+    );
+    settings.model = "numbered-fixture".into();
+    let error = run_request(crate::inference::request_round(
+        &settings,
+        || serde_json::json!({"messages":[],"stream":true}),
+        |_| {},
+        |_| {},
+    ))
+    .err()
+    .unwrap();
+    assert_eq!(error.matches("it failed").count(), 1, "{error}");
+    server.join().unwrap();
+}

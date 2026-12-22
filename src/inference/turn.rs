@@ -70,8 +70,7 @@ pub(crate) async fn request_once(
             "The model request hit the total time limit"
         )
         .into()
-    })?
-    .map_err(|error| error.message)?
+    })??
     .whole()
 }
 
@@ -128,6 +127,9 @@ async fn recover(
     let coming = std::sync::atomic::AtomicBool::new(false);
     let mut last = String::new();
     let mut first = String::new();
+    // What the first failure said, and whether the last says the same.
+    let mut cause = String::new();
+    let mut same = true;
     let mut retries = 0;
     // A turn whose garbled tool arguments are marked, used should no later try go
     // through.
@@ -196,10 +198,12 @@ async fn recover(
                     return Ok(turn);
                 }
                 Err(error) => {
-                    last = error.message.clone();
+                    last = error.told();
                     if first.is_empty() {
                         first.clone_from(&last);
+                        cause = error.gist();
                     }
+                    same = cause == error.gist();
                     let shown = visible.swap(false, std::sync::atomic::Ordering::Relaxed);
                     if !coming.swap(false, std::sync::atomic::Ordering::Relaxed) {
                         lost += tried.elapsed();
@@ -288,7 +292,7 @@ async fn recover(
             }
         }
     }
-    if first == last {
+    if same {
         given_up(kept, last)
     } else {
         given_up(
@@ -336,6 +340,7 @@ async fn attempt_turn(
         let status = response.status();
         let refusal = super::errors::refusal(response, &Secrets::of(settings)).await;
         let (error, quota, advice) = (refusal.message, refusal.quota, refusal.advice);
+        let first_id = refusal.request;
         // Decided by the first refusal: another protocol tried after it may fail for
         // reasons of its own.
         let first_hint = super::errors::picture_hint(settings, &body, status.as_u16(), &error);
@@ -357,7 +362,8 @@ async fn attempt_turn(
                 explained(status.as_u16(), error),
                 advice,
             )
-            .out_of_quota(quota));
+            .out_of_quota(quota)
+            .numbered(first_id));
         };
         progress(TurnProgress::Requesting);
         response = super::transport::send_wire(&http, settings, &codec, wire).await?;
@@ -374,7 +380,8 @@ async fn attempt_turn(
                     explained(status.as_u16(), error),
                     advice,
                 )
-                .out_of_quota(quota));
+                .out_of_quota(quota)
+                .numbered(first_id));
             }
             let refusal = super::errors::refusal(response, &Secrets::of(settings)).await;
             if resent < 3
@@ -390,7 +397,8 @@ async fn attempt_turn(
                 explained(second, refusal.message),
                 refusal.advice,
             )
-            .out_of_quota(refusal.quota));
+            .out_of_quota(refusal.quota)
+            .numbered(refusal.request));
         }
     }
     progress(TurnProgress::Connected);
@@ -400,6 +408,7 @@ async fn attempt_turn(
     if super::errors::is_web_page(response.headers()) {
         return Err(super::errors::web_page_error(response).await.into());
     }
+    let mut id = super::errors::request_id(response.headers(), &Value::Null);
     let is_json = codec.framing == crate::inference::wire_types::Framing::Json
         || response
             .headers()
@@ -443,7 +452,7 @@ async fn attempt_turn(
                 message.push_str(super::errors::CONTEXT_LIMIT_TAG);
             }
             if super::errors::unusable(&value) {
-                return Err(super::recovery::Failure::unusable(message));
+                return Err(super::recovery::Failure::unusable(message).numbered(id));
             }
             return Err(super::recovery::Failure {
                 message,
@@ -451,11 +460,12 @@ async fn attempt_turn(
                 delay: None,
                 unusable: false,
                 elsewhere: false,
+                request: id,
                 fallback: None,
             });
         }
         if let Some(error) = decoder.error.take() {
-            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)));
+            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)).numbered(id));
         }
         if !decoder.done {
             return Err(t!(
@@ -579,10 +589,21 @@ async fn attempt_turn(
             activity_at = Instant::now();
         }
         if let Some(error) = decoder.error.take() {
-            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)));
+            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)).numbered(id));
         }
         if decoder.done {
-            break;
+            let Some(wire) = decoder.rest(settings, &body)? else {
+                break;
+            };
+            let next = super::transport::send_wire(&http, settings, decoder.codec(), wire).await?;
+            // Without the rest, the reply is one cut off at the output limit.
+            if !next.status().is_success() {
+                break;
+            }
+            response = next;
+            id = super::errors::request_id(response.headers(), &Value::Null);
+            decoder.read_on();
+            watch = StreamWatch::new(limits).quiet_start(quiet);
         }
     }
     if !decoder.done {
@@ -606,7 +627,7 @@ async fn attempt_turn(
             progress(TurnProgress::ReasoningFinished);
         }
         if let Some(error) = decoder.error.take() {
-            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)));
+            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)).numbered(id));
         }
     }
     if !decoder.done {
@@ -648,6 +669,10 @@ fn checked(mut turn: Turn, unchecked: bool) -> super::recovery::Result<Turn> {
         turn.finish_reason.as_deref(),
         Some("insufficient_system_resource" | "network_error" | "abort" | "error")
     );
+    let unknown = turn
+        .finish_reason
+        .as_deref()
+        .is_some_and(super::types::unknown_ending);
     let cut_off = turn.cut_off();
     if cut_off {
         turn.drop_unfinished();
@@ -682,7 +707,7 @@ fn checked(mut turn: Turn, unchecked: bool) -> super::recovery::Result<Turn> {
     turn.validate().map_err(|error| {
         if busy {
             super::recovery::Failure::transient(error)
-        } else if garbled {
+        } else if garbled || unknown {
             super::recovery::Failure::unusable(error)
         } else {
             error.into()
@@ -707,6 +732,7 @@ fn stream_failure(decoder: &Decoder, error: &str, secrets: &Secrets) -> super::r
         delay: None,
         unusable: false,
         elsewhere: false,
+        request: None,
         fallback: None,
     }
 }

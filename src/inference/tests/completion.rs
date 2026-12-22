@@ -478,3 +478,50 @@ fn a_service_without_a_model_list_lists_the_models_named_by_hand() {
     assert!(!models.verified);
     server.join().unwrap();
 }
+
+#[test]
+fn calls_of_a_reply_that_ended_for_an_unknown_reason_never_run() {
+    let reply = |reason: &str, message: Value| {
+        let value = json!({"choices":[{"delta":message,"finish_reason":reason}]});
+        format!("data: {value}\n\ndata: [DONE]\n\n")
+    };
+    let call = json!({
+        "index":0,"id":"write-1","type":"function",
+        "function":{"name":"write_file","arguments":json!({"path":"must-not-exist.txt","content":"unexpected"}).to_string()}
+    });
+    let odd = reply("schema_enforcement_failed", json!({"tool_calls":[call]}));
+    let root = crate::workspace::fixture();
+    let workspace = crate::workspace::Workspace::open(&root).unwrap();
+    let (mut settings, server) =
+        scripted_service(vec![("200 OK", "text/event-stream", odd.as_str()); 2]);
+    settings.model = "chat-interrupted-fixture".into();
+    let error = run_request(crate::agent::run(
+        &settings,
+        &[Message::text(Role::User, "写一个文件")],
+        &workspace,
+        |_| {},
+        |_| {},
+    ))
+    .unwrap_err();
+    assert!(error.contains("schema_enforcement_failed"), "{error}");
+    assert!(!root.join("must-not-exist.txt").exists());
+    // Asked for once more, as an answer that cannot be used.
+    assert_eq!(server.join().unwrap().len(), 2);
+    fs::remove_dir_all(root).unwrap();
+
+    // A reply that is only text stands, and one cut off is known by either name.
+    for (reason, cut_off) in [("something_new", false), ("max_tokens", true)] {
+        let text = reply(reason, json!({"content":"好的。"}));
+        let (mut settings, server) = scripted_service(vec![("200 OK", "text/event-stream", &text)]);
+        settings.model = "chat-interrupted-fixture".into();
+        let turn = run_request(crate::inference::request_round(
+            &settings,
+            || json!({"messages":[],"stream":true}),
+            |_| {},
+            |_| {},
+        ))
+        .unwrap();
+        assert_eq!((turn.text.as_str(), turn.cut_off()), ("好的。", cut_off));
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+}

@@ -8,6 +8,9 @@ pub(crate) struct TokenUsage {
     reasoning: Option<u64>,
     reasoning_separate: bool,
     total: Option<u64>,
+    /// Input that further requests for the rest of the same reply read again, and how much
+    /// of it was cached: paid for each time, and part of the conversation once.
+    again: (u64, u64),
 }
 
 impl TokenUsage {
@@ -40,6 +43,28 @@ impl TokenUsage {
         self.total = usage["total_tokens"].as_u64().or(self.total);
     }
 
+    /// The usage of a reply written in parts, of which `self` counts the ones before the
+    /// request that `rest` counts.
+    pub(super) fn then(self, rest: Self) -> Self {
+        let sum = |before: Option<u64>, after: Option<u64>| match (before, after) {
+            (Some(before), Some(after)) => Some(before.saturating_add(after)),
+            (before, after) => before.or(after),
+        };
+        let input = rest.input.unwrap_or(0);
+        Self {
+            output: sum(self.output, rest.output),
+            reasoning: sum(self.reasoning, rest.reasoning),
+            total: sum(self.total, rest.total),
+            again: (
+                self.again.0.saturating_add(input),
+                self.again
+                    .1
+                    .saturating_add(rest.cached.unwrap_or(0).min(input)),
+            ),
+            ..self
+        }
+    }
+
     /// The usage kept with a model step, when the service reported any.
     pub(crate) fn recorded(&self) -> Option<crate::domain::execution::Usage> {
         let output = self.output_context_tokens();
@@ -48,8 +73,12 @@ impl TokenUsage {
         }
         let input = self.input.unwrap_or(0);
         Some(crate::domain::execution::Usage {
-            input,
-            cached: self.cached.unwrap_or(0).min(input),
+            input: input.saturating_add(self.again.0),
+            cached: self
+                .cached
+                .unwrap_or(0)
+                .min(input)
+                .saturating_add(self.again.1),
             output: output.unwrap_or(0),
         })
     }

@@ -1,12 +1,23 @@
 //! The loop consumes only the SDK canonical message/delta contract.
 use super::{Decoder, Result};
 use serde_json::Value;
+
+/// A finish reason under the name it has in Chat Completions, where a gateway passed on the
+/// one Anthropic's or Google's format has for a reply cut off by its output limit.
+fn finish_reason(reason: &str) -> String {
+    match reason {
+        "max_tokens" | "MAX_TOKENS" | "max_output_tokens" => "length",
+        reason => reason,
+    }
+    .into()
+}
+
 impl Decoder {
     pub(super) fn capture_canonical_complete(&mut self, value: &Value) {
         self.finish_reason = value
             .pointer("/choices/0/finish_reason")
             .and_then(Value::as_str)
-            .map(str::to_owned);
+            .map(finish_reason);
         let message = &value["choices"][0]["message"];
         self.usage.capture(value);
         let bytes = self.reasoning.capture_complete(value);
@@ -38,7 +49,7 @@ impl Decoder {
             .and_then(Value::as_str)
             .filter(|reason| !reason.is_empty())
         {
-            self.finish_reason = Some(reason.into());
+            self.finish_reason = Some(finish_reason(reason));
         }
         let delta = &value["choices"][0]["delta"];
         self.usage.capture(value);

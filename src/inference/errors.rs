@@ -123,6 +123,29 @@ pub(super) fn unusable(value: &Value) -> bool {
 /// The code Janus gives an answer the model got wrong in a way asking again may fix.
 pub(crate) const UNUSABLE: &str = "malformed_function_call";
 
+/// The number a service gave a request, by which its support finds it: from a header, or
+/// from beside the error in the body.
+pub(crate) fn request_id(headers: &reqwest::header::HeaderMap, body: &Value) -> Option<String> {
+    ["request-id", "x-request-id"]
+        .into_iter()
+        .find_map(|name| headers.get(name)?.to_str().ok())
+        .or_else(|| body["request_id"].as_str())
+        .map(str::trim)
+        .filter(|id| {
+            (1..=128).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_graphic())
+        })
+        .map(str::to_owned)
+}
+
+/// An error with the number of the request it is about, unless the service names it in its
+/// own words.
+pub(super) fn numbered(mut message: String, id: Option<&str>) -> String {
+    if let Some(id) = id.filter(|id| !message.contains(*id)) {
+        message.push_str(&tf!("（请求编号 {id}）", " (request ID {id})"));
+    }
+    message
+}
+
 /// What must not appear in an error shown to the user: the API key, and the values of
 /// the service's own request headers, which may carry keys of their own.
 #[derive(Default)]
@@ -337,7 +360,8 @@ pub(super) fn other_region_hint(url: &reqwest::Url) -> Option<String> {
 }
 
 pub(super) async fn http_error(response: reqwest::Response, secrets: &Secrets) -> String {
-    refusal(response, secrets).await.message
+    let refusal = refusal(response, secrets).await;
+    numbered(refusal.message, refusal.request.as_deref())
 }
 
 /// What a service said when it refused a request.
@@ -347,6 +371,8 @@ pub(super) struct Refusal {
     /// trying again soon will not help.
     pub quota: bool,
     pub advice: super::recovery::Advice,
+    /// The number it has the request under.
+    pub request: Option<String>,
 }
 
 pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> Refusal {
@@ -358,6 +384,7 @@ pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> R
         .then(|| other_region_hint(response.url()))
         .flatten();
     let mut advice = super::recovery::Advice::of(response.headers());
+    let headers = response.headers().clone();
     let bytes = head(response).await;
     let body = String::from_utf8_lossy(&bytes);
     let raw = serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| {
@@ -449,6 +476,7 @@ pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> R
         message,
         quota,
         advice,
+        request: request_id(&headers, &raw),
     }
 }
 

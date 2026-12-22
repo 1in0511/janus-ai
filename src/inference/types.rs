@@ -196,8 +196,8 @@ impl Turn {
 
     pub(super) fn validate(mut self) -> Result<Self> {
         match self.finish_reason.as_deref() {
-            // Zhipu names it `model_context_window_exceeded`.
-            Some("context_window_exceeded" | "model_context_window_exceeded") => {
+            // Zhipu names it `model_context_window_exceeded`, and Mistral `model_length`.
+            Some("context_window_exceeded" | "model_context_window_exceeded" | "model_length") => {
                 return Err(tf!(
                     "模型上下文窗口超限（context_window_exceeded），未执行本轮工具。 {}",
                     "The model's context window was exceeded (context_window_exceeded), so no tools were run this turn. {}",
@@ -207,10 +207,11 @@ impl Turn {
             // Zhipu ends with `sensitive` where others say `content_filter`, and with
             // `network_error` for its own failures; vLLM and SGLang with `abort`, and
             // OpenRouter with `error`, where the request failed partway.
+            Some(reason @ ("content_filter" | "sensitive")) => {
+                return Err(super::endings::filtered(reason));
+            }
             Some(
-                reason @ ("content_filter"
-                | "sensitive"
-                | "insufficient_system_resource"
+                reason @ ("insufficient_system_resource"
                 | "network_error"
                 | "abort"
                 | "error"
@@ -232,6 +233,12 @@ impl Turn {
             }
             Some("function_call") => {
                 return Err(t!("模型返回了旧版 function_call，当前需要 tool_calls 格式，未执行本轮工具；请检查模型服务的工具调用兼容性。", "The model returned a legacy function_call but the tool_calls format is required, so no tools were run this turn; check the service's tool call compatibility.").into());
+            }
+            Some(reason)
+                if reason == "schema_enforcement_failed"
+                    || !self.calls.is_empty() && unknown_ending(reason) =>
+            {
+                return Err(super::endings::unknown(reason));
             }
             _ => {}
         }
@@ -263,6 +270,44 @@ impl Turn {
         }
         Ok(self)
     }
+}
+
+/// Whether a finish reason is neither one of a whole reply, under the names services give
+/// it, nor one `validate` explains. Such a reason may say that the calls must not run, as
+/// Anthropic's `schema_enforcement_failed` does.
+pub(super) fn unknown_ending(reason: &str) -> bool {
+    !matches!(
+        reason.to_ascii_lowercase().as_str(),
+        "" | "stop"
+            | "tool_calls"
+            | "tool_call"
+            | "tool_use"
+            | "end_turn"
+            | "stop_sequence"
+            | "completed"
+            | "complete"
+            | "eos"
+            | "eos_token"
+            | "end"
+            | "done"
+            | "length"
+            | "context_window_exceeded"
+            | "model_context_window_exceeded"
+            | "model_length"
+            | "content_filter"
+            | "sensitive"
+            | "insufficient_system_resource"
+            | "network_error"
+            | "abort"
+            | "error"
+            | "pause_turn"
+            | "incomplete"
+            | "failed"
+            | "cancelled"
+            | "queued"
+            | "in_progress"
+            | "function_call"
+    )
 }
 
 /// The tool-call markup a model printed as prose, by the name of its format. Models

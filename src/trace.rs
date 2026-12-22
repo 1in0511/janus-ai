@@ -23,6 +23,14 @@ pub(crate) fn event(event: impl FnOnce() -> serde_json::Value) {
     }
 }
 
+/// Note the answer to a request: its status, and the number the service's own logs have the
+/// request under.
+pub(crate) fn answered(response: &reqwest::Response) {
+    event(
+        || serde_json::json!({"event":"wire_response","invocation":INVOCATION.try_with(|v|*v).ok(),"status":response.status().as_u16(),"request_id":crate::inference::request_id(response.headers(),&serde_json::Value::Null)}),
+    );
+}
+
 /// Note a request about to be sent: its size, never its headers or body.
 pub(crate) fn record(request: &Request) {
     event(
