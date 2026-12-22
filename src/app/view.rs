@@ -730,11 +730,17 @@ impl JanusApp {
             settings::show_services_tab(context);
         }
         let info = self.data_info(context);
+        self.read_skills(context);
+        let knowledge = match &self.settings_skills {
+            Some(super::settings::Skills::Read(knowledge)) => Some(knowledge),
+            _ => None,
+        };
         let action = settings::show(
             context,
             &mut self.settings_draft,
             &self.connection_status,
             self.settings_workspace.as_mut(),
+            knowledge,
             &info,
             &self.updates.status,
         );

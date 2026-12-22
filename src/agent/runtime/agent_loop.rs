@@ -1221,7 +1221,7 @@ pub(super) async fn run(
     if !definitions.is_empty() {
         definitions.push(recall_definition());
     }
-    let tool_specs: Vec<Value> = definitions
+    let mut tool_specs: Vec<Value> = definitions
         .iter()
         .map(|d| json!({"type":"function","function":d}))
         .collect();
@@ -1254,6 +1254,7 @@ pub(super) async fn run(
     let mut scale = super::super::context::calibration(settings);
     for round in 1..=MAX_ROUNDS {
         let last = round == MAX_ROUNDS;
+        tools.next_round(&mut tool_specs);
         let body_for = |frame: &Frame, rounds: &[Round], folding: Folding| {
             let mut messages = render(frame, rounds, folding);
             if last {

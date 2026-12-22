@@ -657,6 +657,25 @@ impl SessionTools {
         }
         definitions
     }
+    /// Before each of a request's rounds: what the last one brought has been read when the
+    /// model makes its next calls, and a skill the last one made is on the list of tools,
+    /// where `load_skill` is offered from the first one on.
+    pub(crate) fn next_round(&self, specs: &mut Vec<Value>) {
+        let mut knowledge = self.0.knowledge.locked();
+        knowledge.next_round();
+        if let Some(definition) = knowledge.renewed().filter(|_| self.offered("load_skill")) {
+            let spec = json!({"type": "function", "function": definition});
+            let listed = |spec: &&mut Value| spec["function"]["name"] == "load_skill";
+            match specs.iter_mut().find(listed) {
+                Some(there) => *there = spec,
+                None => specs.push(spec),
+            }
+        }
+    }
+    /// What the user is told of the skills and rules this chat's requests came upon.
+    pub(crate) fn knowledge_warnings(&self) -> Vec<String> {
+        self.0.knowledge.locked().warnings.clone()
+    }
     pub(crate) fn waits_for_input(&self, name: &str) -> bool {
         catalog::behavior(name).is_some_and(|behavior| behavior.waiting_for_user)
     }
@@ -783,6 +802,35 @@ impl SessionTools {
                 Vec::new(),
             );
         }
+        // The rules of a folder that the model had not read when it made this call: one
+        // that only reads brings them along, and any other waits for them, before anyone
+        // is asked.
+        let mut rules = None;
+        if let Some(tool) = catalog::get(name) {
+            let checked = jsonschema::validator_for(&tool.parameters)
+                .map_err(|e| e.to_string())
+                .and_then(|schema| schema.validate(&args).map_err(|e| e.to_string()))
+                .and_then(|_| self.new_rules(name, &args));
+            match checked {
+                Ok(new) => rules = new,
+                Err(error) => return ToolResult::new(Err(error), Vec::new()),
+            }
+        }
+        let rules = match rules {
+            Some(rules) if !catalog::reads_only(name) => {
+                let mut paused = json!({
+                    "status": "instructions_loaded",
+                    "action_performed": false,
+                    "next_action": "Nothing was done yet: read the rules of its folder, then repeat the call, changed where they ask for it.",
+                });
+                match rules.is_empty() {
+                    true => paused["note"] = "They came with another call of this round.".into(),
+                    false => paused["folder_rules"] = rules.into(),
+                }
+                return ToolResult::new(Ok(paused), Vec::new());
+            }
+            rules => rules.unwrap_or_default(),
+        };
         if let Err(error) = self.approve(name, &args, local, interaction).await {
             return ToolResult::new(Err(error), Vec::new());
         }
@@ -818,7 +866,7 @@ impl SessionTools {
             result.image = image;
             return result;
         }
-        let Some(tool) = catalog::get(name) else {
+        if catalog::get(name).is_none() {
             return ToolResult::new(
                 Err(tf!(
                     "未知的工作区工具：{name}",
@@ -826,15 +874,6 @@ impl SessionTools {
                 )),
                 Vec::new(),
             );
-        };
-        let checked = jsonschema::validator_for(&tool.parameters)
-            .map_err(|e| e.to_string())
-            .and_then(|schema| schema.validate(&args).map_err(|e| e.to_string()))
-            .and_then(|_| self.scope(name, &args));
-        match checked {
-            Err(error) => return ToolResult::new(Err(error), Vec::new()),
-            Ok(Some(report)) => return ToolResult::new(Ok(report), Vec::new()),
-            Ok(None) => {}
         }
         if name == "fetch_url" {
             args[crate::workspace::tools::INSIDE] = local.into();
@@ -867,23 +906,23 @@ impl SessionTools {
             }
             let mut disabled = put_back;
             disabled.extend(self.sweep_git(true));
-            if !disabled.is_empty()
-                && let Ok(Value::Object(mut output)) = serde_json::from_str(&result.output)
-            {
-                output.insert(
-                        "git_settings_disabled".into(),
-                        json!({
-                            "items": disabled,
-                            "reason": "Git would run these whenever the user or an editor runs git here, outside Janus and without asking, so Janus commented them out or renamed them. Tell the user if the task needed them; they can re-enable them by hand.",
-                        }),
-                    );
-                result.output = Value::Object(output).to_string();
+            if !disabled.is_empty() {
+                result.add(
+                    "git_settings_disabled",
+                    json!({
+                        "items": disabled,
+                        "reason": "Git would run these whenever the user or an editor runs git here, outside Janus and without asking, so Janus commented them out or renamed them. Tell the user if the task needed them; they can re-enable them by hand.",
+                    }),
+                );
             }
+        }
+        if !rules.is_empty() {
+            result.add("folder_rules", rules.into());
         }
         result
     }
 
-    fn scope(&self, name: &str, args: &Value) -> Result<Option<Value>, String> {
+    fn new_rules(&self, name: &str, args: &Value) -> Result<Option<Vec<Value>>, String> {
         let scoped;
         let args = if name == "create_skill" {
             let name = args["name"]
@@ -898,7 +937,8 @@ impl SessionTools {
         } else {
             args
         };
-        self.0.knowledge.locked().scope(&self.0.workspace, args)
+        let mut knowledge = self.0.knowledge.locked();
+        knowledge.new_rules(&self.0.workspace, args)
     }
 
     async fn execute_host(

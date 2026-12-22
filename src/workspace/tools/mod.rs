@@ -73,6 +73,14 @@ impl ToolResult {
             image: None,
         }
     }
+
+    /// Adds a field to the result, which every tool gives as a JSON object.
+    pub(crate) fn add(&mut self, field: &str, value: Value) {
+        if let Ok(Value::Object(mut fields)) = serde_json::from_str(&self.output) {
+            fields.insert(field.into(), value);
+            self.output = Value::Object(fields).to_string();
+        }
+    }
 }
 
 pub(crate) fn arguments(source: &str) -> Result<Value, String> {

@@ -24,9 +24,37 @@ pub(super) fn refers_back(text: &str) -> bool {
 pub(crate) struct Skill {
     pub id: String,
     pub description: String,
-    root: PathBuf,
+    /// Whether it lies in the workspace, not in a folder of the user's.
+    pub local: bool,
+    pub root: PathBuf,
 }
 impl Skill {
+    /// What the skill is for, on one line: its description, or of one longer than `most`
+    /// characters the whole sentences that fit, where they take up most of that.
+    pub(super) fn purpose(&self, most: usize) -> String {
+        let words: Vec<&str> = self.description.split_whitespace().collect();
+        let line = words.join(" ");
+        let Some((room, _)) = line.char_indices().nth(most) else {
+            return line;
+        };
+        let start = &line[..room];
+        let ends = |&(at, c): &(usize, char)| match c {
+            '。' | '！' | '？' => true,
+            '.' | '!' | '?' => {
+                let abbreviated = ["e.g", "i.e", "etc", "vs"];
+                let abbreviated = abbreviated.iter().any(|word| line[..at].ends_with(word));
+                line[at + 1..].starts_with(' ') && !abbreviated
+            }
+            _ => false,
+        };
+        match start.char_indices().rfind(ends) {
+            Some((at, end)) if at >= room / 2 => line[..at + end.len_utf8()].to_owned(),
+            _ => {
+                let word = start.rfind(' ').filter(|&at| at >= room / 2);
+                format!("{}…", &start[..word.unwrap_or(room)])
+            }
+        }
+    }
     pub(crate) fn read(path: &Path) -> Result<Self, String> {
         let root = path
             .parent()
@@ -107,6 +135,7 @@ impl Skill {
         Ok(Self {
             id: name.into(),
             description: description.into(),
+            local: false,
             root,
         })
     }

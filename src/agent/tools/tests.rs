@@ -1319,3 +1319,145 @@ async fn a_name_that_leads_to_the_local_network_is_asked_for_as_a_local_page_onc
         .await;
     assert!(refused.output.contains("命令已关闭"), "{}", refused.output);
 }
+
+/// An interaction that records what the user is asked, and answers each with `answer`.
+fn asking(answer: &str) -> (Interaction, Arc<Mutex<Vec<String>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (seen, answer) = (asked.clone(), answer.to_owned());
+    let interaction = Interaction {
+        chat: 1,
+        request: 1,
+        emit: Arc::new(move |event| {
+            if let Event::Question { prompt, reply, .. } = event {
+                seen.locked().push(prompt.questions[0].question.clone());
+                let answers = vec![crate::domain::question::Answer {
+                    id: prompt.questions[0].id.clone(),
+                    selected: vec![answer.clone()],
+                    text: String::new(),
+                }];
+                let _ = reply.send(QuestionReply {
+                    answers,
+                    skipped: false,
+                });
+            }
+        }),
+    };
+    (interaction, asked)
+}
+
+#[tokio::test]
+async fn a_read_brings_the_rules_of_its_folder_and_a_change_waits_for_them_unasked() {
+    let fixture = Fixture::new();
+    let root = fixture.session.workspace().root.clone();
+    for folder in ["src/ui", "docs", "tools"] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+        fs::write(
+            root.join(folder).join("AGENTS.md"),
+            format!("Rule of {folder}"),
+        )
+        .unwrap();
+    }
+    fs::write(root.join("AGENTS.md"), "Rule of all").unwrap();
+    fs::write(root.join("src/ui/button.rs"), "struct Button;\n").unwrap();
+    fixture.session.prepare().await.unwrap();
+    fixture.session.set_approval(Approval::Changes);
+    let (interaction, asked) = asking("允许");
+    let run = async |name: &str, args: Value| -> Value {
+        let session = &fixture.session;
+        let args = args.to_string();
+        let result = session.execute(name, &args, Some(&interaction), |_| {});
+        serde_json::from_str(&result.await.output).unwrap()
+    };
+    // One round: the file and the rules, without what the system text already has.
+    let button = json!({"path": "src/ui/button.rs"});
+    let read = run("read_file", button.clone()).await;
+    assert!(read["content"].as_str().unwrap().contains("struct Button;"));
+    let rules = json!([{"folder": "src/ui", "text": "Rule of src/ui"}]);
+    assert_eq!(read["folder_rules"], rules, "{read}");
+    let again = run("read_file", button).await;
+    assert!(again.get("folder_rules").is_none(), "{again}");
+    // Also with an error, such as for a file that is not there.
+    let missing = run("read_file", json!({"path": "tools/none.rs"})).await;
+    assert!(missing["error"].is_string(), "{missing}");
+    assert_eq!(missing["folder_rules"][0]["folder"], "tools", "{missing}");
+
+    // A change waits for the rules before anyone is asked about it, and only once.
+    let write = json!({"path": "docs/new.md", "content": "new\n"});
+    let paused = run("write_file", write.clone()).await;
+    assert_eq!(paused["status"], "instructions_loaded", "{paused}");
+    assert_eq!(paused["action_performed"], false, "{paused}");
+    assert_eq!(
+        paused["folder_rules"][0]["text"], "Rule of docs",
+        "{paused}"
+    );
+    assert!(paused["next_action"].as_str().unwrap().contains("repeat"));
+    assert!(asked.locked().is_empty() && !root.join("docs/new.md").exists());
+    let summary = catalog::behavior("write_file").unwrap();
+    assert!(summary.result_summary(&paused).contains("尚未执行"));
+    let written = run("write_file", write).await;
+    assert!(written.get("error").is_none(), "{written}");
+    assert_eq!(asked.locked().len(), 1);
+    assert!(root.join("docs/new.md").exists());
+    // The other calls a model makes with the one that brings the rules were made without
+    // having read them, and wait as well; those of its next turn go ahead.
+    fs::create_dir(root.join("web")).unwrap();
+    fs::write(root.join("web/AGENTS.md"), "Rule of web").unwrap();
+    fixture.session.next_round(&mut Vec::new());
+    let page = |name: &str| json!({"path": format!("web/{name}.html"), "content": "<p>\n"});
+    let looked = run("list_directory", json!({"path": "web"})).await;
+    assert_eq!(looked["folder_rules"][0]["text"], "Rule of web", "{looked}");
+    for name in ["a", "b"] {
+        let paused = run("write_file", page(name)).await;
+        assert_eq!(paused["action_performed"], false, "{paused}");
+        assert!(paused.get("folder_rules").is_none(), "{paused}");
+        assert!(
+            paused["note"].as_str().unwrap().contains("another call"),
+            "{paused}"
+        );
+    }
+    fixture.session.next_round(&mut Vec::new());
+    for name in ["a", "b"] {
+        let written = run("write_file", page(name)).await;
+        assert!(written.get("error").is_none(), "{written}");
+        assert!(root.join(format!("web/{name}.html")).exists(), "{written}");
+    }
+    // Arguments that make no call lose no rules.
+    fs::create_dir(root.join("late")).unwrap();
+    fs::write(root.join("late/AGENTS.md"), "Rule of late").unwrap();
+    let wrong = json!({"path": "late/a.rs", "start_line": "first"});
+    assert!(run("read_file", wrong).await["error"].is_string());
+    let right = run("list_directory", json!({"path": "late"})).await;
+    assert_eq!(right["folder_rules"][0]["text"], "Rule of late", "{right}");
+}
+
+#[tokio::test]
+async fn a_skill_made_in_a_request_is_offered_in_the_same_request() {
+    let fixture = Fixture::new();
+    fixture.session.prepare().await.unwrap();
+    let spec = |definition| json!({"type": "function", "function": definition});
+    let mut specs: Vec<Value> = fixture
+        .session
+        .definitions()
+        .into_iter()
+        .map(spec)
+        .collect();
+    let before = specs.clone();
+    fixture.session.next_round(&mut specs);
+    assert_eq!(specs, before);
+    for (name, description) in [("release", "Cuts a release"), ("docs", "Writes docs")] {
+        let args = json!({"name": name, "description": description, "instructions": "Step 1."});
+        let made = fixture.call("create_skill", args).await;
+        assert_eq!(made["created"], true, "{made}");
+        fixture.session.next_round(&mut specs);
+        let offered: Vec<&Value> = specs
+            .iter()
+            .map(|spec| &spec["function"])
+            .filter(|tool| tool["name"] == "load_skill")
+            .collect();
+        assert_eq!(offered.len(), 1);
+        let line = format!("{name}: {description}");
+        assert!(offered[0]["description"].as_str().unwrap().contains(&line));
+        let loaded = fixture.call("load_skill", json!({"name": name})).await;
+        assert!(loaded["content"].as_str().unwrap().contains("Step 1."));
+    }
+}

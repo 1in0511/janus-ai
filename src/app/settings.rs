@@ -1,10 +1,22 @@
 use super::Page;
 use super::{BackgroundRequest, ConnectionStatus, JanusApp};
-use crate::{agent, inference};
+use crate::{
+    agent, inference,
+    workspace::{Workspace, knowledge::Knowledge},
+};
 use eframe::egui;
-use std::time::{Duration, Instant};
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 pub(super) const SETTINGS_SAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// The skills for the settings page, once they have been read.
+pub(super) enum Skills {
+    Reading(mpsc::Receiver<Knowledge>),
+    Read(Knowledge),
+}
 
 impl JanusApp {
     pub(super) fn open_settings(&mut self) {
@@ -37,9 +49,43 @@ impl JanusApp {
         }) {
             self.settings_workspace = workspace;
         }
+        self.settings_skills = None;
         self.page = Page::Settings;
         self.focus_input = false;
         self.model_menu_requested = false;
+    }
+
+    /// Reads the skills of the chat's workspace and the user's own on a thread of its own,
+    /// once the settings page shows them; what the chat came upon since is told as well.
+    pub(super) fn read_skills(&mut self, context: &egui::Context) {
+        match &self.settings_skills {
+            None if crate::ui::pages::settings::showing_workspace(context) => {}
+            None | Some(Skills::Read(_)) => return,
+            Some(Skills::Reading(pending)) => {
+                match pending.try_recv() {
+                    Ok(read) => self.settings_skills = Some(Skills::Read(read)),
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.settings_skills = Some(Skills::Read(Knowledge::default()));
+                    }
+                }
+                return;
+            }
+        }
+        let chat = self.current_index().map(|index| &self.state.chats[index]);
+        let folder = chat.and_then(|chat| chat.workspace.clone());
+        let session = chat.and_then(|chat| self.tool_sessions.get(&chat.id));
+        let told = session.map(|session| session.knowledge_warnings());
+        let (sender, pending) = mpsc::channel();
+        let context = context.clone();
+        std::thread::spawn(move || {
+            let workspace = folder.and_then(|folder| Workspace::open(&folder).ok());
+            let mut knowledge = Knowledge::catalog(workspace.as_ref());
+            knowledge.warn_all(told.unwrap_or_default());
+            let _ = sender.send(knowledge);
+            context.request_repaint();
+        });
+        self.settings_skills = Some(Skills::Reading(pending));
     }
 
     /// Settings at Model services, whichever tab was open last.

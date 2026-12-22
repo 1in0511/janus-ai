@@ -1,4 +1,4 @@
-use super::{WorkspaceInstructions, controls};
+use super::{Knowledge, WorkspaceInstructions, controls};
 use crate::domain::{
     Settings,
     settings::{Approval, Expansion},
@@ -10,6 +10,7 @@ pub(super) fn show(
     ui: &mut egui::Ui,
     draft: &mut Settings,
     workspace: Option<&mut WorkspaceInstructions>,
+    knowledge: Option<&Knowledge>,
 ) -> bool {
     let mut changed = false;
     controls::section(
@@ -62,6 +63,8 @@ pub(super) fn show(
             .weak(),
         );
     }
+    ui.add_space(24.);
+    skills(ui, knowledge);
     ui.add_space(24.);
     controls::section(ui, t!("执行过程", "Activity display"), "");
     changed |= controls::choice(
@@ -184,6 +187,46 @@ pub(super) fn show(
     ui.add_space(24.);
     changed |= mcp_servers(ui, draft);
     changed
+}
+
+/// The skills that chats in the workspace can use, and what keeps skills and rules from
+/// being used as they are; none while they are being read.
+fn skills(ui: &mut egui::Ui, knowledge: Option<&Knowledge>) {
+    controls::section(
+        ui,
+        t!("技能", "Skills"),
+        t!(
+            "来自 ~/.janus/skills 和工作区的 .janus/skills，以及 .agents、.claude、.codex 中的 skills 文件夹；模型在合适的时候使用。",
+            "From ~/.janus/skills and the workspace's .janus/skills, and the skills folders of .agents, .claude and .codex. The model uses them when they fit."
+        ),
+    );
+    let Some(knowledge) = knowledge else {
+        ui.weak(t!("正在读取…", "Reading…"));
+        return;
+    };
+    for warning in &knowledge.warnings {
+        let warning = RichText::new(warning).color(theme::palette(ui.ctx()).error_text());
+        ui.add(egui::Label::new(warning).wrap());
+    }
+    let skills = knowledge.skills();
+    if skills.is_empty() {
+        ui.weak(t!("还没有技能", "No skills yet"));
+        return;
+    }
+    let count = skills.len();
+    let installed = crate::i18n::count(count, "skill", "skills");
+    egui::CollapsingHeader::new(tf!("可用 {count} 个", "{installed} available"))
+        .id_salt("settings-skills")
+        .default_open(count <= 8)
+        .show(ui, |ui| {
+            for skill in skills {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&skill.id).strong())
+                        .on_hover_text(skill.root.display().to_string());
+                    ui.add(egui::Label::new(RichText::new(&skill.description).weak()).wrap());
+                });
+            }
+        });
 }
 
 /// MCP servers, edited as the JSON other clients document and applied once it reads.

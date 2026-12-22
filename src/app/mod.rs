@@ -93,6 +93,8 @@ pub(crate) struct JanusApp {
     settings_draft: Settings,
     settings_changed_at: Option<Instant>,
     settings_workspace: Option<crate::ui::pages::settings::WorkspaceInstructions>,
+    /// The skills the settings page lists, from when it first shows them.
+    settings_skills: Option<settings::Skills>,
     data_busy: bool,
     attachments_loading: std::collections::HashSet<u64>,
     /// The file load each chat waits for: one begun before the chat was deleted and
