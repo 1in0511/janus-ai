@@ -178,6 +178,7 @@ pub(crate) fn request(
     let mut system = Vec::new();
     let mut turn = 0;
     let binds = api == Api::Anthropic && binding::binds(service);
+    let marks = api == Api::Chat && cache::takes_marks(service);
     let mut names = std::collections::BTreeMap::new();
     for message in messages {
         let role = &message["role"];
@@ -258,6 +259,15 @@ pub(crate) fn request(
                         .is_some_and(|last: &Value| last["role"] == "tool")
                 {
                     output.push(json!({"role":"assistant","content":"OK."}));
+                }
+                if marks {
+                    cache::split(&mut m["content"]);
+                    if point
+                        && role != "system"
+                        && let Some(parts) = m["content"].as_array_mut()
+                    {
+                        cache::mark(parts);
+                    }
                 }
                 output.push(m);
             }
@@ -493,6 +503,9 @@ pub(crate) fn request(
     let stream = source["stream"] != false;
     let mut body = match api {
         Api::Chat => {
+            if marks {
+                cache::mark_chat(&mut output);
+            }
             let mut b = json!({"model":source["model"],"messages":output,"stream":stream});
             if stream
                 && !matches!(
@@ -580,12 +593,17 @@ pub(crate) fn request(
             b
         }
     };
-    // Only where the field is known to be accepted: an OpenAI-compatible Chat endpoint
-    // elsewhere may reject unknown fields.
-    if let Some(key) = source.get("_janus_cache_key").and_then(Value::as_str)
-        && (api == Api::Responses || api == Api::Chat && service.official_openai())
-    {
-        body["prompt_cache_key"] = json!(key);
+    if let Some(key) = source.get("_janus_cache_key").and_then(Value::as_str) {
+        // Only where the field is known to be accepted: an OpenAI-compatible Chat endpoint
+        // elsewhere may reject unknown fields.
+        if api == Api::Responses || api == Api::Chat && service.official_openai() {
+            body["prompt_cache_key"] = json!(key);
+        }
+        // OpenRouter has several providers for most models, each with a cache of its own,
+        // and keeps the requests of one session at the same.
+        if cache::openrouter(service) {
+            body["session_id"] = json!(key);
+        }
     }
     if let Some(tools) = source["tools"].as_array().filter(|t| !t.is_empty()) {
         let defs = tools.iter().map(|t| t.get("function").unwrap_or(t));

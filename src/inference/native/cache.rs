@@ -1,5 +1,6 @@
 //! Marks for the services that cache a request only as far as marks in it say, and read a
 //! later one from the cache as far as it begins with the same blocks.
+use super::{claude, model::ModelService, provider};
 use serde_json::{Map, Value, json};
 
 const KEY: &str = "cache_control";
@@ -8,6 +9,33 @@ pub(super) const MARKS: usize = 4;
 
 pub(super) fn ephemeral() -> Value {
     json!({"type":"ephemeral"})
+}
+
+/// Whether the service is OpenRouter, chosen as such or by its address.
+pub(super) fn openrouter(service: &ModelService) -> bool {
+    provider::catalog_id(service) == Some("openrouter")
+}
+
+/// Whether the service takes marks on the parts of a chat's messages for its model.
+/// OpenRouter documents them for the models that are cached no other way: Anthropic's, and
+/// those Alibaba serves itself, though not under a name with the date of a snapshot.
+pub(super) fn takes_marks(service: &ModelService) -> bool {
+    let model = service.model.to_ascii_lowercase();
+    let alibaba = model.strip_prefix("qwen/").is_some_and(|name| {
+        let hosted = |part| ["max", "plus", "flash"].contains(&part);
+        let dated = |part: &str| part.len() > 1 && part.bytes().all(|b| b.is_ascii_digit());
+        let mut parts = name.split(['-', ':']);
+        parts.clone().any(hosted) && !parts.any(dated)
+    });
+    openrouter(service) && (alibaba || claude::named(&model))
+}
+
+/// `content` as a list of parts, which a mark goes on. Every message gets this form, with a
+/// mark or without: a later request, whose marks are elsewhere, begins with the same parts.
+pub(super) fn split(content: &mut Value) {
+    if let Some(text) = content.as_str().filter(|text| !text.trim().is_empty()) {
+        *content = json!([{"type":"text","text":text}]);
+    }
 }
 
 /// Marks the last of `blocks` that can carry a mark, if any. Thinking cannot, and a blank
@@ -32,6 +60,19 @@ pub(super) fn mark_end(messages: &mut [Value], most: usize) {
     for block in &mut marked[..extra] {
         block.remove(KEY);
     }
+}
+
+/// Marks the end of the system prompt and the end of the conversation, where one list of
+/// messages holds both.
+pub(super) fn mark_chat(messages: &mut [Value]) {
+    let system = messages
+        .iter()
+        .take_while(|m| m["role"] == "system")
+        .count();
+    let (system, conversation) = messages.split_at_mut(system);
+    let prompt = system.last_mut().and_then(content);
+    let marked = prompt.is_some_and(|parts| mark(parts));
+    mark_end(conversation, MARKS - usize::from(marked));
 }
 
 /// Gives the marks in `body` what the service's own parameters set for the whole request,

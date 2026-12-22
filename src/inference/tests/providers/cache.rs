@@ -18,15 +18,27 @@ fn conversation() -> Vec<Value> {
     ]
 }
 
+/// The body sent for a request as the agent prepares it.
+fn encoded(settings: &Settings, canonical: &Value) -> Value {
+    let mut codec = Codec::new(settings).unwrap();
+    let body = codec.request(settings, canonical).unwrap().body;
+    assert!(!body.to_string().contains("_janus"), "{body}");
+    body
+}
+
 /// The request sent for `messages` with those at `points` marked.
 fn sent(settings: &Settings, mut messages: Vec<Value>, points: &[usize]) -> Value {
     for &point in points {
         messages[point][CACHE_POINT] = json!(true);
     }
     let canonical = json!({"model":settings.model,"stream":true,"messages":messages});
-    let mut codec = Codec::new(settings).unwrap();
-    let body = codec.request(settings, &canonical).unwrap().body;
-    assert!(!body.to_string().contains("_janus"), "{body}");
+    encoded(settings, &canonical)
+}
+
+/// A request of chat 7, with the key that finds its cache.
+fn keyed(settings: &Settings) -> Value {
+    let mut body = crate::inference::protocol::request_body(settings, &messages());
+    body["_janus_cache_key"] = json!(crate::inference::cache_key(settings, 7));
     body
 }
 
@@ -63,6 +75,14 @@ fn marks(body: &Value) -> Vec<String> {
 fn anthropic() -> Settings {
     let mut settings = codec_settings(Api::Anthropic);
     settings.connection.model = "claude-opus-5-6".into();
+    settings
+}
+
+fn openrouter(model: &str) -> Settings {
+    let mut settings = codec_settings(Api::Chat);
+    settings.connection.provider = Provider::OpenRouter;
+    settings.connection.base_url = Provider::OpenRouter.base_url().into();
+    settings.connection.model = model.into();
     settings
 }
 
@@ -139,6 +159,121 @@ fn a_service_that_takes_no_marks_is_sent_the_same_request_with_and_without_point
             "{api:?}"
         );
     }
+}
+
+#[test]
+fn openrouter_is_sent_marks_for_the_models_it_caches_no_other_way() {
+    for model in [
+        "anthropic/claude-opus-5.6",
+        "anthropic/claude-haiku-5.5:beta",
+        "qwen/qwen3.7-max",
+        "qwen/qwen-plus",
+        "qwen/qwen3-coder-flash",
+    ] {
+        let settings = openrouter(model);
+        let body = sent(&settings, conversation(), &[3]);
+        assert_eq!(
+            marks(&body),
+            ["Be brief.", "Match this.", "fn main() {}"],
+            "{model}"
+        );
+        // Four at most here too, and none where a message has no text to carry it.
+        let body = sent(&settings, conversation(), &[1, 2, 3, 4, 5]);
+        assert_eq!(
+            marks(&body),
+            [
+                "Be brief.",
+                "Match this.",
+                "1. read main.rs",
+                "fn main() {}"
+            ],
+            "{model}"
+        );
+        assert_eq!(body["messages"][5]["content"], "");
+    }
+    // The address chosen under another preset is OpenRouter's all the same.
+    let mut settings = openrouter("anthropic/claude-opus-5.6");
+    settings.connection.provider = Provider::OpenAi;
+    assert_eq!(marks(&sent(&settings, conversation(), &[])).len(), 2);
+    // Elsewhere the field may be refused, and other models are cached without marks.
+    settings.connection.base_url = "https://fixture.example/v1".into();
+    let mut others = vec![settings];
+    others.extend(
+        [
+            "openai/gpt-6.1",
+            "google/gemini-3.1-pro",
+            "qwen/qwen3.5-plus-02-15",
+            "qwen/qwen3-235b-a22b",
+        ]
+        .map(openrouter),
+    );
+    for settings in others {
+        let body = sent(&settings, conversation(), &[3]);
+        assert_eq!(marks(&body).len(), 0, "{}", settings.model);
+        assert_eq!(body["messages"][0]["content"], "Be brief.");
+    }
+}
+
+#[test]
+fn a_message_keeps_its_form_when_the_mark_on_it_moves_on() {
+    let settings = openrouter("anthropic/claude-sonnet-5.6");
+    let bare = |mut body: Value| {
+        let messages = body["messages"].as_array_mut().unwrap();
+        for parts in messages
+            .iter_mut()
+            .filter_map(|m| m["content"].as_array_mut())
+        {
+            for part in parts {
+                part.as_object_mut().unwrap().remove("cache_control");
+            }
+        }
+        messages.iter().map(Value::to_string).collect::<Vec<_>>()
+    };
+    let before = bare(sent(&settings, conversation(), &[3]));
+    let mut longer = conversation();
+    longer.extend_from_slice(&conversation()[5..]);
+    let after = bare(sent(&settings, longer, &[3]));
+    assert_eq!(after.len(), before.len() + 2);
+    assert_eq!(after[..before.len()], before);
+}
+
+#[test]
+fn a_conversation_stays_at_one_of_openrouter_s_providers() {
+    for api in [Api::Chat, Api::Responses, Api::Anthropic] {
+        let mut settings = openrouter("deepseek/deepseek-v4");
+        set_protocol(&mut settings, api);
+        let key = crate::inference::cache_key(&settings, 7);
+        let body = encoded(&settings, &keyed(&settings));
+        assert_eq!(body["session_id"], json!(key), "{api:?}");
+        // Another service may refuse the field.
+        let settings = codec_settings(api);
+        let body = encoded(&settings, &keyed(&settings));
+        assert!(body.get("session_id").is_none(), "{body}");
+    }
+    // The service's own parameters are sent in place of Janus's.
+    let reply = r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#;
+    let (mut settings, server) = scripted_service(vec![("200 OK", "application/json", reply)]);
+    settings.connection.provider = Provider::OpenRouter;
+    settings.connection.model = "anthropic/claude-opus-5.6".into();
+    settings.connection.parameters =
+        r#"{"session_id":"mine","cache_control":{"type":"ephemeral","ttl":"1h"}}"#.into();
+    let canonical = keyed(&settings);
+    run_request(crate::inference::request_turn(
+        &settings,
+        || canonical.clone(),
+        |_| {},
+        |_| {},
+    ))
+    .unwrap();
+    let request = body(&server.join().unwrap()[0]);
+    assert_eq!(request["session_id"], "mine");
+    assert_eq!(request["cache_control"]["ttl"], "1h");
+    let system = &request["messages"][0]["content"][0];
+    assert_eq!(system["cache_control"]["ttl"], "1h");
+    assert_eq!(
+        request["messages"][1]["content"][0].get("cache_control"),
+        None
+    );
 }
 
 #[test]
