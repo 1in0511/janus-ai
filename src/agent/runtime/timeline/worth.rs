@@ -1,23 +1,23 @@
 //! Which rounds are likely to be needed again, for a frame that is sent anew as a whole
 //! and can show any of them in full (`janus_context::pick`).
 //!
-//! The numbers say how much older, in tokens, a round counts than it is. They are a fit of
-//! 500 recorded runs of four agents (`script/context-bench`): whether one of the next calls
-//! quoted something that only this round had shown. Fitted to any three of the agents they
-//! come out much alike, and hold for the fourth.
+//! The numbers are what a round's subject counts against it, where twice its size counts a
+//! hundred. They are a fit of 500 recorded runs of four agents (`script/context-bench`,
+//! `worth.py`): whether one of the next calls quoted something that only this round had
+//! shown. Fitted to any three of the agents they come out much alike, and hold for the
+//! fourth.
 use super::{Exchange, Round};
 use std::collections::{HashMap, HashSet};
 
 /// Names of files and places in them are what later calls quote most, at any age.
-const FOUND: i64 = -8_000;
+const FOUND: i64 = -500;
 /// A file is rather read again than quoted from far back.
-const READ: i64 = 30_000;
-const WRITTEN: i64 = 28_000;
-const OTHER: i64 = 13_000;
+const READ: i64 = 100;
+const OTHER: i64 = 0;
 /// At least half of its lines were read again since.
-const READ_AGAIN: i64 = 50_000;
+const READ_AGAIN: i64 = 650;
 /// One of the last few rounds was about the same path.
-const AT_HAND: i64 = -24_000;
+const AT_HAND: i64 = -135;
 const LAST_ROUNDS: usize = 8;
 
 /// What a call was about, as far as it tells how soon its result is needed again.
@@ -33,7 +33,6 @@ impl Subject {
         let kind = match exchange.call.name.as_str() {
             "glob_files" | "search_files" | "list_directory" | "web_search" => FOUND,
             "read_file" => READ,
-            "write_file" | "edit_file" | "apply_patch" => WRITTEN,
             _ => OTHER,
         };
         let path = exchange.arguments()["path"]
@@ -53,7 +52,7 @@ impl Subject {
     }
 }
 
-/// What to add to the age of each of `rounds`, which come oldest first.
+/// What counts against each of `rounds`, which come oldest first.
 pub(super) fn handicaps(rounds: &[&Round]) -> Vec<i64> {
     let subjects: Vec<Vec<Subject>> = rounds
         .iter()

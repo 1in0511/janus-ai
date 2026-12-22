@@ -8,8 +8,10 @@ pub struct Limits;
 pub const MIN_FRAME_TOKENS: usize = 2048;
 const MAX_FRAME_TOKENS: usize = 200_000;
 const MIN_ROUND_BYTES: usize = 4096;
-/// How much older a round may be than one twice its size to be worth as much.
-const HALF_THE_SIZE: u128 = 5000;
+/// What twice the age counts against a round, where twice the size counts a hundred.
+const TWICE_THE_AGE: i64 = 175;
+/// Ages well below this, in tokens, are all alike.
+const NEAR: usize = 500;
 
 impl Policy for Limits {
     fn reserve(window: usize, requested: usize) -> usize {
@@ -150,13 +152,17 @@ impl Policy for Limits {
     }
 
     fn rank(age: usize, tokens: usize, handicap: i64) -> i64 {
-        // Between two powers of two a straight line does for the logarithm.
-        let tokens = (tokens as u64).max(64);
-        let doublings = tokens.ilog2();
-        let below = 1u64 << doublings;
-        let part = (tokens - below) as u128 * HALF_THE_SIZE / below as u128;
-        let rank = age as u128 + doublings as u128 * HALF_THE_SIZE + part;
-        (rank.min(i64::MAX as u128) as i64).saturating_add(handicap)
+        let age = Self::doublings(age.saturating_add(NEAR)) * TWICE_THE_AGE / 100;
+        (age + Self::doublings(tokens.max(64))).saturating_add(handicap)
+    }
+
+    fn doublings(n: usize) -> i64 {
+        let n = (n as u64).max(1);
+        let whole = n.ilog2();
+        let below = 1u64 << whole;
+        // A straight line from one power of two to the next will do.
+        let part = (n - below) as u128 * 100 / below as u128;
+        whole as i64 * 100 + part as i64
     }
 
     fn pick(rounds: &[Candidate], order: &[usize], keep: usize, carry: usize) -> Vec<usize> {

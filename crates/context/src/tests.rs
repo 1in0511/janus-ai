@@ -293,16 +293,18 @@ fn the_nearest_the_smallest_and_the_likeliest_rounds_are_picked() {
     // The nearest first.
     assert_eq!(pick(&same, 2999, 0), [1, 2]);
     assert_eq!(pick(&same, 999, 0), [0usize; 0]);
-    // One half the size may be 5000 tokens older, and what does not fit leaves its room
-    // to the next.
-    assert_eq!(pick(&[round(1000, 4999), round(2000, 0)], 2000, 0), [0]);
-    assert_eq!(pick(&[round(1000, 5001), round(2000, 0)], 2000, 0), [1]);
-    assert_eq!(pick(&[round(1000, 5001), round(2000, 0)], 1999, 0), [0]);
-    // Very small ones are all alike.
-    assert_eq!(pick(&[round(1, 1), round(64, 0)], 64, 0), [1]);
-    // A kind that is seldom needed again counts as older than it is.
+    // One a quarter of the size may be somewhat more than twice as old, and what does not
+    // fit leaves its room to the next.
+    assert_eq!(pick(&[round(1000, 2700), round(4000, 1000)], 4000, 0), [0]);
+    assert_eq!(pick(&[round(1000, 3100), round(4000, 1000)], 4000, 0), [1]);
+    assert_eq!(pick(&[round(1000, 3100), round(4000, 1000)], 3999, 0), [0]);
+    // Of the latest rounds, and among very small ones, the age or the size says little.
+    assert_eq!(pick(&[round(900, 60), round(1000, 0)], 1000, 0), [1]);
+    assert_eq!(pick(&[round(700, 60), round(1000, 0)], 1000, 0), [0]);
+    assert_eq!(pick(&[round(1, 5), round(64, 0)], 64, 0), [1]);
+    // A kind that is seldom needed again counts as larger than it is.
     let mut kinds = same;
-    kinds[2].handicap = 7000;
+    kinds[2].handicap = 700;
     assert_eq!(pick(&kinds, 1000, 0), [1]);
     // Those of earlier requests have a room of their own within it.
     let mut earlier = same;

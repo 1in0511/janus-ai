@@ -292,20 +292,14 @@ fn what_a_round_was_about_tells_how_soon_it_is_needed_again() {
     };
     // Lines 60 to 100 are less than half of what the first call showed; lines 100 to 140
     // less than half of the second. All of these files are at hand.
-    assert_eq!(
-        handicaps(&chat),
-        [6_000, 6_000, 6_000, -8_000, 4_000, 13_000]
-    );
+    assert_eq!(handicaps(&chat), [-35, -35, -35, -500, -135, 0]);
     // One more look at most of the second part, and eight rounds later on something else.
     chat.pop();
     chat.push(recorded("", &[part("a.rs", 50, 60)]));
     chat.extend((0..8).map(|i| recorded("", &[other(i)])));
     chat.push(user("next"));
     let later = handicaps(&chat);
-    assert_eq!(
-        later[..7],
-        [80_000, 80_000, 13_000, -8_000, 28_000, 13_000, 30_000]
-    );
+    assert_eq!(later[..7], [750, 750, 0, -500, 0, 0, 100]);
 }
 
 #[test]

@@ -240,7 +240,7 @@ pub struct Candidate {
     pub tokens: usize,
     /// What came after it.
     pub age: usize,
-    /// How much older, in tokens, a round of its kind counts than it is.
+    /// What its kind counts against it, where twice the size counts a hundred.
     pub handicap: i64,
     /// It belongs to an earlier request.
     pub earlier: bool,

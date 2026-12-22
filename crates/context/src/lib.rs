@@ -40,9 +40,11 @@ trait Policy {
     fn saving<T: ItemCost>(item: &T) -> usize;
     /// The next cut, while the service still holds the frame of `from`.
     fn plan<T: ItemCost>(items: &[T], from: Cut, room: &Room, price: CachePrice) -> Cut;
-    /// How soon a round comes when the best are picked, the lowest first: its age in
-    /// tokens, more the larger it is, and what the host adds for what it holds.
+    /// How soon a round comes when the best are picked, the lowest first: by its age and
+    /// its size, both in doublings, and what the host adds for what it holds.
     fn rank(age: usize, tokens: usize, handicap: i64) -> i64;
+    /// How often one has to be doubled to come to `n`, a hundredfold.
+    fn doublings(n: usize) -> i64;
     /// The candidates that fit when they are tried in `order`.
     fn pick(rounds: &[Candidate], order: &[usize], keep: usize, carry: usize) -> Vec<usize>;
     fn further(items: usize, cut: usize) -> usize;

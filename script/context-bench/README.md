@@ -43,6 +43,16 @@ on the same repository in one request and in one chat; and a task after forty qu
 took no tools. "The cache gone between requests" means that the service has forgotten the
 chat by the time the next request comes, as after a break of a few minutes.
 
+## The numbers behind the choice after a pause
+
+```bash
+python3 script/context-bench/worth.py /tmp/runs.jsonl
+```
+
+fits which earlier rounds the next ones quote again, once with all runs and once without each
+of the four agents, and prints the numbers that `src/agent/runtime/timeline/worth.rs` and
+`crates/context/src/policy.rt` rank rounds by.
+
 [docs/context.md](../../docs/context.md) explains the mechanism and lists the results.
 The test `frames_cost_less_than_sending_everything_and_keep_what_is_quoted_in_view` holds a
 small made-up run to such numbers in every test run, without a download.

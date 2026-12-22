@@ -245,27 +245,28 @@ fn planning_reads_each_item_a_few_times_only() {
     assert!(items.iter().all(|item| item.0.get() <= 8));
 }
 
-/// How far back a round counts: its age, 5000 more for each doubling of its size, and what
-/// its kind adds.
+/// What counts against a round: 175 for each doubling of its age, where 500 tokens more or
+/// less say nothing, 100 for each of its size, and what its kind adds.
 fn rank(round: &Candidate) -> f64 {
+    let age = (round.age as f64 + 500.).log2();
     let size = (round.tokens.max(64) as f64).log2();
-    round.age as f64 + 5000. * size + round.handicap as f64
+    // Rounded, for the ranks of two rounds to be equal when they should be.
+    (175. * age + 100. * size + round.handicap as f64).round()
 }
 
 #[test]
 fn every_round_is_picked_unless_better_ones_took_its_room() {
     let mut next = numbers(0x51c4);
     for case in 0..20_000 {
-        let mut age = 0;
+        let mut doubled = 0;
         let mut rounds: Vec<Candidate> = (0..next(12))
             .map(|_| {
-                // Powers of two, where the rank is exact, and far enough apart.
-                let tokens = 64usize << next(6);
-                age += 1 + next(4) * 700;
+                // Whole doublings, where the straight lines between them make no difference.
+                doubled += next(3);
                 Candidate {
-                    tokens,
-                    age,
-                    handicap: [-8000, 0, 13_000, 30_000][next(4)],
+                    tokens: 64 << next(6),
+                    age: (500 << doubled) - 500,
+                    handicap: [-500, 0, 100, 650, -35][next(5)],
                     earlier: false,
                 }
             })
