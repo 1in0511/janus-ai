@@ -2,53 +2,9 @@
 //! conversation it was written in. Here a service that runs the check, as documented,
 //! reads the requests a tool loop sends.
 use super::*;
-use crate::inference::{codec::Codec, decoder::Decoder};
-use std::collections::BTreeMap;
+use crate::inference::{codec::Codec, decoder::Decoder, tests::support::ThinkingCheck};
 
-/// A service that runs the check, with what each of its thinking blocks was written after:
-/// the conversation, and the thinking block before it.
-#[derive(Default)]
-struct Service {
-    written: BTreeMap<String, (Value, Option<String>)>,
-}
-
-impl Service {
-    /// The conversation in `body`, and the last thinking block in it; or the refusal of the
-    /// first block that no longer stands where it was written.
-    fn check(&self, body: &Value) -> Result<(Value, Option<String>), String> {
-        let bare = |block: &Value| {
-            let mut block = block.clone();
-            block.as_object_mut().unwrap().remove("cache_control");
-            block
-        };
-        let mut messages: Vec<Value> = Vec::new();
-        let mut last = None;
-        for (m, message) in body["messages"].as_array().unwrap().iter().enumerate() {
-            let mut blocks: Vec<Value> = Vec::new();
-            for (c, block) in message["content"].as_array().unwrap().iter().enumerate() {
-                if block["type"] != "thinking" {
-                    blocks.push(bare(block));
-                    continue;
-                }
-                let signature = block["signature"].as_str().unwrap().to_owned();
-                let (conversation, after) = &self.written[&signature];
-                let unchanged = *conversation
-                    == json!([body["system"][0]["text"], body["tools"], messages, blocks]);
-                if !unchanged || last.is_some() && last != *after {
-                    return Err(format!(
-                        "messages.{m}.content.{c}: Invalid `signature` in `thinking` block. The \
-                         block is bound to a different conversation. Remove the block, or set \
-                         `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\"."
-                    ));
-                }
-                last = Some(signature);
-            }
-            messages.push(json!({"role":message["role"],"content":blocks}));
-        }
-        let conversation = json!([body["system"][0]["text"], body["tools"], messages, []]);
-        Ok((conversation, last))
-    }
-
+impl ThinkingCheck {
     /// Answers `body` with two thinking blocks and a tool call, numbered `n`.
     fn answer(&mut self, body: &Value, n: usize) -> Result<String, String> {
         let (conversation, last) = self.check(body)?;
@@ -82,7 +38,7 @@ struct Round {
 /// A request's tool loop: every round goes out with the ones before it.
 struct Loop {
     settings: Settings,
-    service: Service,
+    service: ThinkingCheck,
     request: String,
     rounds: Vec<Round>,
     /// The messages that end a cached part, by their place.
@@ -100,7 +56,7 @@ impl Loop {
         settings.connection.api_key = name.into();
         Self {
             settings,
-            service: Service::default(),
+            service: ThinkingCheck::default(),
             request: "Read the files.".into(),
             rounds: Vec::new(),
             points: Vec::new(),

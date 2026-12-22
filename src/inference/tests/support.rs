@@ -2,6 +2,7 @@ use super::*;
 use crate::inference::Api;
 
 use std::{
+    collections::BTreeMap,
     io::{Read, Write},
     net::TcpListener,
 };
@@ -139,6 +140,69 @@ fn wire_body(settings: &Settings, body: Value, api: Api) -> Value {
     let mut codec = crate::inference::codec::Codec::new(settings).unwrap();
     codec.use_test_api(api);
     codec.request(settings, &body).unwrap().body
+}
+
+/// Whether a strict template takes these messages, as those published with Mistral's
+/// models check them: behind the system prompt the user and the assistant take turns.
+/// Rounds of tool calls and their results do not count.
+pub(crate) fn alternates(messages: &Value) -> bool {
+    let messages = messages.as_array().unwrap().iter();
+    let counted =
+        messages
+            .skip_while(|m| m["role"] == "system")
+            .filter(|m| match m["role"].as_str() {
+                Some("assistant") => m["tool_calls"].as_array().is_none_or(Vec::is_empty),
+                role => role != Some("tool"),
+            });
+    counted
+        .enumerate()
+        .all(|(index, m)| (m["role"] == "user") == (index % 2 == 0))
+}
+
+/// The check Anthropic's newer models run on the thinking sent back to them, with what each
+/// block was written after, by its signature: the conversation, and the thinking block
+/// before it.
+#[derive(Default)]
+pub(crate) struct ThinkingCheck {
+    pub written: BTreeMap<String, (Value, Option<String>)>,
+}
+
+impl ThinkingCheck {
+    /// The conversation in `body`, and the last thinking block in it; or the refusal of the
+    /// first block that no longer stands where it was written.
+    pub(crate) fn check(&self, body: &Value) -> Result<(Value, Option<String>), String> {
+        let bare = |block: &Value| {
+            let mut block = block.clone();
+            block.as_object_mut().unwrap().remove("cache_control");
+            block
+        };
+        let mut messages: Vec<Value> = Vec::new();
+        let mut last = None;
+        for (m, message) in body["messages"].as_array().unwrap().iter().enumerate() {
+            let mut blocks: Vec<Value> = Vec::new();
+            for (c, block) in message["content"].as_array().unwrap().iter().enumerate() {
+                if block["type"] != "thinking" {
+                    blocks.push(bare(block));
+                    continue;
+                }
+                let signature = block["signature"].as_str().unwrap().to_owned();
+                let (conversation, after) = &self.written[&signature];
+                let unchanged = *conversation
+                    == json!([body["system"][0]["text"], body["tools"], messages, blocks]);
+                if !unchanged || last.is_some() && last != *after {
+                    return Err(format!(
+                        "messages.{m}.content.{c}: Invalid `signature` in `thinking` block. The \
+                         block is bound to a different conversation. Remove the block, or set \
+                         `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\"."
+                    ));
+                }
+                last = Some(signature);
+            }
+            messages.push(json!({"role":message["role"],"content":blocks}));
+        }
+        let conversation = json!([body["system"][0]["text"], body["tools"], messages, []]);
+        Ok((conversation, last))
+    }
 }
 
 /// Exercise provider codecs with one archived tool exchange. The receipt is a

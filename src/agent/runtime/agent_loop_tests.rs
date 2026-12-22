@@ -425,6 +425,40 @@ fn a_long_task_folds_old_rounds_in_batches_and_stays_bounded() {
     assert!(sent[30].to_string().contains("recall"));
 }
 
+/// A frame says much on the user's side: the index of the earliest requests, the lines of
+/// folded calls, a request that got no reply and the one at hand.
+#[test]
+fn every_frame_of_a_long_chat_keeps_the_order_a_strict_chat_template_checks() {
+    use crate::inference::tests::support::alternates;
+    let line = "x".repeat(150);
+    let big: String = (0..100).map(|i| format!("{line}{i}\n")).collect();
+    let mut script: Vec<String> = (1..=12)
+        .map(|i| call("read_file", json!({"path":"big.txt","start_line":i})))
+        .collect();
+    script.push(answer("done"));
+    let asked = |text: &str| Message::text(Role::User, text);
+    let replied = |text: &str| Message::text(Role::Assistant, text);
+    let mut chat = Vec::new();
+    for i in 0..12 {
+        chat.push(asked(&format!("Question {i}.")));
+        chat.push(replied(&format!("Answer {i}: {}", "word ".repeat(600))));
+    }
+    chat.extend([
+        asked("Explain how it reads a line."),
+        asked("Go on."),
+        replied("It splits it at the commas."),
+        asked("Read big.txt twelve times."),
+    ]);
+    let (result, sent) = drive(script, chat, &[("big.txt", &big)]);
+    assert_eq!(result.unwrap(), "done");
+    let last = sent.last().unwrap();
+    assert!(labels(last).is_some(), "nothing folded: {last}");
+    assert!(last.to_string().contains("[request:0] Question 0."));
+    for body in &sent {
+        assert!(alternates(&body["messages"]), "{}", body["messages"]);
+    }
+}
+
 #[test]
 fn notes_never_overflow_the_frame_however_many_rounds_fold() {
     // Forty rounds that each write a 2 KiB note: their notes alone are more than the

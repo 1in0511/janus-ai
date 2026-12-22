@@ -296,6 +296,64 @@ fn a_large_read_after_a_long_request_is_clipped_to_the_room_left_not_the_window(
     assert_eq!(page["next_page_arguments"]["start_line"], kept + 1);
 }
 
+/// Thirty reads by a model on Anthropic's protocol, the frames folded in between. Each of
+/// its replies begins with thinking, signed with its number.
+fn thirty_reads_on_anthropics_protocol() -> Vec<Value> {
+    let line = "x".repeat(150);
+    let big: String = (0..100).map(|i| format!("{line}{i}\n")).collect();
+    let thinks = |n: usize, then: Value, reason: &str| {
+        let thinking = json!({"type":"thinking","thinking":"","signature":format!("signed-{n}")});
+        json!({"type":"message","role":"assistant","content":[thinking, then],"stop_reason":reason})
+            .to_string()
+    };
+    let mut script: Vec<String> = (0..30)
+        .map(|n| {
+            let input = json!({"path":"big.txt","start_line":n + 1});
+            let id = format!("toolu-{n}");
+            let read = json!({"type":"tool_use","id":id,"name":"read_file","input":input});
+            thinks(n, read, "tool_use")
+        })
+        .collect();
+    script.push(thinks(30, json!({"type":"text","text":"done"}), "end_turn"));
+    let (result, sent) = drive_files_with(
+        |settings| {
+            set_protocol(settings, inference::Api::Anthropic);
+            settings.model = "claude-opus-5-6".into();
+            settings.connection.context_window_tokens = 64_000;
+        },
+        script,
+        vec![Message::text(Role::User, "read big.txt thirty times")],
+        &[("big.txt", &big)],
+    );
+    assert_eq!(result.unwrap(), "done");
+    sent
+}
+
+/// Anthropic's newer models refuse a request that sends thinking back anywhere but where it
+/// was written. Folding moves everything behind it; what is written from then on stands.
+#[test]
+fn thinking_goes_back_from_the_first_round_after_each_fold() {
+    let mut service = crate::inference::tests::support::ThinkingCheck::default();
+    let (mut start, mut folds, mut expected) = (Value::Null, 0, 0);
+    for (n, body) in thirty_reads_on_anthropics_protocol().iter().enumerate() {
+        let written = service
+            .check(body)
+            .unwrap_or_else(|refusal| panic!("request {n}: {refusal}"));
+        // The request, with the lines of what is folded behind it.
+        let first = written.0[2][0].clone();
+        if first == start {
+            expected += 1;
+        } else {
+            folds += usize::from(n > 0);
+            (start, expected) = (first, 0);
+        }
+        let thinking = body.to_string().matches("signed-").count();
+        assert_eq!(thinking, expected, "request {n} after {folds} folds");
+        service.written.insert(format!("signed-{n}"), written);
+    }
+    assert!(folds > 1, "{folds}");
+}
+
 #[test]
 fn a_round_the_service_finds_too_long_goes_once_more_folded_and_clipped() {
     let too_long = r#"400:{"type":"error","error":{"type":"invalid_request_error","message":"input length and `max_tokens` exceed context limit: 30000 + 8192 > 32768"}}"#;

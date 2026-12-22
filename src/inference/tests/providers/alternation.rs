@@ -1,25 +1,11 @@
 //! The order of a chat's messages, which the chat templates of many local models check.
 use super::*;
-use crate::inference::{codec::Codec, tests::support::codec_settings};
+use crate::inference::{
+    codec::Codec,
+    tests::support::{alternates, codec_settings},
+};
 
 const PICTURE: &str = "data:image/png;base64,iVBORw0KGgo=";
-
-/// Whether a strict template takes these messages, as those published with Mistral's
-/// models check them: behind the system prompt the user and the assistant take turns.
-/// Rounds of tool calls and their results do not count.
-fn alternates(messages: &Value) -> bool {
-    let messages = messages.as_array().unwrap().iter();
-    let counted =
-        messages
-            .skip_while(|m| m["role"] == "system")
-            .filter(|m| match m["role"].as_str() {
-                Some("assistant") => m["tool_calls"].as_array().is_none_or(Vec::is_empty),
-                role => role != Some("tool"),
-            });
-    counted
-        .enumerate()
-        .all(|(index, m)| (m["role"] == "user") == (index % 2 == 0))
-}
 
 fn user(content: impl Into<Value>) -> Value {
     json!({"role":"user","content":content.into()})
