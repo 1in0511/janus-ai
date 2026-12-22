@@ -104,14 +104,6 @@ fn pages_are_fetched_read_in_parts_and_refused_when_not_text() {
     );
     let address = serve(vec![
         ("200 OK", "text/html; charset=utf-8", long),
-        (
-            "200 OK",
-            "text/html; charset=utf-8",
-            format!(
-                "<html><body><p>{}</p></body></html>",
-                "word ".repeat(10_000)
-            ),
-        ),
         ("200 OK", "application/json", r#"{"ok":true}"#.into()),
         ("404 Not Found", "text/plain", "missing page".into()),
         ("200 OK", "image/png", "PNG".into()),
@@ -123,13 +115,20 @@ fn pages_are_fetched_read_in_parts_and_refused_when_not_text() {
     };
     let first = run(json!({"url": format!("{address}/page")})).unwrap();
     assert_eq!(first["total_chars"], 49_999);
-    assert_eq!(first["text"].as_str().unwrap().chars().count(), PAGE_CHARS);
+    let count = |page: &Value| page["content"].as_str().unwrap().chars().count();
+    assert_eq!(count(&first), PAGE_CHARS);
+    assert_eq!(first["start"], 0);
     assert_eq!(first["next_start"], PAGE_CHARS);
-    let rest = run(json!({"url": format!("{address}/page"), "start": PAGE_CHARS})).unwrap();
-    assert_eq!(rest["text"].as_str().unwrap().chars().count(), 9_999);
+    // Read on from where the page stopped, without asking the server again.
+    let rest = run(json!({"url": format!("{address}/page#part"), "start": PAGE_CHARS})).unwrap();
+    assert_eq!(count(&rest), 9_999);
+    assert_eq!(rest["start"], PAGE_CHARS);
     assert!(rest.get("next_start").is_none());
+    let past = run(json!({"url": format!("{address}/page"), "start": 50_000})).unwrap();
+    assert_eq!(count(&past), 0);
+    assert!(past["note"].as_str().unwrap().contains("49999"), "{past}");
     let data = run(json!({"url": format!("{address}/data.json")})).unwrap();
-    assert_eq!(data["text"], r#"{"ok":true}"#);
+    assert_eq!(data["content"], r#"{"ok":true}"#);
     let missing = run(json!({"url": format!("{address}/gone")})).unwrap_err();
     assert!(
         missing.contains("404") && missing.contains("missing page"),
@@ -178,15 +177,6 @@ fn pdfs_and_office_files_are_read_as_their_text_and_read_on_without_fetching_aga
             )
             .into_bytes(),
         ),
-        (
-            "200 OK",
-            "text/html",
-            format!(
-                "<html><body><p>{}</p></body></html>",
-                "page ".repeat(10_000)
-            )
-            .into_bytes(),
-        ),
     ]);
     let network = NetworkSettings::default();
     let run = |args: Value| {
@@ -198,7 +188,7 @@ fn pdfs_and_office_files_are_read_as_their_text_and_read_on_without_fetching_aga
     assert_eq!(first["title"], "annual report.pdf");
     assert_eq!(first["content_type"], "application/pdf");
     assert!(
-        first["text"]
+        first["content"]
             .as_str()
             .unwrap()
             .starts_with("Quarterly revenue rose.")
@@ -210,23 +200,170 @@ fn pdfs_and_office_files_are_read_as_their_text_and_read_on_without_fetching_aga
     assert!(rest.get("next_start").is_none());
     assert_eq!(
         first["total_chars"].as_u64().unwrap() as usize,
-        PAGE_CHARS + rest["text"].as_str().unwrap().chars().count()
+        PAGE_CHARS + rest["content"].as_str().unwrap().chars().count()
     );
     let word = run(json!({"url": format!("{address}/files/report.docx")})).unwrap();
-    assert_eq!(word["text"], "报告正文");
+    assert_eq!(word["content"], "报告正文");
     let unnamed = run(json!({"url": format!("{address}/download?id=7")})).unwrap();
-    assert_eq!(unnamed["text"], "Served without a name");
+    assert_eq!(unnamed["content"], "Served without a name");
     // A page that only claims to be a PDF is not taken apart as one.
     let page = run(json!({"url": format!("{address}/fake.pdf")})).unwrap_err();
     assert!(page.contains("application/pdf"), "{page}");
     // The address now holds a page: reading on reads the page, not the PDF it held.
     let now = run(json!({ "url": url })).unwrap();
-    assert!(now["text"].as_str().unwrap().starts_with("page page"));
+    assert!(now["content"].as_str().unwrap().starts_with("page page"));
     let on = run(json!({ "url": url, "start": PAGE_CHARS })).unwrap();
     assert!(
-        on["text"].as_str().unwrap().starts_with("page page"),
+        on["content"].as_str().unwrap().starts_with("page page"),
         "{on}"
     );
+}
+
+#[test]
+fn the_parts_of_a_long_page_join_to_the_whole_of_it() {
+    let text: String = (0..30_000).map(|word| format!("第{word}页 ")).collect();
+    let text = text.trim_end();
+    // Sent on to another address, which then stands for the page as well.
+    let moved = serve(vec![(
+        "200 OK",
+        "text/plain; charset=utf-8",
+        text.to_owned(),
+    )]);
+    let address = serve(vec![(
+        &*Box::leak(format!("302 Found\r\nLocation: {moved}/whole.txt").into_boxed_str()),
+        "text/plain",
+        String::new(),
+    )]);
+    let network = NetworkSettings::default();
+    let (mut joined, mut start, mut parts) = (String::new(), 0, 0);
+    let mut url = format!("{address}/part.txt");
+    loop {
+        let (network, args) = (network.clone(), json!({ "url": url, "start": start }));
+        let part = crate::agent::run_request(async move { fetch(&network, &args).await }).unwrap();
+        assert_eq!(part["start"], start);
+        assert_eq!(part["total_chars"], text.chars().count());
+        joined.push_str(part["content"].as_str().unwrap());
+        parts += 1;
+        url = part["url"].as_str().unwrap().to_owned();
+        match part["next_start"].as_u64() {
+            Some(next) => start = next,
+            None => break,
+        }
+    }
+    assert!(parts > 3 && url == format!("{moved}/whole.txt"), "{url}");
+    assert!(joined == text);
+}
+
+#[test]
+fn pages_are_kept_for_a_while_and_only_so_many() {
+    let now = std::time::Instant::now();
+    let page = |text: &str| Document {
+        url: "https://example.com/final".into(),
+        kind: "text/html".into(),
+        title: String::new(),
+        text: text.into(),
+        note: None,
+    };
+    let mut lately = Lately::default();
+    lately.keep("https://example.com/a", page("one"), now);
+    let read = |lately: &mut Lately, url: &str, after: u64| {
+        let page = lately.get(url, now + Duration::from_secs(after))?;
+        Some(page.text.to_string())
+    };
+    assert_eq!(
+        read(&mut lately, "https://example.com/a", 899).unwrap(),
+        "one"
+    );
+    assert_eq!(
+        read(&mut lately, "https://example.com/final", 0).unwrap(),
+        "one"
+    );
+    assert!(read(&mut lately, "https://example.com/b", 0).is_none());
+    // Fetched again, it is what was fetched last.
+    lately.keep("https://example.com/a", page("two"), now);
+    assert_eq!(
+        read(&mut lately, "https://example.com/a", 1).unwrap(),
+        "two"
+    );
+    assert!(read(&mut lately, "https://example.com/a", 900).is_none());
+    // The oldest go first when there is too much.
+    let long = "x".repeat(6 << 20);
+    for name in ["c", "d", "e"] {
+        lately.keep(&format!("https://example.com/{name}"), page(&long), now);
+    }
+    assert!(read(&mut lately, "https://example.com/c", 0).is_none());
+    assert!(read(&mut lately, "https://example.com/d", 0).is_some());
+    assert!(read(&mut lately, "https://example.com/e", 0).is_some());
+}
+
+#[test]
+fn an_error_page_is_told_by_what_it_says_and_what_to_try_instead() {
+    let page = |title: &str, body: &str| {
+        format!(
+            "<!doctype html><html><head><title>{title}</title><style>p {{ color: red }}</style>\
+             </head><body><nav>Home</nav><p>{body}</p></body></html>"
+        )
+    };
+    let address = serve(vec![
+        (
+            "404 Not Found",
+            "text/html",
+            page("Nothing here", "This guide has moved."),
+        ),
+        (
+            "403 Forbidden",
+            "text/html",
+            page("Just a moment...", "Enable JavaScript"),
+        ),
+        (
+            "401 Unauthorized",
+            "application/json",
+            r#"{"message":"Bad credentials"}"#.into(),
+        ),
+        (
+            "429 Too Many Requests",
+            "text/plain\r\nRetry-After: 30",
+            "Slow down".into(),
+        ),
+        (
+            "404 Not Found",
+            "application/pdf",
+            "%PDF-1.4 \u{1}\u{2}".into(),
+        ),
+        ("500 Internal Server Error", "text/html", String::new()),
+    ]);
+    let network = NetworkSettings::default();
+    let run = |path: &str| {
+        let (network, args) = (network.clone(), json!({"url": format!("{address}{path}")}));
+        crate::agent::run_request(async move { fetch(&network, &args).await }).unwrap_err()
+    };
+    for (path, said) in [
+        (
+            "/guide/old",
+            &[
+                "404 Not Found",
+                "Nothing here",
+                "This guide has moved.",
+                "web_search",
+                &address,
+            ][..],
+        ),
+        (
+            "/b",
+            &["403", "Just a moment...", "Enable JavaScript", "web_search"],
+        ),
+        ("/c", &["401", "Bad credentials", "登录"]),
+        ("/d", &["429", "Slow down", "30"]),
+    ] {
+        let error = run(path);
+        for said in said {
+            assert!(error.contains(said), "{said}: {error}");
+        }
+        assert!(!error.contains('<') && !error.contains("color"), "{error}");
+    }
+    let binary = run("/e.pdf");
+    assert!(!binary.contains("PDF"), "{binary}");
+    assert!(run("/f").contains("500 Internal Server Error"));
 }
 
 #[test]
@@ -595,7 +732,7 @@ fn a_page_that_stops_arriving_part_way_is_read_as_far_as_it_came() {
     let network = NetworkSettings::default();
     let args = json!({"url": format!("http://{address}/long")});
     let page = crate::agent::run_request(async move { fetch(&network, &args).await }).unwrap();
-    assert_eq!(page["text"], "The first part of a long page.", "{page}");
+    assert_eq!(page["content"], "The first part of a long page.", "{page}");
     assert!(
         page["note"].as_str().unwrap().contains("connection closed"),
         "{page}"
@@ -628,7 +765,10 @@ fn text_sent_as_bytes_of_no_type_is_read_and_binary_files_are_not() {
         crate::agent::run_request(async move { fetch(&network, &args).await })
     };
     let source = run("main.rs").unwrap();
-    assert_eq!(source["text"], "fn main() {\n    println!(\"héllo\");\n}\n");
+    assert_eq!(
+        source["content"],
+        "fn main() {\n    println!(\"héllo\");\n}\n"
+    );
     // A damaged archive says so; other binary files are not read.
     let archive = run("files.zip").unwrap_err();
     assert!(archive.contains("损坏"), "{archive}");

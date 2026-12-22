@@ -348,7 +348,7 @@ pub(super) async fn run(
         )?),
         tools,
     };
-    let request = Request {
+    let mut request = Request {
         settings,
         interaction,
         offer,
@@ -367,6 +367,13 @@ pub(super) async fn run(
             1 => Some(SAVE_NOW),
             _ => None,
         };
+        // A skill made in the last round is offered from this one on, if it fits.
+        if tools.next_round()
+            && let Ok(offer) = self::offer(settings, tools, input)
+        {
+            timeline.offers(settings, &offer.specs);
+            request.offer = offer;
+        }
         timeline.plan(scale, cache);
         let mut packet = request.fit(&mut timeline, instruction, scale)?;
         crate::trace::event(|| {

@@ -303,6 +303,44 @@ fn what_a_round_was_about_tells_how_soon_it_is_needed_again() {
 }
 
 #[test]
+fn tools_that_change_in_a_request_start_its_frames_over() {
+    let chat = [user(
+        "explain what the parser in this project does with comments",
+    )];
+    let rounds = reads(0..12, 4_000);
+    let mut first = opened(&chat, 160_000, None);
+    worked(&mut first, &rounds, CLAUDE);
+    let next = "write a poem about the sea for the project's home page, please";
+    let chat = then(&chat, &rounds, "It drops them.", next);
+    let mut second = opened(&chat, 160_000, Some(first.remember()));
+    let shown = |timeline: &mut Timeline| {
+        let frame = worked(timeline, &[], CLAUDE).concat().concat();
+        (0..12)
+            .filter(|i| frame.contains(&format!("1: src/f{i}.rs")))
+            .count()
+    };
+    assert_eq!(shown(&mut second), 12);
+    // Nothing the service holds matches any more, so what the task has no use for goes
+    // at once.
+    let tools = json!([{"name": "a tool"}, {"name": "another"}]);
+    second.offers(&Settings::default(), &tools);
+    let left = shown(&mut second);
+    assert!(left <= 8, "{left}");
+    // The next request offers the same tools and goes on from there.
+    let chat = then(&chat, &[], "Here it is.", "continue");
+    let open = |tools: &Value, memory: Memory| {
+        let limits = FrameBudget::new(160_000, 4_000);
+        let system = Message::text(Role::System, "SYSTEM");
+        let prepared = [system, chat.last().unwrap().clone()];
+        let settings = Settings::default();
+        Timeline::new(&settings, &prepared, &chat, tools, limits, Some(memory)).unwrap()
+    };
+    let third = open(&tools, second.remember());
+    assert!(!third.fresh);
+    assert!(open(&json!([{"name": "a tool"}]), third.remember()).fresh);
+}
+
+#[test]
 fn folding_only_adds_to_the_folded_part_and_pays_for_itself() {
     let chat = [user(
         "read every file of this project, one after the other, and list its types",

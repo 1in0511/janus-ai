@@ -105,6 +105,13 @@ impl ToolBehavior {
     }
 
     pub(crate) fn result_summary(&self, value: &Value) -> String {
+        if value["action_performed"] == false {
+            return t!(
+                "尚未执行：模型要先读这个文件夹的规则",
+                "Not done yet: the model has to read the folder's rules first"
+            )
+            .into();
+        }
         self.results
             .iter()
             .find(|rule| {

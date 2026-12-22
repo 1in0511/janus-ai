@@ -167,6 +167,7 @@ fn all_settings_groups_fit_the_content_width_and_keep_data_actions_separate_from
                         &mut draft,
                         &ConnectionStatus::Idle,
                         None,
+                        None,
                         &info,
                         &UpdateStatus::Idle,
                     );
@@ -226,6 +227,7 @@ fn a_history_with_no_daily_copy_says_so() {
                     &mut draft,
                     &ConnectionStatus::Idle,
                     None,
+                    None,
                     &info,
                     &UpdateStatus::Idle,
                 );
@@ -282,6 +284,7 @@ fn a_new_version_shows_what_its_release_says_is_new() {
                         context,
                         &mut draft,
                         &ConnectionStatus::Idle,
+                        None,
                         None,
                         &info,
                         status,
@@ -348,7 +351,7 @@ fn mcp_servers_are_applied_from_pasted_json_and_bad_json_is_explained() {
             },
             |context| {
                 egui::CentralPanel::default().show(context, |ui| {
-                    changed = workspace::show(ui, draft, None);
+                    changed = workspace::show(ui, draft, None, None);
                 });
             },
         );
@@ -420,6 +423,7 @@ fn the_api_key_page_is_linked_only_for_the_providers_own_address() {
                 draft,
                 &ConnectionStatus::Idle,
                 None,
+                None,
                 &info,
                 &UpdateStatus::Idle,
             );
@@ -461,6 +465,7 @@ fn an_empty_key_field_says_which_environment_variable_supplies_the_key() {
                 context,
                 draft,
                 &ConnectionStatus::Idle,
+                None,
                 None,
                 &info,
                 &UpdateStatus::Idle,
@@ -533,7 +538,7 @@ fn a_remote_server_that_asks_offers_to_sign_in_and_one_signed_in_to_offers_to_si
             },
             |context| {
                 egui::CentralPanel::default().show(context, |ui| {
-                    workspace::show(ui, &mut draft, None);
+                    workspace::show(ui, &mut draft, None, None);
                 });
             },
         )
@@ -607,7 +612,7 @@ fn a_connected_server_lists_its_tools_to_switch_off_one_by_one() {
             },
             |context| {
                 egui::CentralPanel::default().show(context, |ui| {
-                    changed = workspace::show(ui, draft, None);
+                    changed = workspace::show(ui, draft, None, None);
                 });
             },
         );
@@ -684,7 +689,7 @@ fn common_servers_are_added_with_one_click_once_edits_are_applied() {
             },
             |context| {
                 egui::CentralPanel::default().show(context, |ui| {
-                    changed = workspace::show(ui, draft, None);
+                    changed = workspace::show(ui, draft, None, None);
                 });
             },
         );

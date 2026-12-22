@@ -1330,3 +1330,36 @@ fn the_meter_shows_what_a_request_takes_from_the_moment_it_goes_out() {
     );
     assert_eq!(seen[1..], [(UsageSource::Reported, 3217)]);
 }
+
+#[test]
+fn a_skill_made_in_a_request_is_offered_from_the_next_round_on() {
+    let make = |name: &str, what: &str| {
+        let args = json!({"name": name, "description": what, "instructions": "Step 1."});
+        call("create_skill", args)
+    };
+    let script = vec![
+        make("release", "Cuts a release"),
+        make("docs", "Writes the docs"),
+        call("load_skill", json!({"name": "docs"})),
+        answer("done"),
+    ];
+    let request = "Make skills of how to release this and of how to write its docs";
+    let (result, sent) = drive(script, vec![Message::text(Role::User, request)], &[]);
+    assert_eq!(result.unwrap(), "done");
+    let listed = |body: &Value, line: &str| {
+        let tools = body["tools"].as_array().unwrap().iter();
+        let mut tools = tools.filter(|tool| tool["function"]["name"] == "load_skill");
+        let tool = tools.next();
+        assert!(tools.next().is_none(), "offered twice");
+        tool.is_some_and(|tool| tool.to_string().contains(line))
+    };
+    for (made, line) in ["release: Cuts a release", "docs: Writes the docs"]
+        .iter()
+        .enumerate()
+    {
+        let offered: Vec<bool> = sent.iter().map(|body| listed(body, line)).collect();
+        let since: Vec<bool> = (0..4).map(|round| round > made).collect();
+        assert_eq!(offered, since, "{line}");
+    }
+    assert!(tool_results(&sent[3])[2].contains("Step 1."), "{}", sent[3]);
+}

@@ -489,13 +489,7 @@ impl Timeline {
             .iter()
             .rfind(|m| m.role == Role::User)
             .ok_or(t!("缺少用户目标", "Missing user goal"))?;
-        let head = {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            inference::origin(settings).hash(&mut hasher);
-            system.iter().for_each(|m| m.content.hash(&mut hasher));
-            tools.to_string().hash(&mut hasher);
-            hasher.finish()
-        };
+        let head = head(settings, &system, tools);
         let mut timeline = Self {
             system,
             items: Vec::new(),
@@ -623,6 +617,13 @@ impl Timeline {
             .flat_map(Round::files)
             .collect();
         self.related = goes_on(text) || self.earlier_files.iter().any(|file| mentions(text, file));
+    }
+
+    /// The tools offered from now on, where a round has changed them: they come before
+    /// everything else, so nothing the service holds matches any more.
+    pub(super) fn offers(&mut self, settings: &Settings, tools: &Value) {
+        self.head = head(settings, &self.system, tools);
+        self.fresh = true;
     }
 
     fn requests(&self) -> usize {
@@ -895,6 +896,15 @@ impl Timeline {
     pub(super) fn shape(&self) -> (usize, usize) {
         (self.items.len(), self.cut.at)
     }
+}
+
+/// What every frame begins with, to tell whether a service can go on from an earlier one.
+fn head(settings: &Settings, system: &[Message], tools: &Value) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    inference::origin(settings).hash(&mut hasher);
+    system.iter().for_each(|m| m.content.hash(&mut hasher));
+    tools.to_string().hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Whether a request goes on with the one before it.

@@ -357,6 +357,11 @@ fn value_type(value: &Value) -> &'static str {
         Value::Object(_) => "object",
     }
 }
+/// Whether a tool only reads: its calls change nothing, so that they may run side by side.
+/// What an MCP server says of its own tools is not known here.
+pub(crate) fn reads_only(name: &str) -> bool {
+    matches!(group(name), Some("workspace-browser" | "web"))
+}
 pub(crate) fn group(name: &str) -> Option<&str> {
     if matches!(name, "load_skill" | "load_project_instructions") {
         Some("workspace-browser")

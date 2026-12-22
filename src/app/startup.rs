@@ -94,6 +94,7 @@ impl JanusApp {
             settings_draft,
             settings_changed_at: None,
             settings_workspace: None,
+            settings_skills: None,
             data_busy: false,
             attachments_loading: Default::default(),
             attachment_loads: Default::default(),
