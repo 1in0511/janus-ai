@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 # janus.exe carries the C runtime inside it: a PC without the Visual C++
 # redistributable, as a fresh Windows install or Windows Sandbox, has no
@@ -142,11 +142,16 @@ jobs:
     needs: package
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    # To create the draft; the jobs that build have no need to write anything here.
+    permissions:
+      contents: write
     steps:
       # Only for the release notes, which come from CHANGELOG.md.
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: CHANGELOG.md
+          sparse-checkout: |
+            CHANGELOG.md
+            script/release_notes.py
           sparse-checkout-cone-mode: false
 
       - uses: actions/download-artifact@v4
@@ -166,17 +171,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           ls -l dist
-          # The notes are the CHANGELOG section headed with this version, such as
-          # "## 1.2.0", up to the next version's heading.
           version="${GITHUB_REF_NAME#v}"
-          awk -v heading="## $version" '
-            $0 == heading { found = 1; next }
-            found && /^## / { exit }
-            found { print }
-          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
-            echo "Release notes pending: CHANGELOG.md has no section headed \"## $version\"." > "$RUNNER_TEMP/notes.md"
-          fi
+          python3 script/release_notes.py "$version" > "$RUNNER_TEMP/notes.md" \
+            || echo "Release notes pending: CHANGELOG.md has no section headed \"## $version\"." > "$RUNNER_TEMP/notes.md"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else

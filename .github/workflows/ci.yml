@@ -32,6 +32,12 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
+      # What only a release runs otherwise.
+      - name: Release notes
+        run: |
+          python3 -m unittest discover -s script
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          python3 script/release_notes.py "$version" > /dev/null
 
   # The oldest Rust that Cargo.toml's rust-version and the README promise. Stable alone
   # would not notice code or a dependency update that needs a newer one, as the let
