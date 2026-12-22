@@ -235,3 +235,70 @@ fn a_replayed_round_that_only_called_tools_sends_no_blank_text() {
         assert!(text.contains("found"), "{api:?}: {text}");
     }
 }
+
+#[test]
+fn what_a_cut_off_reply_leaves_can_be_sent_back() {
+    // A call without a result is refused, and thinking nothing followed.
+    let replies = [
+        (
+            Api::Anthropic,
+            sse(&[
+                json!({"type":"message_start","message":{"usage":{"input_tokens":23,"output_tokens":0}}}),
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Read first."}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"signed"}}),
+                json!({"type":"content_block_stop","index":0}),
+                json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"c1","name":"read_file","input":{}}}),
+                json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"b.txt\"}"}}),
+                json!({"type":"content_block_stop","index":1}),
+                json!({"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"c2","name":"write_file","input":{}}}),
+                json!({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"big.py\",\"conte"}}),
+                json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":31}}),
+                json!({"type":"message_stop"}),
+            ]),
+            json!(["thinking", "tool_use"]),
+        ),
+        (
+            Api::Responses,
+            sse(&[json!({"type":"response.incomplete","response":{
+                "status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},
+                "output":[
+                    {"type":"reasoning","id":"rs1","encrypted_content":"sealed","summary":[]},
+                    {"type":"function_call","id":"fc1","call_id":"c1","name":"read_file","arguments":"{\"path\":\"b.txt\"}"},
+                    {"type":"reasoning","id":"rs2","encrypted_content":"sealed","summary":[]},
+                    {"type":"function_call","id":"fc2","call_id":"c2","name":"write_file","arguments":"{\"path\":\"big.py\",\"conte"}
+                ]
+            }})]),
+            json!(["reasoning", "function_call"]),
+        ),
+    ];
+    for (api, body, kept) in replies {
+        let (mut settings, server) = scripted_service(vec![("200 OK", "text/event-stream", &body)]);
+        set_protocol(&mut settings, api);
+        settings.model = "cut-off-fixture".into();
+        let turn = run_request(crate::inference::request_round(
+            &settings,
+            || crate::inference::protocol::request_body(&settings, &[]),
+            |_| {},
+            |_| {},
+        ))
+        .unwrap();
+        server.join().unwrap();
+        assert!(turn.cut_off(), "{api:?}");
+        assert_eq!(turn.unfinished.as_ref().unwrap().call.id, "c2", "{api:?}");
+        let types = |turn: &crate::inference::Turn| -> Value {
+            let blocks = &turn.output[0]["janus_provider_output"];
+            match blocks {
+                Value::Array(blocks) => blocks.iter().map(|block| block["type"].clone()).collect(),
+                Value::Object(blocks) => {
+                    blocks.values().map(|block| block["type"].clone()).collect()
+                }
+                _ => panic!("{blocks}"),
+            }
+        };
+        assert_eq!(types(&turn), kept, "{api:?}");
+        // For a caller that gets the call back, its block is there again.
+        let all = types(&turn.whole().unwrap());
+        assert!(all.as_array().unwrap().len() > 2, "{api:?}: {all}");
+    }
+}

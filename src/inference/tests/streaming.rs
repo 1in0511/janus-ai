@@ -51,7 +51,13 @@ fn a_responses_reply_stopped_by_its_output_limit_keeps_its_text_and_can_go_on() 
     assert_eq!(text, ["partial reply"]);
     assert!(decoder.error.is_none());
     assert!(decoder.done);
-    let Err(error) = decoder.into_turn("partial reply".into()).validate() else {
+    let turn = decoder
+        .into_turn("partial reply".into())
+        .validate()
+        .unwrap();
+    assert!(turn.cut_off());
+    assert_eq!(turn.text, "partial reply");
+    let Err(error) = turn.whole() else {
         panic!("a reply cut off at the limit is not complete");
     };
     // The conversation offers Continue for this reason.

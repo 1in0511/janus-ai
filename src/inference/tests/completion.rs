@@ -113,6 +113,61 @@ fn reasoning_that_uses_up_the_output_budget_reports_length_instead_of_empty_repl
 }
 
 #[test]
+fn a_reply_cut_off_by_the_output_limit_comes_back_as_far_as_it_goes() {
+    let calls = json!([
+        {"index":0,"id":"c1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"b.txt\"}"}},
+        {"index":1,"id":"c2","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"big.py\",\"content\":\"def one("}}
+    ]);
+    let reply = |message: Value| {
+        let event = json!({"choices":[{"delta":message,"finish_reason":"length"}]});
+        format!("data: {event}\n\ndata: [DONE]\n\n")
+    };
+    let round = |body: String| {
+        let (mut settings, server) = scripted_service(vec![("200 OK", "text/event-stream", &body)]);
+        settings.model = "chat-cut-off-fixture".into();
+        let turn = run_request(crate::inference::request_round(
+            &settings,
+            || crate::inference::protocol::request_body(&settings, &[]),
+            |_| {},
+            |_| {},
+        ))
+        .unwrap();
+        // Asked for again, it would be cut off at the same place.
+        assert_eq!(server.join().unwrap().len(), 1);
+        assert!(turn.cut_off());
+        turn
+    };
+    let turn = round(reply(
+        json!({"content":"Reading, then writing.","tool_calls":calls}),
+    ));
+    assert_eq!(turn.text, "Reading, then writing.");
+    // The call written to its end can run; the one cut off is kept apart from it.
+    assert_eq!(turn.calls.len(), 1);
+    assert_eq!(turn.calls[0].name, "read_file");
+    let unfinished = turn.unfinished.as_ref().unwrap();
+    assert_eq!(unfinished.call.name, "write_file");
+    assert!(unfinished.call.arguments.ends_with("def one("));
+    // A caller that does not go on by itself gets it as a call that says it was cut off.
+    let turn = turn.whole().unwrap();
+    assert!(!turn.cut_off());
+    assert_eq!(turn.calls.len(), 2);
+    let arguments: Value = serde_json::from_str(&turn.calls[1].arguments).unwrap();
+    assert_eq!(arguments["cut_at_output_limit"], true, "{arguments}");
+    // The limit may leave nothing but thinking, or a call whose arguments never began.
+    let turn = round(reply(json!({"reasoning_content":"Let me see"})));
+    assert!(turn.text.is_empty() && turn.calls.is_empty() && turn.unfinished.is_none());
+    assert_eq!(turn.reasoning_content.as_deref(), Some("Let me see"));
+    let mut begun = calls[1].clone();
+    begun["function"]["arguments"] = json!("");
+    let turn = round(reply(json!({"content":"Writing.","tool_calls":[begun]})));
+    assert!(turn.calls.is_empty() && turn.unfinished.is_some());
+    assert!(
+        turn.whole()
+            .is_err_and(|error| error.contains("finish_reason=length"))
+    );
+}
+
+#[test]
 fn text_only_stop_is_logged_and_still_finishes_without_extra_requests() {
     for streaming in [false, true] {
         let body = if streaming {

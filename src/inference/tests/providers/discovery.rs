@@ -5,7 +5,7 @@ fn native_model_discovery_uses_vendor_headers_pagination_and_model_filters() {
     for api in [Api::Anthropic, Api::Gemini, Api::Ollama] {
         let responses = match api {
             Api::Anthropic => vec![
-                r#"{"data":[{"id":"claude-b"}],"has_more":true,"last_id":"cursor-1"}"#,
+                r#"{"data":[{"id":"claude-b","max_input_tokens":1000000,"max_tokens":128000}],"has_more":true,"last_id":"cursor-1"}"#,
                 r#"{"data":[{"id":"claude-a"}],"has_more":false}"#,
             ],
             Api::Gemini => vec![
@@ -31,6 +31,10 @@ fn native_model_discovery_uses_vendor_headers_pagination_and_model_filters() {
             _ => ["local:a", "local:b"],
         };
         assert_eq!(names.models, expected);
+        if api == Api::Anthropic {
+            assert_eq!(names.contexts["claude-b"].window, 1_000_000);
+            assert_eq!(names.contexts["claude-b"].output, Some(128_000));
+        }
         if api == Api::Gemini {
             assert_eq!(names.contexts["gemini-b"].window, 1048576);
             assert_eq!(names.contexts["gemini-b"].output, Some(65536));

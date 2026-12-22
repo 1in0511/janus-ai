@@ -816,12 +816,18 @@ fn missing_choices_use_the_recommended_level_while_internal_requests_can_omit_co
 fn a_claude_thinking_budget_leaves_the_reply_its_own_room() {
     // Without a limit set, max_tokens holds the budget plus room for the reply, so a
     // high budget no longer squeezes the answer and its tool calls into 1024 tokens.
-    let settings = configured(Provider::Anthropic, "claude-sonnet-4-5", Effort::Medium);
+    let older = "claude-sonnet-4-20250514";
+    let settings = configured(Provider::Anthropic, older, Effort::Medium);
     let body = request_body(&settings, &[], Api::Anthropic);
     assert_eq!(body["thinking"]["budget_tokens"], 8192);
     assert_eq!(body["max_tokens"], 8192 + 8192);
-    // Enough for complex work at the highest level, within what every model takes.
-    let mut settings = configured(Provider::Anthropic, "claude-sonnet-4-5", Effort::High);
+    // Enough for complex work at the highest level, within what every model takes, and
+    // all of it where the model is known to write more.
+    let newer = configured(Provider::Anthropic, "claude-sonnet-4-5", Effort::High);
+    let body = request_body(&newer, &[], Api::Anthropic);
+    assert_eq!(body["thinking"]["budget_tokens"], 24_576);
+    assert_eq!(body["max_tokens"], 64_000);
+    let mut settings = configured(Provider::Anthropic, older, Effort::High);
     let body = request_body(&settings, &[], Api::Anthropic);
     assert_eq!(body["thinking"]["budget_tokens"], 32_000 - 8192);
     assert_eq!(body["max_tokens"], 32_000);
@@ -939,21 +945,76 @@ fn models_at_dashscope_that_take_a_level_are_sent_one_and_no_budget() {
 
 #[test]
 fn adaptive_claude_thinking_has_room_beside_the_reply() {
-    // Thinking counts toward max_tokens, so the default for no thinking would cut off
-    // a reply after a long think.
-    let settings = configured(Provider::Anthropic, "claude-opus-5", Effort::High);
-    let body = request_body(&settings, &[], Api::Anthropic);
-    assert_eq!(body["thinking"]["type"], "adaptive");
-    assert_eq!(body["max_tokens"], 32_000);
-    let mut limited = settings;
+    // Thinking counts toward max_tokens, so a short limit would cut off a reply after a
+    // long think.
+    for (provider, model, tokens) in [
+        (Provider::Anthropic, "claude-opus-5", 64_000),
+        // Not known to write that much.
+        (Provider::MiniMax, "minimax-m3.1", 32_000),
+    ] {
+        let mut settings = configured(provider, model, Effort::High);
+        set_protocol(&mut settings, Api::Anthropic);
+        let body = request_body(&settings, &[], Api::Anthropic);
+        assert_eq!(body["thinking"]["type"], "adaptive", "{body}");
+        assert_eq!(body["max_tokens"], tokens, "{body}");
+    }
+    let mut limited = configured(Provider::Anthropic, "claude-opus-5", Effort::High);
     limited.max_output_tokens = Some(6000);
     assert_eq!(
         request_body(&limited, &[], Api::Anthropic)["max_tokens"],
         6000
     );
-    // With thinking off, where a model allows it, the plain default stays.
-    let off = configured(Provider::Anthropic, "claude-opus-4-6", Effort::Off);
-    assert_eq!(request_body(&off, &[], Api::Anthropic)["max_tokens"], 8192);
+}
+
+#[test]
+fn claude_is_asked_for_long_replies_within_what_the_model_writes() {
+    use crate::domain::model::{ContextSource, ModelContext};
+    let asked =
+        |settings: &Settings| request_body(settings, &[], Api::Anthropic)["max_tokens"].clone();
+    for (model, effort, tokens) in [
+        ("claude-opus-5-5", Effort::High, 64_000),
+        ("claude-opus-5-5", Effort::Xhigh, 128_000),
+        ("claude-sonnet-4-6", Effort::Max, 128_000),
+        // Without thinking a file can be as long.
+        ("claude-opus-4-6", Effort::Off, 64_000),
+        ("claude-haiku-4-5-20251001", Effort::Off, 64_000),
+        ("anthropic/claude-opus-4.5", Effort::High, 64_000),
+        (
+            "anthropic.claude-sonnet-4-5-20250929-v1:0",
+            Effort::High,
+            64_000,
+        ),
+        // Before version 4.5 a limit that with the request exceeds the window is refused.
+        ("claude-opus-4-1-20250805", Effort::High, 32_000),
+        ("claude-sonnet-4-20250514", Effort::High, 32_000),
+        ("claude-3-7-sonnet-20250219", Effort::Off, 8192),
+    ] {
+        let settings = configured(Provider::Anthropic, model, effort);
+        assert_eq!(asked(&settings), tokens, "{model} {effort:?}");
+        // The room kept for the answer when a request is put together does not grow.
+        let kept = crate::inference::requested_output(&settings.connection);
+        assert!(
+            kept.is_none_or(|tokens| tokens <= 32_000),
+            "{model} {kept:?}"
+        );
+    }
+    // A service that lists less is asked for no more than that.
+    let mut listed = configured(Provider::Anthropic, "claude-opus-5-5", Effort::Max);
+    let mut context = ModelContext::new(200_000, None, ContextSource::Service).unwrap();
+    context.output = Some(100_000);
+    listed
+        .model_contexts
+        .insert("claude-opus-5-5".into(), context);
+    assert_eq!(asked(&listed), 100_000);
+    // One that refuses the limit is asked for less, then for what it gives by itself.
+    let body = crate::inference::protocol::request_body(&listed, &[]);
+    let mut codec = crate::inference::codec::Codec::new(&listed).unwrap();
+    codec.request(&listed, &body).unwrap();
+    let refusal = "max_tokens: 100000 > 8192, which is the maximum allowed number of output tokens";
+    let mut resent = || codec.retry(&listed, &body, 400, refusal).unwrap();
+    assert_eq!(resent().unwrap().body["max_tokens"], 32_000);
+    listed.max_output_tokens = Some(6000);
+    assert_eq!(asked(&listed), 6000);
 }
 
 #[test]
@@ -1045,13 +1106,13 @@ fn a_reply_may_be_as_long_as_the_model_writes_where_the_service_would_stop_it_sh
             assert!(body.get(field).is_none(), "{body}");
         }
     }
-    // Claude without thinking writes as long as it may, instead of 8192 tokens.
+    // An older model of Anthropic's writes as long as it may, instead of 8192 tokens.
     let claude = listed(
         Provider::Anthropic,
-        "claude-opus-4-6",
+        "claude-sonnet-4-20250514",
         Effort::Off,
         200_000,
-        128_000,
+        64_000,
     );
     assert_eq!(
         request_body(&claude, &[], Api::Anthropic)["max_tokens"],

@@ -726,10 +726,9 @@ pub(crate) fn validate(service: &ModelService, api: Api, has_pdf: bool) -> Resul
 pub(crate) fn default_output(service: &ModelService, api: Api) -> Option<u32> {
     match api {
         Api::Chat if !service.official_openai() => service.default_output,
-        // As much as Claude is given to think adaptively.
-        Api::Anthropic => service
+        Api::Anthropic => reasoning::apply::claude_output(service).or(service
             .default_output
-            .map(|tokens| tokens.min(super::reasoning::ANTHROPIC_MAX_TOKENS)),
+            .map(|tokens| tokens.min(reasoning::ANTHROPIC_MAX_TOKENS))),
         _ => None,
     }
 }

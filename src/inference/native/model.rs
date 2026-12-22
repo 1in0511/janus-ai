@@ -21,6 +21,9 @@ pub(crate) struct ModelService {
     pub max_output_tokens: Option<u32>,
     /// What to ask for where no limit is set and the service's own default may be short.
     pub default_output: Option<u32>,
+    /// How long a reply one of Anthropic's models may be asked for where no limit is set;
+    /// none for the older ones, and once the service refused such a limit.
+    pub most_output: Option<u32>,
     /// Set once the service asked for the thinking behind every answer handed back to it.
     pub wants_thinking: bool,
     pub reasoning: BTreeMap<String, ReasoningEffort>,
@@ -36,6 +39,14 @@ impl From<&crate::domain::settings::ModelService> for ModelService {
             model: source.model.clone(),
             max_output_tokens: source.max_output_tokens,
             default_output: source.default_output(),
+            most_output: source
+                .max_output_tokens
+                .is_none()
+                .then(|| {
+                    let listed = source.model_contexts.get(&source.model);
+                    claude_output(&source.model, listed.and_then(|context| context.output))
+                })
+                .flatten(),
             wants_thinking: false,
             reasoning: source
                 .reasoning
@@ -143,6 +154,27 @@ impl ModelService {
         };
         service
     }
+}
+
+/// The longest reply one of Anthropic's models writes, by its version, within what the
+/// service or catalog says of it. None for a model before 4.5: those refuse a limit that
+/// together with the request exceeds their window, where later ones stop once it is full.
+fn claude_output(model: &str, listed: Option<u32>) -> Option<u32> {
+    let model = model.to_ascii_lowercase();
+    let (_, name) = model.split_once("claude-")?;
+    // Two numbers with a `-` or `.` between them, behind the name of the model's size or, as
+    // they were named first, before it; a date after the version has more digits.
+    let mut numbers = name
+        .split(['-', '.', '@', ':', '['])
+        .map(|part| part.parse::<u32>().ok().filter(|number| *number < 100))
+        .skip_while(Option::is_none);
+    let version = (numbers.next()??, numbers.next().flatten().unwrap_or(0));
+    let most = match version {
+        (4, 5) => 64_000,
+        later if later > (4, 5) => 128_000,
+        _ => return None,
+    };
+    Some(listed.map_or(most, |listed| listed.min(most)))
 }
 
 /// Azure's addresses for OpenAI's models.

@@ -224,6 +224,22 @@ impl Codec {
             return self.request(settings, body).map(Some);
         }
         let detail = error.to_ascii_lowercase();
+        // A limit the service will not take, one that with the request exceeds the model's
+        // window, a rate limit counting it or a balance that cannot cover it.
+        let long = native::wire::default_output(&self.connection, self.api).is_some()
+            && [
+                "max_tokens",
+                "max_completion_tokens",
+                "max_output_tokens",
+                "in the completion",
+                "for the completion",
+                "tokens per minute",
+            ]
+            .iter()
+            .any(|field| detail.contains(field));
+        // What is asked of Anthropic's newer models comes down to the limit all of them
+        // take, and any other is left to the service's own default.
+        let longest = self.api == Api::Anthropic && self.connection.most_output.is_some();
         // OpenAI streams o3 and the GPT-5 models, and summarizes their thinking, only for
         // verified organizations, and refuses the request otherwise; the same request
         // without what was refused is answered.
@@ -247,21 +263,8 @@ impl Codec {
             // A service that will not have an answer back without the thinking behind it.
             bare: self.refused.bare || self.sent.bare && asks_for(&detail, "reasoning_content"),
             level: self.other_level(status, &detail).or(self.refused.level),
-            // A limit the service will not take, one that with the request exceeds the
-            // model's window, a rate limit counting it or a balance that cannot cover
-            // it, is left to the service's own default.
-            output: self.refused.output
-                || native::wire::default_output(&self.connection, self.api).is_some()
-                    && [
-                        "max_tokens",
-                        "max_completion_tokens",
-                        "max_output_tokens",
-                        "in the completion",
-                        "for the completion",
-                        "tokens per minute",
-                    ]
-                    .iter()
-                    .any(|field| detail.contains(field)),
+            output: self.refused.output || long && !longest,
+            longest: self.refused.longest || long && longest,
         };
         if matches!(status, 400 | 402 | 413 | 422) && refused != self.refused {
             self.refused = refused;
@@ -461,6 +464,8 @@ struct Refused {
     summary: bool,
     /// The output limit Janus asks for where none is set.
     output: bool,
+    /// The longer one it asks of Anthropic's newer models first.
+    longest: bool,
     /// The usage report asked for with a stream.
     usage: bool,
     /// The thinking handed back with earlier replies.
@@ -487,6 +492,9 @@ impl Refused {
     fn heed(self, connection: &mut ModelService) {
         if self.output {
             connection.default_output = None;
+        }
+        if self.longest {
+            connection.most_output = None;
         }
         connection.wants_thinking = self.bare;
         if let Some(level) = self.level

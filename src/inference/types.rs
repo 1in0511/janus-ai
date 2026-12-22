@@ -59,9 +59,84 @@ pub(crate) struct Turn {
     pub thinking: String,
     pub usage: TokenUsage,
     pub finish_reason: Option<String>,
+    /// The call the output limit cut off while it was written. It is not among `calls`,
+    /// and `output` is without it.
+    pub unfinished: Option<Unfinished>,
+}
+
+/// A call cut off in the middle, with the turn's `output` as it was with it.
+pub(crate) struct Unfinished {
+    pub call: ToolCall,
+    output: Vec<Value>,
 }
 
 impl Turn {
+    /// Whether the reply stopped at the output limit. What it holds can be used and sent
+    /// back: `calls` are the ones written to their end.
+    pub(crate) fn cut_off(&self) -> bool {
+        self.finish_reason.as_deref() == Some("length")
+    }
+
+    /// The turn for a caller that does not go on after a reply that was cut off. A call cut
+    /// off in the middle is among the calls again, marked as such, so that the model
+    /// writes the content in parts; without one, the request ends with an error.
+    pub(crate) fn whole(mut self) -> Result<Self> {
+        if !self.cut_off() {
+            return Ok(self);
+        }
+        let Some(Unfinished { mut call, output }) = self
+            .unfinished
+            .take()
+            .filter(|unfinished| !unfinished.call.arguments.trim().is_empty())
+        else {
+            return Err(t!("模型输出达到长度限制（finish_reason=length），本轮未完成，未执行本轮工具；已保留收到的文本，可继续或调整模型输出限制。", "The model output hit the length limit (finish_reason=length), so this turn is incomplete and no tools were run; the received text is kept, and you can continue or raise the output limit.").into());
+        };
+        call.arguments = crate::agent::tools::unreadable(&call.arguments, true);
+        self.calls.push(call);
+        self.output = output;
+        self.finish_reason = Some("tool_calls".into());
+        self.validate()
+    }
+
+    /// Takes out of a reply that was cut off the call it was writing, and the thinking it
+    /// ends with: sent back, a call without a result is refused, and so is thinking that
+    /// nothing followed.
+    pub(super) fn drop_unfinished(&mut self) {
+        let call = self
+            .calls
+            .pop_if(|call| serde_json::from_str::<Value>(&call.arguments).is_err());
+        let unfinished = |block: &Value| match block["type"].as_str() {
+            Some("tool_use") => call.as_ref().is_some_and(|call| block["id"] == call.id),
+            Some("function_call") => call
+                .as_ref()
+                .is_some_and(|call| block["call_id"] == call.id),
+            Some("thinking" | "redacted_thinking" | "reasoning") => true,
+            _ => false,
+        };
+        let output = self.output.clone();
+        for output in &mut self.output {
+            match output.get_mut("janus_provider_output") {
+                Some(Value::Array(blocks)) => {
+                    while blocks.pop_if(|block| unfinished(block)).is_some() {}
+                }
+                // Read as they arrived, by their place in the reply.
+                Some(Value::Object(blocks)) => {
+                    while let Some(last) = blocks
+                        .keys()
+                        .filter_map(|place| place.parse::<u64>().ok())
+                        .max()
+                        .map(|place| place.to_string())
+                        .filter(|place| blocks.get(place).is_some_and(unfinished))
+                    {
+                        blocks.remove(&last);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.unfinished = call.map(|call| Unfinished { call, output });
+    }
+
     /// Thinking written inside the reply was taken out of it, so the text shown while
     /// it streamed is not the reply, even when nothing is left.
     pub(crate) fn thinking_taken_from_text(&self) -> bool {
@@ -128,10 +203,6 @@ impl Turn {
                     "The model's context window was exceeded (context_window_exceeded), so no tools were run this turn. {}",
                     super::errors::CONTEXT_LIMIT_TAG
                 ));
-            }
-
-            Some("length") => {
-                return Err(t!("模型输出达到长度限制（finish_reason=length），本轮未完成，未执行本轮工具；已保留收到的文本，可继续或调整模型输出限制。", "The model output hit the length limit (finish_reason=length), so this turn is incomplete and no tools were run; the received text is kept, and you can continue or raise the output limit.").into());
             }
             // Zhipu ends with `sensitive` where others say `content_filter`, and with
             // `network_error` for its own failures; vLLM and SGLang with `abort`, and

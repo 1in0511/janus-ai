@@ -35,12 +35,14 @@ pub(crate) async fn request_turn(
         progress,
         limits(settings, false),
     )
-    .await
+    .await?
+    .whole()
 }
 
 /// One round of the tool loop. Nothing runs until the turn is complete, so a connection
 /// lost mid-response is requested again; the caller drops the partial output when it
-/// sees `TurnProgress::Restarting`.
+/// sees `TurnProgress::Restarting`. A reply that reached the output limit comes back as
+/// far as it goes, with `Turn::cut_off`.
 pub(crate) async fn request_round(
     settings: &Settings,
     make_body: impl Fn() -> Value,
@@ -69,7 +71,8 @@ pub(crate) async fn request_once(
         )
         .into()
     })?
-    .map_err(|error| error.message)
+    .map_err(|error| error.message)?
+    .whole()
 }
 
 fn limits(settings: &Settings, restart: bool) -> Limits {
@@ -473,7 +476,7 @@ async fn attempt_turn(
         for call in &turn.calls {
             progress(TurnProgress::ToolPreparing(call.clone()));
         }
-        if !has_text && turn.calls.is_empty() {
+        if !has_text && turn.calls.is_empty() && !turn.cut_off() {
             return Err(super::recovery::Failure::unusable(t!(
                 "模型未返回文本回复",
                 "The model returned no text reply"
@@ -619,7 +622,7 @@ async fn attempt_turn(
     // is no reply either, where the turn may go once more: shown, it is replaced. A
     // turn that cannot keeps it, and shows nothing as the reply.
     let blank = limits.restart && turn.text.trim().is_empty();
-    if (!received || blank) && turn.calls.is_empty() {
+    if (!received || blank) && turn.calls.is_empty() && !turn.cut_off() {
         // As Gemini sometimes answers tool results: asking again usually gets a reply.
         return Err(super::recovery::Failure::unusable(t!(
             "模型未返回文本回复",
@@ -635,48 +638,43 @@ async fn attempt_turn(
 /// A finished turn as it can be used. DeepSeek's "server busy" finish, and the finishes
 /// that say the service failed partway, are tried again, as the next try usually goes
 /// through, and tool calls whose arguments are not JSON are asked for once more, as a
-/// model that garbled them once seldom does so twice.
+/// model that garbled them once seldom does so twice. A reply cut off by the output limit
+/// is not asked for again, as it would be cut off at the same place.
 fn checked(mut turn: Turn) -> super::recovery::Result<Turn> {
     let busy = matches!(
         turn.finish_reason.as_deref(),
         Some("insufficient_system_resource" | "network_error" | "abort" | "error")
     );
+    let cut_off = turn.cut_off();
+    if cut_off {
+        turn.drop_unfinished();
+    }
     turn.mend_arguments();
     let unreadable = |arguments: &str| {
         !arguments.trim().is_empty()
             && serde_json::from_str::<serde_json::Value>(arguments).is_err()
     };
     let garbled = turn.calls.iter().any(|call| unreadable(&call.arguments));
-    // Arguments the output limit cut off, as a long file being written: asked for again,
-    // they would be cut at the same place, so the model is told at once.
-    let cut = turn.finish_reason.as_deref() == Some("length");
     // Asked for once more; if they come back garbled again, the calls run with their
     // arguments marked, so each says what went wrong and the rest of the round runs.
     if garbled && !busy {
         for call in &mut turn.calls {
             if unreadable(&call.arguments) {
-                call.arguments = crate::agent::tools::unreadable(&call.arguments, cut);
+                call.arguments = crate::agent::tools::unreadable(&call.arguments, false);
             }
         }
-        if cut {
-            turn.finish_reason = Some("tool_calls".into());
+        if !cut_off {
+            return Err(match turn.validate() {
+                Ok(marked) => super::recovery::Failure {
+                    fallback: Some(super::recovery::Fallback(Box::new(marked))),
+                    ..super::recovery::Failure::unusable(t!(
+                        "模型返回的工具调用不完整或超过限制，未执行本轮工具",
+                        "The model's tool calls were incomplete or over the limit, so no tools were run this turn"
+                    ))
+                },
+                Err(error) => super::recovery::Failure::unusable(error),
+            });
         }
-        let message = t!(
-            "模型返回的工具调用不完整或超过限制，未执行本轮工具",
-            "The model's tool calls were incomplete or over the limit, so no tools were run this turn"
-        );
-        let failure = if cut {
-            super::recovery::Failure::from(message)
-        } else {
-            super::recovery::Failure::unusable(message)
-        };
-        return Err(match turn.validate() {
-            Ok(marked) => super::recovery::Failure {
-                fallback: Some(super::recovery::Fallback(Box::new(marked))),
-                ..failure
-            },
-            Err(error) => super::recovery::Failure::unusable(error),
-        });
     }
     turn.validate().map_err(|error| {
         if busy {

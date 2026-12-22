@@ -135,6 +135,7 @@ impl Decoder {
             thinking,
             usage: self.usage,
             finish_reason: self.finish_reason,
+            unfinished: None,
         }
     }
 
