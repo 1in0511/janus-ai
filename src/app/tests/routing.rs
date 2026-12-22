@@ -103,6 +103,7 @@ fn pooled_models_reasoning_and_selection_survive_service_editing_and_configurati
         levels,
         budget: None,
         controls: Default::default(),
+        default: None,
     };
     app.state.settings.reasoning_profiles.insert(
         "shared-model".into(),

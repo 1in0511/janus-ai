@@ -28,6 +28,22 @@ impl ReasoningEffort {
             Self::Max => "max",
         }
     }
+
+    /// The one of `levels` nearest to this one, the higher of two as near. Thinking is
+    /// turned off only for who chose that, and "on" is no level others are near to.
+    pub(crate) fn nearest(self, levels: &[Self]) -> Option<Self> {
+        if levels.contains(&self) {
+            return Some(self);
+        }
+        levels
+            .iter()
+            .copied()
+            .filter(|level| self != Self::On && *level != Self::Off)
+            .min_by_key(|level| {
+                let apart = (*level as u8).abs_diff(self as u8);
+                (apart, std::cmp::Reverse(*level))
+            })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +81,9 @@ pub(crate) struct ReasoningProfile {
     pub budget: Option<ReasoningBudget>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub controls: std::collections::BTreeMap<ReasoningEffort, ReasoningControl>,
+    /// The level asked for until another is chosen, where the model's vendor names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<ReasoningEffort>,
 }
 
 impl ReasoningProfile {
@@ -78,6 +97,7 @@ impl ReasoningProfile {
             levels: Vec::new(),
             budget: None,
             controls: Default::default(),
+            default: None,
         }
     }
 
@@ -87,7 +107,8 @@ impl ReasoningProfile {
 
     pub(crate) fn select(&self, requested: Option<ReasoningEffort>) -> ReasoningEffort {
         requested
-            .filter(|effort| self.levels.contains(effort))
+            .and_then(|effort| effort.nearest(&self.levels))
+            .or_else(|| self.default.and_then(|effort| effort.nearest(&self.levels)))
             .unwrap_or_else(|| {
                 [ReasoningEffort::Low, ReasoningEffort::On]
                     .into_iter()

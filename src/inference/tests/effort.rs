@@ -203,7 +203,7 @@ fn unsupported_levels_and_custom_wire_formats_do_not_emit_invalid_controls() {
     assert_eq!(
         request_body(&settings, &[], Api::Gemini)
             .pointer("/generationConfig/thinkingConfig/thinkingLevel"),
-        Some(&json!("LOW"))
+        Some(&json!("HIGH"))
     );
     // A compatible gateway serving a Claude model over Chat Completions.
     let mut settings = configured(Provider::OpenAi, "claude-sonnet-4-6", Effort::High);
@@ -241,6 +241,7 @@ fn an_ollama_model_is_told_to_think_as_ollama_says_it_does() {
         levels: levels.to_vec(),
         budget: None,
         controls: Default::default(),
+        default: None,
     };
     // Ollama says this Qwen3 does not think, whatever its name suggests.
     let mut settings = configured(Provider::Ollama, "qwen3:8b-custom", Effort::On);
@@ -385,6 +386,7 @@ fn lm_studio_is_told_to_think_in_the_one_form_it_honours() {
                 levels: levels.to_vec(),
                 budget: None,
                 controls: Default::default(),
+                default: None,
             },
         );
         let body = request_body(&settings, &[], Api::Chat);
@@ -404,6 +406,7 @@ fn discovered_levels_override_fallbacks_and_survive_service_switching_and_serial
             levels: vec![Effort::Low, Effort::High],
             budget: None,
             controls: Default::default(),
+            default: None,
         },
     );
     assert!(
@@ -429,12 +432,93 @@ fn discovered_levels_override_fallbacks_and_survive_service_switching_and_serial
 }
 
 #[test]
-fn missing_choices_use_low_while_internal_requests_can_omit_controls() {
-    let mut settings = configured(Provider::DeepSeek, "deepseek-v4.1-flash-1017", Effort::High);
+fn a_model_starts_at_the_level_its_vendor_recommends_for_agent_work() {
+    use Effort::*;
+    for (provider, model, level) in [
+        (Provider::Anthropic, "claude-opus-5-6", Medium),
+        (Provider::Anthropic, "claude-sonnet-5-6", Medium),
+        (Provider::Anthropic, "claude-sonnet-5-5-20260915", Medium),
+        (Provider::Anthropic, "claude-haiku-5-5", Medium),
+        (Provider::Anthropic, "claude-fable-5-2", High),
+        (Provider::Anthropic, "claude-opus-5-20260401", High),
+        (Provider::Anthropic, "claude-opus-4-8", Xhigh),
+        (Provider::Anthropic, "claude-opus-4-7", Xhigh),
+        (Provider::Anthropic, "claude-opus-4-6", High),
+        (Provider::Anthropic, "claude-sonnet-4-6", Medium),
+        // A budget of 16,000 tokens or more for complex work.
+        (Provider::Anthropic, "claude-haiku-4-5", High),
+        (Provider::OpenAi, "gpt-5.5", Medium),
+        (Provider::OpenAi, "gpt-6-luna", Medium),
+        (Provider::OpenAi, "o4-mini", Medium),
+        (Provider::OpenAi, "gpt-5-pro", High),
+        (Provider::DeepSeek, "deepseek-v4-pro", High),
+        (Provider::DeepSeek, "deepseek-chat", On),
+        (Provider::Moonshot, "kimi-k3", High),
+        (Provider::Zai, "glm-5.3", Max),
+        (Provider::Zai, "glm-4.7", On),
+        (Provider::MiniMax, "MiniMax-M3.1-Flash", Max),
+        (Provider::Xai, "grok-4.7", High),
+        (Provider::Mistral, "mistral-large-4", High),
+        (Provider::Gemini, "gemini-3.1-pro-preview", High),
+        (Provider::Gemini, "gemini-3.8-flash", Medium),
+        (Provider::Gemini, "gemini-2.5-pro", High),
+        (Provider::Qwen, "qwen-plus", High),
+        (Provider::Ollama, "gpt-oss:20b", Medium),
+        (Provider::Ollama, "qwen3:8b", On),
+    ] {
+        let mut settings = configured(provider, model, Low);
+        settings.reasoning.clear();
+        settings.base_url = provider.base_url().into();
+        let profile = ReasoningProfile::for_service(&settings).unwrap();
+        assert_eq!(profile.selected(&settings), level, "{model}");
+        // Also where the service or a catalog listed the levels, whatever it is.
+        let mut listed = profile.clone();
+        listed.default = None;
+        settings.reasoning_profiles.insert(model.into(), listed);
+        let profile = ReasoningProfile::for_service(&settings).unwrap();
+        assert_eq!(profile.selected(&settings), level, "{model}, listed");
+    }
+    // The level the user chose stays, also in settings saved before there was another
+    // default.
+    let chosen = configured(Provider::Anthropic, "claude-opus-4-8", Low);
+    let restored: Settings =
+        serde_json::from_value(serde_json::to_value(&chosen).unwrap()).unwrap();
+    let body = request_body(&restored, &[], Api::Anthropic);
+    assert_eq!(body["output_config"]["effort"], "low", "{body}");
+}
+
+#[test]
+fn a_level_that_is_not_offered_becomes_the_nearest_that_is() {
+    use Effort::*;
+    let selected = |levels: &[Effort], default, chosen: Option<Effort>| {
+        let mut profile = ReasoningProfile::empty(ReasoningKind::OpenAi);
+        profile.levels = levels.to_vec();
+        profile.default = default;
+        profile.select(chosen)
+    };
+    let all = [Off, Low, Medium, High, Xhigh, Max];
+    assert_eq!(selected(&all, Some(High), Some(Off)), Off);
+    assert_eq!(selected(&all, Some(High), None), High);
+    assert_eq!(selected(&all, None, None), Low);
+    // The higher of two as near, and the highest for one above all.
+    assert_eq!(selected(&[Low, High, Max], Some(Max), Some(Medium)), High);
+    assert_eq!(selected(&[Off, Low, High], Some(Low), Some(Max)), High);
+    // Thinking is turned off only for who chose that.
+    assert_eq!(selected(&[Off, High], None, Some(Minimal)), High);
+    assert_eq!(selected(&[Low, High], Some(High), Some(Off)), Low);
+    assert_eq!(selected(&[Off, On], None, Some(Low)), On);
+    // "On" says nothing about how much.
+    assert_eq!(selected(&all, Some(Medium), Some(On)), Medium);
+    assert_eq!(selected(&[Off, On], Some(High), None), On);
+}
+
+#[test]
+fn missing_choices_use_the_recommended_level_while_internal_requests_can_omit_controls() {
+    let mut settings = configured(Provider::DeepSeek, "deepseek-v4.1-flash-1017", Effort::Low);
     settings.reasoning.clear();
     assert_eq!(
         request_body(&settings, &[], Api::Chat)["reasoning_effort"],
-        "low"
+        "high"
     );
     let model = settings.model.clone();
     settings.reasoning_profiles.insert(

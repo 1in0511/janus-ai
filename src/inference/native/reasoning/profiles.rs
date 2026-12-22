@@ -9,7 +9,76 @@ pub(super) fn templated_glm(model: &str) -> bool {
         .any(|name| model.contains(name))
 }
 
+/// The level a model's vendor starts agent work at, by the model's name: the one its
+/// guides or its own agent use, or else what the service does unasked. `model` is in
+/// lower case.
+fn recommended(model: &str) -> Option<ReasoningEffort> {
+    use ReasoningEffort::*;
+    let name = model.replace('.', "-");
+    let any = |parts: &[&str]| parts.iter().any(|part| name.contains(part));
+    let effort = if any(&["claude-"]) {
+        if any(&["opus-4-7", "opus-4-8"]) {
+            Xhigh
+        } else if any(&[
+            "sonnet-4-6",
+            "sonnet-5-5",
+            "sonnet-5-6",
+            "opus-5-5",
+            "opus-5-6",
+            "haiku-5-5",
+        ]) {
+            Medium
+        } else {
+            High
+        }
+    } else if any(&["gemini-"]) {
+        if any(&["flash-lite", "-image"]) {
+            return None;
+        } else if any(&[
+            "gemini-3-5",
+            "gemini-3-6",
+            "gemini-3-7",
+            "gemini-3-8",
+            "gemini-4-argon",
+            "gemini-4-carbon",
+        ]) {
+            Medium
+        } else {
+            High
+        }
+    } else if any(&["glm-5-", "minimax-m3-1", "minimax-m4"]) {
+        Max
+    } else if model.contains("qwen3.8") {
+        Xhigh
+    } else if any(&[
+        "deepseek",
+        "kimi-k3",
+        "qwen",
+        "grok-4-5",
+        "grok-4-6",
+        "grok-4-7",
+        "mistral-",
+        "gpt-5-pro",
+        "gpt-5-2-pro",
+        "gpt-5-4-pro",
+        "gpt-5-5-pro",
+    ]) {
+        High
+    } else if any(&["gpt-5", "gpt-6", "gpt-oss", "o1", "o3", "o4"]) {
+        Medium
+    } else {
+        return None;
+    };
+    Some(effort)
+}
+
 pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningProfile> {
+    let mut profile = offered(service, name)?;
+    profile.default = recommended(&name.to_ascii_lowercase()).or(profile.default);
+    Some(profile)
+}
+
+fn offered(service: &ModelService, name: &str) -> Option<ReasoningProfile> {
     use ReasoningEffort::*;
     use ReasoningKind::*;
     let model = name.to_ascii_lowercase();
@@ -19,6 +88,7 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
             levels: levels.to_vec(),
             budget: None,
             controls: Default::default(),
+            default: None,
         })
     };
     if let Some(profile) = service

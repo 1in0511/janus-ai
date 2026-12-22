@@ -74,6 +74,7 @@ pub(crate) fn catalog(settings: &ModelService, model: &Value) -> Option<Reasonin
         kind,
         levels,
         controls: Default::default(),
+        default: None,
         budget: budget.map(|budget| ReasoningBudget {
             min: budget["min"].as_u64().and_then(|v| u32::try_from(v).ok()),
             max: budget["max"].as_u64().and_then(|v| u32::try_from(v).ok()),

@@ -18,6 +18,7 @@ fn catalog_failure_preserves_model_names_and_previously_discovered_contexts() {
             levels: vec![crate::domain::settings::ReasoningEffort::Low],
             budget: None,
             controls: Default::default(),
+            default: None,
         },
     );
     let (catalog, catalog_server) = service("503 Service Unavailable", "{}", 1);
@@ -216,6 +217,7 @@ fn a_model_on_a_server_of_ones_own_gets_the_thinking_setting_its_name_calls_for_
             levels: vec![Off, Low, Medium, High],
             budget: None,
             controls: Default::default(),
+            default: None,
         },
     );
     let (catalog, catalog_server) = service("503 Service Unavailable", "{}", 1);

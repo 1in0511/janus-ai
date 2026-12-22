@@ -543,6 +543,10 @@ fn lm_studio_models_are_described_by_its_own_api() {
         levels("qwen/qwen4-35b-a3b"),
         Some(vec![Off, Low, High, Xhigh])
     );
+    let default = |name: &str| found.reasoning[name].default;
+    assert_eq!(default("openai/gpt-oss-20b"), Some(Medium));
+    assert_eq!(default("qwen/qwen4-35b-a3b"), Some(High));
+    assert_eq!(default("google/gemma-4-26b-a4b"), None);
     // R1 always thinks, and a model without options does not think.
     assert_eq!(levels("deepseek/deepseek-r1"), Some(vec![]));
     assert_eq!(levels("meta/llama-3.1-8b"), Some(vec![]));
@@ -593,6 +597,36 @@ fn lm_studio_models_are_described_by_its_own_api() {
         "{}",
         requests[2]
     );
+}
+
+#[test]
+fn a_listed_model_starts_at_the_level_openrouter_names_for_it() {
+    use crate::domain::settings::{ReasoningEffort::*, ReasoningProfile};
+    let (mut settings, server) = service(
+        "200 OK",
+        r#"{"data":[
+            {"id":"vendor/thinker","reasoning":{"mandatory":false,"default_effort":"medium","supported_efforts":["high","medium","low","none"]}},
+            {"id":"vendor/on-request","reasoning":{"mandatory":false,"default_effort":"none","supported_efforts":["high","low","none"]}},
+            {"id":"anthropic/claude-opus-4.8","reasoning":{"mandatory":false,"default_effort":"high","supported_efforts":["max","xhigh","high","medium","low"]}}
+        ]}"#,
+        1,
+    );
+    settings.provider = Provider::OpenRouter;
+    let found = run_request(crate::inference::fetch_models(&settings))
+        .unwrap()
+        .0;
+    server.join().unwrap();
+    settings.reasoning_profiles = found.reasoning;
+    for (model, level) in [
+        ("vendor/thinker", Medium),
+        ("vendor/on-request", Low),
+        // What the vendor recommends for agent work goes before that.
+        ("anthropic/claude-opus-4.8", Xhigh),
+    ] {
+        settings.model = model.into();
+        let profile = ReasoningProfile::for_service(&settings).unwrap();
+        assert_eq!(profile.selected(&settings), level, "{model}");
+    }
 }
 
 #[test]
