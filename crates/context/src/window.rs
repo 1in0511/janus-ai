@@ -78,7 +78,10 @@ pub struct FrameBudget {
 /// What the rounds before the newest one keep after a fold. Measured on recorded runs:
 /// with this much in view, all but one call in two hundred still see everything they
 /// quote from earlier rounds, and more of it costs more than it finds.
-const KEEP_TOKENS: usize = 32_000;
+const KEEP_TOKENS: usize = 24_000;
+/// What they keep when the service holds nothing of the last frame any more and the best
+/// of them are picked one by one: two thirds of it then hold more of what gets quoted.
+const PICK_TOKENS: usize = 16_000;
 
 impl FrameBudget {
     pub fn new(input: usize, tools: usize) -> Self {
@@ -118,6 +121,11 @@ impl FrameBudget {
             .total(fixed)
             .saturating_sub(fixed.saturating_add(newest));
         KEEP_TOKENS.min(free / 2)
+    }
+
+    /// The same when they are picked one by one.
+    pub fn pick(self, fixed: usize, newest: usize) -> usize {
+        self.keep(fixed, newest).min(PICK_TOKENS)
     }
 }
 
@@ -189,29 +197,70 @@ pub struct Room {
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Cut {
     pub at: usize,
-    paid: u128,
+    /// What rounds before the cut take that are shown in full all the same, after the
+    /// folded part. They go with the next fold.
+    pub aside: usize,
+    pub(crate) paid: u128,
 }
 
 impl Cut {
     /// A cut set by the host, with nothing paid yet.
     pub fn new(at: usize) -> Self {
-        Self { at, paid: 0 }
+        Self::with_aside(at, 0)
     }
 
-    /// Plan the next frame. `cold` says that the service no longer holds the last one,
-    /// so that everything is sent again in any case. A frame over its budget folds at
-    /// once, further than usual if it has to; the newest item always stays.
-    pub fn plan<T: ItemCost>(self, items: &[T], room: Room, price: CachePrice, cold: bool) -> Self {
-        let (at, paid) = Limits::plan(items, self.at, self.paid, &room, price, cold);
-        Self { at, paid }
+    /// The same, with rounds before it that take `aside` shown in full.
+    pub fn with_aside(at: usize, aside: usize) -> Self {
+        Self { at, aside, paid: 0 }
     }
 
-    /// Fold more after a failed size check or a refusal. Once only the newest item is
-    /// left, the host can only shorten that one.
+    /// Plan the next frame of a conversation the service still holds the last one of. A
+    /// frame over its budget folds at once, further than usual if it has to; the newest
+    /// item always stays.
+    pub fn plan<T: ItemCost>(self, items: &[T], room: Room, price: CachePrice) -> Self {
+        Limits::plan(items, self, &room, price)
+    }
+
+    /// Fold more after a failed size check or a refusal: first the rounds set aside. Once
+    /// only the newest item is left, the host can only shorten that one.
     pub fn further(self, items: usize) -> Option<Self> {
+        if self.aside > 0 {
+            return Some(Self::new(self.at));
+        }
         let at = Limits::further(items, self.at);
         (at > self.at).then_some(Self::new(at))
     }
+}
+
+/// A round that may be shown in full after the folded part, when everything is sent anew
+/// in any case and the rounds need not be the latest ones.
+#[derive(Clone, Copy, Debug)]
+pub struct Candidate {
+    /// What showing it takes.
+    pub tokens: usize,
+    /// What came after it.
+    pub age: usize,
+    /// How much older, in tokens, a round of its kind counts than it is.
+    pub handicap: i64,
+    /// It belongs to an earlier request.
+    pub earlier: bool,
+}
+
+/// Which rounds to show, by their place in `rounds`, oldest first: `keep` tokens of them
+/// at most, and `carry` of those of earlier requests. The nearer, the smaller and the
+/// likelier to be needed a round is, the sooner it is taken.
+pub fn pick(rounds: &[Candidate], keep: usize, carry: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..rounds.len()).collect();
+    order.sort_by_key(|&i| {
+        let round = rounds[i];
+        (
+            Limits::rank(round.age, round.tokens, round.handicap),
+            std::cmp::Reverse(i),
+        )
+    });
+    let mut picked = Limits::pick(rounds, &order, keep, carry);
+    picked.sort_unstable();
+    picked
 }
 
 /// How many of the oldest lines to leave out for the rest to fit `room`. When not all

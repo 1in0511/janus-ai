@@ -1,13 +1,15 @@
 //! Integer decisions that have to hold even at the ends of the machine range. Kept to the
 //! part of the language that Rattle compiles too.
 
-use super::{CachePrice, ItemCost, Policy, Room};
+use super::{CachePrice, Candidate, Cut, ItemCost, Policy, Room};
 
 pub struct Limits;
 
 pub const MIN_FRAME_TOKENS: usize = 2048;
 const MAX_FRAME_TOKENS: usize = 200_000;
 const MIN_ROUND_BYTES: usize = 4096;
+/// How much older a round may be than one twice its size to be worth as much.
+const HALF_THE_SIZE: u128 = 5000;
 
 impl Policy for Limits {
     fn reserve(window: usize, requested: usize) -> usize {
@@ -89,24 +91,18 @@ impl Policy for Limits {
         item.inline_tokens().saturating_sub(item.folded_tokens())
     }
 
-    fn plan<T: ItemCost>(
-        items: &[T],
-        cut: usize,
-        paid: u128,
-        room: &Room,
-        price: CachePrice,
-        cold: bool,
-    ) -> (usize, u128) {
+    fn plan<T: ItemCost>(items: &[T], from: Cut, room: &Room, price: CachePrice) -> Cut {
         let last = items.len().saturating_sub(1);
-        let cut = cut.min(last);
+        let cut = from.at.min(last);
         let boundary = Self::boundary(items, cut, room);
-        let mut total = room.fixed as u128;
+        let mut total = room.fixed as u128 + from.aside as u128;
         // What folding up to the boundary takes out of every later request, and what
         // has to be sent once more because of it: the short forms and the items that
         // stay. The newest item is sent for the first time either way.
         let mut stale = 0u128;
         let mut again = 0u128;
         let mut added = 0u128;
+        let mut kept = 0u128;
         let mut i = cut;
         while i < items.len() {
             let inline = items[i].inline_tokens() as u128;
@@ -117,25 +113,74 @@ impl Policy for Limits {
                 added += items[i].appended_tokens() as u128;
             } else if i < last {
                 again += inline;
+                kept += Self::saving(&items[i]) as u128;
             }
             i += 1;
         }
         if added > room.spare as u128 {
             again += room.relaid as u128;
         }
-        let paid = paid.saturating_add(stale.saturating_mul(price.read as u128));
-        let price_of_folding = again.saturating_mul(price.write.saturating_sub(price.read) as u128);
-        let over = total > room.budget as u128;
-        if !over && !cold && (stale == 0 || paid < price_of_folding) {
-            return (cut, paid);
+        // The rounds set aside are older than all of these: they stay while the newer
+        // ones leave them their room.
+        let mut aside = from.aside as u128;
+        if boundary > cut || kept + aside > room.keep as u128 {
+            stale += aside;
+            aside = 0;
         }
+        let paid = from
+            .paid
+            .saturating_add(stale.saturating_mul(price.read as u128));
+        let price_of_folding = again.saturating_mul(price.write.saturating_sub(price.read) as u128);
+        let budget = room.budget as u128;
+        if total <= budget && (stale == 0 || paid < price_of_folding) {
+            return Cut {
+                at: cut,
+                aside: from.aside,
+                paid,
+            };
+        }
+        // Nothing is stale only when the frame is too long: then they go first.
+        total -= stale + aside;
         let mut at = boundary;
-        total -= stale;
-        while at < last && total > room.budget as u128 {
+        while at < last && total > budget {
             total -= Self::saving(&items[at]) as u128;
             at += 1;
         }
-        (at, 0)
+        Cut::new(at)
+    }
+
+    fn rank(age: usize, tokens: usize, handicap: i64) -> i64 {
+        // Between two powers of two a straight line does for the logarithm.
+        let tokens = (tokens as u64).max(64);
+        let doublings = tokens.ilog2();
+        let below = 1u64 << doublings;
+        let part = (tokens - below) as u128 * HALF_THE_SIZE / below as u128;
+        let rank = age as u128 + doublings as u128 * HALF_THE_SIZE + part;
+        (rank.min(i64::MAX as u128) as i64).saturating_add(handicap)
+    }
+
+    fn pick(rounds: &[Candidate], order: &[usize], keep: usize, carry: usize) -> Vec<usize> {
+        let mut left = keep;
+        let mut left_for_earlier = carry.min(keep);
+        let mut picked = Vec::new();
+        let mut n = 0;
+        while n < order.len() {
+            let round = &rounds[order[n]];
+            let room = if round.earlier {
+                left_for_earlier.min(left)
+            } else {
+                left
+            };
+            if round.tokens <= room {
+                left -= round.tokens;
+                if round.earlier {
+                    left_for_earlier -= round.tokens;
+                }
+                picked.push(order[n]);
+            }
+            n += 1;
+        }
+        picked
     }
 
     fn further(items: usize, cut: usize) -> usize {

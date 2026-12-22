@@ -12,7 +12,9 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A push does not stop the run before it, or a platform that has to wait for a runner
+  # would never finish while work goes on.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # janus.exe carries the C runtime inside it: a PC without the Visual C++
 # redistributable, as a fresh Windows install or Windows Sandbox, has no

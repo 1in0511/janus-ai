@@ -611,8 +611,8 @@ fn frames_cost_less_than_sending_everything_and_keep_what_is_quoted_in_view() {
     // frames may cost at two of the prices, in percent, and the least share of rounds that
     // find all they quote.
     for (window, pauses, [marks, auto], least) in [
-        (100_000, false, [78., 62.], 98.),
-        (32_000, true, [50., 35.], 90.),
+        (100_000, false, [73., 56.], 98.),
+        (32_000, true, [48., 33.], 90.),
     ] {
         settings.connection.context_window_tokens = window;
         let whole = append_only(&chat, &base, &settings, tools, pauses, None);

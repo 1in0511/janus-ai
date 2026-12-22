@@ -52,12 +52,17 @@ fn due(items: &[Cost], cut: usize, room: &Room) -> usize {
 
 /// The policy as it is described, with every total counted anew. `paid` starts at zero,
 /// so one step can be compared.
-fn reference(items: &[Cost], cut: usize, room: &Room, price: CachePrice, cold: bool) -> usize {
+fn reference(items: &[Cost], from: Cut, room: &Room, price: CachePrice) -> (usize, usize) {
     let last = items.len().saturating_sub(1);
-    let cut = cut.min(last);
+    let cut = from.at.min(last);
     let at = due(items, cut, room);
-    let whole: u128 = items[cut..].iter().map(|i| i.0 as u128).sum::<u128>() + room.fixed as u128;
-    let stale: u128 = items[cut..at].iter().map(saving).sum();
+    let aside = from.aside as u128;
+    let whole: u128 =
+        items[cut..].iter().map(|i| i.0 as u128).sum::<u128>() + room.fixed as u128 + aside;
+    let kept: u128 = items[at..last].iter().map(saving).sum();
+    let outlived = at > cut || kept + aside > room.keep as u128;
+    let stale: u128 =
+        items[cut..at].iter().map(saving).sum::<u128>() + if outlived { aside } else { 0 };
     let added: u128 = items[cut..at].iter().map(|i| i.2 as u128).sum();
     let anew = added > room.spare as u128;
     let again: u128 = items[cut..at].iter().map(|i| i.1 as u128).sum::<u128>()
@@ -66,16 +71,17 @@ fn reference(items: &[Cost], cut: usize, room: &Room, price: CachePrice, cold: b
     let rent = stale.saturating_mul(price.read as u128);
     let price = again.saturating_mul(price.write.saturating_sub(price.read) as u128);
     let over = whole > room.budget as u128;
-    if !over && !cold && (stale == 0 || rent < price) {
-        return cut;
+    if !over && (stale == 0 || rent < price) {
+        return (cut, from.aside);
     }
     // Over the budget still: one item more at a time, but for the newest.
-    (at..=last)
+    let at = (at..=last)
         .find(|&end| {
             let out: u128 = items[cut..end].iter().map(saving).sum();
-            whole - out <= room.budget as u128
+            whole - aside - out <= room.budget as u128
         })
-        .unwrap_or(last)
+        .unwrap_or(last);
+    (at, 0)
 }
 
 /// A small generator, so that the cases are the same on every machine.
@@ -152,12 +158,12 @@ fn a_plan_matches_counting_every_place_anew() {
             relaid: size(&mut random),
         };
         let price = PRICES[random(PRICES.len())];
-        let cold = random(4) == 0;
-        let got = Cut::new(cut).plan(&items, room, price, cold);
+        let from = Cut::with_aside(cut, size(&mut random) * random(2));
+        let got = from.plan(&items, room, price);
         assert_eq!(
-            got.at,
-            reference(&items, cut, &room, price, cold),
-            "{items:?}, cut {cut}, {room:?}, {price:?}, cold {cold}"
+            (got.at, got.aside),
+            reference(&items, from, &room, price),
+            "{items:?}, {from:?}, {room:?}, {price:?}"
         );
         // It only moves forwards, and never past the newest item.
         assert!(got.at >= cut.min(items.len().saturating_sub(1)));
@@ -193,7 +199,7 @@ fn a_fold_comes_with_the_request_that_makes_waiting_cost_as_much() {
             let again = now[cut.at..at].iter().map(|i| i.1 as u128).sum::<u128>()
                 + now[at..n - 1].iter().map(|i| i.0 as u128).sum::<u128>();
             let cost = again * (price.write - price.read) as u128;
-            let next = cut.plan(now, room, price, false);
+            let next = cut.plan(now, room, price);
             assert_eq!(next.at != cut.at, at != cut.at && read >= cost);
             if next.at != cut.at {
                 assert_eq!(next.at, at);
@@ -234,7 +240,7 @@ fn planning_reads_each_item_a_few_times_only() {
         spare: 0,
         relaid: 1000,
     };
-    let cut = Cut::default().plan(&items, room, PRICES[2], false);
+    let cut = Cut::default().plan(&items, room, PRICES[2]);
     assert_eq!(cut.at, 1999);
     assert!(items.iter().all(|item| item.0.get() <= 8));
 }
@@ -254,7 +260,7 @@ fn a_cut_beyond_a_shorter_list_is_repaired_and_refusals_always_progress() {
             relaid: 0,
         };
         let stale = Cut::new(usize::MAX);
-        assert_eq!(stale.plan(&items, room, PRICES[2], false).at, last);
+        assert_eq!(stale.plan(&items, room, PRICES[2]).at, last);
         let mut cut = Cut::default();
         let mut steps = 0;
         while let Some(next) = cut.further(n) {
