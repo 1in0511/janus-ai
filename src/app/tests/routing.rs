@@ -12,15 +12,13 @@ fn wait_for_reply(app: &mut JanusApp) {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(app.active.is_empty());
-    assert!(
-        app.state.chats[0].error.is_none(),
-        "{:?}",
-        app.state.chats[0].error
-    );
+    for chat in &app.state.chats {
+        assert!(chat.error.is_none(), "{:?}", chat.error);
+    }
 }
 
 #[test]
-fn new_instructions_round_robin_credentials_and_protocols_but_tool_continuations_stay_pinned() {
+fn new_chats_take_turns_between_services_and_every_chat_stays_with_its_own() {
     let text =
         |t: &str| json!({"choices":[{"message":{"content":t},"finish_reason":"stop"}]}).to_string();
     let write = json!({"choices":[{"message":{"tool_calls":[{"id":"call-route","type":"function",
@@ -59,14 +57,21 @@ fn new_instructions_round_robin_credentials_and_protocols_but_tool_continuations
         app.state.settings.model_names(),
         ["first-only", "second-only", "shared-model"]
     );
-    for expected in [10, 20, 10] {
+    let mut other = Chat::new(2);
+    other.workspace = Some(root.clone());
+    app.state.chats.push(other);
+    for (chat, expected) in [(1, 10), (2, 20), (1, 10)] {
+        app.select_chat(chat);
         // Opening a menu and estimating context cannot consume a route.
-        assert_eq!(app.next_route().unwrap().id, expected);
-        assert_eq!(app.next_route().unwrap().id, expected);
+        assert_eq!(app.next_route(Some(chat)).unwrap().id, expected);
+        assert_eq!(app.next_route(Some(chat)).unwrap().id, expected);
         app.start("Work on this instruction".into());
         wait_for_reply(&mut app);
-        assert_eq!(app.display_settings(1).id, expected);
+        assert_eq!(app.display_settings(chat).id, expected);
     }
+    // A service that no longer has the model, or is gone, gives the chat up.
+    app.state.settings.other_services.clear();
+    assert_eq!(app.next_route(Some(2)).unwrap().id, 10);
     let requests_a = server_a.join().unwrap();
     let requests_b = server_b.join().unwrap();
     assert_eq!(requests_a.len(), 3);
@@ -136,19 +141,19 @@ fn pooled_models_reasoning_and_selection_survive_service_editing_and_configurati
         "none"
     );
     assert_eq!(
-        app.take_route_for("shared-model").unwrap().reasoning["shared-model"],
+        app.take_route_for(1, "shared-model").unwrap().reasoning["shared-model"],
         ReasoningEffort::High
     );
     app.state.settings.switch_service(2);
     assert_eq!(app.state.settings.selected_model(), "shared-model");
-    let next = app.take_route_for("shared-model").unwrap();
+    let next = app.take_route_for(1, "shared-model").unwrap();
     assert_eq!(next.id, 2);
     assert_eq!(next.reasoning["shared-model"], ReasoningEffort::High);
     let saved: Settings =
         serde_json::from_str(&serde_json::to_string(&app.state.settings).unwrap()).unwrap();
     assert_eq!(saved.selected_model(), "shared-model");
     app.state.settings.connection.base_url.clear();
-    assert_eq!(app.next_route().unwrap().id, 1);
+    assert_eq!(app.next_route(Some(1)).unwrap().id, 1);
 }
 
 #[test]
@@ -185,7 +190,7 @@ fn model_discovery_is_scoped_to_each_service_and_partial_failures_keep_other_mod
     app.events();
     assert!(!app.models_loading);
     app.state.settings.chat_model = "second-model".into();
-    assert_eq!(app.next_route().unwrap().id, 2);
+    assert_eq!(app.next_route(Some(1)).unwrap().id, 2);
     (app.emit)(Event::ModelReasoning {
         service: 2,
         generation: generation - 1,
@@ -240,6 +245,8 @@ fn a_chat_sends_its_own_instructions_after_the_default_ones() {
     );
     app.state.chats[0].instructions.clear();
     app.start("And tomorrow?".into());
+    // It stays in sight while the next reply is on its way.
+    assert!(app.state.chats[0].context_usage.is_some());
     wait_for_reply(&mut app);
     let system = |request: &str| {
         let body: serde_json::Value =

@@ -12,8 +12,8 @@ use crate::{
     agent::{
         SessionTools,
         context::{
-            cache, calibrate, calibration, estimate_tokens, input_limit, refused, turn_usage,
-            validate_packet,
+            cache, calibrate, calibration, estimate_tokens, expected_usage, input_limit, publish,
+            refused, turn_usage, validate_packet,
         },
         reporter::Reporter,
         tools::Interaction,
@@ -375,6 +375,10 @@ pub(super) async fn run(
                    "items":items,"folded":folded,"budget":limits.tokens,"scale":scale,
                    "frame_bytes":packet.body.to_string().len()})
         });
+        if round == 1 {
+            let usage = expected_usage(settings, packet.estimate, scale);
+            publish(interaction, usage);
+        }
         reporter.model_started(round);
         timeline.sending();
         let resolve = |calls: &mut [ToolCall]| resolve_names(tools, calls);
@@ -429,15 +433,10 @@ pub(super) async fn run(
                    "cached_tokens":turn.usage.cached_tokens(),
                    "output_tokens":turn.usage.reported_output()})
         });
-        // Report what this turn cost and which service answered: the composer shows
-        // the context meter for that service, and later requests round-robin from it.
-        if let Some(interaction) = interaction {
-            (interaction.emit)(crate::agent::Event::ContextUsage {
-                chat: interaction.chat,
-                request: interaction.request,
-                usage: turn_usage(settings, &turn, packet.estimate, false),
-            });
-        }
+        // What this turn took and which service answered: the composer shows the meter for
+        // that service, and the chat stays with it.
+        let usage = turn_usage(settings, &turn, packet.estimate, false);
+        publish(interaction, usage);
         if turn.calls.is_empty() {
             if let Err(error) = turn.validate_tool_text() {
                 // Tool markup printed as prose is not a reply; it leaves nothing behind.

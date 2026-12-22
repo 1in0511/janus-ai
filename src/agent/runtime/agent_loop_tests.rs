@@ -1261,3 +1261,72 @@ fn a_round_is_recorded_with_the_names_its_calls_meant() {
     assert_eq!(recorded("model:1"), ["read_file"]);
     assert_eq!(recorded("model:2"), ["recall"]);
 }
+
+#[test]
+fn the_meter_shows_what_a_request_takes_from_the_moment_it_goes_out() {
+    use crate::domain::context::UsageSource;
+    let answer = json!({"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":3210,"completion_tokens":7}})
+    .to_string();
+    let (mut settings, server) =
+        scripted_service(vec![("200 OK", "application/json", answer.as_str())]);
+    set_protocol(&mut settings, inference::Api::Chat);
+    settings.model = "fixture".into();
+    let root = tempfile::tempdir().unwrap();
+    let workspace = crate::workspace::Workspace::open(root.path()).unwrap();
+    let tools = SessionTools::new(workspace.clone());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let interaction = Interaction {
+        chat: 7,
+        request: 3,
+        emit: std::sync::Arc::new({
+            let seen = seen.clone();
+            move |event| {
+                if let crate::agent::Event::ContextUsage {
+                    chat: 7,
+                    request: 3,
+                    usage,
+                } = event
+                {
+                    seen.lock().unwrap().push((usage.source, usage.tokens));
+                }
+            }
+        }),
+    };
+    let transcript = [Message::text(Role::User, "hello")];
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tools.prepare().await?;
+            let prepared = crate::agent::context::prepare_messages(
+                &settings,
+                &transcript,
+                Some(&workspace),
+                Some(&tools),
+            )?;
+            let mut reporter = Reporter::new(|_| {});
+            let tools = &tools;
+            let interaction = Some(&interaction);
+            run(
+                &settings,
+                &prepared,
+                &transcript,
+                tools,
+                interaction,
+                &mut reporter,
+                &mut |_| {},
+            )
+            .await
+        })
+        .unwrap();
+    server.join().unwrap();
+    let seen = seen.lock().unwrap();
+    // The tools and the system text alone take some thousand tokens.
+    assert!(
+        matches!(seen[0], (UsageSource::Estimated, 1000..)),
+        "{seen:?}"
+    );
+    assert_eq!(seen[1..], [(UsageSource::Reported, 3217)]);
+}

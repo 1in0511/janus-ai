@@ -1,6 +1,6 @@
 use super::{Context, budget};
 use crate::{
-    agent::Event,
+    agent::{Event, tools::Interaction},
     domain::{
         Settings,
         context::{ContextUsage, UsageSource},
@@ -23,24 +23,40 @@ impl Context<'_> {
     }
 
     pub(super) fn publish_usage(&self, settings: &Settings, tokens: usize, source: UsageSource) {
-        if let Some(interaction) = self.interaction {
-            (interaction.emit)(Event::ContextUsage {
-                chat: interaction.chat,
-                request: interaction.request,
-                usage: ContextUsage::new(settings, tokens as u64, source),
-            });
-        }
+        publish(
+            self.interaction,
+            ContextUsage::new(settings, tokens as u64, source),
+        );
     }
 
     pub(super) fn completed_usage(&self, settings: &Settings, turn: &Turn, estimate: usize) {
-        if let Some(interaction) = self.interaction {
-            (interaction.emit)(Event::ContextUsage {
-                chat: interaction.chat,
-                request: interaction.request,
-                usage: turn_usage(settings, turn, estimate, self.observed.is_some()),
-            });
-        }
+        publish(
+            self.interaction,
+            turn_usage(settings, turn, estimate, self.observed.is_some()),
+        );
     }
+}
+
+/// Tells the meter of the chat what its context now takes.
+pub(in crate::agent) fn publish(interaction: Option<&Interaction>, usage: ContextUsage) {
+    if let Some(interaction) = interaction {
+        (interaction.emit)(Event::ContextUsage {
+            chat: interaction.chat,
+            request: interaction.request,
+            usage,
+        });
+    }
+}
+
+/// What a request about to go out is expected to take: the meter would otherwise show
+/// the last request's figure, or nothing, until the first answer is in.
+pub(in crate::agent) fn expected_usage(
+    settings: &Settings,
+    estimate: usize,
+    scale: f64,
+) -> ContextUsage {
+    let tokens = (estimate as f64 / scale) as u64;
+    ContextUsage::new(settings, tokens, UsageSource::Estimated)
 }
 
 pub(in crate::agent) fn turn_usage(

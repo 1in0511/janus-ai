@@ -7,7 +7,7 @@ pub(super) use prepare::messages as prepare_messages;
 mod tests;
 
 mod usage;
-pub(super) use usage::turn_usage;
+pub(super) use usage::{expected_usage, publish, turn_usage};
 
 use super::tools::Interaction;
 use crate::{
