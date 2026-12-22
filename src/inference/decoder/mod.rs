@@ -41,6 +41,10 @@ pub(super) struct Decoder {
     inline_thinking: String,
     usage: TokenUsage,
     pub(super) generated_bytes: usize,
+    /// Events that arrived while the model was thinking, most of them showing nothing.
+    pub(super) alive_events: u64,
+    /// Whether the latest event was one of them.
+    pub(super) thinking_open: bool,
     pub(super) reasoning_bytes: usize,
     pub(super) reasoning_finished: bool,
 }
@@ -72,6 +76,8 @@ impl Decoder {
             inline_thinking: String::new(),
             usage: Default::default(),
             generated_bytes: 0,
+            alive_events: 0,
+            thinking_open: false,
             reasoning_bytes: 0,
             reasoning_finished: false,
         }
@@ -156,6 +162,8 @@ impl Decoder {
                 output.extend(self.canonical_event(&value)?);
             }
             self.done = event.done;
+            self.thinking_open = event.alive;
+            self.alive_events += u64::from(event.alive);
             self.reasoning_finished |= event.reasoning_finished;
             if self.done || self.error.is_some() {
                 break;

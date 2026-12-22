@@ -24,6 +24,8 @@ pub(super) struct StreamWatch {
     started: Instant,
     last_generation: Instant,
     generated: usize,
+    /// Events seen that show nothing but say the model is still thinking.
+    alive: u64,
     /// The model may think with nothing streamed, so before its first output only the
     /// overall limit applies.
     quiet_start: bool,
@@ -36,6 +38,7 @@ impl StreamWatch {
             started: now,
             last_generation: now,
             generated: 0,
+            alive: 0,
             quiet_start: false,
         }
     }
@@ -43,13 +46,16 @@ impl StreamWatch {
         self.quiet_start = quiet;
         self
     }
-    pub(super) fn observe(&mut self, generated: usize) {
-        self.observe_at(Instant::now(), generated);
+    /// Takes what the stream has brought so far: the bytes the model wrote and the
+    /// events that say it is still thinking.
+    pub(super) fn observe(&mut self, generated: usize, alive: u64) {
+        self.observe_at(Instant::now(), generated, alive);
     }
-    fn observe_at(&mut self, now: Instant, generated: usize) {
-        if generated > self.generated {
+    fn observe_at(&mut self, now: Instant, generated: usize, alive: u64) {
+        if generated > self.generated || alive > self.alive {
             self.last_generation = now;
             self.generated = generated;
+            self.alive = alive;
         }
     }
     pub(super) fn deadline(&self) -> Instant {
@@ -92,14 +98,27 @@ mod tests {
     fn progressing_generation_can_exceed_old_deadline_while_heartbeats_cannot_extend_it() {
         let mut watch = StreamWatch::new(Limits::default());
         let start = watch.started;
-        watch.observe_at(start + Duration::from_secs(170), 100);
-        watch.observe_at(start + Duration::from_secs(220), 200);
+        watch.observe_at(start + Duration::from_secs(170), 100, 0);
+        watch.observe_at(start + Duration::from_secs(220), 200, 0);
         assert!(watch.deadline() > start + Duration::from_secs(180));
         let deadline = watch.deadline();
-        watch.observe_at(start + Duration::from_secs(300), 200);
+        watch.observe_at(start + Duration::from_secs(300), 200, 0);
         assert_eq!(watch.deadline(), deadline);
-        watch.observe_at(start + Duration::from_secs(850), 300);
+        watch.observe_at(start + Duration::from_secs(850), 300, 0);
         assert_eq!(watch.deadline(), start + Duration::from_secs(900));
+    }
+
+    #[test]
+    fn a_sign_that_the_model_is_thinking_counts_as_progress() {
+        let mut watch = StreamWatch::new(Limits::default());
+        let start = watch.started;
+        watch.observe_at(start + Duration::from_secs(170), 0, 1);
+        assert_eq!(watch.deadline(), start + Duration::from_secs(350));
+        watch.observe_at(start + Duration::from_secs(340), 0, 2);
+        assert_eq!(watch.deadline(), start + Duration::from_secs(520));
+        // A heartbeat brings neither output nor such a sign.
+        watch.observe_at(start + Duration::from_secs(400), 0, 2);
+        assert_eq!(watch.deadline(), start + Duration::from_secs(520));
     }
 
     #[test]
@@ -108,7 +127,7 @@ mod tests {
         let start = watch.started;
         assert_eq!(watch.deadline(), start + Duration::from_secs(900));
         // Once it answers, a pause is a stall again.
-        watch.observe_at(start + Duration::from_secs(400), 10);
+        watch.observe_at(start + Duration::from_secs(400), 10, 0);
         assert_eq!(watch.deadline(), start + Duration::from_secs(580));
     }
 

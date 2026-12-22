@@ -515,7 +515,7 @@ async fn attempt_turn(
             answer.push_str(&text);
             delta(text);
         }
-        watch.observe(decoder.generated_bytes);
+        watch.observe(decoder.generated_bytes, decoder.alive_events);
         if decoder.generated_bytes > MAX_REPLY_BYTES {
             return Err(t!(
                 "本轮回复超过 4 MiB，请缩小任务后重试。",
@@ -533,10 +533,12 @@ async fn attempt_turn(
         {
             let update = if decoder.generated_bytes > previous_generation {
                 Some(TurnProgress::Receiving)
-            } else if activity_at.elapsed() >= Duration::from_secs(1) {
-                Some(TurnProgress::Heartbeat)
-            } else {
+            } else if activity_at.elapsed() < Duration::from_secs(1) {
                 None
+            } else if decoder.thinking_open {
+                Some(TurnProgress::Thinking)
+            } else {
+                Some(TurnProgress::Heartbeat)
             };
             if let Some(update) = update {
                 progress(update);

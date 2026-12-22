@@ -22,6 +22,8 @@ pub(super) struct WireRequest {
 pub(super) struct Event {
     pub events: Vec<Value>,
     pub done: bool,
+    /// The model is thinking, whether or not the event shows any of it.
+    pub alive: bool,
     pub reasoning_finished: bool,
     pub opaque: Option<Value>,
     pub opaque_patches: Vec<OpaquePatch>,

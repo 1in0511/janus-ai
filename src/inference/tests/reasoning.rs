@@ -155,3 +155,114 @@ fn heartbeat_only_stream_times_out_but_active_reasoning_can_keep_generating() {
         server.join().unwrap();
     }
 }
+
+/// What a request to a service with Claude's protocol ends with when it streams
+/// `events`, each a pause apart, and gives up after a second without progress; and
+/// whether the reader was told that the model is thinking though nothing shows it.
+fn paced_claude(events: Vec<String>) -> (Result<String, String>, bool) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_request(&mut stream);
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+        for event in events {
+            if stream
+                .write_all(format!("data: {event}\n\n").as_bytes())
+                .is_err()
+            {
+                return;
+            }
+            thread::sleep(Duration::from_millis(70));
+        }
+    });
+    let mut settings = Settings {
+        connection: crate::domain::settings::ModelService {
+            base_url: format!("http://{address}/v1"),
+            model: "claude-opus-5-6".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    set_protocol(&mut settings, Api::Anthropic);
+    let mut thinking = false;
+    let result = run_request(super::super::turn::request_turn_with_limits(
+        &settings,
+        || crate::inference::request_body(&settings, &[Message::text(Role::User, "hi")]),
+        |_| {},
+        |p| thinking |= matches!(p, TurnProgress::Thinking),
+        super::super::watch::Limits {
+            generation_idle: Duration::from_secs(1),
+            total: Duration::from_secs(8),
+            restart: false,
+        },
+    ));
+    server.join().unwrap();
+    (result.map(|turn| turn.text), thinking)
+}
+
+#[test]
+fn a_model_thinking_with_nothing_to_show_is_not_taken_for_a_stalled_one() {
+    let start = json!({"type":"content_block_start","index":0,
+        "content_block":{"type":"thinking","thinking":"","signature":""}});
+    let quiet = |i: usize| match i % 3 {
+        0 => {
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}})
+        }
+        1 => json!({"type":"ping"}),
+        _ => {
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"s"}})
+        }
+    };
+    let stop = json!({"type":"content_block_stop","index":0});
+    let answer = [
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"done"}}),
+        json!({"type":"content_block_stop","index":1}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+        json!({"type":"message_stop"}),
+    ];
+    let mut thinks = vec![start.clone()];
+    thinks.extend((0..25).map(quiet));
+    thinks.push(stop.clone());
+    thinks.extend(answer.clone());
+    let strings = |events: Vec<Value>| events.iter().map(Value::to_string).collect();
+    let (result, thinking) = paced_claude(strings(thinks));
+    assert_eq!(result.unwrap(), "done");
+    assert!(thinking);
+
+    // With no thinking open, pings say only that the connection is up.
+    let mut stalls = vec![start, stop];
+    stalls.extend((0..25).map(|_| json!({"type":"ping"})));
+    stalls.extend(answer);
+    let error = paced_claude(strings(stalls)).0.unwrap_err();
+    assert!(error.contains("正文、思考或工具参数"), "{error}");
+}
+
+#[test]
+fn an_open_reasoning_item_keeps_a_responses_stream_alive() {
+    let mut decoder = Decoder::new(Api::Responses);
+    let mut alive = |event: Value| {
+        let before = decoder.alive_events;
+        decoder
+            .feed(format!("data: {event}\n\n").as_bytes())
+            .unwrap();
+        decoder.alive_events > before
+    };
+    assert!(!alive(json!({"type":"response.in_progress"})));
+    assert!(alive(
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning"}})
+    ));
+    assert!(alive(json!({"type":"response.in_progress"})));
+    assert!(alive(
+        json!({"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning"}})
+    ));
+    assert!(!alive(json!({"type":"response.in_progress"})));
+    assert!(!alive(
+        json!({"type":"response.output_item.added","output_index":1,"item":{"type":"message"}})
+    ));
+}

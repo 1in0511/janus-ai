@@ -491,10 +491,15 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
         return Ok(json!({"events":[value],"opaque_patches":patches}));
     }
     let index = value["index"].as_u64().unwrap_or(0);
+    let was_thinking = state["thinking"] == true;
     match api {
         Api::Anthropic => match value["type"].as_str().unwrap_or_default() {
             "content_block_start" => {
                 let b = &value["content_block"];
+                state["thinking"] = json!(matches!(
+                    b["type"].as_str(),
+                    Some("thinking" | "redacted_thinking")
+                ));
                 patch(&mut patches, format!("/{index}"), b.clone(), false);
                 match b["type"].as_str() {
                     Some("thinking") => {
@@ -571,6 +576,7 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
             }
             "content_block_stop" => {
                 finished = true;
+                state["thinking"] = json!(false);
                 if state.pointer(&format!("/tools/{index}/has_args")) == Some(&json!(false)) {
                     delta["tool_calls"] =
                         json!([tool(index, Value::Null, Value::Null, json!("{}"), false)]);
@@ -694,6 +700,10 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                 }
                 "response.output_item.added" | "response.output_item.done" => {
                     let item = &value["item"];
+                    state["thinking"] = json!(
+                        value["type"] == "response.output_item.added"
+                            && item["type"] == "reasoning"
+                    );
                     segments.extend(reasoning_parts(index, item));
                     patch(&mut patches, format!("/{index}"), item.clone(), false);
                     if item["type"] == "function_call" {
@@ -818,7 +828,14 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
     if let Some(failure) = failure {
         events.push(json!({ "error": failure }));
     }
-    Ok(json!({"events":events,"done":done,"reasoning_finished":finished,"opaque_patches":patches}))
+    // Some models think for minutes before any of it can be shown, and the service keeps
+    // the stream open meanwhile with empty deltas and pings. Until the thinking closes,
+    // each says the model is still at work; a ping at any other time says only that the
+    // connection is up.
+    let alive = was_thinking || state["thinking"] == true;
+    Ok(
+        json!({"events":events,"done":done,"alive":alive,"reasoning_finished":finished,"opaque_patches":patches}),
+    )
 }
 
 /// The code an error Gemini's finish reason stands for gets: a malformed function call

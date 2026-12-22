@@ -42,6 +42,8 @@ pub(crate) enum TurnProgress {
     Receiving,
     Reasoning(crate::domain::execution::TextUpdate),
     ReasoningFinished,
+    /// The model is thinking, and the service shows none of it for now.
+    Thinking,
     Heartbeat,
     ToolPreparing(ToolCall),
 }
