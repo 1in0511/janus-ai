@@ -256,6 +256,12 @@ IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{5,}")
 PATH = re.compile(r"[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+")
 
 
+def is_code(word):
+    """Whether a word is a name from the code rather than one of the language: `python`
+    and `import` need nobody to have read them somewhere."""
+    return bool("_" in word.strip("_") or re.search(r"[a-z0-9][A-Z]|\d", word))
+
+
 def evidence(call, seen, request):
     """What `call` quotes from earlier rounds: (kind, text) pairs."""
     name, arguments = call
@@ -277,7 +283,8 @@ def evidence(call, seen, request):
         for token in dict.fromkeys(PATH.findall(source)):
             cite("path", token)
         for token in dict.fromkeys(IDENTIFIER.findall(source)):
-            cite("name", token)
+            if is_code(token):
+                cite("name", token)
     return list(dict.fromkeys(found))
 
 
