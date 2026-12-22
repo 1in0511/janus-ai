@@ -106,6 +106,7 @@ impl Policy for Limits {
         // stay. The newest item is sent for the first time either way.
         let mut stale = 0u128;
         let mut again = 0u128;
+        let mut added = 0u128;
         let mut i = cut;
         while i < items.len() {
             let inline = items[i].inline_tokens() as u128;
@@ -113,10 +114,14 @@ impl Policy for Limits {
             if i < boundary {
                 stale += Self::saving(&items[i]) as u128;
                 again += items[i].folded_tokens() as u128;
+                added += items[i].appended_tokens() as u128;
             } else if i < last {
                 again += inline;
             }
             i += 1;
+        }
+        if added > room.spare as u128 {
+            again += room.relaid as u128;
         }
         let paid = paid.saturating_add(stale.saturating_mul(price.read as u128));
         let price_of_folding = again.saturating_mul(price.write.saturating_sub(price.read) as u128);

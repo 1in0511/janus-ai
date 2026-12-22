@@ -444,6 +444,30 @@ fn asked(text: String, rounds: Vec<Recorded>) -> Asked {
     }
 }
 
+/// A question and its answer, about 60 and 700 tokens, that took no tools.
+fn talked(i: usize) -> Asked {
+    const WORDS: [&str; 10] = [
+        "context", "window", "request", "service", "reply", "folder", "number", "answer", "memory",
+        "letter",
+    ];
+    let text = |tokens: usize, seed: usize| {
+        let mut out = String::new();
+        for k in seed.. {
+            let word = WORDS[(k * 7 + k / 3) % WORDS.len()];
+            out.push_str(&format!("{word}{} ", k % 97));
+            if out.len() >= 4 * tokens {
+                break;
+            }
+        }
+        out
+    };
+    Asked {
+        text: format!("question {i}: {}", text(60, i * 31)),
+        rounds: Vec::new(),
+        reply: format!("answer {i}: {}", text(700, i * 57)),
+    }
+}
+
 /// One recorded run asked for in `parts` requests: each later one says what the run said
 /// at that point, or only to go on.
 fn in_parts(run: &Run, parts: usize) -> Option<Vec<Asked>> {
@@ -544,6 +568,15 @@ fn recorded_runs_through_the_frames() {
                 runs.iter()
                     .map(|run| asked(run.request.clone(), run.rounds.clone()))
                     .collect()
+            })
+            .collect(),
+    ));
+    chats.push((
+        "40 questions, then one task",
+        runs.iter()
+            .map(|run| {
+                let task = asked(run.request.clone(), run.rounds.clone());
+                (0..40).map(talked).chain([task]).collect()
             })
             .collect(),
     ));

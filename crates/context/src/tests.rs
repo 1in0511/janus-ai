@@ -151,6 +151,10 @@ impl ItemCost for Cost {
     fn folded_tokens(&self) -> usize {
         self.1
     }
+
+    fn appended_tokens(&self) -> usize {
+        self.1
+    }
 }
 
 const PRICE: CachePrice = CachePrice {
@@ -166,6 +170,8 @@ fn room(budget: usize, keep: usize) -> Room {
         keep,
         carry: keep,
         own: 0,
+        spare: usize::MAX,
+        relaid: 0,
     }
 }
 
@@ -187,6 +193,23 @@ fn a_fold_waits_until_the_stale_rounds_have_cost_as_much() {
     assert_eq!(folds[0], (6, 4));
     assert_eq!(folds[1], (10, 8));
     assert_eq!(folds.len(), 9);
+}
+
+#[test]
+fn laying_the_folded_part_out_anew_is_part_of_the_price() {
+    let rounds: Vec<Cost> = (0..40).map(|_| Cost(100, 10)).collect();
+    let first = |spare: usize| {
+        let mut cut = Cut::default();
+        let mut limits = room(100_000, 90);
+        (limits.spare, limits.relaid) = (spare, 1000);
+        (1..=rounds.len()).find(|&n| {
+            cut = cut.plan(&rounds[..n], limits, PRICE, false);
+            cut.at > 0
+        })
+    };
+    // While the lines fit it only grows; then its thousand tokens are sent again too.
+    assert_eq!(first(1000), Some(8));
+    assert_eq!(first(0), Some(19));
 }
 
 #[test]

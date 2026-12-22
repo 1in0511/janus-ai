@@ -404,7 +404,7 @@ fn the_latest_requests_stay_in_full_and_older_ones_become_an_index() {
         recorded("", &[read("a.rs", 5), read("b.rs", 5)]),
         assistant(&format!(
             "Renamed it in two files. {} OLDEST_END",
-            "r".repeat(200)
+            "r".repeat(400)
         )),
         user("OLD_REQUEST that failed"),
         recorded("", &[read("c.rs", 5)]),
@@ -439,6 +439,61 @@ fn the_latest_requests_stay_in_full_and_older_ones_become_an_index() {
         frame.contains("[request:1] OLD_REQUEST that failed (no reply; tool:2)"),
         "{frame}"
     );
+}
+
+/// `count` questions with an answer of `words` words each, then `next`.
+fn answered(count: usize, words: usize, next: &str) -> Vec<Message> {
+    let mut chat = Vec::new();
+    for i in 0..count {
+        chat.push(user(&format!("QUESTION_{i} about part {i} of it")));
+        let answer = format!("ANSWER_{i} {}END_{i}", "word ".repeat(words));
+        chat.push(assistant(&answer));
+    }
+    chat.push(user(next));
+    chat
+}
+
+#[test]
+fn old_answers_become_index_lines_when_nothing_is_held_of_them() {
+    let next = "Write everything we found out so far down in a new document.";
+    let chat = answered(40, 600, next);
+    let mut timeline = opened(&chat, 200_000, None);
+    let first = worked(&mut timeline, &[], CLAUDE).pop().unwrap();
+    let all = first.concat();
+    for i in 0..40 {
+        assert!(all.contains(&format!("QUESTION_{i} about")), "{i}: {all}");
+        assert!(all.contains(&format!("ANSWER_{i} ")), "{i}: {all}");
+    }
+    assert!(!all.contains("END_0") && !all.contains("END_20"), "{all}");
+    // The latest are what a request most likely means.
+    assert!(all.contains("END_38") && all.contains("END_39"), "{all}");
+    let full: usize = chat.iter().map(|m| m.content.len()).sum();
+    assert!(all.len() < full / 2, "{} of {full}", all.len());
+    // What was shortened is still there.
+    let answer = read_all(&timeline, "request:0", 4096);
+    assert!(answer.contains("ANSWER_0") && answer.contains("END_0"));
+    // From then on requests only add to what the service holds.
+    let chat = then(
+        &chat,
+        &[],
+        "Written.",
+        "And now shorten its second part a little.",
+    );
+    let mut timeline = opened(&chat, 200_000, Some(timeline.remember()));
+    let second = worked(&mut timeline, &[], CLAUDE).pop().unwrap();
+    assert_eq!(shared(&first, &second), first.len());
+}
+
+#[test]
+fn replies_in_the_index_get_shorter_as_it_fills() {
+    let shown = |count| {
+        let chat = answered(count, 600, "What does the last one mean for the first one?");
+        let frame = all_folded(&chat, 100_000);
+        let line = frame.lines().find(|line| line.starts_with("[request:0]"));
+        line.unwrap().matches("word").count()
+    };
+    assert!((60..=64).contains(&shown(4)), "{}", shown(4));
+    assert!((28..=32).contains(&shown(100)), "{}", shown(100));
 }
 
 #[test]

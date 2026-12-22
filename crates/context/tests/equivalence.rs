@@ -7,8 +7,9 @@ use janus_context::{
     index_gap, left_out, page, tail, weight,
 };
 
+/// In full, folded, and put at the end of the folded part.
 #[derive(Clone, Copy, Debug)]
-struct Cost(usize, usize);
+struct Cost(usize, usize, usize);
 
 impl ItemCost for Cost {
     fn inline_tokens(&self) -> usize {
@@ -17,6 +18,10 @@ impl ItemCost for Cost {
 
     fn folded_tokens(&self) -> usize {
         self.1
+    }
+
+    fn appended_tokens(&self) -> usize {
+        self.2
     }
 }
 
@@ -53,8 +58,11 @@ fn reference(items: &[Cost], cut: usize, room: &Room, price: CachePrice, cold: b
     let at = due(items, cut, room);
     let whole: u128 = items[cut..].iter().map(|i| i.0 as u128).sum::<u128>() + room.fixed as u128;
     let stale: u128 = items[cut..at].iter().map(saving).sum();
+    let added: u128 = items[cut..at].iter().map(|i| i.2 as u128).sum();
+    let anew = added > room.spare as u128;
     let again: u128 = items[cut..at].iter().map(|i| i.1 as u128).sum::<u128>()
-        + items[at..last].iter().map(|i| i.0 as u128).sum::<u128>();
+        + items[at..last].iter().map(|i| i.0 as u128).sum::<u128>()
+        + if anew { room.relaid as u128 } else { 0 };
     let rent = stale.saturating_mul(price.read as u128);
     let price = again.saturating_mul(price.write.saturating_sub(price.read) as u128);
     let over = whole > room.budget as u128;
@@ -131,7 +139,7 @@ fn a_plan_matches_counting_every_place_anew() {
             false => random(3000),
         };
         let items: Vec<Cost> = (0..random(12))
-            .map(|_| Cost(size(&mut random), size(&mut random)))
+            .map(|_| Cost(size(&mut random), size(&mut random), size(&mut random)))
             .collect();
         let cut = random(items.len() + 2);
         let room = Room {
@@ -140,6 +148,8 @@ fn a_plan_matches_counting_every_place_anew() {
             keep: size(&mut random),
             carry: size(&mut random),
             own: random(items.len() + 2),
+            spare: size(&mut random).saturating_mul(random(6)),
+            relaid: size(&mut random),
         };
         let price = PRICES[random(PRICES.len())];
         let cold = random(4) == 0;
@@ -160,7 +170,7 @@ fn a_fold_comes_with_the_request_that_makes_waiting_cost_as_much() {
     let mut random = numbers(0xd1b5_4a32_d192_ed03);
     for _ in 0..300 {
         let items: Vec<Cost> = (0..120)
-            .map(|_| Cost(200 + random(6000), random(60)))
+            .map(|_| Cost(200 + random(6000), random(60), 0))
             .collect();
         let price = PRICES[1 + random(3)];
         let keep = 8000 + random(30_000);
@@ -170,6 +180,8 @@ fn a_fold_comes_with_the_request_that_makes_waiting_cost_as_much() {
             keep,
             carry: keep,
             own: 0,
+            spare: 0,
+            relaid: 0,
         };
         let (mut cut, mut read, mut folds) = (Cut::default(), 0u128, 0);
         for n in 1..=items.len() {
@@ -207,6 +219,10 @@ fn planning_reads_each_item_a_few_times_only() {
             self.0.set(self.0.get() + 1);
             40
         }
+        fn appended_tokens(&self) -> usize {
+            self.0.set(self.0.get() + 1);
+            40
+        }
     }
     let items: Vec<_> = (0..2000).map(|_| Counted(Cell::new(0))).collect();
     let room = Room {
@@ -215,6 +231,8 @@ fn planning_reads_each_item_a_few_times_only() {
         keep: 100_000,
         carry: 100_000,
         own: 0,
+        spare: 0,
+        relaid: 1000,
     };
     let cut = Cut::default().plan(&items, room, PRICES[2], false);
     assert_eq!(cut.at, 1999);
@@ -224,7 +242,7 @@ fn planning_reads_each_item_a_few_times_only() {
 #[test]
 fn a_cut_beyond_a_shorter_list_is_repaired_and_refusals_always_progress() {
     for n in 0usize..=200 {
-        let items: Vec<_> = (0..n).map(|i| Cost(i, i * 2)).collect();
+        let items: Vec<_> = (0..n).map(|i| Cost(i, i * 2, 0)).collect();
         let last = n.saturating_sub(1);
         let room = Room {
             fixed: 0,
@@ -232,6 +250,8 @@ fn a_cut_beyond_a_shorter_list_is_repaired_and_refusals_always_progress() {
             keep: usize::MAX,
             carry: usize::MAX,
             own: 0,
+            spare: 0,
+            relaid: 0,
         };
         let stale = Cut::new(usize::MAX);
         assert_eq!(stale.plan(&items, room, PRICES[2], false).at, last);

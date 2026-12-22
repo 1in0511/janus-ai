@@ -172,6 +172,10 @@ pub struct Room {
     pub carry: usize,
     /// Where the current request starts.
     pub own: usize,
+    /// What can be added to the folded part before it is laid out anew, and how much of
+    /// it is then sent again.
+    pub spare: usize,
+    pub relaid: usize,
 }
 
 /// Where a frame stops being folded: the items before `at` are shortened, the rest is

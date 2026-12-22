@@ -268,18 +268,57 @@ pub(super) struct Request {
     inline: usize,
     /// It is the one being worked on: it stays in full.
     current: bool,
+    earlier: Words,
+}
+
+/// What a request or a reply that is over takes: its text, and its share of a line in the
+/// index of those before the last few.
+#[derive(Clone, Copy)]
+struct Words {
+    text: usize,
+    line: usize,
+    listed: bool,
+}
+
+impl Words {
+    fn new(text: &str, line: usize) -> Self {
+        let text_tokens = estimate_tokens(text) + 8;
+        let line_tokens = estimate_tokens(&label::shorten(text, line)) + 8;
+        Self {
+            text: text_tokens,
+            line: line_tokens.min(text_tokens),
+            listed: false,
+        }
+    }
+
+    fn folded(self) -> usize {
+        if self.listed { self.line } else { self.text }
+    }
 }
 
 impl Request {
     fn earlier(index: usize, words: String, files: Vec<Attachment>) -> Self {
         let text = Self::with_files(index, &words, &files);
+        let earlier = Words::new(&text, section::REQUEST_CHARS);
         Self {
             index,
             words,
             files,
-            inline: estimate_tokens(&text) + 8,
+            inline: earlier.text,
             message: Message::text(Role::User, text),
             current: false,
+            earlier,
+        }
+    }
+
+    /// The one to work on, as it was prepared to be sent.
+    fn current(settings: &Settings, index: usize, asked: &Message, message: &Message) -> Self {
+        let body = inference::request_body(settings, std::slice::from_ref(message));
+        Self {
+            inline: body_tokens(&body),
+            message: message.clone(),
+            current: true,
+            ..Self::earlier(index, asked.content.clone(), asked.attachments.clone())
         }
     }
 
@@ -313,6 +352,7 @@ pub(super) struct Reply {
     /// The request it answers.
     pub request: usize,
     pub text: String,
+    words: Words,
 }
 
 pub(super) enum Item {
@@ -330,18 +370,26 @@ impl ItemCost for Item {
                 usize::MAX / 2
             }
             Item::Round(round) => *round.inline.get_or_init(|| round.measure()),
-            Item::Reply(reply) => estimate_tokens(&reply.text) + 8,
+            Item::Reply(reply) => reply.words.text,
         }
     }
 
     fn folded_tokens(&self) -> usize {
         match self {
             Item::Request(request) if request.current => request.inline,
-            Item::Request(request) => request.inline.min(estimate_tokens(&request.text()) + 8),
+            Item::Request(request) => request.earlier.folded().min(request.inline),
             Item::Round(round) => *round
                 .folded
                 .get_or_init(|| round.lines().map(|line| estimate_tokens(&line) + 1).sum()),
-            Item::Reply(reply) => estimate_tokens(&reply.text) + 8,
+            Item::Reply(reply) => reply.words.folded(),
+        }
+    }
+
+    fn appended_tokens(&self) -> usize {
+        match self {
+            Item::Request(request) if !request.current => request.earlier.text,
+            Item::Reply(reply) => reply.words.text,
+            _ => self.folded_tokens(),
         }
     }
 }
@@ -462,19 +510,20 @@ impl Timeline {
             timeline.record(message, share);
         }
         timeline.own = timeline.items.len();
+        let index = timeline.requests();
         let asked = transcript.get(last).unwrap_or(current);
-        timeline.items.push(Item::Request(Request {
-            index: timeline.requests(),
-            words: asked.content.clone(),
-            files: asked.attachments.clone(),
-            message: current.clone(),
-            inline: body_tokens(&inference::request_body(
-                settings,
-                std::slice::from_ref(current),
-            )),
-            current: true,
-        }));
+        timeline.items.push(Item::Request(Request::current(
+            settings, index, asked, current,
+        )));
         timeline.resume(memory);
+        for item in &mut timeline.items {
+            let listed = |request: usize| request + RECENT_REQUESTS < index;
+            match item {
+                Item::Request(request) => request.earlier.listed = listed(request.index),
+                Item::Reply(reply) => reply.words.listed = listed(reply.request),
+                Item::Round(_) => {}
+            }
+        }
         Ok(timeline)
     }
 
@@ -512,10 +561,10 @@ impl Timeline {
                 self.push(Round::new(self.rounds, turn, exchanges));
             }
             (Role::Assistant, None) => {
-                let request = self.requests().saturating_sub(1);
                 self.items.push(Item::Reply(Reply {
-                    request,
+                    request: self.requests().saturating_sub(1),
                     text: message.content.clone(),
+                    words: Words::new(&message.content, section::REPLY_CHARS[0]),
                 }));
             }
         }
@@ -604,12 +653,12 @@ impl Timeline {
             + self.section.tokens()
     }
 
-    /// What the requests and replies in view take beside that.
+    /// What the requests and replies in view take beside that, however much is folded.
     fn words(&self) -> usize {
         self.items[self.cut.at..]
             .iter()
             .filter(|item| !matches!(item, Item::Round(_)))
-            .map(ItemCost::inline_tokens)
+            .map(ItemCost::folded_tokens)
             .sum()
     }
 
@@ -639,6 +688,8 @@ impl Timeline {
                 (false, false) => keep / 8,
             },
             own: self.own,
+            spare: self.section.spare(self.limits),
+            relaid: self.section.relaid(self.limits),
         };
         let next = self.cut.plan(&self.items, room, cache.price, cold);
         if next.at != self.cut.at || self.fresh {
@@ -653,7 +704,11 @@ impl Timeline {
     /// it was.
     fn fold(&mut self, at: usize, anew: bool) {
         let from = self.cut.at;
-        if anew || self.section.is_full(&self.items[from..at], self.limits) {
+        let added: usize = self.items[from..at]
+            .iter()
+            .map(ItemCost::appended_tokens)
+            .sum();
+        if anew || added > self.section.spare(self.limits) {
             self.section = Section::lay_out(&self.items, at, self.own, self.limits);
         } else {
             self.section

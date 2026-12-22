@@ -17,6 +17,9 @@ pub use window::*;
 pub trait ItemCost {
     fn inline_tokens(&self) -> usize;
     fn folded_tokens(&self) -> usize;
+    /// What it adds to the folded part when it is put at the end of that: more than it
+    /// takes there once the part is laid out anew.
+    fn appended_tokens(&self) -> usize;
 }
 
 trait Policy {
