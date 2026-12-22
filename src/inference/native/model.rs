@@ -106,6 +106,18 @@ impl ModelService {
                     })
             })
     }
+    /// Whether the model labels what it says as commentary on the way or as its final
+    /// answer, and is to get earlier messages back with their labels, as OpenAI documents
+    /// for its later models. Only OpenAI and Azure are known to take the label.
+    pub(crate) fn labels_answers(&self) -> bool {
+        let at_azure = || {
+            reqwest::Url::parse(&self.base_url).is_ok_and(|url| url.host_str().is_some_and(azure))
+        };
+        (self.official_openai() || at_azure())
+            && crate::inference::protocol::openai_version(&self.model).is_some_and(|version| {
+                version >= (5, 4) || version == (5, 3) && self.names(&["codex"])
+            })
+    }
     /// Alibaba's DashScope, in any of its regions, which has controls of its own for the
     /// models it hosts.
     pub(crate) fn dashscope(&self) -> bool {

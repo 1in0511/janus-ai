@@ -1140,3 +1140,76 @@ fn a_tool_with_a_loose_schema_does_not_keep_kimi_from_answering() {
         .body;
     assert_eq!(parameters(&next), complete);
 }
+
+#[test]
+fn earlier_answers_are_labelled_for_the_models_that_read_the_label() {
+    let said = |text: &str| json!([{"type":"output_text","text":text}]);
+    let call =
+        json!({"id":"call-1","type":"function","function":{"name":"read_file","arguments":"{}"}});
+    let conversation = json!({
+        "messages":[
+            {"role":"user","content":"读 a.txt"},
+            {"role":"assistant","content":"先看看。","tool_calls":[call]},
+            {"role":"tool","tool_call_id":"call-1","content":"ok"},
+            {"role":"assistant","content":"读完了。"},
+            {"role":"user","content":"继续"},
+        ],
+        "stream":true,
+    });
+    let settings = |base: &str, model: &str| {
+        let mut settings = support::codec_settings(crate::inference::Api::Responses);
+        settings.provider = crate::domain::settings::Provider::OpenAi;
+        settings.base_url = base.into();
+        settings.model = model.into();
+        settings
+    };
+    let labels = |body: &Value| {
+        body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "message")
+            .map(|item| item["phase"].clone())
+            .collect::<Vec<_>>()
+    };
+    let official = "https://api.openai.com/v1";
+    let labelled = json!([null, "commentary", "final_answer", null]);
+    let plain = json!([null, null, null, null]);
+    for (base, model, expected) in [
+        (official, "gpt-5.4", &labelled),
+        ("https://eu.api.openai.com/v1", "gpt-5.3-codex", &labelled),
+        (
+            "https://fixture.openai.azure.com/openai/v1",
+            "gpt-5.6",
+            &labelled,
+        ),
+        // Models that give their messages no label, and a gateway that may not know it.
+        (official, "gpt-5.3", &plain),
+        (official, "gpt-5.2", &plain),
+        ("https://gateway.example/v1", "gpt-5.4", &plain),
+    ] {
+        let settings = settings(base, model);
+        let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+        let body = codec.request(&settings, &conversation).unwrap().body;
+        assert_eq!(json!(labels(&body)), *expected, "{base} {model}");
+    }
+
+    // The items of a round the model wrote itself go back with the labels it gave them.
+    let mut own = conversation;
+    own["_janus_history"] = json!([{"output":[{"janus_provider_output":[
+        {"type":"message","role":"assistant","content":said("先看看。"),"phase":"final_answer"},
+        {"type":"function_call","call_id":"call-1","name":"read_file","arguments":"{}"},
+    ]}]}]);
+    let settings = settings(official, "gpt-5.4");
+    let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+    let body = codec.request(&settings, &own).unwrap().body;
+    assert_eq!(
+        json!(labels(&body)),
+        json!([null, "final_answer", "final_answer", null])
+    );
+
+    // A service that does not know the label is asked again without any.
+    let refused = "Unknown parameter: 'input[1].phase'.";
+    let again = codec.retry(&settings, &own, 400, refused).unwrap().unwrap();
+    assert_eq!(json!(labels(&again.body)), plain);
+}

@@ -181,6 +181,7 @@ pub(crate) fn request(
     let mut turn = 0;
     let binds = api == Api::Anthropic && binding::binds(service);
     let wants_thinking = api == Api::Chat && wants_thinking(service);
+    let labels = api == Api::Responses && service.labels_answers();
     let mut names = std::collections::BTreeMap::new();
     for message in messages {
         let role = &message["role"];
@@ -301,9 +302,17 @@ pub(crate) fn request(
                     continue;
                 }
                 if !content.is_null() && content != "" {
-                    output.push(
-                        json!({"type":"message","role":role,"content":parts(content,role,api)?}),
-                    );
+                    let mut item =
+                        json!({"type":"message","role":role,"content":parts(content,role,api)?});
+                    // What was said before a call is commentary, and what ended a turn
+                    // its answer; the model's own items, above, have their labels.
+                    if labels && role == "assistant" {
+                        item["phase"] = json!(match calls {
+                            Some(_) => "commentary",
+                            None => "final_answer",
+                        });
+                    }
+                    output.push(item);
                 }
                 if let Some(calls) = calls {
                     for call in calls {

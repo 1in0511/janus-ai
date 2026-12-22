@@ -151,7 +151,16 @@ impl Codec {
                 && !thought
                 && message.get("role").is_some_and(|role| role == "assistant");
         }
+        let items = request.body.get_mut("input").and_then(Value::as_array_mut);
+        let mut phase = false;
+        for item in items.into_iter().flatten().filter_map(Value::as_object_mut) {
+            if self.refused.phase {
+                item.remove("phase");
+            }
+            phase |= item.contains_key("phase");
+        }
         self.sent = Sent {
+            phase,
             usage: request.body.get("stream_options").is_some(),
             thinking,
             bare,
@@ -294,6 +303,7 @@ impl Codec {
                     && ["eager_input_streaming", "tool_stream"]
                         .iter()
                         .any(|field| refuses_field(&detail, field)),
+            phase: self.refused.phase || self.sent.phase && refuses_field(&detail, "phase"),
             // Moonshot's service behind a gateway: "is not a valid moonshot flavored json
             // schema, details: <At path 'properties.mode': type is not defined>".
             schemas: self.refused.schemas
@@ -524,6 +534,8 @@ struct Refused {
     eager: bool,
     /// A tool whose schema leaves out what Moonshot's service insists on.
     schemas: bool,
+    /// The labels that tell commentary from final answers.
+    phase: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -568,6 +580,7 @@ struct Sent {
     display: bool,
     level: Option<ReasoningEffort>,
     eager: bool,
+    phase: bool,
 }
 
 /// The thinking level a request asks for, wherever its format has it.
