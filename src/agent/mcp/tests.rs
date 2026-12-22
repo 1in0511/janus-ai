@@ -73,6 +73,17 @@ fn fake_server() {
                     "description": "Repeats the text.",
                     "inputSchema": {"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "properties": {"text": {"type": "string"}}},
                 })];
+                // Tools that have much to say of themselves.
+                if std::env::var_os("FAKE_WORDY").is_some() {
+                    let words = "It goes on and on about it. ".repeat(60);
+                    tools.extend((0..16).map(|number| {
+                        json!({
+                            "name": format!("wordy_{number}"),
+                            "description": format!("Says {number}. {words}"),
+                            "inputSchema": {"type": "object"},
+                        })
+                    }));
+                }
                 if grown {
                     // Not at once, as a real server takes a moment.
                     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1646,5 +1657,58 @@ fn a_chat_still_holding_a_crashed_server_takes_the_one_started_in_its_place() {
     retain_for(&root, &[]);
     assert!(run_request(first_chat[0].run(json!({"text": "a"}))).is_err());
     assert!(SERVERS.locked().keys().all(|(r, _)| r != &root));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_server_s_many_words_do_not_cost_janus_s_own_tools_theirs() {
+    use crate::{
+        agent::tools::catalog,
+        domain::{
+            Message, Role,
+            model::{ContextSource, ModelContext},
+        },
+        inference::tests::support::{scripted_service, set_protocol},
+        workspace::Workspace,
+    };
+    let root = workspace_root();
+    let answer = json!({"choices":[{"message":{"content":"done"},"finish_reason":"stop"}]});
+    let answer = answer.to_string();
+    let (mut settings, service) = scripted_service(vec![("200 OK", "application/json", &answer)]);
+    set_protocol(&mut settings, crate::inference::Api::Chat);
+    settings.model = "fixture".into();
+    let window = ModelContext::new(32_768, None, ContextSource::ModelsDev).unwrap();
+    settings.model_contexts.insert("fixture".into(), window);
+    let mut server = fake("wordy");
+    server.env.insert("FAKE_WORDY".into(), "1".into());
+    settings.mcp_servers = vec![server];
+    let messages = [Message::text(Role::User, "Go on")];
+    let workspace = Workspace::open(&root).unwrap();
+    let request = crate::agent::run(&settings, &messages, &workspace, |_| {}, |_| {});
+    run_request(request).unwrap();
+    stop(|r, _| r == root);
+
+    let request = service.join().unwrap().remove(0);
+    let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let offered = body["tools"].as_array().unwrap().iter();
+    let offered: Vec<&Value> = offered.map(|tool| &tool["function"]).collect();
+    let told = |name: &str| {
+        let tool = offered.iter().find(|tool| tool["name"] == name);
+        tool.map(|tool| tool["description"].as_str().unwrap())
+    };
+    for own in catalog::definitions() {
+        let name = own["name"].as_str().unwrap();
+        // Not offered to a model that takes no pictures.
+        if name != "view_image" {
+            assert_eq!(told(name).unwrap(), own["description"], "{name}");
+        }
+    }
+    let wordy = told("mcp__wordy__wordy_3").unwrap();
+    assert!(wordy.starts_with("Says 3. It goes on"), "{wordy}");
+    assert!(
+        wordy.ends_with("(Tool of the MCP server `wordy`.)"),
+        "{wordy}"
+    );
+    assert!(wordy.len() < 500, "{wordy}");
     let _ = std::fs::remove_dir_all(&root);
 }

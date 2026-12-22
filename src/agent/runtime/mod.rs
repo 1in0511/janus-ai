@@ -44,6 +44,8 @@ impl Session<'_> {
             tools.set_mcp(&self.settings.mcp_servers);
             tools.set_approval(self.settings.approval);
             tools.set_images(self.settings.model_takes_images(&self.settings.model));
+            // A quarter of what the model takes in, however many tools there are.
+            tools.set_room(super::context::input_limit(self.settings) / 4);
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Ok(()),

@@ -29,31 +29,10 @@ pub(crate) struct Skill {
     pub root: PathBuf,
 }
 impl Skill {
-    /// What the skill is for, on one line: its description, or of one longer than `most`
-    /// characters the whole sentences that fit, where they take up most of that.
+    /// What the skill is for, on one line of about `most` characters.
     pub(super) fn purpose(&self, most: usize) -> String {
         let words: Vec<&str> = self.description.split_whitespace().collect();
-        let line = words.join(" ");
-        let Some((room, _)) = line.char_indices().nth(most) else {
-            return line;
-        };
-        let start = &line[..room];
-        let ends = |&(at, c): &(usize, char)| match c {
-            '。' | '！' | '？' => true,
-            '.' | '!' | '?' => {
-                let abbreviated = ["e.g", "i.e", "etc", "vs"];
-                let abbreviated = abbreviated.iter().any(|word| line[..at].ends_with(word));
-                line[at + 1..].starts_with(' ') && !abbreviated
-            }
-            _ => false,
-        };
-        match start.char_indices().rfind(ends) {
-            Some((at, end)) if at >= room / 2 => line[..at + end.len_utf8()].to_owned(),
-            _ => {
-                let word = start.rfind(' ').filter(|&at| at >= room / 2);
-                format!("{}…", &start[..word.unwrap_or(room)])
-            }
-        }
+        opening(&words.join(" "), most)
     }
     pub(crate) fn read(path: &Path) -> Result<Self, String> {
         let root = path
@@ -181,6 +160,31 @@ impl Skill {
         Ok(
             json!({"skill":self.id,"directory":self.root,"path":resource,"content":content,"executed":false}),
         )
+    }
+}
+/// The start of a text longer than `most` characters: the whole sentences and lines that
+/// fit, where they take up most of that, or else its words, marked as cut.
+pub(crate) fn opening(text: &str, most: usize) -> String {
+    let Some((room, _)) = text.char_indices().nth(most) else {
+        return text.to_owned();
+    };
+    let start = &text[..room];
+    let ends = |&(at, c): &(usize, char)| match c {
+        '。' | '！' | '？' | '\n' => true,
+        '.' | '!' | '?' => {
+            let abbreviated = ["e.g", "i.e", "etc", "vs"];
+            let abbreviated = abbreviated.iter().any(|word| text[..at].ends_with(word));
+            text[at + 1..].starts_with(char::is_whitespace) && !abbreviated
+        }
+        _ => false,
+    };
+    match start.char_indices().rfind(ends) {
+        Some((at, end)) if at >= room / 2 => text[..at + end.len_utf8()].trim_end().to_owned(),
+        _ => {
+            let word = start.rfind(char::is_whitespace);
+            let word = word.filter(|&at| at >= room / 2);
+            format!("{}…", start[..word.unwrap_or(room)].trim_end())
+        }
     }
 }
 

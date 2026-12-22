@@ -1,5 +1,6 @@
 pub(crate) mod catalog;
 mod patch_text;
+mod room;
 
 /// The key a call's arguments are kept under when they could not be read as JSON even
 /// when asked for again: such a call does not run, and says why.
@@ -78,6 +79,8 @@ struct Inner {
     approval: Mutex<Approval>,
     /// Whether the model takes pictures, which MCP tools' results then pass on.
     images: std::sync::atomic::AtomicBool,
+    /// The tokens of each request that the tools may take.
+    room: std::sync::atomic::AtomicUsize,
     /// The request whose calls the user allowed all at once.
     trusted_request: Mutex<Option<u64>>,
     /// Held while a call waits for the user's go-ahead.
@@ -189,6 +192,7 @@ impl SessionTools {
             remote: Mutex::default(),
             approval: Mutex::default(),
             images: Default::default(),
+            room: usize::MAX.into(),
             trusted_request: Mutex::default(),
             asking: tokio::sync::Mutex::default(),
             changing: tokio::sync::Mutex::default(),
@@ -277,6 +281,9 @@ impl SessionTools {
     }
     pub(crate) fn set_images(&self, images: bool) {
         self.0.images.store(images, Ordering::Relaxed);
+    }
+    pub(crate) fn set_room(&self, tokens: usize) {
+        self.0.room.store(tokens, Ordering::Relaxed);
     }
     /// How the last request of this chat showed it to the model. Taken, so that two
     /// requests never go on from the same one.
@@ -679,6 +686,7 @@ impl SessionTools {
                 definition["description"] = native.into();
             }
         }
+        room::fit(&mut definitions, self.0.room.load(Ordering::Relaxed));
         definitions
     }
     /// Before each of a request's rounds: what the last one brought has been read when the

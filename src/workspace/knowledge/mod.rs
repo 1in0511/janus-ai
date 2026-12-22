@@ -4,7 +4,7 @@ mod skills;
 use crate::workspace::Workspace;
 use janus_context::{byte_floor, fair_shares};
 use serde_json::{Value, json};
-pub(crate) use skills::Skill;
+pub(crate) use skills::{Skill, opening};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Opens `path` under `base` through `dir`, so nothing can lead outside it. cap-std

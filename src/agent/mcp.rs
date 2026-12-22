@@ -1595,17 +1595,24 @@ fn either(mut given: Vec<Value>) -> Value {
 
 /// Gives every list in a schema the `items` OpenAI requires: any value, where none was
 /// said.
-fn with_items(value: &mut Value) {
+fn with_items(schema: &mut Value) {
+    each_schema(schema, &mut |map| {
+        let list = match map.get("type") {
+            Some(Value::String(kind)) => kind == "array",
+            Some(Value::Array(kinds)) => kinds.iter().any(|kind| kind == "array"),
+            _ => false,
+        };
+        if list && !map.contains_key("items") {
+            map.insert("items".into(), json!({}));
+        }
+    });
+}
+
+/// Calls `change` on a schema and on every schema in it.
+pub(super) fn each_schema(value: &mut Value, change: &mut impl FnMut(&mut Map<String, Value>)) {
     match value {
         Value::Object(map) => {
-            let list = match map.get("type") {
-                Some(Value::String(kind)) => kind == "array",
-                Some(Value::Array(kinds)) => kinds.iter().any(|kind| kind == "array"),
-                _ => false,
-            };
-            if list && !map.contains_key("items") {
-                map.insert("items".into(), json!({}));
-            }
+            change(map);
             for (key, inner) in map.iter_mut() {
                 match key.as_str() {
                     // Values, not schemas: a default that looks like a list schema is
@@ -1615,14 +1622,20 @@ fn with_items(value: &mut Value) {
                     "properties" | "patternProperties" | "$defs" | "definitions"
                     | "dependentSchemas" => {
                         if let Value::Object(named) = inner {
-                            named.values_mut().for_each(with_items);
+                            for schema in named.values_mut() {
+                                each_schema(schema, change);
+                            }
                         }
                     }
-                    _ => with_items(inner),
+                    _ => each_schema(inner, change),
                 }
             }
         }
-        Value::Array(values) => values.iter_mut().for_each(with_items),
+        Value::Array(values) => {
+            for value in values {
+                each_schema(value, change);
+            }
+        }
         _ => {}
     }
 }
