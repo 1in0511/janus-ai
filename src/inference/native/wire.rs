@@ -1,7 +1,7 @@
 use crate::inference::native::{
     binding,
     model::{Api, ModelService, Provider},
-    reasoning,
+    reasoning, schema,
 };
 use crate::inference::wire_types::{Auth, Framing, WireRequest};
 use serde_json::{Value, json};
@@ -610,6 +610,15 @@ pub(crate) fn request(
         };
         if stream && !service.whole_arguments {
             stream_arguments(service, api, &mut body);
+        }
+        if service.moonshot() || service.checks_schemas {
+            for tool in body["tools"].as_array_mut().into_iter().flatten() {
+                for path in ["/function/parameters", "/parameters", "/input_schema"] {
+                    if let Some(parameters) = tool.pointer_mut(path) {
+                        schema::complete(parameters);
+                    }
+                }
+            }
         }
         // With store:false, reasoning goes back only as its encrypted content; xAI's
         // Grok reasoning models document the same.

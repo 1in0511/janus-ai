@@ -28,6 +28,8 @@ pub(crate) struct ModelService {
     pub wants_thinking: bool,
     /// Set once the service refused to be asked for tool arguments as they are written.
     pub whole_arguments: bool,
+    /// Set once the service refused the schema of a tool for what Moonshot's insists on.
+    pub checks_schemas: bool,
     pub reasoning: BTreeMap<String, ReasoningEffort>,
     pub reasoning_profiles: BTreeMap<String, ReasoningProfile>,
 }
@@ -51,6 +53,7 @@ impl From<&crate::domain::settings::ModelService> for ModelService {
                 .flatten(),
             wants_thinking: false,
             whole_arguments: false,
+            checks_schemas: false,
             reasoning: source
                 .reasoning
                 .get_key_value(&source.model)
@@ -120,9 +123,12 @@ impl ModelService {
                 .iter()
                 .any(|host| self.base_url.contains(host))
     }
-    /// Moonshot's own service.
+    /// Moonshot's own service, also under the address of its coding plan.
     pub(crate) fn moonshot(&self) -> bool {
-        self.provider == Provider::Moonshot || self.base_url.contains("://api.moonshot.")
+        self.provider == Provider::Moonshot
+            || ["://api.moonshot.", "://api.kimi.com"]
+                .iter()
+                .any(|host| self.base_url.contains(host))
     }
     pub(crate) fn api(&self) -> Api {
         let protocol = self.protocol();

@@ -271,6 +271,12 @@ impl Codec {
                     && ["eager_input_streaming", "tool_stream"]
                         .iter()
                         .any(|field| refuses_field(&detail, field)),
+            // Moonshot's service behind a gateway: "is not a valid moonshot flavored json
+            // schema, details: <At path 'properties.mode': type is not defined>".
+            schemas: self.refused.schemas
+                || ["flavored json schema", "type is not defined"]
+                    .iter()
+                    .any(|words| detail.contains(words)),
             output: self.refused.output || long && !longest,
             longest: self.refused.longest || long && longest,
         };
@@ -493,6 +499,8 @@ struct Refused {
     level: Option<Level>,
     /// Tool arguments as they are written.
     eager: bool,
+    /// A tool whose schema leaves out what Moonshot's service insists on.
+    schemas: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -513,6 +521,7 @@ impl Refused {
         }
         connection.wants_thinking = self.bare;
         connection.whole_arguments = self.eager;
+        connection.checks_schemas = self.schemas;
         if let Some(level) = self.level
             && let Some(mut profile) = native::reasoning::profile(connection)
         {

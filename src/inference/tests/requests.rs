@@ -1049,3 +1049,94 @@ fn tool_arguments_are_asked_for_as_they_are_written_where_a_service_takes_that()
         assert!(!asks(&sent(&settings, &body)));
     }
 }
+
+#[test]
+fn a_tool_with_a_loose_schema_does_not_keep_kimi_from_answering() {
+    use crate::domain::settings::Provider;
+    use crate::inference::{Api, codec::Codec};
+    let tools = json!([{"type":"function","function":{"name":"search","description":"Searches.","parameters":{
+        "type":"object",
+        "properties":{"mode":{"enum":["smart","full"]},"tags":{"type":"array","items":{}}}
+    }}}]);
+    let at = |provider: Provider, address: &str, api: Api| {
+        let mut settings = Settings {
+            connection: crate::domain::settings::ModelService {
+                provider,
+                base_url: address.into(),
+                model: "kimi-k3".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        set_protocol(&mut settings, api);
+        settings
+    };
+    let body = |settings: &Settings| {
+        let mut body = crate::inference::protocol::request_body(settings, &[]);
+        body["tools"] = tools.clone();
+        body
+    };
+    let as_given = &tools[0]["function"]["parameters"];
+    let complete = json!({
+        "type":"object",
+        "properties":{
+            "mode":{"type":"string","enum":["smart","full"]},
+            "tags":{"type":"array","items":{"type":"string"}}
+        }
+    });
+    let own = Provider::Moonshot.base_url();
+    for (provider, address, api, path) in [
+        (
+            Provider::Moonshot,
+            own,
+            Api::Chat,
+            "/tools/0/function/parameters",
+        ),
+        (
+            Provider::OpenAi,
+            "https://api.kimi.com/coding/v1",
+            Api::Chat,
+            "/tools/0/function/parameters",
+        ),
+        (
+            Provider::Moonshot,
+            "https://api.moonshot.cn/anthropic",
+            Api::Anthropic,
+            "/tools/0/input_schema",
+        ),
+    ] {
+        let settings = at(provider, address, api);
+        let mut codec = Codec::new(&settings).unwrap();
+        let sent = codec.request(&settings, &body(&settings)).unwrap().body;
+        assert_eq!(sent.pointer(path), Some(&complete), "{address}: {sent}");
+    }
+
+    // The same service behind a gateway says so, and is remembered. Every other service
+    // gets the schema as the tool gives it.
+    let settings = at(Provider::OpenAi, "https://kimi-relay.example/v1", Api::Chat);
+    let body = body(&settings);
+    let parameters = |sent: &Value| sent["tools"][0]["function"]["parameters"].clone();
+    let mut codec = Codec::new(&settings).unwrap();
+    let sent = codec.request(&settings, &body).unwrap().body;
+    assert_eq!(parameters(&sent), *as_given);
+    let refusal = "Invalid request: tools.function.parameters is not a valid moonshot flavored json schema, details: <At path 'properties.mode': type is not defined>";
+    let again = codec
+        .retry(&settings, &body, 400, refusal)
+        .unwrap()
+        .unwrap();
+    assert_eq!(parameters(&again.body), complete);
+    // Refused again, it is not sent the same way once more.
+    assert!(
+        codec
+            .retry(&settings, &body, 400, refusal)
+            .unwrap()
+            .is_none()
+    );
+    codec.remember();
+    let next = Codec::new(&settings)
+        .unwrap()
+        .request(&settings, &body)
+        .unwrap()
+        .body;
+    assert_eq!(parameters(&next), complete);
+}

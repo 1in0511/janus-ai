@@ -5,6 +5,7 @@ pub(super) mod discovery;
 pub(super) mod model;
 pub(super) mod provider;
 pub(super) mod reasoning;
+mod schema;
 
 /// The output tokens a request to `service` asks for beyond the usual, if any.
 pub(crate) fn requested_output(service: &crate::domain::settings::ModelService) -> Option<u32> {
