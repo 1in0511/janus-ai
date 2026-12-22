@@ -1,0 +1,59 @@
+//! The one engine, whose settings are those that the email reader asks for: padding may be
+//! left out, and the bits that a last group has over may be anything.
+
+use crate::alphabet::Alphabet;
+
+pub trait Engine {
+    fn encode<T: AsRef<[u8]>>(&self, data: T) -> String;
+    fn decode<T: AsRef<[u8]>>(&self, digits: T) -> Result<Vec<u8>, DecodeError>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecodeError;
+
+pub enum DecodePaddingMode {
+    Indifferent,
+}
+
+pub struct GeneralPurposeConfig;
+
+impl GeneralPurposeConfig {
+    pub fn new() -> GeneralPurposeConfig {
+        GeneralPurposeConfig
+    }
+
+    pub fn with_decode_padding_mode(self, _mode: DecodePaddingMode) -> GeneralPurposeConfig {
+        self
+    }
+
+    pub fn with_decode_allow_trailing_bits(self, _allow: bool) -> GeneralPurposeConfig {
+        self
+    }
+}
+
+pub struct GeneralPurpose;
+
+impl GeneralPurpose {
+    pub fn new(_alphabet: &Alphabet, _config: GeneralPurposeConfig) -> GeneralPurpose {
+        GeneralPurpose
+    }
+}
+
+impl Engine for GeneralPurpose {
+    fn encode<T: AsRef<[u8]>>(&self, data: T) -> String {
+        crate::encode(data.as_ref())
+    }
+
+    fn decode<T: AsRef<[u8]>>(&self, digits: T) -> Result<Vec<u8>, DecodeError> {
+        let digits = digits.as_ref();
+        let end = digits
+            .iter()
+            .rposition(|&byte| byte != b'=')
+            .map_or(0, |last| last + 1);
+        crate::decode(&digits[..end]).ok_or(DecodeError)
+    }
+}
+
+pub mod general_purpose {
+    pub const STANDARD: super::GeneralPurpose = super::GeneralPurpose;
+}

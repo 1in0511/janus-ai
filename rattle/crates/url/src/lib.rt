@@ -1,0 +1,160 @@
+//! Web addresses, under the name that the `url` crate gives them: enough to tell whether a
+//! link in a document leads to the web, and to write it as browsers do.
+//!
+//! A name outside ASCII is not turned into Punycode, so a link to one is refused.
+
+#![dialect(Rust)]
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParseError;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Url {
+    text: String,
+    scheme: String,
+}
+
+impl Url {
+    /// An address that says its scheme.
+    pub fn parse(text: &str) -> Result<Url, ParseError> {
+        let text = cleaned(text);
+        let (scheme, rest) = split_scheme(&text).ok_or(ParseError)?;
+        let scheme = scheme.to_ascii_lowercase();
+        let text = match scheme.as_str() {
+            "http" => web("http", "80", rest)?,
+            "https" => web("https", "443", rest)?,
+            other => format!("{other}:{rest}"),
+        };
+        Ok(Url { text, scheme })
+    }
+
+    /// An address as a document at this one means it. Only one with a scheme of its own
+    /// is looked into, since the documents themselves are not on the web.
+    pub fn join(&self, text: &str) -> Result<Url, ParseError> {
+        match split_scheme(&cleaned(text)) {
+            Some(_) => Url::parse(text),
+            None => Ok(self.clone()),
+        }
+    }
+
+    pub fn scheme(&self) -> &str {
+        &self.scheme
+    }
+}
+
+impl From<Url> for String {
+    fn from(url: Url) -> String {
+        url.text
+    }
+}
+
+/// Without the space around it, and the line breaks and tabs that may be anywhere in it.
+fn cleaned(text: &str) -> String {
+    text.trim_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect()
+}
+
+fn split_scheme(text: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = text.split_once(':')?;
+    let named = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    named.then_some((scheme, rest))
+}
+
+/// An address on the web, from what comes after `http:` or `https:`.
+fn web(scheme: &str, usual_port: &str, rest: &str) -> Result<String, ParseError> {
+    let rest = rest.trim_start_matches(['/', '\\']);
+    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    let (authority, rest) = rest.split_at(end);
+    let (user, host) = match authority.rsplit_once('@') {
+        Some((user, host)) => (format!("{}@", escaped(user, "#/:;<=>?@[\\]^`{|}\"")), host),
+        None => (String::new(), authority),
+    };
+    let (host, port) = match host.rsplit_once(':') {
+        Some((host, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => (host, port),
+        _ => (host, ""),
+    };
+    let valid = !host.is_empty()
+        && host
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !b"\"#%/<>?@\\^`{|}".contains(&byte));
+    if !valid || !port.is_empty() && port.parse::<u16>().is_err() {
+        return Err(ParseError);
+    }
+    let port = port.trim_start_matches('0');
+    let port = if port.is_empty() || port == usual_port {
+        String::new()
+    } else {
+        format!(":{port}")
+    };
+    let (rest, fragment) = match rest.split_once('#') {
+        Some((rest, fragment)) => (rest, format!("#{}", escaped(fragment, "\"<>`"))),
+        None => (rest, String::new()),
+    };
+    let (path, query) = match rest.split_once('?') {
+        Some((path, query)) => (path, format!("?{}", escaped(query, "\"#<>'"))),
+        None => (rest, String::new()),
+    };
+    Ok(format!(
+        "{scheme}://{user}{}{port}{}{query}{fragment}",
+        host.to_ascii_lowercase(),
+        escaped(&settled(path), "\"#<>?^`{}"),
+    ))
+}
+
+/// A path with its `.` and `..` followed.
+fn settled(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    let mut all = path.strip_prefix('/').unwrap_or(&path).split('/').peekable();
+    while let Some(part) = all.next() {
+        let last = all.peek().is_none();
+        match part.to_ascii_lowercase().replace("%2e", ".").as_str() {
+            "." | ".." => {
+                if part.len() != 1 && part.to_ascii_lowercase() != "%2e" {
+                    parts.pop();
+                }
+                if last {
+                    parts.push("");
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+/// With the spaces, the `signs` and what is not ASCII written as `%` and two digits.
+fn escaped(text: &str, signs: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_graphic() && !signs.as_bytes().contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+#[test]
+fn addresses_are_written_as_browsers_write_them() {
+    let base = Url::parse("file:///").unwrap();
+    let to = |text: &str| base.join(text).map(String::from);
+    for (text, url) in [
+        ("https://example.com", "https://example.com/"),
+        (" HTTP://Example.com:80/a b?q=1 2#x y ", "http://example.com/a%20b?q=1%202#x%20y"),
+        ("https://example.com/a/./b/../c", "https://example.com/a/c"),
+        ("https://example.com:8443/a/..", "https://example.com:8443/"),
+        ("https://example.com/资料", "https://example.com/%E8%B5%84%E6%96%99"),
+    ] {
+        assert_eq!(to(text), Ok(url.to_string()));
+    }
+    assert_eq!(base.join("chapter2.xhtml").unwrap().scheme(), "file");
+    assert_eq!(base.join("mailto:a@b.c").unwrap().scheme(), "mailto");
+    assert!(base.join("https://").is_err() && base.join("https://a b/").is_err());
+}

@@ -1,0 +1,156 @@
+//! An encoder of deflate streams, for the tests that make documents: one block with the
+//! fixed codes, and matches found by the three bytes that they start with.
+
+use crate::inflate::{DISTANCES, LENGTHS};
+
+const WINDOW: usize = 32 * 1024;
+const LONGEST: usize = 258;
+/// How many earlier places with the same three bytes are tried.
+const TRIES: usize = 128;
+const NOWHERE: usize = usize::MAX;
+
+struct Bits {
+    out: Vec<u8>,
+    bits: u64,
+    count: u32,
+}
+
+impl Bits {
+    /// Adds a number of `count` bits, 32 at most, its lowest first.
+    fn number(&mut self, value: usize, count: u32) {
+        self.bits |= (value as u64) << self.count;
+        self.count += count;
+        while self.count >= 8 {
+            self.out.push(self.bits as u8);
+            self.bits >>= 8;
+            self.count -= 8;
+        }
+    }
+
+    /// Adds a code, its highest bit first.
+    fn code(&mut self, code: u32, count: u32) {
+        self.number((code.reverse_bits() >> (32 - count)) as usize, count);
+    }
+
+    /// Adds the fixed code of a literal or length.
+    fn symbol(&mut self, symbol: usize) {
+        let code = symbol as u32;
+        match symbol {
+            0..=143 => self.code(0x30 + code, 8),
+            144..=255 => self.code(0x190 + code - 144, 9),
+            256..=279 => self.code(code - 256, 7),
+            _ => self.code(0xc0 + code - 280, 8),
+        }
+    }
+
+    fn copy(&mut self, length: usize, distance: usize) {
+        let (symbol, extra, bits) = place(&LENGTHS, length);
+        self.symbol(257 + symbol);
+        self.number(extra, bits);
+        let (symbol, extra, bits) = place(&DISTANCES, distance);
+        self.code(symbol as u32, 5);
+        self.number(extra, bits);
+    }
+}
+
+/// The last entry whose base is no more than `value`, and what is left of it, in how many
+/// bits.
+fn place(table: &[(u16, u8)], value: usize) -> (usize, usize, u32) {
+    let at = table.partition_point(|&(base, _)| usize::from(base) <= value) - 1;
+    let (base, bits) = table[at];
+    (at, value - usize::from(base), u32::from(bits))
+}
+
+struct Finder<'a> {
+    data: &'a [u8],
+    /// The last place of each hash of three bytes, and before each place, by its place in
+    /// the window, the one before with the same hash.
+    last: Vec<usize>,
+    before: Vec<usize>,
+}
+
+impl<'a> Finder<'a> {
+    fn hash(&self, at: usize) -> Option<usize> {
+        let &[a, b, c] = self.data.get(at..at + 3)? else {
+            return None;
+        };
+        Some((usize::from(a) << 10 ^ usize::from(b) << 5 ^ usize::from(c)) & 0x7fff)
+    }
+
+    fn add(&mut self, at: usize) {
+        if let Some(hash) = self.hash(at) {
+            self.before[at % WINDOW] = self.last[hash];
+            self.last[hash] = at;
+        }
+    }
+
+    /// The longest match for what is at `at`, and how far back it is; nothing under three
+    /// bytes.
+    fn find(&self, at: usize) -> (usize, usize) {
+        let mut best = (0, 0);
+        let Some(hash) = self.hash(at) else {
+            return best;
+        };
+        let most = LONGEST.min(self.data.len() - at);
+        let mut from = self.last[hash];
+        for _ in 0..TRIES {
+            if from == NOWHERE || at - from > WINDOW - 1 {
+                break;
+            }
+            let length = (0..most)
+                .take_while(|&i| self.data[from + i] == self.data[at + i])
+                .count();
+            if length >= 3 && length > best.0 {
+                best = (length, at - from);
+                if length == most {
+                    break;
+                }
+            }
+            let next = self.before[from % WINDOW];
+            // A place past the window has been written over.
+            if next != NOWHERE && next >= from {
+                break;
+            }
+            from = next;
+        }
+        best
+    }
+}
+
+/// Adds the stream of `data` to `out`.
+pub fn deflate(data: &[u8], out: Vec<u8>) -> Vec<u8> {
+    let mut bits = Bits {
+        out,
+        bits: 0,
+        count: 0,
+    };
+    let mut finder = Finder {
+        data,
+        last: vec![NOWHERE; 1 << 15],
+        before: vec![NOWHERE; WINDOW],
+    };
+    // The last block, with the fixed codes.
+    bits.number(0b011, 3);
+    let mut at = 0;
+    let mut found = finder.find(at);
+    while at < data.len() {
+        finder.add(at);
+        let next = finder.find(at + 1);
+        if found.0 == 0 || next.0 > found.0 {
+            // A byte alone, for the longer match after it if there is one.
+            bits.symbol(usize::from(data[at]));
+            at += 1;
+            found = next;
+            continue;
+        }
+        bits.copy(found.0, found.1);
+        for passed in at + 1..at + found.0 {
+            finder.add(passed);
+        }
+        at += found.0;
+        found = finder.find(at);
+    }
+    bits.symbol(256);
+    bits.number(0, (8 - bits.count % 8) % 8);
+    bits.out
+}

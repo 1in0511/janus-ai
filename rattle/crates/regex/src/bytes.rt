@@ -1,0 +1,153 @@
+//! Patterns over bytes. The PDF reader has only one, and it searches whole files with it,
+//! so this has a search for that pattern and refuses any other.
+
+use crate::Error;
+
+/// Where an object or the trailer of a PDF begins. Digits and spaces are ASCII's here.
+const OBJECT: &str =
+    r"(\d{1,10})[ \t\r\n\f\x00]+(\d{1,5})[ \t\r\n\f\x00]+obj\b|trailer\b";
+
+pub struct Regex;
+
+/// Part of the text searched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Match<'t> {
+    text: &'t [u8],
+    start: usize,
+    end: usize,
+}
+
+impl<'t> Match<'t> {
+    pub fn start(&self) -> usize {
+        self.start
+    }
+
+    pub fn end(&self) -> usize {
+        self.end
+    }
+
+    pub fn as_bytes(&self) -> &'t [u8] {
+        &self.text[self.start..self.end]
+    }
+}
+
+/// The whole match, and the two numbers if it is an object's.
+pub struct Captures<'t> {
+    whole: Match<'t>,
+    numbers: Option<(Match<'t>, Match<'t>)>,
+}
+
+impl<'t> Captures<'t> {
+    pub fn get(&self, group: usize) -> Option<Match<'t>> {
+        match (group, self.numbers) {
+            (0, _) => Some(self.whole),
+            (1, Some((number, _))) => Some(number),
+            (2, Some((_, generation))) => Some(generation),
+            _ => None,
+        }
+    }
+}
+
+impl Regex {
+    pub fn new(pattern: &str) -> Result<Regex, Error> {
+        if pattern == OBJECT {
+            Ok(Regex)
+        } else {
+            Err(Error("a pattern over bytes that is not supported"))
+        }
+    }
+
+    /// The first match that begins at `from` or later.
+    pub fn captures_at<'t>(&self, text: &'t [u8], from: usize) -> Option<Captures<'t>> {
+        let part = |start, end| Match { text, start, end };
+        let mut at = from;
+        while at < text.len() {
+            // Each match ends with its only `obj` or `trailer`, so the first of them that
+            // makes one is the first match.
+            if text[at] == b'o' && word(text, at, b"obj") {
+                if let Some((number, generation)) = numbers(text, from, at) {
+                    return Some(Captures {
+                        whole: part(number.0, at + 3),
+                        numbers: Some((part(number.0, number.1), part(generation.0, generation.1))),
+                    });
+                }
+            } else if text[at] == b't' && word(text, at, b"trailer") {
+                return Some(Captures {
+                    whole: part(at, at + 7),
+                    numbers: None,
+                });
+            }
+            at += 1;
+        }
+        None
+    }
+}
+
+/// Whether `word` is at `at`, and the next character is not part of a word with it.
+fn word(text: &[u8], at: usize, word: &[u8]) -> bool {
+    let Some(rest) = text[at..].strip_prefix(word) else {
+        return false;
+    };
+    match rest {
+        [] => true,
+        [byte, ..] if byte.is_ascii() => !byte.is_ascii_alphanumeric() && *byte != b'_',
+        _ => {
+            let next = &rest[..rest.len().min(4)];
+            let valid = match std::str::from_utf8(next) {
+                Ok(_) => next.len(),
+                Err(error) => error.valid_up_to(),
+            };
+            !std::str::from_utf8(&next[..valid])
+                .unwrap_or_default()
+                .starts_with(char::is_alphanumeric)
+        }
+    }
+}
+
+/// How far back from `end` there are bytes that are `wanted`, `most` of them at most and
+/// none before `from`.
+fn back(text: &[u8], from: usize, end: usize, most: usize, wanted: fn(&u8) -> bool) -> usize {
+    let mut start = end;
+    while start > from && end - start < most && wanted(&text[start - 1]) {
+        start -= 1;
+    }
+    start
+}
+
+fn space(byte: &u8) -> bool {
+    matches!(*byte, b' ' | b'\t' | b'\r' | b'\n' | b'\x0c' | b'\0')
+}
+
+/// Where the two numbers before the `obj` at `at` start and end.
+fn numbers(text: &[u8], from: usize, at: usize) -> Option<((usize, usize), (usize, usize))> {
+    let second_end = back(text, from, at, usize::MAX, space);
+    let second = back(text, from, second_end, 5, u8::is_ascii_digit);
+    let first_end = back(text, from, second, usize::MAX, space);
+    let first = back(text, from, first_end, 10, u8::is_ascii_digit);
+    let spaced = second_end < at && first_end < second;
+    (spaced && second < second_end && first < first_end)
+        .then_some(((first, first_end), (second, second_end)))
+}
+
+#[test]
+fn objects_and_trailers_are_found_with_their_numbers() {
+    let pattern = Regex::new(OBJECT).unwrap();
+    let found = |text: &str, from: usize| {
+        pattern.captures_at(text.as_bytes(), from).map(|found| {
+            let number = found.get(1).map_or(Vec::new(), |part| part.as_bytes().to_vec());
+            let whole = found.get(0).unwrap();
+            (whole.start(), whole.end(), String::from_utf8(number).unwrap())
+        })
+    };
+    let some = |start, end, number: &str| Some((start, end, number.to_owned()));
+    assert_eq!(found("%PDF\n12 0 obj\n<<", 0), some(5, 13, "12"));
+    assert_eq!(found("12 0 obj", 1), some(1, 8, "2"));
+    assert_eq!(found("12345678901 0 obj", 0), some(1, 17, "2345678901"));
+    assert_eq!(found("1\0\x0c0\r\nobj<<", 0), some(0, 9, "1"));
+    assert_eq!(found("1 0 object 2 0 obj_ x trailer <<", 0), some(22, 29, ""));
+    assert_eq!(found("1 0 obj资 2 0 obj。", 0), some(11, 18, "2"));
+    for text in ["1 123456 obj", "1 0obj", "1  obj", "trailers", ""] {
+        assert_eq!(found(text, 0), None);
+    }
+    assert!(Regex::new("obj").is_err());
+}

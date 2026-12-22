@@ -1,0 +1,5 @@
+//! The part of the app's library that the document readers use.
+
+#![dialect(Rust)]
+
+pub mod core;

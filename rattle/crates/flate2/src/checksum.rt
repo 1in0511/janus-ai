@@ -1,0 +1,70 @@
+//! The checksums that end zlib and gzip streams, kept up as bytes come.
+
+pub struct Adler32 {
+    a: u32,
+    b: u32,
+}
+
+impl Adler32 {
+    pub fn new() -> Adler32 {
+        Adler32 { a: 1, b: 0 }
+    }
+
+    pub fn add(&mut self, bytes: &[u8]) {
+        // The most bytes whose sums fit in 32 bits before they are reduced.
+        for part in bytes.chunks(5552) {
+            for &byte in part {
+                self.a = self.a.wrapping_add(u32::from(byte));
+                self.b = self.b.wrapping_add(self.a);
+            }
+            self.a %= 65_521;
+            self.b %= 65_521;
+        }
+    }
+
+    pub fn value(&self) -> u32 {
+        self.b << 16 | self.a
+    }
+}
+
+/// The remainders of the 16 values of half a byte.
+const HALVES: [u32; 16] = [
+    0x0000_0000, 0x1db7_1064, 0x3b6e_20c8, 0x26d9_30ac, 0x76dc_4190, 0x6b6b_51f4, 0x4db2_6158,
+    0x5005_713c, 0xedb8_8320, 0xf00f_9344, 0xd6d6_a3e8, 0xcb61_b38c, 0x9b64_c2b0, 0x86d3_d2d4,
+    0xa00a_e278, 0xbdbd_f21c,
+];
+
+pub struct Crc32 {
+    state: u32,
+}
+
+impl Crc32 {
+    pub fn new() -> Crc32 {
+        Crc32 { state: u32::MAX }
+    }
+
+    pub fn add(&mut self, bytes: &[u8]) {
+        let mut state = self.state;
+        for &byte in bytes {
+            state ^= u32::from(byte);
+            state = state >> 4 ^ HALVES[(state & 15) as usize];
+            state = state >> 4 ^ HALVES[(state & 15) as usize];
+        }
+        self.state = state;
+    }
+
+    pub fn value(&self) -> u32 {
+        !self.state
+    }
+}
+
+#[test]
+fn checksums_match_their_published_check_values() {
+    let mut crc = Crc32::new();
+    crc.add(b"1234");
+    crc.add(b"56789");
+    assert_eq!(crc.value(), 0xcbf4_3926);
+    let mut adler = Adler32::new();
+    adler.add(b"Wikipedia");
+    assert_eq!(adler.value(), 0x11e6_0398);
+}
