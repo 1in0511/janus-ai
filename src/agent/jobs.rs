@@ -205,9 +205,10 @@ mod tests {
         time::Duration,
     };
 
-    /// Has a model call one tool and stops the request as soon as the tool is at work.
-    /// Gives what became of the call, if anything is told of it before the request ends.
-    fn stopped(root: &Path, name: &str, args: Value) -> Option<Step> {
+    /// Has a model call one tool and stops the request, `after` the call was shown as
+    /// running. Gives what became of the call, if anything is told of it before the
+    /// request ends.
+    fn stopped(root: &Path, name: &str, args: Value, after: Duration) -> Option<Step> {
         let call = json!({"id": "c1", "type": "function",
             "function": {"name": name, "arguments": args.to_string()}});
         let turn = json!({"choices": [{"message": {"tool_calls": [call]},
@@ -237,6 +238,7 @@ mod tests {
                     } else if step.detail == t!("执行中", "Running")
                         && let Some(cancel) = cancel.take()
                     {
+                        thread::sleep(after);
                         let _ = cancel.send(());
                     }
                 }
@@ -258,7 +260,8 @@ mod tests {
         for copy in 1..100 {
             fs::hard_link(root.join("0.log"), root.join(format!("{copy}.log"))).unwrap();
         }
-        let told = stopped(&root, "search_files", json!({"pattern": "needle"}));
+        let needle = json!({"pattern": "needle"});
+        let told = stopped(&root, "search_files", needle, Duration::from_millis(20));
         assert!(
             told.is_none(),
             "searched to its end: {}",
@@ -270,13 +273,11 @@ mod tests {
     #[test]
     fn a_change_that_has_begun_when_its_request_is_stopped_is_told() {
         let root = crate::workspace::fixture();
-        for round in 0..12 {
-            let name = format!("{round}.txt");
-            let told = stopped(
-                &root,
-                "write_file",
-                json!({"path": name, "content": "written\n".repeat(20_000)}),
-            );
+        // Before the write starts, while it is at work, and once it is done.
+        for after in 0..12 {
+            let name = format!("{after}.txt");
+            let written = json!({"path": name, "content": "written\n".repeat(20_000)});
+            let told = stopped(&root, "write_file", written, Duration::from_millis(after));
             let changed = told.is_some_and(|step| step.change.is_some());
             assert_eq!(root.join(&name).exists(), changed, "{name}");
         }
