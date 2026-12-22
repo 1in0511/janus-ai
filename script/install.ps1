@@ -42,9 +42,13 @@
         # A running program cannot be replaced.
         $running = Get-Process janus -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$folder\*" }
         if ($running) { throw "Janus is running. Close it and run this again." }
-        if (Test-Path $folder) { Remove-Item -Recurse -Force $folder }
+        # Copied beside the old version first: a copy that fails leaves that as it is.
+        $new = "$folder.new"
+        if (Test-Path $new) { Remove-Item -Recurse -Force $new }
         New-Item -ItemType Directory -Force -Path (Split-Path $folder) | Out-Null
-        Move-Item (Join-Path $work $name) $folder
+        Copy-Item -Recurse (Join-Path $work $name) $new
+        if (Test-Path $folder) { Remove-Item -Recurse -Force $folder }
+        Move-Item $new $folder
 
         $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut(
             (Join-Path ([Environment]::GetFolderPath("Programs")) "Janus.lnk"))

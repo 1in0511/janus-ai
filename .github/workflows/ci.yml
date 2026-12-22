@@ -35,7 +35,6 @@ jobs:
       # What only a release runs otherwise.
       - name: Release notes
         run: |
-          python3 -m unittest discover -s script
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           python3 script/release_notes.py "$version" > /dev/null
 
@@ -114,6 +113,12 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
           bwrap --unshare-user --ro-bind / / true
+
+      # The scripts that install a release, against a small server with two of them.
+      - name: Install scripts
+        shell: bash
+        run: |
+          "$(command -v python3 || command -v python)" -m unittest discover -s script -v
 
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
