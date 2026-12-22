@@ -2,9 +2,9 @@
 //! These exercise many more combinations than a scripted conversation can.
 
 use janus_context::{
-    CachePrice, Cut, FrameBudget, ItemCost, Room, TextSize, attachment_budget, attachment_ends,
-    attachment_tokens, byte_ends, byte_floor, clipped_ends, fair_shares, head, history_gap,
-    index_gap, left_out, page, tail, weight,
+    CachePrice, Candidate, Cut, FrameBudget, ItemCost, Room, TextSize, attachment_budget,
+    attachment_ends, attachment_tokens, byte_ends, byte_floor, clipped_ends, fair_shares, head,
+    history_gap, index_gap, left_out, page, pick, tail, weight,
 };
 
 /// In full, folded, and put at the end of the folded part.
@@ -243,6 +243,60 @@ fn planning_reads_each_item_a_few_times_only() {
     let cut = Cut::default().plan(&items, room, PRICES[2]);
     assert_eq!(cut.at, 1999);
     assert!(items.iter().all(|item| item.0.get() <= 8));
+}
+
+/// How far back a round counts: its age, 5000 more for each doubling of its size, and what
+/// its kind adds.
+fn rank(round: &Candidate) -> f64 {
+    let size = (round.tokens.max(64) as f64).log2();
+    round.age as f64 + 5000. * size + round.handicap as f64
+}
+
+#[test]
+fn every_round_is_picked_unless_better_ones_took_its_room() {
+    let mut next = numbers(0x51c4);
+    for case in 0..20_000 {
+        let mut age = 0;
+        let mut rounds: Vec<Candidate> = (0..next(12))
+            .map(|_| {
+                // Powers of two, where the rank is exact, and far enough apart.
+                let tokens = 64usize << next(6);
+                age += 1 + next(4) * 700;
+                Candidate {
+                    tokens,
+                    age,
+                    handicap: [-8000, 0, 13_000, 30_000][next(4)],
+                    earlier: false,
+                }
+            })
+            .collect();
+        rounds.reverse();
+        let earlier = next(rounds.len() + 1);
+        rounds[..earlier].iter_mut().for_each(|r| r.earlier = true);
+        let (keep, carry) = (next(6000), next(3000));
+        let picked = pick(&rounds, keep, carry);
+        let label = format!("{case}: {keep}, {carry}, {picked:?}");
+        assert!(picked.is_sorted_by(|a, b| a < b), "{label}");
+        let taken = |better_than: Option<usize>, only_earlier: bool| -> usize {
+            let before = |i: usize, than: usize| {
+                let (a, b) = (rank(&rounds[i]), rank(&rounds[than]));
+                a < b || a == b && i > than
+            };
+            picked
+                .iter()
+                .filter(|&&i| better_than.is_none_or(|than| before(i, than)))
+                .filter(|&&i| !only_earlier || rounds[i].earlier)
+                .map(|&i| rounds[i].tokens)
+                .sum()
+        };
+        assert!(taken(None, false) <= keep, "{label}");
+        assert!(taken(None, true) <= carry, "{label}");
+        for (i, round) in rounds.iter().enumerate() {
+            let room = taken(Some(i), false) + round.tokens <= keep
+                && (!round.earlier || taken(Some(i), true) + round.tokens <= carry);
+            assert_eq!(picked.contains(&i), room, "{label}: {i}");
+        }
+    }
 }
 
 #[test]
