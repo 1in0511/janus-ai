@@ -51,7 +51,6 @@ pub const TABLE_HEADER_FILL: Color32 = Color32::from_gray(249);
 pub(crate) const CONTENT_LINE: Color32 = Color32::from_gray(232);
 #[cfg(test)]
 pub const TABLE_LINE: Color32 = CONTENT_LINE;
-pub(crate) const TOOL_CHIPS_WIDTH: f32 = 320.;
 pub(crate) const SIDEBAR_WIDTH: f32 = 192.;
 pub(crate) const SETTINGS_WIDTH: f32 = 600.;
 pub(crate) const ERROR_TEXT: Color32 = Color32::from_rgb(170, 55, 55);

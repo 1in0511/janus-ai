@@ -1,5 +1,6 @@
 mod calls;
 pub(crate) mod catalog;
+mod room;
 
 /// The key a call's arguments are kept under when they could not be read as JSON even
 /// when asked for again: such a call does not run, and says why.
@@ -41,7 +42,7 @@ use crate::{
         question::{QuestionPrompt, QuestionReply},
         settings::{Approval, mcp::McpServer},
     },
-    workspace::{TerminalManager, ToolResult, Workspace, git_guard, tools::patch},
+    workspace::{Stop, TerminalManager, ToolResult, Workspace, git_guard, tools::patch},
 };
 use janus::core::Lock;
 use serde_json::{Value, json};
@@ -77,10 +78,16 @@ struct Inner {
     approval: Mutex<Approval>,
     /// Whether the model takes pictures, which MCP tools' results then pass on.
     images: std::sync::atomic::AtomicBool,
+    /// The tokens of each request that the tools may take.
+    room: std::sync::atomic::AtomicUsize,
     /// The request whose calls the user allowed all at once.
     trusted_request: Mutex<Option<u64>>,
     /// Held while a call waits for the user's go-ahead.
     asking: tokio::sync::Mutex<()>,
+    /// Held while a tool changes files, and what tells the one at it that its request was
+    /// stopped.
+    changing: tokio::sync::Mutex<()>,
+    change: Mutex<Stop>,
     /// The tools the user allowed for the rest of the chat, by name.
     trusted_tools: Mutex<std::collections::HashSet<String>>,
     /// Whether a process was started in Windows PowerShell, outside any sandbox; input
@@ -102,6 +109,8 @@ struct Inner {
     read_as: Mutex<std::collections::HashMap<(String, String), Vec<String>>>,
     /// How the chat's last request showed it to the model, for the next one to go on from.
     frame: Mutex<Option<super::runtime::Frame>>,
+    /// The messages of the last model call, for the user to look at.
+    sent: Mutex<Option<Arc<Vec<crate::domain::Message>>>>,
 }
 
 /// What the first command found: commands start, or why not and when that was seen.
@@ -188,8 +197,11 @@ impl SessionTools {
             remote: Mutex::default(),
             approval: Mutex::default(),
             images: Default::default(),
+            room: usize::MAX.into(),
             trusted_request: Mutex::default(),
             asking: tokio::sync::Mutex::default(),
+            changing: tokio::sync::Mutex::default(),
+            change: Mutex::default(),
             trusted_tools: Mutex::default(),
             native_process: Default::default(),
             closed: watch::channel(false).0,
@@ -199,6 +211,7 @@ impl SessionTools {
             swept_meanwhile: Mutex::default(),
             read_as: Mutex::default(),
             frame: Mutex::default(),
+            sent: Mutex::default(),
             workspace,
         }))
     }
@@ -276,6 +289,9 @@ impl SessionTools {
     pub(crate) fn set_images(&self, images: bool) {
         self.0.images.store(images, Ordering::Relaxed);
     }
+    pub(crate) fn set_room(&self, tokens: usize) {
+        self.0.room.store(tokens, Ordering::Relaxed);
+    }
     /// How the last request of this chat showed it to the model. Taken, so that two
     /// requests never go on from the same one.
     pub(super) fn last_frame(&self) -> Option<super::runtime::Frame> {
@@ -283,6 +299,13 @@ impl SessionTools {
     }
     pub(super) fn remember_frame(&self, frame: super::runtime::Frame) {
         *self.0.frame.locked() = Some(frame);
+    }
+    pub(super) fn remember_sent(&self, messages: Vec<crate::domain::Message>) {
+        *self.0.sent.locked() = Some(Arc::new(messages));
+    }
+    /// What the last model call of this chat was sent, since the chat was opened.
+    pub(crate) fn last_sent(&self) -> Option<Arc<Vec<crate::domain::Message>>> {
+        self.0.sent.locked().clone()
     }
     /// Whether commands run in Windows PowerShell, outside any sandbox.
     fn native_commands(&self) -> bool {
@@ -634,6 +657,13 @@ impl SessionTools {
     pub(crate) fn sweep_after_stop(&self) {
         self.sweep_git(false);
     }
+    /// Waits for a change to files that has begun, once its request is stopped: it is
+    /// finished, so that what it did is known and can be undone. One still getting ready,
+    /// as a folder whose files are copied before it is deleted, ends there.
+    pub(crate) async fn finish_change(&self) {
+        self.0.change.locked().set();
+        let _at_rest = self.0.changing.lock().await;
+    }
     /// Sweeps every few seconds while the session's background processes run: one can
     /// add a hook after its tool call returned, and the user may run git before the next
     /// command or request would sweep. The watch ends with the last process, or the
@@ -727,7 +757,18 @@ impl SessionTools {
                 definition["description"] = native.into();
             }
         }
+        room::fit(&mut definitions, self.0.room.load(Ordering::Relaxed));
         definitions
+    }
+    /// Before each of a request's rounds: what the last one brought has been read when the
+    /// model makes its next calls. Whether the tools it is offered have changed since, as
+    /// `load_skill` does with a skill that was made.
+    pub(crate) fn next_round(&self) -> bool {
+        self.0.knowledge.locked().next_round() && self.offered("load_skill")
+    }
+    /// What the user is told of the skills and rules this chat's requests came upon.
+    pub(crate) fn knowledge_warnings(&self) -> Vec<String> {
+        self.0.knowledge.locked().warnings.clone()
     }
     pub(crate) fn waits_for_input(&self, name: &str) -> bool {
         catalog::behavior(name).is_some_and(|behavior| behavior.waiting_for_user)
@@ -740,6 +781,8 @@ impl SessionTools {
         interaction: Option<&Interaction>,
         progress: impl FnMut(&str),
     ) -> ToolResult {
+        // A stop that came while the last tool ran is heard before another starts.
+        tokio::task::yield_now().await;
         let mut notes = self
             .0
             .read_as
@@ -888,15 +931,32 @@ impl SessionTools {
             Ok(also) => also,
             Err(error) => return ToolResult::new(Err(error), Vec::new()),
         };
-        // Nor about one that first has to read a folder's rules, and is then repeated.
+        // The rules of a folder that the model had not read when it made this call: one
+        // that only reads brings them along, and any other waits for them, before anyone
+        // is asked.
+        let mut rules = None;
         if catalog::get(name).is_some() {
-            match self.scope(name, &args) {
+            match self.new_rules(name, &args) {
+                Ok(new) => rules = new,
                 Err(error) => return ToolResult::new(Err(error), Vec::new()),
-                Ok(Some(report)) => return ToolResult::new(Ok(report), Vec::new()),
-                Ok(None) => {}
             }
         }
-        // Nor about a patch that does not fit the files as they are.
+        let rules = match rules {
+            Some(rules) if !catalog::reads_only(name) => {
+                let mut paused = json!({
+                    "status": "instructions_loaded",
+                    "action_performed": false,
+                    "next_action": "Nothing was done yet: read the rules of its folder, then repeat the call, changed where they ask for it.",
+                });
+                match rules.is_empty() {
+                    true => paused["note"] = "They came with another call of this round.".into(),
+                    false => paused["folder_rules"] = rules.into(),
+                }
+                return ToolResult::new(Ok(paused), Vec::new());
+            }
+            rules => rules.unwrap_or_default(),
+        };
+        // Nor is anyone asked about a patch that does not fit the files as they are.
         if name == "apply_patch"
             && self.asks_for(name, &also, local, interaction.map(|i| i.request))
             && let Err(error) = self.0.workspace.patched(&args)
@@ -946,41 +1006,62 @@ impl SessionTools {
             self.watch_processes();
             Running(&self.0.commands)
         });
-        // A file tool writes from Janus, outside the sandbox that keeps the repository's
-        // own config and hooks read-only; what changes there while it writes is undone.
-        let own = matches!(
+        let stop = Stop::default();
+        let changes = matches!(
             catalog::group(name),
             Some("file-editor" | "file-organizer" | "file-delete" | "authoring")
-        )
-        .then(|| git_guard::own(&self.0.workspace.root));
-        let mut result = tokio::select! {biased; _=closed.changed()=>ToolResult::new(Err(t!("工具会话已关闭", "The tool session is closed").into()),Vec::new()), result=self.execute_host(name,&args,interaction,progress)=>result};
+        );
+        let (mut result, put_back) = if changes {
+            // Neither a stop, see `finish_change`, nor the end of the session leaves it
+            // untold what a change did. Named first, a stop finds it while it waits for
+            // one of an earlier request.
+            *self.0.change.locked() = stop.clone();
+            let _changing = self.0.changing.lock().await;
+            // A file tool writes from Janus, outside the sandbox that keeps the
+            // repository's own config and hooks read-only; what changes there while it
+            // writes is undone.
+            let own = git_guard::own(&self.0.workspace.root);
+            let result = self
+                .execute_host(name, &args, interaction, stop, progress)
+                .await;
+            let put_back = git_guard::put_back_own(&self.0.workspace.root, &own);
+            (result, put_back)
+        } else {
+            let work = self.execute_host(name, &args, interaction, stop, progress);
+            let result = tokio::select! {
+                biased;
+                _ = closed.changed() => ToolResult::new(
+                    Err(t!("工具会话已关闭", "The tool session is closed").into()),
+                    Vec::new(),
+                ),
+                result = work => result,
+            };
+            (result, Vec::new())
+        };
         drop(foreground);
-        let put_back = own
-            .map(|own| git_guard::put_back_own(&self.0.workspace.root, &own))
-            .unwrap_or_default();
         if COMMAND_TOOLS.contains(&name) || FILE_WRITES.contains(&name) || !put_back.is_empty() {
             if name == "start_process" {
                 self.watch_processes();
             }
             let mut disabled = put_back;
             disabled.extend(self.sweep_git(true));
-            if !disabled.is_empty()
-                && let Ok(Value::Object(mut output)) = serde_json::from_str(&result.output)
-            {
-                output.insert(
-                        "git_settings_disabled".into(),
-                        json!({
-                            "items": disabled,
-                            "reason": "Git would run these whenever the user or an editor runs git here, outside Janus and without asking, so Janus commented them out or renamed them. Tell the user if the task needed them; they can re-enable them by hand.",
-                        }),
-                    );
-                result.output = Value::Object(output).to_string();
+            if !disabled.is_empty() {
+                result.add(
+                    "git_settings_disabled",
+                    json!({
+                        "items": disabled,
+                        "reason": "Git would run these whenever the user or an editor runs git here, outside Janus and without asking, so Janus commented them out or renamed them. Tell the user if the task needed them; they can re-enable them by hand.",
+                    }),
+                );
             }
+        }
+        if !rules.is_empty() {
+            result.add("folder_rules", rules.into());
         }
         result
     }
 
-    fn scope(&self, name: &str, args: &Value) -> Result<Option<Value>, String> {
+    fn new_rules(&self, name: &str, args: &Value) -> Result<Option<Vec<Value>>, String> {
         let scoped;
         let args = if name == "create_skill" {
             let name = args["name"]
@@ -1000,7 +1081,8 @@ impl SessionTools {
         } else {
             args
         };
-        self.0.knowledge.locked().scope(&self.0.workspace, args)
+        let mut knowledge = self.0.knowledge.locked();
+        knowledge.new_rules(&self.0.workspace, args)
     }
 
     async fn execute_host(
@@ -1008,6 +1090,7 @@ impl SessionTools {
         name: &str,
         args: &Value,
         interaction: Option<&Interaction>,
+        stop: Stop,
         progress: impl FnMut(&str),
     ) -> ToolResult {
         if *self.0.closed.borrow() {
@@ -1032,7 +1115,7 @@ impl SessionTools {
             let mut workspace = self.0.workspace.clone();
             workspace.network = self.0.network.locked().clone();
             let result = workspace
-                .execute_async(name, &args.to_string(), progress)
+                .execute_until(name, &args.to_string(), stop, progress)
                 .await;
             if name == "create_skill" && result.change.is_some() {
                 self.0

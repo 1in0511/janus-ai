@@ -36,10 +36,8 @@ pub(crate) struct Composer<'a> {
     pub models: model_picker::ModelList<'a>,
     pub force_model_menu: bool,
     pub settings: &'a crate::domain::Settings,
-    /// Input tokens of this chat's latest model call, for the model shown.
-    pub usage: Option<(u64, crate::domain::context::UsageSource)>,
-    /// What the whole chat has used so far.
-    pub spend: Option<super::message::Spend>,
+    /// This chat's latest model call, for the model shown.
+    pub context: Option<super::context_panel::Context<'a>>,
 }
 
 /// A note for a draft with pictures to a model that, by the catalog that lists what
@@ -124,6 +122,8 @@ pub(crate) struct Action {
     /// A file from the `@` list was written into the message.
     pub picked_file: bool,
     pub model: model_picker::Action,
+    /// Show the text of the last model call.
+    pub show_sent: bool,
 }
 
 /// Pasted text longer than this many characters, or lines, goes as a text file instead
@@ -472,8 +472,8 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
                         }
 
                         action.model = model_picker::show(ui, props.models, props.force_model_menu, props.settings);
-                        if let Some(usage) = props.usage {
-                            usage_label(ui, usage, props.settings.context_window(), props.spend);
+                        if let Some(context) = &props.context {
+                            action.show_sent = super::context_panel::meter(ui, context);
                         }
                     });
                 });
@@ -486,47 +486,6 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Composer<'_>) -> Action {
         props.text.trim().is_empty() && props.attachments.is_empty() && props.command.is_none();
     action.toggle_queue &= props.queued || (!empty && props.attaching.is_none());
     action
-}
-
-/// How much of the model's window the latest call used, e.g. `12.3K / 200K`.
-fn usage_label(
-    ui: &mut egui::Ui,
-    (tokens, source): (u64, crate::domain::context::UsageSource),
-    window: u32,
-    spend: Option<super::message::Spend>,
-) {
-    use crate::domain::context::UsageSource;
-    let how = match source {
-        UsageSource::Reported => t!("模型服务报告", "reported by the model service"),
-        UsageSource::Calibrated => t!(
-            "按上次报告校准的估算",
-            "estimated, calibrated to the last report"
-        ),
-        UsageSource::Estimated => t!("估算", "estimated"),
-    };
-    let share = tokens as f64 / f64::from(window.max(1));
-    let palette = theme::palette(ui.ctx());
-    let text = egui::RichText::new(format!(
-        "{} / {}",
-        compact_tokens(tokens),
-        compact_tokens(u64::from(window))
-    ))
-    .small();
-    let text = if share >= 0.9 {
-        text.color(palette.error_text())
-    } else {
-        text.weak()
-    };
-    let mut hint = tf!(
-        "上下文：上次模型调用输入 {tokens} tokens（{how}），占模型上限的 {:.0}%。",
-        "Context: the last model call took {tokens} tokens as input ({how}), {:.0}% of the model limit.",
-        share * 100.
-    );
-    if let Some(spend) = spend {
-        hint.push('\n');
-        hint.push_str(&spend.chat_total());
-    }
-    ui.label(text).on_hover_text(hint);
 }
 
 pub(crate) fn compact_tokens(tokens: u64) -> String {

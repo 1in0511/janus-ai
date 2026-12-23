@@ -186,6 +186,7 @@ impl Chat {
             label: label.into(),
             chip: chip.clone(),
             mono: false,
+            note: String::new(),
         });
         step.result_confirmed = true;
         let status = if restored.is_empty() {

@@ -10,7 +10,7 @@ pub(crate) mod tools;
 pub(crate) use command::run_process_guard;
 pub(crate) use command::{TerminalManager, outputs, shell_name, terminal_text};
 pub(crate) use paths::{Workspace, open_any_to_read, open_to_read};
-pub(crate) use tools::ToolResult;
+pub(crate) use tools::{Stop, ToolResult};
 
 #[cfg(test)]
 pub use tests::fixture;

@@ -93,6 +93,8 @@ pub(crate) struct JanusApp {
     settings_draft: Settings,
     settings_changed_at: Option<Instant>,
     settings_workspace: Option<crate::ui::pages::settings::WorkspaceInstructions>,
+    /// The skills the settings page lists, from when it first shows them.
+    settings_skills: Option<settings::Skills>,
     data_busy: bool,
     attachments_loading: std::collections::HashSet<u64>,
     /// The file load each chat waits for: one begun before the chat was deleted and
@@ -137,6 +139,8 @@ pub(crate) struct JanusApp {
     editing: HashMap<u64, MessageEdit>,
     /// A chat's instructions being edited, as typed so far.
     chat_instructions: Option<(u64, String)>,
+    /// What the last model call of a chat was sent, while it is looked at.
+    sent_shown: Option<crate::ui::components::sent_dialog::Sent>,
     /// The attachment shown over the window, after a click on its card.
     attachment_preview: Option<crate::ui::components::attachment_preview::Preview>,
     rename: Option<(u64, String)>,

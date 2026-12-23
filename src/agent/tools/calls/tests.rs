@@ -78,7 +78,14 @@ fn calls_shaped_for_other_agents_run_as_the_tool_that_was_meant() {
             "Grep",
             json!({"pattern":"fn \\w+","path":"src","glob":"*.rs","output_mode":"content","-i":true,"-n":true,"-A":2,"-B":4,"head_limit":50}),
             "search_files",
-            json!({"pattern":"fn \\w+","path":"src","glob":"*.rs","regex":true,"case_insensitive":true,"context_lines":4,"limit":50}),
+            json!({"pattern":"fn \\w+","path":"src","glob":"*.rs","regex":true,"case_insensitive":true,"context_lines":4,"limit":50,"output":"lines"}),
+            "Grep is search_files here.",
+        ),
+        (
+            "Grep",
+            json!({"pattern":"TODO","output_mode":"files_with_matches"}),
+            "search_files",
+            json!({"pattern":"TODO","regex":true,"output":"files"}),
             "Grep is search_files here.",
         ),
         (
@@ -389,19 +396,4 @@ fn a_call_that_cannot_run_says_everything_that_is_wrong_with_it_at_once() {
     assert!(meant("Bash", &json!({"command":"ls"}), false).is_none());
     assert!(meant("shell", &json!({"command":"ls"}), false).is_some());
     assert_eq!(counterpart("Bash"), Some("run_command"));
-}
-
-#[test]
-fn grep_asks_for_files_alone_once_the_search_can_give_them() {
-    let fields = |value: Value| value.as_object().unwrap().clone();
-    let given = json!({"pattern":"x","output_mode":"files_with_matches"});
-    let mut kept = fields(given.clone());
-    ripgrep(&mut kept, false);
-    assert_eq!(kept["output_mode"], "files_with_matches");
-    let mut taken = fields(given);
-    ripgrep(&mut taken, true);
-    assert_eq!(
-        Value::Object(taken),
-        json!({"pattern":"x","regex":true,"output":"files"})
-    );
 }

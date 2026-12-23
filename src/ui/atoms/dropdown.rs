@@ -143,6 +143,8 @@ impl<'a> Dropdown<'a> {
         } else {
             (font.clone(), 10., TRIGGER_HEIGHT)
         };
+        // What the arrow at the end takes, with a point to spare for rounding.
+        let arrow = if self.compact { 14. } else { 20. };
         let width = (ui
             .painter()
             .layout_no_wrap(
@@ -153,7 +155,8 @@ impl<'a> Dropdown<'a> {
             .size()
             .x
             + 2. * padding
-            + 18.
+            + arrow
+            + 1.
             + trigger.leading_width())
         .clamp(*self.width.start(), *self.width.end())
         .min(ui.available_width().max(1.));
@@ -184,7 +187,7 @@ impl<'a> Dropdown<'a> {
             ui,
             trigger,
             response.rect.shrink2(Vec2::new(padding, 0.)),
-            if self.compact { 14. } else { 20. },
+            arrow,
             self.compact,
         );
         let center = response.rect.right_center() - egui::vec2(padding + 2., 0.);

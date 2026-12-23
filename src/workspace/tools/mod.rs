@@ -6,6 +6,7 @@ mod ignore;
 pub(crate) mod image;
 mod journal;
 pub(crate) mod kept;
+mod page;
 pub(crate) mod patch;
 pub(super) mod search;
 pub(super) mod seen;
@@ -37,6 +38,38 @@ use std::path::Path;
 pub(super) const MAX_FILE_BYTES: usize = 1_048_576;
 pub(super) const MAX_OUTPUT_BYTES: usize = 65_536;
 
+/// Set when nobody waits for a tool any more, as its request was stopped. A tool that
+/// looks at much asks now and then, and ends early; a change that has begun is finished.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Stop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Stop {
+    pub(crate) fn set(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_set(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Ends a tool here once it is set.
+    fn check(&self) -> Result<(), String> {
+        match self.is_set() {
+            true => Err(t!("已停止，没有做完", "Stopped before it was done").into()),
+            false => Ok(()),
+        }
+    }
+}
+
+/// Sets its flag when it is dropped, with the future that waits for the tool.
+struct Waiting(Stop);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.set();
+    }
+}
+
 pub(crate) struct ToolResult {
     pub output: String,
     pub change: Option<FileChange>,
@@ -56,6 +89,14 @@ impl ToolResult {
             change,
             additional_changes: changes,
             image: None,
+        }
+    }
+
+    /// Adds a field to the result, which every tool gives as a JSON object.
+    pub(crate) fn add(&mut self, field: &str, value: Value) {
+        if let Ok(Value::Object(mut fields)) = serde_json::from_str(&self.output) {
+            fields.insert(field.into(), value);
+            self.output = Value::Object(fields).to_string();
         }
     }
 
@@ -268,7 +309,17 @@ impl Workspace {
         args
     }
 
+    #[cfg(test)]
     pub(crate) fn execute(&self, name: &str, source: &str) -> ToolResult {
+        self.run(name, source, &Stop::default())
+    }
+
+    /// Runs a tool that works on files, on this thread. One told to stop before it starts
+    /// does nothing.
+    fn run(&self, name: &str, source: &str, stop: &Stop) -> ToolResult {
+        if let Err(stopped) = stop.check() {
+            return ToolResult::new(Err(stopped), Vec::new());
+        }
         let arguments = |source: &str| arguments(source).map(|args| self.local_paths(args));
         if name == "view_image" {
             return match arguments(source).and_then(|args| image::view(self, &args)) {
@@ -282,15 +333,15 @@ impl Workspace {
         let mut changes = Vec::new();
         let result = arguments(source).and_then(|args| match name {
             "list_directory" | "create_directory" | "delete_directory" => {
-                directories::execute(self, name, &args, &mut changes)
+                directories::execute(self, name, &args, &mut changes, stop)
             }
             "read_file" | "write_file" | "edit_file" | "delete_file" => {
-                files::execute(self, name, &args, &mut changes)
+                files::execute(self, name, &args, &mut changes, stop)
             }
             "create_skill" => authoring::skill(self, &args, &mut changes),
             "apply_patch" => patch::execute(self, &args, &mut changes),
             "move_path" | "copy_file" => transfer::execute(self, name, &args, &mut changes),
-            "glob_files" | "search_files" => search::execute(self, name, &args),
+            "glob_files" | "search_files" => search::execute(self, name, &args, stop),
             "run_command" => Err(t!(
                 "命令工具必须通过异步执行入口调用",
                 "The command tool must be called through the asynchronous entry point"
@@ -308,6 +359,19 @@ impl Workspace {
         &self,
         name: &str,
         source: &str,
+        progress: impl FnMut(&str),
+    ) -> ToolResult {
+        self.execute_until(name, source, Stop::default(), progress)
+            .await
+    }
+
+    /// Runs a tool until it is done, or `stop` is set and it can end early. Dropping the
+    /// future sets it.
+    pub(crate) async fn execute_until(
+        &self,
+        name: &str,
+        source: &str,
+        stop: Stop,
         progress: impl FnMut(&str),
     ) -> ToolResult {
         if name == "run_command" {
@@ -437,10 +501,21 @@ impl Workspace {
             };
             ToolResult::new(result, Vec::new())
         } else {
-            let result = self.execute(name, source);
-            let paths = result.change.iter().chain(&result.additional_changes);
-            journal::wrote(&self.root, paths.map(|change| change.path.as_str()));
-            result
+            // On a thread of its own: on this one, nothing would hear of a stop meanwhile.
+            let waiting = Waiting(stop.clone());
+            let (workspace, name, source) = (self.clone(), name.to_owned(), source.to_owned());
+            let run = move || {
+                let result = workspace.run(&name, &source, &stop);
+                let paths = result.change.iter().chain(&result.additional_changes);
+                journal::wrote(&workspace.root, paths.map(|change| change.path.as_str()));
+                result
+            };
+            let result = tokio::task::spawn_blocking(run).await;
+            drop(waiting);
+            // A tool that panicked has left a crash report; the request goes on.
+            result.unwrap_or_else(|_| {
+                ToolResult::new(Err(crate::crash::internal_error()), Vec::new())
+            })
         }
     }
 }

@@ -28,6 +28,7 @@ use crate::{
     domain::{
         Message, Role, Settings,
         attachment::Attachment,
+        context::{Content, Frame, Part},
         transcript::{RecordedCall, RecordedTurn, Replay},
     },
     inference::{self, ToolCall},
@@ -489,13 +490,7 @@ impl Timeline {
             .iter()
             .rfind(|m| m.role == Role::User)
             .ok_or(t!("缺少用户目标", "Missing user goal"))?;
-        let head = {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            inference::origin(settings).hash(&mut hasher);
-            system.iter().for_each(|m| m.content.hash(&mut hasher));
-            tools.to_string().hash(&mut hasher);
-            hasher.finish()
-        };
+        let head = head(settings, &system, tools);
         let mut timeline = Self {
             system,
             items: Vec::new(),
@@ -623,6 +618,18 @@ impl Timeline {
             .flat_map(Round::files)
             .collect();
         self.related = goes_on(text) || self.earlier_files.iter().any(|file| mentions(text, file));
+    }
+
+    /// The tools offered from now on, where a round has changed them: they come before
+    /// everything else, so nothing the service holds matches any more.
+    pub(super) fn offers(&mut self, settings: &Settings, tools: &Value) {
+        self.head = head(settings, &self.system, tools);
+        self.fresh = true;
+    }
+
+    /// The model takes less than the frame was laid out for.
+    pub(super) fn limit(&mut self, limits: FrameBudget) {
+        self.limits = limits;
     }
 
     fn requests(&self) -> usize {
@@ -891,10 +898,74 @@ impl Timeline {
         }
     }
 
+    /// What the frame holds, in tokens as the model counts them: estimates are `scale`
+    /// times that. The tools are how many there are, and what they take.
+    pub(super) fn report(&self, round: usize, tools: (usize, usize), scale: f64) -> Frame {
+        let mut parts = [
+            Content::Tools,
+            Content::Instructions,
+            Content::Earlier,
+            Content::Lines,
+            Content::Picked,
+            Content::Request,
+            Content::Steps,
+        ]
+        .map(|content| (content, 0, 0));
+        let mut add = |content: Content, count: usize, tokens: usize| {
+            parts[content as usize].1 += count;
+            parts[content as usize].2 += tokens;
+        };
+        add(Content::Tools, tools.0, tools.1);
+        for message in &self.system {
+            add(Content::Instructions, 1, estimate_tokens(&message.content));
+        }
+        let [said, lines, request] = self.section.shares();
+        add(Content::Earlier, 0, said);
+        add(Content::Lines, 0, lines);
+        add(Content::Request, 0, request);
+        for (i, item) in self.items.iter().enumerate() {
+            let folded = i < self.cut.at;
+            let tokens = item.inline_tokens();
+            match item {
+                Item::Request(_) if i == self.own => {
+                    add(Content::Request, 1, if folded { 0 } else { tokens });
+                }
+                Item::Request(_) => add(Content::Earlier, 1, if folded { 0 } else { tokens }),
+                Item::Reply(_) => add(Content::Earlier, 0, if folded { 0 } else { tokens }),
+                Item::Round(round) => {
+                    let calls = round.exchanges.len();
+                    if !folded {
+                        add(Content::Steps, calls, tokens);
+                    } else if self.aside.contains(&i) {
+                        add(Content::Picked, calls, tokens);
+                    } else {
+                        add(Content::Lines, calls, 0);
+                    }
+                }
+            }
+        }
+        let counted = |tokens: usize| (tokens as f64 / scale) as u64;
+        let parts = parts.map(|(content, count, tokens)| Part {
+            content,
+            tokens: counted(tokens),
+            count,
+        });
+        Frame::new(round, parts)
+    }
+
     /// For the trace: items, how many of them are folded, and the estimated size.
     pub(super) fn shape(&self) -> (usize, usize) {
         (self.items.len(), self.cut.at)
     }
+}
+
+/// What every frame begins with, to tell whether a service can go on from an earlier one.
+fn head(settings: &Settings, system: &[Message], tools: &Value) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    inference::origin(settings).hash(&mut hasher);
+    system.iter().for_each(|m| m.content.hash(&mut hasher));
+    tools.to_string().hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Whether a request goes on with the one before it.

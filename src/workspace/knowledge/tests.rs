@@ -1,4 +1,5 @@
 use super::*;
+use janus_context::INLINE_BYTES;
 use std::fs;
 
 #[test]
@@ -10,19 +11,13 @@ fn skills_load_yaml_metadata_progressively_and_confine_resources() {
     fs::write(skill.join("references/guide.md"), "Reference text").unwrap();
     fs::write(root.join("secret.txt"), "outside").unwrap();
     let workspace = Workspace::open(&root).unwrap();
-    let knowledge = Knowledge::discover(&workspace);
-    assert!(
-        knowledge
-            .definitions()
-            .iter()
-            .any(|d| d["name"] == "load_skill")
-    );
-    assert!(
-        !json!(knowledge.definitions())
-            .to_string()
-            .contains("PRIVATE BODY MARKER")
-    );
-    let load = |path: &str| {
+    let mut knowledge = Knowledge::discover(&workspace);
+    let offered = json!(knowledge.definitions()).to_string();
+    assert!(offered.contains("load_skill") && !offered.contains("PRIVATE BODY MARKER"));
+    // With what the skill is for, on one line however it was written.
+    let told = "sample-skill: A useful skill with folded metadata.";
+    assert!(offered.contains(told), "{offered}");
+    let mut load = |path: &str| {
         knowledge
             .execute(
                 &workspace,
@@ -116,72 +111,257 @@ fn claude_md_is_read_where_a_folder_has_no_agents_md() {
     fs::remove_dir_all(root).unwrap();
 }
 
+fn skill(root: &std::path::Path, name: &str, description: &str) {
+    let folder = root.join(".janus/skills").join(name);
+    fs::create_dir_all(&folder).unwrap();
+    let text = format!("---\nname: {name}\ndescription: {description:?}\n---\nBody of {name}\n");
+    fs::write(folder.join("SKILL.md"), text).unwrap();
+}
+
+/// The description of `load_skill`, and the names it takes.
+fn offered(knowledge: &Knowledge) -> (String, Vec<String>) {
+    let definitions = knowledge.definitions();
+    let tool = definitions
+        .iter()
+        .find(|tool| tool["name"] == "load_skill")
+        .unwrap();
+    let names = &tool["parameters"]["properties"]["name"]["enum"];
+    (
+        tool["description"].as_str().unwrap().to_owned(),
+        serde_json::from_value(names.clone()).unwrap(),
+    )
+}
+
 #[test]
-fn nested_instructions_pause_an_action_and_invalid_rules_do_not_get_ignored() {
+fn skills_are_listed_with_what_they_are_for_within_a_budget() {
     let root = crate::workspace::fixture();
-    fs::create_dir_all(root.join("src")).unwrap();
-    fs::write(root.join("src/AGENTS.md"), "NESTED RULE").unwrap();
-    let workspace = Workspace::open(&root).unwrap();
-    let mut knowledge = Knowledge::discover(&workspace);
-    let args = json!({"path":"src/new.rs"});
-    let loaded = knowledge.scope(&workspace, &args).unwrap().unwrap();
-    assert_eq!(loaded["action_performed"], false);
-    assert!(
-        loaded["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("NESTED RULE")
+    let when = "Use when the user asks for a changelog.";
+    skill(
+        &root,
+        "release-notes",
+        &format!("Writes release notes. {when}"),
     );
-    assert!(knowledge.scope(&workspace, &args).unwrap().is_none());
-    // A path given in full, as the workspace's location is told or as the shell sees
-    // it, is in the same scope.
-    let shown = workspace
-        .root
-        .join("src")
-        .join("new.rs")
-        .display()
-        .to_string();
-    for path in [shown.as_str(), "/workspace/src/new.rs"] {
-        let mut knowledge = Knowledge::discover(&workspace);
-        let loaded = knowledge
-            .scope(&workspace, &json!({"path":path}))
-            .unwrap()
-            .expect(path);
-        assert!(loaded["instructions"].to_string().contains("NESTED RULE"));
+    let long = format!(
+        "Checks a contract. {when} {}",
+        "It knows a lot. ".repeat(50)
+    );
+    skill(&root, "contracts", &long);
+    let workspace = Workspace::open(&root).unwrap();
+    let (description, names) = offered(&Knowledge::discover(&workspace));
+    assert_eq!(names, ["contracts", "release-notes"]);
+    let line = |name: &str| {
+        let start = format!("{name}: ");
+        let line = description
+            .lines()
+            .find_map(|line| line.strip_prefix(&start));
+        line.unwrap().to_owned()
+    };
+    assert_eq!(
+        line("release-notes"),
+        format!("Writes release notes. {when}")
+    );
+    // Of a long one, whole sentences from its start.
+    let contracts = line("contracts");
+    assert!(contracts.starts_with(&format!("Checks a contract. {when} It knows")));
+    assert!(contracts.ends_with("a lot.") && contracts.chars().count() <= 240);
+
+    // Many skills: each says less before any is left out.
+    for number in 0..150 {
+        let what = format!("{}, number {number}", "条款审核和合同起草".repeat(12));
+        skill(&root, &format!("skill-number-{number:03}"), &what);
     }
-    fs::write(root.join("src/AGENTS.md"), "x".repeat(65_537)).unwrap();
-    assert!(knowledge.scope(&workspace, &args).is_err());
+    let (description, names) = offered(&Knowledge::discover(&workspace));
+    assert!(description.len() < 8 * 1024 + 300, "{}", description.len());
+    assert_eq!(names.len(), 152);
+    assert!(
+        description.contains("\nskill-number-149: 条款"),
+        "{description}"
+    );
+    // Too many even by name: how many are missing is said, and they still load.
+    for number in 0..100 {
+        let name = format!("{}{number:03}", "a-long-name-".repeat(5));
+        skill(&root, &name, "A skill");
+    }
+    let mut knowledge = Knowledge::discover(&workspace);
+    let (description, names) = offered(&knowledge);
+    let missing = 252 - names.len();
+    assert!(missing > 0 && description.contains(&format!("({missing} more are not listed)")));
+    assert!(description.len() < 8 * 1024 + 300, "{}", description.len());
+    let last = json!({"name": "skill-number-149"});
+    let loaded = knowledge.execute(&workspace, "load_skill", &last).unwrap();
+    assert!(
+        loaded
+            .unwrap()
+            .to_string()
+            .contains("Body of skill-number-149")
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
-#[tokio::test]
-async fn a_scoped_host_operation_returns_instructions_before_writing() {
+#[test]
+fn a_skill_asked_for_by_another_name_is_found_or_those_like_it_are_named() {
     let root = crate::workspace::fixture();
-    fs::create_dir(root.join("src")).unwrap();
-    fs::write(root.join("src/AGENTS.md"), "Read before writing").unwrap();
-    let session = crate::agent::SessionTools::new(Workspace::open(&root).unwrap());
-    session.prepare().await.unwrap();
-    let args = r#"{"path":"src/new.txt","content":"written"}"#;
-    let result = session.execute("write_file", args, None, |_| {}).await;
-    assert_eq!(
-        serde_json::from_str::<Value>(&result.output).unwrap()["action_performed"],
-        false
-    );
-    assert!(!root.join("src/new.txt").exists());
-    let result = session.execute("write_file", args, None, |_| {}).await;
+    for name in ["docx", "doc-review", "release-notes", "spreadsheets"] {
+        skill(&root, name, "A skill");
+    }
+    let workspace = Workspace::open(&root).unwrap();
+    let mut knowledge = Knowledge::discover(&workspace);
+    let mut load = |name: &str| {
+        let args = json!({ "name": name });
+        let loaded = knowledge.execute(&workspace, "load_skill", &args).unwrap();
+        loaded.map(|skill| skill["skill"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(load("Release_Notes").unwrap(), "release-notes");
+    let error = load("release-note").unwrap_err();
+    assert!(error.contains("相近的有：release-notes"), "{error}");
+    let error = load("doc").unwrap_err();
     assert!(
-        serde_json::from_str::<Value>(&result.output)
-            .unwrap()
-            .get("error")
-            .is_none(),
-        "{}",
-        result.output
+        error.contains("doc-review") && error.contains("docx"),
+        "{error}"
     );
+    assert!(!error.contains("spreadsheets"), "{error}");
+    // Nothing like it: what there is.
+    let error = load("kubernetes").unwrap_err();
+    assert!(
+        error.contains("docx, release-notes, spreadsheets"),
+        "{error}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn what_keeps_skills_and_rules_from_being_used_is_told() {
+    let root = crate::workspace::fixture();
+    skill(&root, "good", "Works");
+    let broken = root.join(".claude/skills/broken");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join("SKILL.md"), "no metadata").unwrap();
+    fs::write(root.join("AGENTS.md"), "Keep it short.\n".repeat(6_000)).unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let knowledge = Knowledge::discover(&workspace);
+    let names: Vec<_> = knowledge.skills().iter().map(|skill| &*skill.id).collect();
+    assert_eq!(names, ["good"]);
+    let told = knowledge.warnings.join("\n");
+    assert!(
+        told.contains("broken") && told.contains("frontmatter"),
+        "{told}"
+    );
+    assert!(
+        told.contains("AGENTS.md") && told.contains("88 KiB"),
+        "{told}"
+    );
+    // Rules that cannot be read stop a request, and are told here as well.
+    fs::write(root.join("AGENTS.md"), [0x80, 0x00, 0x81, 0xff, 0x00]).unwrap();
+    let told = Knowledge::discover(&workspace).warnings.join("\n");
+    assert!(told.contains("AGENTS.md"), "{told}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_call_gets_the_rules_of_its_folders_once_and_never_those_it_has() {
+    let root = crate::workspace::fixture();
+    fs::create_dir_all(root.join("src/ui/[id]")).unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join("AGENTS.md"), "OUTER RULE").unwrap();
+    fs::write(root.join("src/AGENTS.md"), "SOURCE RULE").unwrap();
+    fs::write(root.join("src/ui/CLAUDE.md"), "UI RULE").unwrap();
+    fs::write(root.join("docs/AGENTS.md"), "DOCS RULE").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let given = |knowledge: &mut Knowledge, args: Value| {
+        let rules = knowledge.new_rules(&workspace, &args).unwrap();
+        rules
+            .iter()
+            .flatten()
+            .map(|rules| format!("{} {}", rules["folder"], rules["text"]).replace('"', ""))
+            .collect::<Vec<_>>()
+    };
+    let mut knowledge = Knowledge::discover(&workspace);
+    assert!(given(&mut knowledge, json!({"path": "main.rs"})).is_empty());
+    let new = json!({"path": "src/new.rs"});
+    assert_eq!(given(&mut knowledge, new.clone()), ["src SOURCE RULE"]);
+    assert!(given(&mut knowledge, new).is_empty());
+    let page = json!({"path": "src/ui/[id]/page.rs"});
+    assert_eq!(given(&mut knowledge, page), ["src/ui UI RULE"]);
+    // An empty file has none, and does not hide the one read where it is missing.
+    fs::create_dir_all(root.join("empty/not")).unwrap();
+    fs::write(root.join("empty/AGENTS.md"), "\n").unwrap();
+    fs::write(root.join("empty/not/AGENTS.md"), "").unwrap();
+    fs::write(root.join("empty/not/CLAUDE.md"), "OTHER RULE").unwrap();
+    let other = json!({"path": "empty/not/new.rs"});
+    assert_eq!(given(&mut knowledge, other), ["empty/not OTHER RULE"]);
+    // Given within a round, they are unread for the other calls of it.
+    fs::write(root.join("docs/AGENTS.md"), "").unwrap();
+    let mut rounds = Knowledge::discover(&workspace);
+    rounds.next_round();
+    let unread = |rounds: &mut Knowledge, path: &str| {
+        let rules = rounds.new_rules(&workspace, &json!({ "path": path }));
+        rules.unwrap().map(|rules| rules.len())
+    };
+    assert_eq!(unread(&mut rounds, "main.rs"), None);
+    assert_eq!(unread(&mut rounds, "src/new.rs"), Some(1));
+    assert_eq!(unread(&mut rounds, "src/other.rs"), Some(0));
+    assert_eq!(unread(&mut rounds, "docs/a.md"), None);
+    rounds.next_round();
+    assert_eq!(unread(&mut rounds, "src/new.rs"), None);
+    fs::write(root.join("docs/AGENTS.md"), "DOCS RULE").unwrap();
+    // Rules that changed since are given again.
+    fs::write(root.join("src/AGENTS.md"), "SOURCE RULE 2").unwrap();
+    let edits =
+        json!({"edits": [{"path": "docs/a.md"}, {"path": "src/a.rs"}, {"path": "src/b.rs"}]});
     assert_eq!(
-        fs::read_to_string(root.join("src/new.txt")).unwrap(),
-        "written"
+        given(&mut knowledge, edits),
+        ["docs DOCS RULE", "src SOURCE RULE 2"]
     );
-    session.shutdown();
+    // A path given in full, as the workspace's location is told or as the shell sees
+    // it, is in the same scope, and a pattern in that of the folder it starts from.
+    let shown = workspace.root.join("src/new.rs").display().to_string();
+    for path in [shown.as_str(), "/workspace/src/new.rs", "src/*.rs"] {
+        let mut knowledge = Knowledge::discover(&workspace);
+        let rules = given(&mut knowledge, json!({ "path": path }));
+        assert_eq!(rules, ["src SOURCE RULE 2"], "{path}");
+    }
+    // Asked for, they are read once more, without those of the workspace itself.
+    let args = json!({"path": "src/ui"});
+    let read = knowledge
+        .execute(&workspace, "load_project_instructions", &args)
+        .unwrap()
+        .unwrap();
+    assert_eq!(read["folder_rules"].as_array().unwrap().len(), 2, "{read}");
+    assert!(!read.to_string().contains("OUTER RULE"), "{read}");
+    // Rules that cannot be read are not passed over: nothing is done without them.
+    fs::write(root.join("docs/AGENTS.md"), [0x80, 0x00, 0x81, 0xff, 0x00]).unwrap();
+    let error = knowledge.new_rules(&workspace, &json!({"path": "docs/a.md"}));
+    assert!(error.unwrap_err().contains("AGENTS.md"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn long_rules_leave_room_for_the_result_they_come_with() {
+    let root = crate::workspace::fixture();
+    fs::create_dir_all(root.join("src/ui")).unwrap();
+    let rules = |name: &str| -> String {
+        let line = |line| format!("{name} rule {line}: 每个组件一个文件，不要写内联样式。\n");
+        (1..=2_000).map(line).collect()
+    };
+    fs::write(root.join("src/AGENTS.md"), rules("Source")).unwrap();
+    fs::write(root.join("src/ui/AGENTS.md"), rules("UI")).unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let mut knowledge = Knowledge::discover(&workspace);
+    let args = json!({"path": "src/ui/button.rs"});
+    let given = knowledge.new_rules(&workspace, &args).unwrap().unwrap();
+    let weight = janus_context::weight(&json!(given).to_string());
+    // A frame keeps the shape of a result up to a quarter over its share, and a page of
+    // one weighs 24 KiB.
+    let left = INLINE_BYTES * 5 / 4 - 24 * 1024;
+    assert!((left / 2..left).contains(&weight), "{weight}");
+    for (rules, file) in given.iter().zip(["src/AGENTS.md", "src/ui/AGENTS.md"]) {
+        let text = rules["text"].as_str().unwrap();
+        let note = text.lines().last().unwrap();
+        assert!(text.contains(" rule 20: 每个"), "{text}");
+        assert!(note.contains(file) && note.contains("read_file"), "{note}");
+        let told = |warning: &String| warning.contains(file);
+        assert!(knowledge.warnings.iter().any(told), "{file}");
+    }
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -207,7 +387,7 @@ fn project_skill_links_cannot_read_external_metadata_or_bodies() {
     fs::create_dir(skills.join("file-link")).unwrap();
     std::os::unix::fs::symlink(external, skills.join("file-link/SKILL.md")).unwrap();
     let workspace = Workspace::open(&root).unwrap();
-    let knowledge = Knowledge::discover(&workspace);
+    let mut knowledge = Knowledge::discover(&workspace);
     assert!(
         !json!(knowledge.definitions())
             .to_string()

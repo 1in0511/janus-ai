@@ -1002,7 +1002,9 @@ fn the_welcome_page_says_what_a_workspace_adds_until_one_is_chosen() {
     let shown = texts(&mut app);
     assert!(!hint(&shown));
     assert!(
-        shown.iter().any(|text| text.starts_with("开始前先添加")),
+        shown
+            .iter()
+            .any(|text| text.starts_with("先选择一个模型服务")),
         "{shown:?}"
     );
     // A new computer can take the settings of another one.
@@ -1010,6 +1012,148 @@ fn the_welcome_page_says_what_a_workspace_adds_until_one_is_chosen() {
         shown.iter().any(|text| text == "从另一台电脑导入设置…"),
         "{shown:?}"
     );
+}
+
+/// Draws `app` in a window of the smallest size, with `events`.
+fn draw_with(
+    app: &mut JanusApp,
+    context: &egui::Context,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let size = egui::Vec2::from(crate::storage::window::MIN_SIZE);
+    context.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        },
+        |context| app.draw(context),
+    )
+}
+
+/// The events of a click on the text `label`, which has to be shown within the window.
+fn click_on(output: &egui::FullOutput, label: &str) -> Vec<egui::Event> {
+    let shown = |shape: &egui::epaint::ClippedShape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.job.text == label => {
+            Some(text.pos + text.galley.size() / 2.)
+        }
+        _ => None,
+    };
+    let pos = output.shapes.iter().find_map(shown).expect(label);
+    let [width, height] = crate::storage::window::MIN_SIZE;
+    assert!(pos.x < width && pos.y < height, "{label} is at {pos:?}");
+    let press = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    vec![egui::Event::PointerMoved(pos), press(true), press(false)]
+}
+
+#[test]
+fn a_provider_picked_on_the_welcome_page_only_needs_its_key_pasted() {
+    use crate::domain::settings::Provider;
+    let mut app = app();
+    app.state.settings.base_url.clear();
+    app.settings_draft = app.state.settings.clone();
+    let _path = attach_store(&mut app);
+    let context = egui::Context::default();
+    theme::apply(&context);
+    for _ in 0..3 {
+        draw_with(&mut app, &context, vec![]);
+    }
+    let output = draw_with(&mut app, &context, vec![]);
+    let click = click_on(&output, "DeepSeek");
+    draw_with(&mut app, &context, click);
+    assert!(app.page == Page::Settings);
+    let draft = &app.settings_draft;
+    assert_eq!(draft.provider, Provider::DeepSeek);
+    assert_eq!(draft.base_url, Provider::DeepSeek.base_url());
+    assert_eq!(draft.services().count(), 1);
+    // The caret stands in the field of the key.
+    for _ in 0..3 {
+        draw_with(&mut app, &context, vec![]);
+    }
+    let paste = egui::Event::Paste("sk-pasted-fixture".into());
+    draw_with(&mut app, &context, vec![paste]);
+    assert_eq!(app.settings_draft.api_key, "sk-pasted-fixture");
+    app.close_preferences();
+    assert!(!app.needs_service());
+    assert_eq!(app.state.settings.provider, Provider::DeepSeek);
+}
+
+#[test]
+fn a_service_without_its_key_is_not_ready_and_is_gone_on_with() {
+    use crate::domain::settings::Provider;
+    let mut app = app();
+    app.state.settings.base_url.clear();
+    app.settings_draft = app.state.settings.clone();
+    let context = egui::Context::default();
+    app.add_service_of(&context, Provider::Anthropic);
+    app.close_preferences();
+    // Its own address answers nobody without a key; a gateway may.
+    assert!(app.needs_service());
+    app.start("Hello".into());
+    assert!(app.page == Page::Settings && app.state.chats[0].messages.is_empty());
+    app.close_preferences();
+    app.add_service_of(&context, Provider::Anthropic);
+    assert_eq!(app.settings_draft.services().count(), 1);
+    app.settings_draft.base_url = "https://gateway.example.com/v1".into();
+    app.close_preferences();
+    assert!(!app.needs_service());
+}
+
+#[test]
+fn an_empty_chat_in_a_folder_suggests_what_to_ask_for() {
+    let mut app = app();
+    app.state.chats[0].draft.clear();
+    let code = crate::workspace::fixture();
+    std::fs::write(code.join("Cargo.toml"), "").unwrap();
+    let papers = tempfile::tempdir().unwrap();
+    std::fs::write(papers.path().join("report.docx"), "").unwrap();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    for (folder, label) in [
+        (code.as_path(), "找一个缺陷并修好"),
+        (papers.path(), "概括这些文件"),
+    ] {
+        app.state.chats[0].set_workspace(Some(folder.to_path_buf()));
+        for _ in 0..3 {
+            draw_with(&mut app, &context, vec![]);
+        }
+        let output = draw_with(&mut app, &context, vec![]);
+        let click = click_on(&output, label);
+        draw_with(&mut app, &context, click);
+        // Written, not sent: it can be changed first. There is nothing more to pick.
+        assert!(app.state.chats[0].draft.chars().count() > 15);
+        assert!(app.state.chats[0].messages.is_empty());
+        draw_with(&mut app, &context, vec![]);
+        let output = draw_with(&mut app, &context, vec![]);
+        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.job.text == label)));
+        app.state.chats[0].draft.clear();
+    }
+    std::fs::remove_dir_all(code).unwrap();
+}
+
+#[test]
+fn a_folder_other_chats_worked_in_is_opened_from_the_welcome_page() {
+    let mut app = app();
+    let folder = crate::workspace::fixture();
+    app.state.chats.push(Chat::new(2));
+    app.state.chats[1].set_workspace(Some(folder.clone()));
+    let context = egui::Context::default();
+    theme::apply(&context);
+    for _ in 0..3 {
+        draw_with(&mut app, &context, vec![]);
+    }
+    let output = draw_with(&mut app, &context, vec![]);
+    let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+    let click = click_on(&output, &name);
+    draw_with(&mut app, &context, click);
+    assert_eq!(app.state.chats[0].workspace.as_ref(), Some(&folder));
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]

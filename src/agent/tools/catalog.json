@@ -169,12 +169,12 @@
       "waiting_for_user": false,
       "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
       "icon": "edit",
-      "label_template_en": "Write {{/content|lines}} lines",
+      "label_template_en": "Write {{/content|lines}} line{{/content|s}}",
       "label_template": "写入 {{/content|lines}} 行",
       "results": [
         {
           "field": "/written_bytes",
-          "text_en": "Wrote {{/written_bytes}} bytes",
+          "text_en": "Wrote {{/written_bytes}} byte{{/written_bytes|s}}",
           "text": "已写入 {{/written_bytes}} 字节"
         }
       ]
@@ -217,7 +217,7 @@
       "results": [
         {
           "field": "/written_bytes",
-          "text_en": "Wrote {{/written_bytes}} bytes",
+          "text_en": "Wrote {{/written_bytes}} byte{{/written_bytes|s}}",
           "text": "已写入 {{/written_bytes}} 字节"
         }
       ]
@@ -274,7 +274,7 @@
       "results": [
         {
           "field": "/patched_files",
-          "text_en": "Changed {{/patched_files}} files",
+          "text_en": "Changed {{/patched_files}} file{{/patched_files|s}}",
           "text": "已修改 {{/patched_files}} 个文件"
         }
       ]
@@ -434,6 +434,13 @@
           "text_en": "Terminal failed",
           "text": "终端执行失败",
           "equals": "failed"
+        },
+        {
+          "field": "/exit_code",
+          "text_en": "Exit code 0",
+          "text": "退出码 0",
+          "equals": 0,
+          "note": ""
         },
         {
           "field": "/exit_code",
@@ -777,7 +784,7 @@
   },
   {
     "name": "list_directory",
-    "description": "List a workspace directory, sorted by name. 200 entries per page; path '.', the default, is the workspace root.",
+    "description": "List a workspace directory by name, up to 200 entries a page; for more, repeat the call with next_page_arguments. path defaults to '.', the workspace root.",
     "parameters": {
       "additionalProperties": false,
       "required": [],
@@ -808,8 +815,10 @@
         },
         {
           "field": "/entries",
-          "text_en": "Listed {{/entries|count}} items",
-          "text": "已列出 {{/entries|count}} 个项目"
+          "text_en": "Listed {{/entries|count}} item{{/entries|s}}",
+          "text": "已列出 {{/entries|count}} 个项目",
+          "note_en": "{{/entries|count}} item{{/entries|s}}",
+          "note": "{{/entries|count}} 项"
         }
       ]
     },
@@ -853,8 +862,10 @@
       "results": [
         {
           "field": "/total_lines",
-          "text_en": "Read · file has {{/total_lines}} lines",
-          "text": "读取完成 · 文件共 {{/total_lines}} 行"
+          "text_en": "Read · file has {{/total_lines}} line{{/total_lines|s}}",
+          "text": "读取完成 · 文件共 {{/total_lines}} 行",
+          "note_en": "{{/total_lines}} line{{/total_lines|s}}",
+          "note": "共 {{/total_lines}} 行"
         }
       ]
     },
@@ -886,7 +897,9 @@
         {
           "field": "/width",
           "text_en": "Viewed · {{/width}}×{{/height}}",
-          "text": "已查看 · {{/width}}×{{/height}}"
+          "text": "已查看 · {{/width}}×{{/height}}",
+          "note_en": "{{/width}}×{{/height}}",
+          "note": "{{/width}}×{{/height}}"
         }
       ]
     },
@@ -894,7 +907,7 @@
   },
   {
     "name": "glob_files",
-    "description": "Find workspace files with a glob, e.g. '**/*.cpp' or 'src/**/*.{ts,tsx}'. Patterns are relative to path (default '.') or to the workspace; returned paths are relative to the workspace. Skips symlinks, hidden files and directories (unless the glob names them, e.g. '.github/**' or '**/.env*'), node_modules, target, and what the workspace's .gitignore files list unless include_hidden is set. truncated=true means there are more results; narrow the pattern.",
+    "description": "Find workspace files with a glob, e.g. '**/*.cpp', 'src/**/*.{ts,tsx}', or 'src/ui' for all in a folder. Relative to path (default '.') or to the workspace, as the returned paths are. For more results pass next_offset as offset. Hidden files (unless the glob names them, e.g. '.github/**' or '**/.env*'), node_modules, target and what Git ignores are left out unless include_hidden is set.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -910,6 +923,10 @@
           "minimum": 1,
           "type": "integer"
         },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
         "path": {
           "type": "string"
         },
@@ -921,21 +938,21 @@
     "behavior": {
       "label_en": "Find files",
       "label": "查找文件",
-      "subject": "path",
+      "subject": "pattern",
       "waiting_for_user": false,
       "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
       "icon": "document",
       "results": [
         {
           "field": "/truncated",
-          "text_en": "Found {{/matches|count}} · truncated",
-          "text": "找到 {{/matches|count}} 项 · 已截断",
+          "text_en": "Found {{/total}} · showing {{/matches|count}}",
+          "text": "找到 {{/total}} 项 · 显示 {{/matches|count}} 项",
           "equals": true
         },
         {
-          "field": "/matches",
-          "text_en": "Found {{/matches|count}}",
-          "text": "找到 {{/matches|count}} 项"
+          "field": "/total",
+          "text_en": "Found {{/total}}",
+          "text": "找到 {{/total}} 项"
         }
       ]
     },
@@ -943,7 +960,7 @@
   },
   {
     "name": "search_files",
-    "description": "Search file contents, line by line: a pattern matches within one line. Text files in GBK and the other encodings read_file reads are searched as text. Literal matching by default; set regex for a regular expression. Returns paths, line numbers, and matching lines; a very long line comes back as the part around the match. context_lines adds up to that many lines before and after each match as `before` and `after`; lines already shown with the previous match are not repeated. glob narrows the files, e.g. 'src/**/*.{js,jsx}'. Skips symlinks, large/binary files, hidden files and directories (unless glob names them), node_modules, target, and what the workspace's .gitignore files list unless include_hidden is set.",
+    "description": "Search file contents with a regular expression (Rust syntax: no look-around or backreferences). One that does not compile or finds nothing, such as foo( or a.b(c), is searched as plain text instead, and the result says so; regex: false asks for plain text. A match lies within a line unless multiline is set, which also lets . match line breaks. output: 'lines' (default; context_lines adds the lines `before` and `after`), 'files' (paths only) or 'count' (matching lines per file). For more results pass next_offset as offset. glob narrows the files, e.g. 'src/**/*.{js,jsx}' or a folder. Hidden files (unless glob names them), node_modules, target and what Git ignores are left out unless include_hidden is set.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -970,6 +987,21 @@
           "minimum": 1,
           "type": "integer"
         },
+        "multiline": {
+          "type": "boolean"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output": {
+          "enum": [
+            "lines",
+            "files",
+            "count"
+          ],
+          "type": "string"
+        },
         "path": {
           "type": "string"
         },
@@ -984,21 +1016,27 @@
     "behavior": {
       "label_en": "Search contents",
       "label": "搜索内容",
-      "subject": "path",
+      "subject": "pattern",
       "waiting_for_user": false,
       "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
       "icon": "document",
       "results": [
         {
           "field": "/truncated",
-          "text_en": "Found {{/matches|count}} · truncated",
-          "text": "找到 {{/matches|count}} 项 · 已截断",
+          "text_en": "Found {{/total_matches}} in {{/total_files}} file{{/total_files|s}} · showing {{/matches|count}}",
+          "text": "在 {{/total_files}} 个文件里找到 {{/total_matches}} 处 · 显示 {{/matches|count}} 项",
           "equals": true
         },
         {
-          "field": "/matches",
-          "text_en": "Found {{/matches|count}}",
-          "text": "找到 {{/matches|count}} 项"
+          "field": "/total_matches",
+          "text_en": "Nothing found",
+          "text": "没有找到",
+          "equals": 0
+        },
+        {
+          "field": "/total_matches",
+          "text_en": "Found {{/total_matches}} in {{/total_files}} file{{/total_files|s}}",
+          "text": "在 {{/total_files}} 个文件里找到 {{/total_matches}} 处"
         }
       ]
     },
@@ -1031,7 +1069,7 @@
         {
           "field": "/count",
           "text": "找到 {{/count}} 条结果",
-          "text_en": "{{/count}} results"
+          "text_en": "{{/count}} result{{/count|s}}"
         }
       ]
     },
@@ -1074,7 +1112,7 @@
         {
           "field": "/total_chars",
           "text": "已读取 {{/total_chars}} 个字符",
-          "text_en": "Read {{/total_chars}} characters"
+          "text_en": "Read {{/total_chars}} character{{/total_chars|s}}"
         }
       ]
     },
@@ -1104,7 +1142,10 @@
       "additionalProperties": false
     },
     "behavior": {
-      "label": "create_skill"
+      "label": "保存技能",
+      "label_en": "Save skill",
+      "subject": "name",
+      "icon": "sparkle"
     },
     "group": "authoring"
   }

@@ -46,6 +46,8 @@ pub(super) struct Section {
     messages: Vec<Message>,
     ledger: Option<Message>,
     tokens: usize,
+    /// Those of them that are lines of calls.
+    listed: usize,
     /// Tokens added by folds since it was laid out.
     added: usize,
     /// How many times its allowances were halved.
@@ -65,6 +67,13 @@ impl Section {
 
     pub(super) fn tokens(&self) -> usize {
         self.tokens + self.ledger.as_ref().map_or(0, |m| cost(&m.content))
+    }
+
+    /// What it takes for earlier requests and replies, for the lines of calls, and for the
+    /// current request when it is part of it.
+    pub(super) fn shares(&self) -> [usize; 3] {
+        let said = self.tokens.saturating_sub(self.listed + self.pinned);
+        [said, self.tokens() - said - self.pinned, self.pinned]
     }
 
     /// What can still be added before so much old text is in it that laying it out anew is
@@ -98,7 +107,9 @@ impl Section {
             last.content.starts_with(CALLS) || last.content.starts_with(MORE_CALLS)
         });
         let title = if goes_on { MORE_CALLS } else { CALLS };
+        let before = self.tokens;
         self.say(Role::User, format!("{title}\n{}", lines.join("\n")));
+        self.listed += self.tokens - before;
         lines.clear();
     }
 

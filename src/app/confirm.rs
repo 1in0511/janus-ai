@@ -58,6 +58,7 @@ impl JanusApp {
             || self.chat_instructions.is_some()
             || self.confirm.is_some()
             || self.attachment_preview.is_some()
+            || self.sent_shown.is_some()
     }
 
     /// Whether a dialog open now asks about restarting or undoing in chat `id`.

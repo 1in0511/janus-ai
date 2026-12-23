@@ -12,14 +12,14 @@ use crate::{
     agent::{
         SessionTools,
         context::{
-            cache, calibrate, calibration, estimate_tokens, expected_usage, input_limit, publish,
-            refused, turn_usage, validate_packet,
+            cache, calibrate, calibration, estimate_tokens, expected_usage, input_limit,
+            prepare_messages, publish, refused, turn_usage, validate_packet,
         },
         reporter::Reporter,
-        tools::Interaction,
+        tools::{Interaction, catalog},
     },
     domain::{
-        Message, Role, Settings, attachment::Attachment, execution::StepUpdate,
+        Message, Role, Settings, attachment::Attachment, context::Frame, execution::StepUpdate,
         transcript::RecordedTurn,
     },
     inference::{self, ToolCall},
@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 /// well over a hundred rounds. The one before last is told to save its results, the
 /// last to reply without tools.
 pub(super) const MAX_ROUNDS: usize = 200;
-/// Pages fetched or searches run at the same time, at most.
+/// Calls run at the same time, at most.
 const MAX_AT_ONCE: usize = 4;
 
 /// Sent as the last message of the round before the final one, so results the user
@@ -87,10 +87,10 @@ fn repeat_note<'a>(
 
 /// Whether a call may change what a later one finds: anything but looking around.
 fn changes_things(name: &str) -> bool {
-    !(matches!(name, "recall" | "read_process_output" | "list_processes")
+    !(catalog::reads_only(name)
         || matches!(
-            crate::agent::tools::catalog::group(name),
-            Some("workspace-browser" | "web" | "ask-user")
+            name,
+            "recall" | "read_process_output" | "list_processes" | "ask_user"
         ))
 }
 
@@ -143,35 +143,6 @@ async fn all<F: std::future::Future>(futures: impl IntoIterator<Item = F>) -> Ve
     outputs.into_iter().flatten().collect()
 }
 
-/// The first sentence of a tool's description, which says what it does.
-fn first_sentence(text: &str) -> &str {
-    let mut from = 0;
-    while let Some(at) = text[from..].find(['.', '。', '\n']) {
-        let end = from + at;
-        let sentence = text[..end].trim();
-        let after = text[end..].chars().nth(1);
-        let ends = match text[end..].chars().next() {
-            Some('\n') => !sentence.is_empty(),
-            Some('。') => return &text[..end + '。'.len_utf8()],
-            _ => {
-                after.is_none_or(char::is_whitespace)
-                    && !["e.g", "i.e", "etc"]
-                        .iter()
-                        .any(|word| sentence.ends_with(word))
-            }
-        };
-        if ends {
-            return if text[end..].starts_with('.') {
-                &text[..end + 1]
-            } else {
-                text[..end].trim_end()
-            };
-        }
-        from = end + 1;
-    }
-    text
-}
-
 /// The tools a request offers, and what their description takes of every frame.
 struct Offer {
     specs: Value,
@@ -183,15 +154,6 @@ fn offer(settings: &Settings, tools: &SessionTools, input: usize) -> Result<Offe
     // Pictures go only to models known to take them.
     if !settings.model_takes_images(&settings.model) {
         definitions.retain(|definition| definition["name"] != "view_image");
-    }
-    // On a small window, as local models are often run with, the tools say only what
-    // they do: their full descriptions would take much of it.
-    if estimate_tokens(&json!(definitions).to_string()) > input / 4 {
-        for definition in &mut definitions {
-            if let Some(description) = definition["description"].as_str() {
-                definition["description"] = json!(first_sentence(description));
-            }
-        }
     }
     // `recall` reads back earlier tool results; with every tool group disabled there
     // are none, and the request must advertise no tools at all.
@@ -245,18 +207,57 @@ impl Drop for Kept<'_> {
 /// What a model call sends.
 struct Packet {
     body: Value,
-    messages: usize,
+    messages: Vec<Message>,
     estimate: usize,
 }
 
 struct Request<'a> {
     settings: &'a Settings,
+    tools: &'a SessionTools,
     interaction: Option<&'a Interaction>,
     offer: Offer,
     input: usize,
 }
 
-impl Request<'_> {
+impl<'a> Request<'a> {
+    /// What every call of the request sends, for the window the model has as far as known.
+    fn new(
+        settings: &'a Settings,
+        tools: &'a SessionTools,
+        interaction: Option<&'a Interaction>,
+    ) -> Result<Self, String> {
+        let input = input_limit(settings);
+        // A quarter of what the model takes in, however many tools there are.
+        tools.set_room(input / 4);
+        Ok(Self {
+            settings,
+            tools,
+            interaction,
+            offer: offer(settings, tools, input)?,
+            input,
+        })
+    }
+
+    fn limits(&self) -> FrameBudget {
+        FrameBudget::new(self.input, self.offer.tokens)
+    }
+
+    /// The conversation as it stands when the request begins.
+    fn timeline(&self, prepared: &[Message], transcript: &[Message]) -> Result<Kept<'a>, String> {
+        let timeline = Timeline::new(
+            self.settings,
+            prepared,
+            transcript,
+            &self.offer.specs,
+            self.limits(),
+            self.tools.last_frame(),
+        )?;
+        Ok(Kept {
+            timeline: Some(timeline),
+            tools: self.tools,
+        })
+    }
+
     /// The frame as it stands, with `instruction` after it. An error when the model
     /// could not take it.
     fn packet(
@@ -282,9 +283,28 @@ impl Request<'_> {
         let estimate = validate_packet(&body, self.input, scale)?;
         Ok(Packet {
             body,
-            messages: messages.len(),
+            messages,
             estimate,
         })
+    }
+
+    /// Notes that `packet` goes out now: how much of what it holds, for the meter, and its
+    /// messages, for who wants to read them.
+    fn sending(
+        &self,
+        timeline: &mut Timeline,
+        round: usize,
+        packet: &mut Packet,
+        scale: f64,
+    ) -> Frame {
+        timeline.sending();
+        self.tools
+            .remember_sent(std::mem::take(&mut packet.messages));
+        let tools = self.offer.specs.as_array().map_or(0, Vec::len);
+        let frame = timeline.report(round, (tools, self.offer.tokens), scale);
+        let usage = expected_usage(self.settings, packet.estimate, scale);
+        publish(self.interaction, usage.with_frame(frame.clone()));
+        frame
     }
 
     /// The frame, made shorter until the model can take it.
@@ -334,26 +354,8 @@ pub(super) async fn run(
     reporter: &mut Reporter<impl FnMut(StepUpdate)>,
     reply: &mut impl FnMut(Reply),
 ) -> Result<(), String> {
-    let input = input_limit(settings);
-    let offer = offer(settings, tools, input)?;
-    let limits = FrameBudget::new(input, offer.tokens);
-    let mut timeline = Kept {
-        timeline: Some(Timeline::new(
-            settings,
-            prepared,
-            transcript,
-            &offer.specs,
-            limits,
-            tools.last_frame(),
-        )?),
-        tools,
-    };
-    let request = Request {
-        settings,
-        interaction,
-        offer,
-        input,
-    };
+    let mut request = Request::new(settings, tools, interaction)?;
+    let mut timeline = request.timeline(prepared, transcript)?;
     let cache = cache(settings);
     // Estimated over actual input tokens, from the last reported usage of this model. The
     // estimate is a byte heuristic; where the provider counts more (code, JSON, some
@@ -367,42 +369,58 @@ pub(super) async fn run(
             1 => Some(SAVE_NOW),
             _ => None,
         };
+        // A skill made in the last round is offered from this one on, if it fits.
+        if tools.next_round()
+            && let Ok(offer) = offer(settings, tools, request.input)
+        {
+            timeline.offers(settings, &offer.specs);
+            request.offer = offer;
+        }
         timeline.plan(scale, cache);
         let mut packet = request.fit(&mut timeline, instruction, scale)?;
         crate::trace::event(|| {
             let (items, folded) = timeline.shape();
-            json!({"event":"loop_frame","round":round,"messages":packet.messages,
-                   "items":items,"folded":folded,"budget":limits.tokens,"scale":scale,
+            json!({"event":"loop_frame","round":round,"messages":packet.messages.len(),
+                   "items":items,"folded":folded,"budget":request.limits().tokens,"scale":scale,
                    "frame_bytes":packet.body.to_string().len()})
         });
-        if round == 1 {
-            let usage = expected_usage(settings, packet.estimate, scale);
-            publish(interaction, usage);
-        }
+        let mut frame = request.sending(&mut timeline, round, &mut packet, scale);
         reporter.model_started(round);
-        timeline.sending();
         let resolve = |calls: &mut [ToolCall]| resolve_names(tools, calls);
         let mut result =
             stream_round(settings, &packet.body, reporter, reply, true, &resolve).await;
         // The service counted more than estimated, as a lockfile or minified code after
         // a frame of prose can make it: from now on a quarter more is counted, and the
         // round goes once more folded further, and the latest clipped, to fit.
-        if result
-            .as_ref()
-            .is_err_and(|error| error.contains(inference::CONTEXT_LIMIT_TAG))
+        if let Err(error) = &result
+            && error.contains(inference::CONTEXT_LIMIT_TAG)
         {
             // Never fewer than estimated: a count learned from other text, such as
             // Chinese, says too little about this one.
-            refused(settings, packet.estimate, scale);
+            refused(settings, packet.estimate, scale, error);
             scale = calibration(settings);
+            // The window may turn out to be shorter than everything was laid out for.
+            if input_limit(settings) < request.input {
+                request = Request::new(settings, tools, interaction)?;
+                if round == 1 {
+                    // Attached files are quoted as far as the window allows.
+                    let workspace = Some(tools.workspace());
+                    let prepared = prepare_messages(settings, transcript, workspace, Some(tools))?;
+                    drop(timeline);
+                    timeline = request.timeline(&prepared, transcript)?;
+                } else {
+                    timeline.offers(settings, &request.offer.specs);
+                    timeline.limit(request.limits());
+                }
+            }
             timeline.plan(scale, cache);
             if let Some(shorter) = request.refit(&mut timeline, instruction, scale, &packet) {
                 packet = shorter;
                 crate::trace::event(
-                    || json!({"event":"loop_refit","round":round,"messages":packet.messages,"scale":scale}),
+                    || json!({"event":"loop_refit","round":round,"messages":packet.messages.len(),"scale":scale}),
                 );
+                frame = request.sending(&mut timeline, round, &mut packet, scale);
                 reporter.model_started(round);
-                timeline.sending();
                 result =
                     stream_round(settings, &packet.body, reporter, reply, false, &resolve).await;
             }
@@ -436,7 +454,7 @@ pub(super) async fn run(
         // What this turn took and which service answered: the composer shows the meter for
         // that service, and the chat stays with it.
         let usage = turn_usage(settings, &turn, packet.estimate, false);
-        publish(interaction, usage);
+        publish(interaction, usage.with_frame(frame));
         if turn.calls.is_empty() {
             if let Err(error) = turn.validate_tool_text() {
                 // Tool markup printed as prose is not a reply; it leaves nothing behind.
@@ -530,15 +548,15 @@ async fn execute(
             exchanges.push(Exchange::new(index, call, output, share));
             continue;
         }
-        // Calls that wait on the network and need no approval, side by side in the
-        // round, run at the same time: five pages take as long as the slowest.
+        // Calls that only read and need no approval, side by side in the round, run at
+        // the same time: five pages take as long as the slowest.
         let alongside = |call: &ToolCall| {
-            matches!(call.name.as_str(), "fetch_url" | "web_search")
+            catalog::reads_only(&call.name)
                 && !tools.asks(&call.name, &call.arguments, interaction.map(|i| i.request))
         };
         if alongside(&call) && calls_left.peek().is_some_and(&alongside) {
-            // A few at a time: each holds a connection and up to a page in memory,
-            // and search engines turn away bursts.
+            // A few at a time: each holds a file or a page in memory, and search engines
+            // turn away bursts.
             let mut group = vec![call];
             while group.len() < MAX_AT_ONCE
                 && let Some(next) = calls_left.next_if(|next| {
@@ -562,11 +580,12 @@ async fn execute(
                 }
             }))
             .await;
-            for (call, result) in group.into_iter().zip(results) {
+            for (call, mut result) in group.into_iter().zip(results) {
+                let image: Option<Attachment> = result.image.take();
                 let output = repeat_note(timeline.own_rounds(), &call, result.output.clone());
                 reporter.tool_completed(&call, result);
                 let index = first + exchanges.len();
-                exchanges.push(Exchange::new(index, call, output, share));
+                exchanges.push(Exchange::new(index, call, output, share).with_image(image));
             }
             continue;
         }
@@ -670,8 +689,7 @@ pub(super) async fn stream_round(
 fn resolve_names(tools: &SessionTools, calls: &mut [ToolCall]) {
     tools.resolve_names(calls);
     for call in calls {
-        use crate::agent::tools::catalog::{bare, key};
-        if call.name != "recall" && key(bare(&call.name)) == "recall" {
+        if call.name != "recall" && catalog::key(catalog::bare(&call.name)) == "recall" {
             call.name = "recall".into();
         }
     }

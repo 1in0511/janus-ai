@@ -77,7 +77,7 @@ JANUS_DATA_DIR=/tmp/janus-dev cargo run --locked --bin janus
 
 ### 快速上手
 
-1. 在开始页点“添加模型服务”，或打开“设置 → 模型服务”；选择服务商，粘贴 API Key（“获取 API Key”会打开服务商的页面），再点“测试连接”。Key 已经放在服务商常用的环境变量里（如 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`DEEPSEEK_API_KEY`）时，Key 栏留空即可使用，且只发往服务商自己的地址；开始页会提供一键使用。本机正在运行 Ollama 或 LM Studio 时，开始页上的“使用本机 Ollama”（或 LM Studio）点一下就能接入。
+1. 在开始页点选服务商（其余的在“全部服务…”里），粘贴它的 API Key（“获取 API Key”会打开服务商的页面）。“测试连接”会告诉你能不能用；以后在“设置 → 模型服务”里修改。Key 已经放在服务商常用的环境变量里（如 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`DEEPSEEK_API_KEY`）时，Key 栏留空即可使用，且只发往服务商自己的地址；开始页会提供一键使用。本机正在运行 Ollama 或 LM Studio 时，开始页上的“使用本机 Ollama”（或 LM Studio）点一下就能接入。
 2. 在输入框里选择模型，发送消息，这就是普通对话。
 3. 要处理某个项目，点输入框旁的工作区按钮（“选择工作区”），选择项目文件夹。模型随后会读取、搜索和修改其中的文件并运行命令，详见下文的[工作区命令](#工作区命令)。
 

@@ -6,6 +6,7 @@ mod data;
 mod general;
 mod prompts;
 mod services;
+pub(crate) use services::focus_service_key;
 
 use crate::{
     domain::Settings,
@@ -13,6 +14,7 @@ use crate::{
         layout::{centered, scroll},
         theme,
     },
+    workspace::knowledge::Knowledge,
 };
 use eframe::egui::{self, Frame, Margin, RichText, ScrollArea};
 use std::{path::PathBuf, time::Duration};
@@ -92,6 +94,16 @@ pub(crate) fn showing_data(context: &egui::Context) -> bool {
     context.data(|data| data.get_temp::<Tab>(egui::Id::new("settings-tab"))) == Some(Tab::Data)
 }
 
+/// Whether it shows the Workspace tab, the only one that lists the skills.
+pub(crate) fn showing_workspace(context: &egui::Context) -> bool {
+    context.data(|data| data.get_temp::<Tab>(egui::Id::new("settings-tab"))) == Some(Tab::Workspace)
+}
+
+#[cfg(test)]
+pub(crate) fn show_workspace_tab(context: &egui::Context) {
+    context.data_mut(|data| data.insert_temp(egui::Id::new("settings-tab"), Tab::Workspace));
+}
+
 pub(crate) struct WorkspaceInstructions {
     pub workspace: crate::workspace::Workspace,
     pub text: String,
@@ -104,6 +116,7 @@ pub(crate) fn show(
     draft: &mut Settings,
     status: &ConnectionStatus,
     workspace: Option<&mut WorkspaceInstructions>,
+    knowledge: Option<&Knowledge>,
     info: &DataInfo,
     update_status: &UpdateStatus,
 ) -> Action {
@@ -155,7 +168,8 @@ pub(crate) fn show(
                                     Tab::Services => services::show(ui, draft, status, &mut action),
                                     Tab::General => action.edited = general::show(ui, draft),
                                     Tab::Workspace => {
-                                        action.edited = workspace::show(ui, draft, workspace)
+                                        action.edited =
+                                            workspace::show(ui, draft, workspace, knowledge)
                                     }
                                     Tab::Data => action.data = data::show(ui, info),
                                     Tab::About => {

@@ -229,6 +229,35 @@ fn every_page_fits_the_narrowest_window_in_chinese_and_english() {
                 .into_iter()
                 .map(|p| format!("welcome with a key in the environment: {p}")),
         );
+        // With a service: the folders other chats worked in, and what to ask for in one.
+        let folder = crate::workspace::fixture();
+        for chosen in [false, true] {
+            let mut ready = super::app();
+            ready.state.chats[0].draft.clear();
+            if chosen {
+                ready.state.chats[0].set_workspace(Some(folder.clone()));
+            } else {
+                ready.state.chats.push(Chat::new(2));
+                ready.state.chats[1].set_workspace(Some(folder.clone()));
+            }
+            let mut output = None;
+            for _ in 0..3 {
+                output = Some(context.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |context| ready.draw(context),
+                ));
+            }
+            let what = if chosen { "tasks" } else { "folders" };
+            problems.extend(
+                crowded_text(&output.unwrap(), size)
+                    .into_iter()
+                    .map(|p| format!("welcome with {what}: {p}")),
+            );
+        }
+        std::fs::remove_dir_all(folder).unwrap();
 
         // A running request with finished tool steps and part of a reply.
         app.state.chats[0].begin("Refactor the parser and run the tests".into());
@@ -366,7 +395,7 @@ fn a_first_start_without_a_service_points_to_adding_one() {
     };
     frame(&mut app, Vec::new());
     let output = frame(&mut app, Vec::new());
-    let events = click_text(&output, "添加模型服务");
+    let events = click_text(&output, "全部服务…");
     frame(&mut app, events);
     assert!(
         app.page == Page::Settings,
@@ -386,7 +415,7 @@ fn a_first_start_without_a_service_points_to_adding_one() {
     frame(&mut app, Vec::new());
     let output = frame(&mut app, Vec::new());
     assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
-        egui::Shape::Text(text) if text.galley.job.text == "添加模型服务")));
+        egui::Shape::Text(text) if text.galley.job.text == "全部服务…")));
 }
 
 #[test]

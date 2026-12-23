@@ -86,9 +86,21 @@ impl Session<'_> {
                     return Ok(());
                 }
             }
-            let history = without_tool_rounds(messages);
+            let mut window = self.settings.context_window();
+            let mut history = without_tool_rounds(messages);
             let mut refitted: Option<(String, (usize, usize))> = None;
             let (turn, streamed) = loop {
+                // The service has named a shorter one: attached files are quoted as far as
+                // the window allows.
+                if self.settings.context_window() < window {
+                    window = self.settings.context_window();
+                    history = without_tool_rounds(super::context::prepare_messages(
+                        self.settings,
+                        self.messages,
+                        self.workspace,
+                        tools,
+                    )?);
+                }
                 let messages = super::context::fit(self.settings, history.clone(), None);
                 let size = |messages: &[Message]| {
                     let bytes = messages.iter().map(|m| m.content.len()).sum::<usize>();
@@ -150,9 +162,15 @@ impl Session<'_> {
             }
             Ok(())
         };
+        let stopped = async {
+            cancel.cancelled().await;
+            if let Some(tools) = tools {
+                tools.finish_change().await;
+            }
+        };
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => {
+            _ = stopped => {
                 if let (Some(tools), Some(before)) = (tools, &running_before) {
                     tools.terminals().stop_since(before);
                 }
@@ -165,6 +183,10 @@ impl Session<'_> {
             }
             result = work => {
                 crate::trace::event(||serde_json::json!({"event":"runtime_finish","success":result.is_ok()}));
+                // What is tried again after a failure may find the model loaded anew.
+                if result.is_err() {
+                    crate::domain::context::learned::forget(self.settings);
+                }
                 result
             },
         }

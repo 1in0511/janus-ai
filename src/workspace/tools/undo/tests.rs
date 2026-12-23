@@ -375,6 +375,30 @@ fn a_delete_that_stops_part_way_says_where_the_copies_are() {
 }
 
 #[test]
+fn a_folder_is_not_deleted_once_its_request_was_stopped() {
+    let root = fixture();
+    fs::create_dir_all(root.join("d/sub")).unwrap();
+    fs::write(root.join("d/a.txt"), "a\n").unwrap();
+    fs::write(root.join("d/sub/b.bin"), [0u8, 1, 2]).unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let stop = crate::workspace::Stop::default();
+    stop.set();
+    let mut changes = Vec::new();
+    let mut run = |name: &str| {
+        let args = json!({"path":"d","recursive":true});
+        super::super::directories::execute(&workspace, name, &args, &mut changes, &stop)
+    };
+    for name in ["delete_directory", "list_directory"] {
+        let error = run(name).unwrap_err();
+        assert!(error.contains("已停止"), "{error}");
+    }
+    assert!(changes.is_empty(), "{changes:?}");
+    assert_eq!(fs::read(root.join("d/a.txt")).unwrap(), b"a\n");
+    assert_eq!(fs::read(root.join("d/sub/b.bin")).unwrap(), [0u8, 1, 2]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn text_undo_cannot_read_is_copied_before_it_is_written_over() {
     let root = fixture();
     let latin = b"caf\xe9 au lait\n".to_vec();

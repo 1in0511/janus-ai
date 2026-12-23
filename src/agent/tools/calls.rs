@@ -137,16 +137,14 @@ fn translated(name: &str, fields: &mut Fields, posix: bool) -> Option<&'static s
     }
     let tool = plainly(name, posix)?;
     if tool == "search_files" {
-        let schema = &catalog::get(tool)?.parameters;
-        ripgrep(fields, schema["properties"].get("output").is_some());
+        ripgrep(fields);
     }
     Some(tool)
 }
 
 /// Grep's arguments, some named like ripgrep's options, as `search_files` takes them. Its
-/// pattern is a regular expression. `outputs`: whether the tool can return the files, or
-/// counts, alone.
-fn ripgrep(fields: &mut Fields, outputs: bool) {
+/// pattern is a regular expression.
+fn ripgrep(fields: &mut Fields) {
     if named(fields, "regex").is_none() {
         fields.insert("regex".into(), true.into());
     }
@@ -169,12 +167,8 @@ fn ripgrep(fields: &mut Fields, outputs: bool) {
         Some("count") => "count",
         _ => return,
     };
-    if outputs {
-        fields.insert("output".into(), output.into());
-    }
-    if outputs || output == "lines" {
-        fields.remove("output_mode");
-    }
+    fields.remove("output_mode");
+    fields.insert("output".into(), output.into());
 }
 
 /// The tool that does what the arguments of a call to `tool` ask for, which are changed

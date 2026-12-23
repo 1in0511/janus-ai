@@ -2,9 +2,10 @@
 //! Markdown headings, lists, links and code blocks; navigation, scripts and styles are
 //! left out, and the page's `main` or `article` is preferred when it has one.
 use crate::domain::settings::{NetworkSettings, ProxyMode};
+use janus::core::Lock;
 use reqwest::Url;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(super) mod search;
 
@@ -15,6 +16,9 @@ const BODY_BYTES: usize = 5 << 20;
 const DOCUMENT_BYTES: usize = 32 << 20;
 /// Most text kept from a document.
 const DOCUMENT_TEXT: usize = 8 << 20;
+/// How long a page is kept to be read on, and most bytes of text of all that are kept.
+const KEPT_FOR: Duration = Duration::from_secs(15 * 60);
+const KEPT_BYTES: usize = 16 << 20;
 
 /// The Office file a media type names.
 fn office_type(kind: &str) -> Option<crate::office::Kind> {
@@ -38,49 +42,73 @@ fn office_type(kind: &str) -> Option<crate::office::Kind> {
     })
 }
 
-/// A document read from the web: where it ended up, its type, its file name and its
-/// text.
+/// A page or document read from the web: where it ended up, its type, its title or file
+/// name, its text, and what the model is to know of it besides.
 #[derive(Clone)]
 struct Document {
     url: String,
     kind: String,
-    name: String,
+    title: String,
     text: std::sync::Arc<str>,
+    note: Option<String>,
 }
 
 impl Document {
+    /// What one call returns of the text, from the character numbered `start` on.
     fn page(&self, start: usize) -> Value {
-        page_of(&self.url, &self.kind, &self.name, &self.text, start)
-    }
-}
-
-/// The documents read lately, by the address asked for, so reading one on from `start`
-/// does not fetch and take it apart again.
-fn read_documents() -> std::sync::MutexGuard<'static, Vec<(String, Document)>> {
-    static READ: std::sync::Mutex<Vec<(String, Document)>> = std::sync::Mutex::new(Vec::new());
-    READ.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn remembered(url: &str) -> Option<Document> {
-    read_documents()
-        .iter()
-        .find(|(address, _)| address == url)
-        .map(|(_, document)| document.clone())
-}
-
-/// Keeps `document` as what `url` holds, or, with none, forgets what it held, since it
-/// is being fetched again and may hold something else now.
-fn remember(url: &str, document: Option<Document>) {
-    let mut read = read_documents();
-    read.retain(|(address, _)| address != url);
-    if let Some(document) = document {
-        if read.len() >= 4 {
-            read.remove(0);
+        let total = self.text.chars().count();
+        let content: String = self.text.chars().skip(start).take(PAGE_CHARS).collect();
+        let next = start + content.chars().count();
+        let mut output = json!({
+            "url": self.url,
+            "content_type": self.kind,
+            "start": start,
+            "total_chars": total,
+            "content": content,
+        });
+        if !self.title.is_empty() {
+            output["title"] = json!(self.title);
         }
-        read.push((url.to_owned(), document));
+        if next < total {
+            output["next_start"] = json!(next);
+        }
+        let past = (start > 0 && start >= total)
+            .then(|| format!("start is past the end of the page, which has {total} characters."));
+        if let Some(note) = past.or_else(|| self.note.clone()) {
+            output["note"] = json!(note);
+        }
+        output
     }
 }
+
+/// The pages read lately, the oldest first, each with the address it was asked for and
+/// the time, so that reading one on takes no other download and goes on in the same text.
+#[derive(Default)]
+struct Lately(Vec<(String, Instant, Document)>);
+
+impl Lately {
+    /// The page at `url`, asked for or ended up at, unless too long has passed.
+    fn get(&mut self, url: &str, now: Instant) -> Option<Document> {
+        self.0
+            .retain(|(_, read, _)| now.duration_since(*read) < KEPT_FOR);
+        self.0
+            .iter()
+            .rev()
+            .find(|(asked, _, page)| asked == url || page.url == url)
+            .map(|(_, _, page)| page.clone())
+    }
+
+    fn keep(&mut self, url: &str, page: Document, now: Instant) {
+        self.0.retain(|(asked, _, _)| asked != url);
+        self.0.push((url.to_owned(), now, page));
+        let mut bytes: usize = self.0.iter().map(|(_, _, page)| page.text.len()).sum();
+        while bytes > KEPT_BYTES {
+            bytes -= self.0.remove(0).2.text.len();
+        }
+    }
+}
+
+static LATELY: std::sync::Mutex<Lately> = std::sync::Mutex::new(Lately(Vec::new()));
 
 /// What `pdf::text` found wrong, said for the model.
 fn pdf_problem(problem: crate::pdf::Problem) -> String {
@@ -123,12 +151,14 @@ async fn fetch_from(
             "url should be a full http:// or https:// address"
         ))?;
     let start = super::number(args, "start").unwrap_or(0) as usize;
+    // What follows a `#` is a place in the page, not another page.
+    let mut asked = url.clone();
+    asked.set_fragment(None);
     if start > 0
-        && let Some(document) = remembered(url.as_str())
+        && let Some(page) = LATELY.locked().get(asked.as_str(), Instant::now())
     {
-        return Ok(document.page(start));
+        return Ok(page.page(start));
     }
-    remember(url.as_str(), None);
     // A page on the internet may not send the request on to this computer or the local
     // network; one there already, such as a development server, may. Where the name was
     // looked up before the call was allowed, it is read only from where it led then.
@@ -149,7 +179,10 @@ async fn fetch_from(
         .await
         .map_err(|error| describe(&error))?;
     let status = response.status();
-    let final_url = response.url().clone();
+    let mut final_url = response.url().clone();
+    final_url.set_fragment(None);
+    let wait = response.headers().get(reqwest::header::RETRY_AFTER);
+    let wait = wait.and_then(|wait| Some(wait.to_str().ok()?.chars().take(40).collect::<String>()));
     let kind = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -195,17 +228,10 @@ async fn fetch_from(
         }
     }
     if !status.is_success() {
-        let detail: String = String::from_utf8_lossy(&body)
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(200)
-            .collect();
-        return Err(tf!(
-            "HTTP {}：{}",
-            "HTTP {}: {}",
-            status.as_u16(),
-            detail.trim()
-        ));
+        let (title, text) = page_text(body, &kind, &final_url)
+            .await?
+            .unwrap_or_default();
+        return Err(refusal(status, &title, &text, &final_url, wait.as_deref()));
     }
     let pdf = body[..body.len().min(1024)]
         .windows(5)
@@ -243,13 +269,68 @@ async fn fetch_from(
         let document = Document {
             url: final_url.to_string(),
             kind,
-            name,
+            title: name,
             text: text.into(),
+            note: None,
         };
-        remember(url.as_str(), Some(document.clone()));
+        LATELY
+            .locked()
+            .keep(asked.as_str(), document.clone(), Instant::now());
         return Ok(document.page(start));
     }
-    let text = body_text(&body, &kind);
+    let arrived = body.len();
+    let Some((title, text)) = page_text(body, &kind, &final_url).await? else {
+        return Err(tf!(
+            "不支持的内容类型 {kind}：fetch_url 只读取网页和文本",
+            "Unsupported content type {kind}: fetch_url reads web pages and text only"
+        ));
+    };
+    let note = match cut_short {
+        Some(timed_out) => Some(format!(
+            "The page stopped arriving after {} KiB ({}), so it ends early.",
+            arrived.div_ceil(1024),
+            if timed_out {
+                "the request timed out"
+            } else {
+                "the connection closed"
+            }
+        )),
+        None => truncated_body.then(|| format!("The page was cut off after {} MiB.", most >> 20)),
+    };
+    let page = Document {
+        url: final_url.to_string(),
+        kind,
+        title,
+        text: text.into(),
+        note,
+    };
+    LATELY
+        .locked()
+        .keep(asked.as_str(), page.clone(), Instant::now());
+    Ok(page.page(start))
+}
+
+/// The title and the text of a page, `None` for what is neither a page nor text. Worked
+/// out off the request's thread, which can hear of a stop meanwhile.
+async fn page_text(
+    body: Vec<u8>,
+    kind: &str,
+    url: &reqwest::Url,
+) -> Result<Option<(String, String)>, String> {
+    let (kind, url) = (kind.to_owned(), url.clone());
+    let work = move || {
+        text_of(&body, &kind).map(|(text, html)| match html {
+            true => readable(&text, &url),
+            false => (String::new(), text),
+        })
+    };
+    let text = tokio::task::spawn_blocking(work).await;
+    text.map_err(|_| crate::crash::internal_error())
+}
+
+/// The body as text and whether it is HTML; `None` for what is neither a page nor text.
+fn text_of(body: &[u8], kind: &str) -> Option<(String, bool)> {
+    let text = body_text(body, kind);
     let html = kind.contains("html") || (kind.is_empty() && looks_like_html(&text));
     let textual = html
         || kind.starts_with("text/")
@@ -258,68 +339,68 @@ async fn fetch_from(
         || kind.contains("javascript")
         || kind.is_empty()
         // Servers send source files and logs they do not know as bytes.
-        || (kind.starts_with("application/octet-stream") && plain_text(&body));
-    if !textual {
-        return Err(tf!(
-            "不支持的内容类型 {kind}：fetch_url 只读取网页和文本",
-            "Unsupported content type {kind}: fetch_url reads web pages and text only"
-        ));
-    }
-    let (title, text) = if html {
-        readable(&text, &final_url)
-    } else {
-        (String::new(), text)
-    };
-    let total = text.chars().count();
-    let page: String = text.chars().skip(start).take(PAGE_CHARS).collect();
-    let end = start + page.chars().count();
-    let mut output = json!({
-        "url": final_url.as_str(),
-        "content_type": kind,
-        "total_chars": total,
-        "text": page,
-    });
-    if !title.is_empty() {
-        output["title"] = json!(title);
-    }
-    if end < total {
-        output["next_start"] = json!(end);
-    }
-    if truncated_body {
-        output["note"] = json!(format!("The page was cut off after {} MiB.", most >> 20));
-    }
-    if let Some(timed_out) = cut_short {
-        output["note"] = json!(format!(
-            "The page stopped arriving after {} KiB ({}), so it ends early.",
-            body.len().div_ceil(1024),
-            if timed_out {
-                "the request timed out"
-            } else {
-                "the connection closed"
-            }
-        ));
-    }
-    Ok(output)
+        || (kind.starts_with("application/octet-stream") && plain_text(body));
+    textual.then_some((text, html))
 }
 
-/// One page of a document's text, from `start`, named by its file name.
-fn page_of(url: &str, kind: &str, name: &str, text: &str, start: usize) -> Value {
-    let total = text.chars().count();
-    let page: String = text.chars().skip(start).take(PAGE_CHARS).collect();
-    let end = start + page.chars().count();
-    let mut output = json!({
-        "url": url,
-        "content_type": kind,
-        "total_chars": total,
-        "text": page,
-    });
-    if !name.is_empty() {
-        output["title"] = json!(name);
+/// What is told of an answer that is an error: what its page says, `title` first, and
+/// what may get at the content instead.
+fn refusal(
+    status: reqwest::StatusCode,
+    title: &str,
+    text: &str,
+    url: &Url,
+    wait: Option<&str>,
+) -> String {
+    let line = |text: &str| -> String {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        line.chars().filter(|c| !c.is_control()).take(300).collect()
+    };
+    let (title, text) = (line(title), line(text));
+    let said = if text.contains(&title) {
+        text
+    } else if text.is_empty() {
+        title
+    } else {
+        format!("{title} · {text}")
+    };
+    let mut told = format!("HTTP {status}");
+    if !said.is_empty() {
+        told.push_str(": ");
+        told.push_str(&said);
     }
-    if end < total {
-        output["next_start"] = json!(end);
-    }
-    output
+    let next = match status.as_u16() {
+        401 => t!(
+            "这个页面要登录才能看，而 fetch_url 没有账号：换一个公开的来源，或请用户提供内容",
+            "The page needs a sign-in, and fetch_url has no account: read a public source, or ask the user for the content"
+        )
+        .to_owned(),
+        403 => t!(
+            "网站不让这样读取这个页面：用 web_search 找别的来源，或请用户提供内容",
+            "The site does not let the page be read this way: find another source with web_search, or ask the user for the content"
+        )
+        .to_owned(),
+        404 | 410 => {
+            let site = url.origin().ascii_serialization();
+            tf!(
+                "地址可能有误或已失效：从 {site} 找这个页面，或用 web_search 搜索",
+                "The address may be wrong or out of date: look for the page from {site}, or with web_search"
+            )
+        }
+        429 => match wait {
+            Some(wait) => tf!(
+                "请求太频繁：过一会儿再试（Retry-After: {wait}），或换一个来源",
+                "Too many requests: try again later (Retry-After: {wait}), or read another source"
+            ),
+            None => t!(
+                "请求太频繁：过一会儿再试，或换一个来源",
+                "Too many requests: try again later, or read another source"
+            )
+            .to_owned(),
+        },
+        _ => return told,
+    };
+    format!("{told}\n{next}")
 }
 
 /// Whether bytes of no named type read as UTF-8 text: no NUL byte and valid UTF-8 near
@@ -352,7 +433,7 @@ pub(crate) async fn read_page(network: &NetworkSettings, url: &str) -> Result<Pa
     Ok(Page {
         title: field("title"),
         url: field("url"),
-        text: field("text"),
+        text: field("content"),
         more: output.get("next_start").is_some(),
     })
 }

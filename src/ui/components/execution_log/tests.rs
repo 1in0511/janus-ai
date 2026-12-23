@@ -35,6 +35,15 @@ fn configured_thinking_and_tool_expansion_apply_without_removing_manual_controls
 }
 
 fn frame(context: &egui::Context, trace: &Trace, events: Vec<egui::Event>) -> egui::FullOutput {
+    frame_in(context, trace, true, events)
+}
+
+fn frame_in(
+    context: &egui::Context,
+    trace: &Trace,
+    latest: bool,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
     context.run(
         egui::RawInput {
             time: Some(context.input(|input| input.time) + 1. / 60.),
@@ -47,7 +56,8 @@ fn frame(context: &egui::Context, trace: &Trace, events: Vec<egui::Event>) -> eg
         },
         |context| {
             egui::CentralPanel::default().show(context, |ui| {
-                show(ui, trace.request, &trace.steps, &mut None);
+                let place = Place { latest, last: true };
+                show(ui, trace.request, &trace.steps, place, &mut None);
             });
         },
     )
@@ -249,9 +259,10 @@ fn the_group_summary_counts_in_words_and_skips_empty_counts() {
     let tool = step(StepKind::Tool);
     let model = step(StepKind::Model);
     assert_eq!(summary(&[tool.clone(), tool.clone()]), "2 次工具调用");
+    // What the model did in between shows in what it wrote and called.
     assert_eq!(
         summary(&[tool.clone(), model.clone(), model.clone()]),
-        "1 次工具调用，2 次模型响应"
+        "1 次工具调用"
     );
     // A step stopped before it finished is not counted as done.
     let mut stopped = tool.clone();
@@ -269,12 +280,5 @@ fn the_group_summary_counts_in_words_and_skips_empty_counts() {
         summary(&[tool.clone(), tool, model.clone(), model]),
     ];
     crate::i18n::english_on_this_thread(false);
-    assert_eq!(
-        english,
-        [
-            "1 tool call",
-            "1 tool call, 1 model response",
-            "2 tool calls, 2 model responses"
-        ]
-    );
+    assert_eq!(english, ["1 tool call", "1 tool call", "2 tool calls",]);
 }

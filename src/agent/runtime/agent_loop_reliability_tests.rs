@@ -47,6 +47,8 @@ fn drive_files_with(
     set_protocol(&mut settings, inference::Api::Chat);
     settings.model = "fixture".into();
     configure(&mut settings);
+    // As a request does before it starts.
+    tools.set_room(crate::agent::context::input_limit(&settings) / 4);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -397,21 +399,87 @@ fn a_model_that_takes_no_tools_says_what_a_workspace_chat_needs() {
     assert!(!error.contains("支持工具调用的模型"), "{error}");
 }
 
+/// What llama.cpp's server says of a request longer than the context it was started with:
+/// the type says it, and the numbers are beside the message.
+fn too_long_for(window: u32) -> String {
+    let sent = window * 2;
+    format!(
+        r#"400:{{"error":{{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error","n_prompt_tokens":{sent},"n_ctx":{window}}}}}"#
+    )
+}
+
 #[test]
-fn a_local_server_with_a_short_context_is_named_and_the_window_setting_shown() {
-    // llama.cpp's server: the type says it, the code is a number.
-    let refused = r#"400:{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error","n_prompt_tokens":9120,"n_ctx":4096}}"#;
-    let (result, _) = drive_with(
-        |_| {},
-        vec![refused.to_string()],
-        vec![Message::text(Role::User, "看看这个项目")],
-    );
+fn a_window_too_short_for_the_tools_is_named_once_the_server_has_said_it() {
+    let request = || vec![Message::text(Role::User, "看看这个项目")];
+    let script = vec![too_long_for(4_096)];
+    let (result, sent) = drive_with(window(131_072), script, request());
     let error = result.unwrap_err();
-    assert!(error.contains(inference::CONTEXT_LIMIT_TAG), "{error}");
     assert!(
-        error.contains("手动设置") && error.contains("上下文长度加载模型"),
+        error.contains("4096 token") && error.contains("上下文长度加载模型"),
         "{error}"
     );
+    assert_eq!(sent.len(), 1);
+}
+
+#[test]
+fn a_shorter_window_the_server_names_is_kept_to_from_then_on() {
+    // 128K is assumed; the server on this computer loaded the model with 16K.
+    let line = "a line that was read before, and is long enough to count for something\n";
+    let file: String = (0..1_200).map(|i| format!("{i:05} {line}")).collect();
+    let files = [("long.txt", file.as_str())];
+    let read = |from: usize| call("read_file", json!({"path":"long.txt","start_line":from}));
+    let mut service = None;
+    let (result, sent) = drive_files_with(
+        |settings| {
+            window(131_072)(settings);
+            service = Some(settings.connection.clone());
+        },
+        vec![
+            read(1),
+            read(200),
+            read(400),
+            read(600),
+            too_long_for(16_384),
+            read(800),
+            read(1_000),
+            answer("done"),
+        ],
+        vec![Message::text(Role::User, "read long.txt")],
+        &files,
+    );
+    assert_eq!(result.unwrap(), "done");
+    let sizes: Vec<usize> = sent
+        .iter()
+        .map(crate::agent::context::body_tokens)
+        .collect();
+    assert!(sizes[4] > 16_384, "{sizes:?}");
+    // The refused round went again within the window, and so did all after it.
+    for size in &sizes[5..] {
+        assert!(*size < 16_384, "{sizes:?}");
+    }
+    // Every request to the model goes by it, and so does the meter.
+    assert_eq!(service.unwrap().context_window(), 16_384);
+}
+
+#[test]
+fn files_attached_to_a_request_are_quoted_as_far_as_the_window_the_server_names_allows() {
+    let text = "a line of an attached file\n".repeat(6_000);
+    let mut message = Message::text(Role::User, "What is in it?");
+    message.attachments.push(Attachment {
+        name: "notes.md".into(),
+        media_type: "text/plain".into(),
+        byte_len: text.len() as u64,
+        data: Some(text.into_bytes().into()),
+        ..Default::default()
+    });
+    let script = vec![too_long_for(16_384), answer("Many lines.")];
+    let (result, sent) = drive_with(window(131_072), script, vec![message]);
+    assert_eq!(result.unwrap(), "Many lines.");
+    let sizes: Vec<usize> = sent
+        .iter()
+        .map(crate::agent::context::body_tokens)
+        .collect();
+    assert!(sizes[0] > 30_000 && sizes[1] < 16_384, "{sizes:?}");
 }
 
 #[test]
@@ -426,7 +494,7 @@ fn a_first_round_refused_as_too_long_goes_once_more_with_less_of_the_earlier_rep
         Message::text(Role::Assistant, long),
         Message::text(Role::User, "看看这个项目"),
     ];
-    let refused = r#"400:{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error","n_prompt_tokens":9120,"n_ctx":4096}}"#;
+    let refused = r#"400:{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error"}}"#;
     let (result, bodies) = drive_with(|_| {}, vec![refused.to_string(), answer("ok")], transcript);
     assert_eq!(result.unwrap(), "ok");
     assert_eq!(bodies.len(), 2);

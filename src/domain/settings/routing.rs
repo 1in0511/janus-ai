@@ -118,6 +118,19 @@ impl ModelService {
             .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
     }
 
+    /// Whether requests would be refused for want of a key: the provider's own address
+    /// takes none without one. A gateway or a server of one's own may.
+    pub(crate) fn lacks_key(&self) -> bool {
+        let address = self.base_url.trim().trim_end_matches('/');
+        let official =
+            address == self.provider.base_url() || Some(address) == self.provider.other_region();
+        official
+            && !self.provider.key_variables().is_empty()
+            && self.headers.trim().is_empty()
+            && self.key_now().is_empty()
+            && variables_known()
+    }
+
     /// The API key requests carry: the one typed in or, while the address is the
     /// provider's own, the one in the environment variable its own tools read. The
     /// first time, waits for the login shell's environment to be read.
@@ -211,6 +224,11 @@ pub(super) fn variable(name: &str, wait: bool) -> Option<String> {
             };
             login?.get(name).cloned()
         })
+}
+
+/// Whether every variable has been read: the login shell takes a moment after the start.
+fn variables_known() -> bool {
+    cfg!(test) || crate::platform::login::environment_if_read().is_some()
 }
 
 #[cfg(test)]

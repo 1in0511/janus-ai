@@ -304,6 +304,7 @@ pub(crate) fn show(ui: &mut egui::Ui, props: Conversation<'_>) -> Action {
                                                     traces,
                                                     streaming: busy
                                                         && position + 1 == chat.messages.len(),
+                                                    latest: position + 1 == chat.messages.len(),
                                                     // A match the find bar scrolls to must
                                                     // be drawn wherever it is.
                                                     cull: found.is_none(),
