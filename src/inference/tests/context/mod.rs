@@ -35,6 +35,38 @@ fn provider_overflow_is_returned_without_a_summary_request() {
 }
 
 #[test]
+fn a_workspace_chat_fits_a_window_nobody_names_in_claude_s_format() {
+    let reply = json!({"role":"assistant","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}).to_string();
+    // One each that takes a level, a switch and a level, and a budget.
+    for model in ["glm-5.4", "deepseek-v4-pro", "qwen3.7-plus"] {
+        let (mut settings, server) = scripted_service(vec![("200 OK", "application/json", &reply)]);
+        settings.base_url = settings.base_url.replace("/v1", "/anthropic");
+        settings.model = model.into();
+        let root = tempfile::tempdir().unwrap();
+        let workspace = crate::workspace::Workspace::open(root.path()).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let _cancel = spawn_chat(
+            settings,
+            vec![Message::text(Role::User, "What is in this folder?")],
+            Some(workspace),
+            1,
+            1,
+            Arc::new(move |event| {
+                let _ = sender.send(event);
+            }),
+        );
+        let error = loop {
+            match receiver.recv_timeout(Duration::from_secs(15)).unwrap() {
+                Event::Finished { error, .. } => break error,
+                _ => continue,
+            }
+        };
+        assert!(error.is_none(), "{model}: {error:?}");
+        assert_eq!(server.join().unwrap().len(), 1, "{model}");
+    }
+}
+
+#[test]
 fn near_limit_request_sends_original_messages_once() {
     let (mut settings, server) = service(
         "200 OK",

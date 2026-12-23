@@ -24,6 +24,14 @@ pub(crate) struct ModelService {
     /// How long a reply one of Anthropic's models may be asked for where no limit is set;
     /// none for the older ones, and once the service refused such a limit.
     pub most_output: Option<u32>,
+    /// Set once the service refused the limit it was asked for where none is set.
+    pub short_output: bool,
+    /// The model's context window, and whether the service, the catalog or the user says how
+    /// long it is, rather than Janus assuming one.
+    #[serde(skip)]
+    pub window: u32,
+    #[serde(skip)]
+    pub window_known: bool,
     /// Set once the service asked for the thinking behind every answer handed back to it.
     pub wants_thinking: bool,
     /// Set once the service refused to be asked for tool arguments as they are written.
@@ -33,6 +41,9 @@ pub(crate) struct ModelService {
     pub reasoning: BTreeMap<String, ReasoningEffort>,
     pub reasoning_profiles: BTreeMap<String, ReasoningProfile>,
 }
+/// The window a model nothing is known of is given in Settings, unless the user set another.
+const ASSUMED_WINDOW: u32 = 32_768;
+
 // Project only the active model and public options. Credentials belong to transport.
 impl From<&crate::domain::settings::ModelService> for ModelService {
     fn from(source: &crate::domain::settings::ModelService) -> Self {
@@ -51,6 +62,11 @@ impl From<&crate::domain::settings::ModelService> for ModelService {
                     claude_output(&source.model, listed.and_then(|context| context.output))
                 })
                 .flatten(),
+            short_output: false,
+            window: source.context_window(),
+            window_known: !source.auto_context_window
+                || source.detected_context().is_some()
+                || source.context_window() != ASSUMED_WINDOW,
             wants_thinking: false,
             whole_arguments: false,
             checks_schemas: false,
