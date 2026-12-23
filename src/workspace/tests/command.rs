@@ -973,7 +973,7 @@ fn a_command_that_ran_too_long_is_told_how_to_go_on() {
     let workspace = Workspace::open(&root).unwrap();
     let result = command(
         &workspace,
-        json!({"command":"echo begun; sleep 5","timeout_ms":300}),
+        json!({"command":"echo begun; sleep 30","timeout_ms":2000}),
     );
     let error = result["error"].as_str().unwrap();
     assert!(
@@ -1093,8 +1093,8 @@ fn outputs_are_not_kept_where_commands_could_read_them() {
 #[test]
 fn a_command_that_is_stopped_keeps_what_it_printed() {
     let (workspace, base) = keeping();
-    let script = "i=0; while [ $i -lt 20000 ]; do echo \"line $i\"; i=$((i+1)); done; printf 'not a whole line'; sleep 30";
-    let expected: String = (0..20_000).map(|n| format!("line {n}\n")).collect();
+    let script = "seq 20000; printf 'not a whole line'; sleep 30";
+    let expected: String = (1..=20_000).map(|n| format!("{n}\n")).collect();
     let expected = expected + "not a whole line";
     let all = |output: &mut outputs::Output| output.read(0, 1 << 20).unwrap().1;
     // By its own time limit.

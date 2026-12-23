@@ -327,7 +327,7 @@ fn a_background_process_keeps_all_it_prints() {
     let mut workspace = Workspace::open(&root).unwrap();
     workspace.outputs = Some(base.join("1"));
     let manager = TerminalManager::new(workspace.clone());
-    let script = "i=0; while [ $i -lt 20000 ]; do echo \"line $i\"; i=$((i+1)); if [ $i = 10000 ]; then echo 'the marker'; echo warned >&2; fi; done; printf end";
+    let script = "seq 20000; echo 'the marker'; echo warned >&2; seq 20001 40000; printf end";
     let started = call(&manager, "start_process", json!({"command":script}));
     let id = started["session_id"].as_str().unwrap();
     let ended = finished(&manager, id);
@@ -346,8 +346,8 @@ fn a_background_process_keeps_all_it_prints() {
     assert_eq!(ended.stderr, "");
     assert_eq!(open(&err).read(0, 100).unwrap().1, "warned\n");
     let mut output = open(&out);
-    let mut expected: String = (0..20_000).map(|n| format!("line {n}\n")).collect();
-    let middle = expected.find("line 10000\n").unwrap();
+    let mut expected: String = (1..=40_000).map(|n| format!("{n}\n")).collect();
+    let middle = expected.find("20001\n").unwrap();
     expected.insert_str(middle, "the marker\n");
     expected.push_str("end");
     assert!(output.read(0, 1 << 20).unwrap().1 == expected);
