@@ -17,6 +17,9 @@ pub use window::*;
 pub trait ItemCost {
     fn inline_tokens(&self) -> usize;
     fn folded_tokens(&self) -> usize;
+    /// What it adds to the folded part when it is put at the end of that: more than it
+    /// takes there once the part is laid out anew.
+    fn appended_tokens(&self) -> usize;
 }
 
 trait Policy {
@@ -35,15 +38,15 @@ trait Policy {
     fn boundary<T: ItemCost>(items: &[T], cut: usize, room: &Room) -> usize;
     /// What folding an item takes out of a frame.
     fn saving<T: ItemCost>(item: &T) -> usize;
-    /// The next cut, and what has been paid for stale items since the last fold.
-    fn plan<T: ItemCost>(
-        items: &[T],
-        cut: usize,
-        paid: u128,
-        room: &Room,
-        price: CachePrice,
-        cold: bool,
-    ) -> (usize, u128);
+    /// The next cut, while the service still holds the frame of `from`.
+    fn plan<T: ItemCost>(items: &[T], from: Cut, room: &Room, price: CachePrice) -> Cut;
+    /// How soon a round comes when the best are picked, the lowest first: by its age and
+    /// its size, both in doublings, and what the host adds for what it holds.
+    fn rank(age: usize, tokens: usize, handicap: i64) -> i64;
+    /// How often one has to be doubled to come to `n`, a hundredfold.
+    fn doublings(n: usize) -> i64;
+    /// The candidates that fit when they are tried in `order`.
+    fn pick(rounds: &[Candidate], order: &[usize], keep: usize, carry: usize) -> Vec<usize>;
     fn further(items: usize, cut: usize) -> usize;
     /// How many of the oldest lines go for the rest to fit.
     fn left_out(sizes: &[usize], room: usize) -> usize;

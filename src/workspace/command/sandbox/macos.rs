@@ -339,12 +339,15 @@ impl Drop for Runtime {
     }
 }
 
-/// Metal needs the Apple GPU user client even to enumerate the device. MPSGraph
-/// also creates an empty directory per process under Darwin's user temp directory,
-/// ignoring TMPDIR. Only allow mkdir there, never file access or removal.
+/// Metal needs the user client of the GPU even to enumerate the device: that of Apple's
+/// chips, or the one a virtual Mac has in its place. MPSGraph also creates an empty
+/// directory per process under Darwin's user temp directory, ignoring TMPDIR. Only allow
+/// mkdir there, never file access or removal.
 #[cfg(target_arch = "aarch64")]
 fn allow_metal(profile: &mut String) {
-    profile.push_str(r#" (allow iokit-open (iokit-user-client-class "AGXDeviceUserClient"))"#);
+    profile.push_str(
+        r#" (allow iokit-open (iokit-user-client-class "AGXDeviceUserClient" "AppleParavirtDeviceUserClient"))"#,
+    );
     let mut buf = [0u8; libc::PATH_MAX as usize];
     // SAFETY: confstr writes at most buf.len() bytes including the terminating NUL.
     let len = unsafe {

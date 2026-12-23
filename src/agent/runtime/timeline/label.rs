@@ -9,6 +9,9 @@ use serde_json::Value;
 const SUBJECT_CHARS: usize = 120;
 /// The longest account of what came of a call.
 const OUTCOME_CHARS: usize = 160;
+/// The files that a command's output or a listing names, in characters: where to look
+/// again is what the lines of folded calls are read for most.
+const FILES_CHARS: usize = 240;
 /// What a call brought that keeps applying (the user's answers, a skill, a folder's
 /// rules) stays in the line in full, up to this weight.
 const LASTING_BYTES: usize = 8 * 1024;
@@ -176,7 +179,7 @@ fn outcome(name: &str, args: &Value, result: &Value, output: &str) -> String {
     }
     let error = result.get("error").filter(|error| !error.is_null());
     if name == "run_command" && (result["exit_code"].is_i64() || result["timed_out"] == true) {
-        return command_outcome(result);
+        return command_outcome(args["command"].as_str().unwrap_or_default(), result);
     }
     if let Some(error) = error {
         let text = error
@@ -211,7 +214,7 @@ fn outcome(name: &str, args: &Value, result: &Value, output: &str) -> String {
                 .iter()
                 .filter_map(|e| e.as_str().or(e["path"].as_str()).or(e["name"].as_str()))
                 .collect();
-            let names = shorten(&names.join(", "), OUTCOME_CHARS);
+            let names = shorten(&names.join(", "), FILES_CHARS);
             if total == 0 {
                 "nothing".into()
             } else {
@@ -272,7 +275,7 @@ fn outcome(name: &str, args: &Value, result: &Value, output: &str) -> String {
 }
 
 /// How a command ended, and the line of its output that says most about it.
-fn command_outcome(result: &Value) -> String {
+fn command_outcome(command: &str, result: &Value) -> String {
     let text = |key: &str| result[key].as_str().unwrap_or_default();
     let (stdout, stderr) = (text("stdout"), text("stderr"));
     let code = result["exit_code"].as_i64();
@@ -317,7 +320,61 @@ fn command_outcome(result: &Value) -> String {
         line.push_str(": ");
         line.push_str(&shorten(&telling, OUTCOME_CHARS + 20));
     }
+    let named = files_named(&[stdout, stderr], |file| {
+        command.contains(file) || line.contains(file)
+    });
+    if !named.is_empty() {
+        line.push_str("; files: ");
+        line.push_str(&named);
+    }
     line
+}
+
+/// The files an output names that are not `known`, in its order: a word with a folder
+/// and an ending, as in `src/main.rs:12:5`, or a line that is nothing but a file's name.
+fn files_named(texts: &[&str], known: impl Fn(&str) -> bool) -> String {
+    let mut files: Vec<&str> = Vec::new();
+    let mut size = 0;
+    let mut more = 0;
+    for line in texts.iter().flat_map(|text| text.lines()) {
+        let line = line.trim();
+        let words = line.split(|c: char| c.is_whitespace() || "\"'`()[]{}<>,;:|=*".contains(c));
+        for word in words {
+            let word = word.trim_end_matches('.');
+            let name = word.rsplit(['/', '\\']).next().unwrap_or_default();
+            let folder = name.len() < word.len();
+            let ending = name.rsplit_once('.').is_some_and(|(stem, ending)| {
+                !stem.is_empty()
+                    && (1..=8).contains(&ending.len())
+                    && ending.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && ending.chars().all(|c| c.is_ascii_alphanumeric())
+            });
+            // What follows the colon of an address is no path on this computer.
+            if !ending
+                || word.starts_with("//")
+                || !(folder || word.len() == line.len())
+                || word.len() > SUBJECT_CHARS
+                || files.contains(&word)
+                || known(word)
+            {
+                continue;
+            }
+            if size + word.len() > FILES_CHARS {
+                more += 1;
+                if more > 999 {
+                    break;
+                }
+                continue;
+            }
+            size += word.len() + 2;
+            files.push(word);
+        }
+    }
+    let mut named = files.join(", ");
+    if more > 0 && !files.is_empty() {
+        named.push_str(", …");
+    }
+    named
 }
 
 /// Whether a line of a failed command's output names what went wrong.
@@ -390,7 +447,7 @@ fn places(result: &Value) -> (usize, String) {
             let first = lines.iter().take(4).cloned().collect::<Vec<_>>().join(",");
             place.push_str(&format!(":{first}{more}"));
         }
-        if i > 0 && shown.len() + place.len() > OUTCOME_CHARS {
+        if i > 0 && shown.len() + place.len() > FILES_CHARS {
             shown.push_str(&format!(" and {} more files", files.len() - i));
             break;
         }

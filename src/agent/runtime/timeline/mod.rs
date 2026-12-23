@@ -10,12 +10,16 @@
 //!
 //! The next frame only adds to this one, across requests as well, so that a service reads
 //! the rest from its prompt cache. The cut moves when `janus_context::Cut` finds that
-//! folding pays, when the frame would outgrow its budget, or when the cache is gone
-//! anyway. Nothing is lost by it: `recall` reads back or searches the whole list.
+//! folding pays, or when the frame would outgrow its budget. When the cache is gone,
+//! nothing has to stay where it was: then the frame shows the rounds most likely to be
+//! needed again (`worth`), those of long ago right after the folded part.
+//!
+//! Nothing is lost by a fold: `recall` reads back or searches the whole list.
 mod label;
 mod recall;
 mod section;
 mod shown;
+mod worth;
 
 pub(super) use recall::definition as recall_definition;
 
@@ -28,7 +32,9 @@ use crate::{
     },
     inference::{self, ToolCall},
 };
-use janus_context::{Cut, FrameBudget, ItemCost, KEPT_IMAGES, MAX_IMAGES, Room, weight};
+use janus_context::{
+    Candidate, Cut, FrameBudget, ItemCost, KEPT_IMAGES, MAX_IMAGES, Room, pick, weight,
+};
 use section::Section;
 use serde_json::Value;
 use std::{
@@ -41,7 +47,8 @@ use std::{
 /// The shortest a result of the newest round is clipped to when nothing else is left to
 /// fold.
 const MIN_CLIP_BYTES: usize = 256;
-/// Earlier requests shown in full with their replies; older ones are only indexed.
+/// Earlier requests shown in full with their replies; older ones are only indexed, unless
+/// a frame that is sent anew has room for them.
 const RECENT_REQUESTS: usize = 2;
 /// A request this short, such as "continue" or "yes, both", says little without what came
 /// before it. In bytes: a Chinese character says as much as three letters.
@@ -268,18 +275,57 @@ pub(super) struct Request {
     inline: usize,
     /// It is the one being worked on: it stays in full.
     current: bool,
+    earlier: Words,
+}
+
+/// What a request or a reply that is over takes: its text, and its share of a line in the
+/// index of those before the last few.
+#[derive(Clone, Copy)]
+struct Words {
+    text: usize,
+    line: usize,
+    listed: bool,
+}
+
+impl Words {
+    fn new(text: &str, line: usize) -> Self {
+        let text_tokens = estimate_tokens(text) + 8;
+        let line_tokens = estimate_tokens(&label::shorten(text, line)) + 8;
+        Self {
+            text: text_tokens,
+            line: line_tokens.min(text_tokens),
+            listed: false,
+        }
+    }
+
+    fn folded(self) -> usize {
+        if self.listed { self.line } else { self.text }
+    }
 }
 
 impl Request {
     fn earlier(index: usize, words: String, files: Vec<Attachment>) -> Self {
         let text = Self::with_files(index, &words, &files);
+        let earlier = Words::new(&text, section::REQUEST_CHARS);
         Self {
             index,
             words,
             files,
-            inline: estimate_tokens(&text) + 8,
+            inline: earlier.text,
             message: Message::text(Role::User, text),
             current: false,
+            earlier,
+        }
+    }
+
+    /// The one to work on, as it was prepared to be sent.
+    fn current(settings: &Settings, index: usize, asked: &Message, message: &Message) -> Self {
+        let body = inference::request_body(settings, std::slice::from_ref(message));
+        Self {
+            inline: body_tokens(&body),
+            message: message.clone(),
+            current: true,
+            ..Self::earlier(index, asked.content.clone(), asked.attachments.clone())
         }
     }
 
@@ -313,6 +359,7 @@ pub(super) struct Reply {
     /// The request it answers.
     pub request: usize,
     pub text: String,
+    words: Words,
 }
 
 pub(super) enum Item {
@@ -330,18 +377,26 @@ impl ItemCost for Item {
                 usize::MAX / 2
             }
             Item::Round(round) => *round.inline.get_or_init(|| round.measure()),
-            Item::Reply(reply) => estimate_tokens(&reply.text) + 8,
+            Item::Reply(reply) => reply.words.text,
         }
     }
 
     fn folded_tokens(&self) -> usize {
         match self {
             Item::Request(request) if request.current => request.inline,
-            Item::Request(request) => request.inline.min(estimate_tokens(&request.text()) + 8),
+            Item::Request(request) => request.earlier.folded().min(request.inline),
             Item::Round(round) => *round
                 .folded
                 .get_or_init(|| round.lines().map(|line| estimate_tokens(&line) + 1).sum()),
-            Item::Reply(reply) => estimate_tokens(&reply.text) + 8,
+            Item::Reply(reply) => reply.words.folded(),
+        }
+    }
+
+    fn appended_tokens(&self) -> usize {
+        match self {
+            Item::Request(request) if !request.current => request.earlier.text,
+            Item::Reply(reply) => reply.words.text,
+            _ => self.folded_tokens(),
         }
     }
 }
@@ -374,10 +429,11 @@ impl Item {
 /// goes on from the same bytes.
 pub(in crate::agent) struct Memory {
     /// The identities of the items it knew, and those it showed in full as they were
-    /// sent.
+    /// sent, with their places.
     known: Vec<u64>,
-    live: Vec<Item>,
+    live: Vec<(usize, Item)>,
     cut: Cut,
+    aside: Vec<usize>,
     section: Section,
     /// The connection, the system text and the tools the frames began with.
     head: u64,
@@ -391,6 +447,8 @@ pub(super) struct Timeline {
     /// Where the current request starts.
     own: usize,
     cut: Cut,
+    /// Rounds before the cut that are shown in full all the same, after the folded part.
+    aside: Vec<usize>,
     section: Section,
     /// Rounds and calls so far, which number the next ones.
     rounds: usize,
@@ -443,6 +501,7 @@ impl Timeline {
             items: Vec::new(),
             own: 0,
             cut: Cut::default(),
+            aside: Vec::new(),
             section: Section::default(),
             rounds: 0,
             calls: 0,
@@ -462,19 +521,20 @@ impl Timeline {
             timeline.record(message, share);
         }
         timeline.own = timeline.items.len();
+        let index = timeline.requests();
         let asked = transcript.get(last).unwrap_or(current);
-        timeline.items.push(Item::Request(Request {
-            index: timeline.requests(),
-            words: asked.content.clone(),
-            files: asked.attachments.clone(),
-            message: current.clone(),
-            inline: body_tokens(&inference::request_body(
-                settings,
-                std::slice::from_ref(current),
-            )),
-            current: true,
-        }));
+        timeline.items.push(Item::Request(Request::current(
+            settings, index, asked, current,
+        )));
         timeline.resume(memory);
+        for item in &mut timeline.items {
+            let listed = |request: usize| request + RECENT_REQUESTS < index;
+            match item {
+                Item::Request(request) => request.earlier.listed = listed(request.index),
+                Item::Reply(reply) => reply.words.listed = listed(reply.request),
+                Item::Round(_) => {}
+            }
+        }
         Ok(timeline)
     }
 
@@ -512,10 +572,10 @@ impl Timeline {
                 self.push(Round::new(self.rounds, turn, exchanges));
             }
             (Role::Assistant, None) => {
-                let request = self.requests().saturating_sub(1);
                 self.items.push(Item::Reply(Reply {
-                    request,
+                    request: self.requests().saturating_sub(1),
                     text: message.content.clone(),
+                    words: Words::new(&message.content, section::REPLY_CHARS[0]),
                 }));
             }
         }
@@ -531,17 +591,17 @@ impl Timeline {
                 .zip(&memory.known)
                 .take_while(|(item, known)| item.identity() == **known)
                 .count();
-            let from = memory.cut.at;
-            for (i, mut item) in memory.live.into_iter().enumerate() {
+            for (i, mut item) in memory.live {
                 if let Item::Request(request) = &mut item {
                     request.current = false;
                 }
-                if from + i < same.min(self.own) {
-                    self.items[from + i] = item;
+                if i < same.min(self.own) {
+                    self.items[i] = item;
                 }
             }
-            if memory.head == self.head && same >= from.max(1) {
+            if memory.head == self.head && same >= memory.cut.at.max(1) {
                 self.cut = memory.cut;
+                self.aside = memory.aside;
                 self.section = memory.section;
                 self.sent = memory.sent;
                 self.fresh = false;
@@ -604,12 +664,12 @@ impl Timeline {
             + self.section.tokens()
     }
 
-    /// What the requests and replies in view take beside that.
+    /// What the requests and replies in view take beside that, however much is folded.
     fn words(&self) -> usize {
         self.items[self.cut.at..]
             .iter()
             .filter(|item| !matches!(item, Item::Round(_)))
-            .map(ItemCost::inline_tokens)
+            .map(ItemCost::folded_tokens)
             .sum()
     }
 
@@ -628,37 +688,100 @@ impl Timeline {
         let fixed = self.fixed();
         let newest = self.items.last().map_or(0, ItemCost::inline_tokens);
         let words = fixed + self.words();
-        let keep = estimated(self.limits.keep(counted(words), counted(newest)));
-        let room = Room {
-            fixed,
-            budget: estimated(self.limits.total(counted(words))),
-            keep,
-            carry: match (self.related, cold) {
-                (true, _) => keep,
-                (false, true) => keep / 4,
-                (false, false) => keep / 8,
-            },
-            own: self.own,
-        };
-        let next = self.cut.plan(&self.items, room, cache.price, cold);
-        if next.at != self.cut.at || self.fresh {
-            self.fold(next.at, cold);
+        if cold {
+            let keep = estimated(self.limits.pick(counted(words), counted(newest)));
+            self.lay_out_anew(keep, if self.related { keep } else { keep / 4 });
+        } else {
+            let keep = estimated(self.limits.keep(counted(words), counted(newest)));
+            let room = Room {
+                fixed,
+                budget: estimated(self.limits.total(counted(words))),
+                keep,
+                carry: if self.related { keep } else { keep / 8 },
+                own: self.own,
+                spare: self.section.spare(self.limits),
+                relaid: self.section.relaid(self.limits),
+            };
+            let next = self.cut.plan(&self.items, room, cache.price);
+            self.move_to(next);
         }
-        self.cut = next;
-        self.fresh = false;
         self.drop_pictures();
     }
 
-    /// Folds the items before `at`. With `anew`, nothing of the last frame has to stay as
-    /// it was.
-    fn fold(&mut self, at: usize, anew: bool) {
-        let from = self.cut.at;
-        if anew || self.section.is_full(&self.items[from..at], self.limits) {
-            self.section = Section::lay_out(&self.items, at, self.own, self.limits);
+    /// Builds a frame of which the service holds nothing: the rounds most likely to be
+    /// needed again in full, `keep` tokens of them and of those of earlier requests
+    /// `carry`, and the last exchanges as they were. Everything else is folded.
+    fn lay_out_anew(&mut self, keep: usize, carry: usize) {
+        let last = self.items.len().saturating_sub(1);
+        let mut places = Vec::new();
+        let mut rounds = Vec::new();
+        for (i, item) in self.items[..last].iter().enumerate() {
+            if let Item::Round(round) = item {
+                places.push(i);
+                rounds.push(round);
+            }
+        }
+        // What came after each item.
+        let mut ages = vec![0usize; self.items.len()];
+        for i in (0..last).rev() {
+            ages[i] = ages[i + 1].saturating_add(self.items[i + 1].inline_tokens());
+        }
+        let candidates: Vec<Candidate> = places
+            .iter()
+            .zip(worth::handicaps(&rounds))
+            .map(|(&i, handicap)| Candidate {
+                tokens: self.items[i].inline_tokens(),
+                age: ages[i],
+                handicap,
+                earlier: i < self.own,
+            })
+            .collect();
+        let picked: Vec<usize> = pick(&candidates, keep, carry)
+            .into_iter()
+            .map(|n| places[n])
+            .collect();
+        // What follows the last item that is folded stays where it was.
+        let texts = Section::texts_from(&self.items, self.own, self.limits);
+        let stays = |i: usize| match &self.items[i] {
+            Item::Request(request) => request.index >= texts,
+            Item::Reply(reply) => reply.request >= texts,
+            Item::Round(_) => picked.binary_search(&i).is_ok(),
+        };
+        let at = (0..last).rev().find(|&i| !stays(i)).map_or(0, |i| i + 1);
+        self.section = Section::lay_out(&self.items, at, self.own, self.limits, texts);
+        self.aside = picked.into_iter().take_while(|&i| i < at).collect();
+        let aside = self.aside.iter().map(|&i| self.items[i].inline_tokens());
+        self.cut = Cut::with_aside(at, aside.sum());
+        self.fresh = false;
+    }
+
+    /// Goes on from a frame the service holds.
+    fn move_to(&mut self, next: Cut) {
+        let (from, at) = (self.cut.at, next.at);
+        if next.aside == 0 {
+            self.aside.clear();
+        }
+        self.cut = next;
+        if at == from {
+            return;
+        }
+        let added: usize = self.items[from..at]
+            .iter()
+            .map(ItemCost::appended_tokens)
+            .sum();
+        if added > self.section.spare(self.limits) {
+            let texts = self.requests().saturating_sub(1 + RECENT_REQUESTS);
+            self.section = Section::lay_out(&self.items, at, self.own, self.limits, texts);
         } else {
             self.section
                 .extend(&self.items, from, at, self.own, self.limits);
         }
+    }
+
+    /// The items a frame shows in full, by place.
+    fn in_full(&self) -> impl DoubleEndedIterator<Item = usize> + use<> {
+        let aside = self.aside.clone();
+        aside.into_iter().chain(self.cut.at..self.items.len())
     }
 
     /// Only the latest pictures are sent again with each round, those of the newest first
@@ -668,14 +791,16 @@ impl Timeline {
             Item::Round(round) => round.exchanges.iter().filter(|e| e.picture_sent()).count(),
             _ => 0,
         };
-        let all: usize = self.items[self.cut.at..].iter().map(sent).sum();
+        let all: usize = self.in_full().map(|i| sent(&self.items[i])).sum();
         if all <= MAX_IMAGES {
             return;
         }
         let newest = self.items.last().map_or(0, sent);
         let mut out = all - newest.clamp(KEPT_IMAGES, MAX_IMAGES);
-        for item in &mut self.items[self.cut.at..] {
-            let Item::Round(round) = item else { continue };
+        for i in self.in_full() {
+            let Item::Round(round) = &mut self.items[i] else {
+                continue;
+            };
             for exchange in round
                 .exchanges
                 .iter_mut()
@@ -696,8 +821,7 @@ impl Timeline {
     /// refusal. False once there is nothing left to shorten.
     pub(super) fn tighten(&mut self) -> bool {
         if let Some(next) = self.cut.further(self.items.len()) {
-            self.fold(next.at, false);
-            self.cut = next;
+            self.move_to(next);
             return true;
         }
         if self
@@ -723,8 +847,12 @@ impl Timeline {
             marks.push(messages.len() - 1);
         }
         messages.extend(self.section.ledger().cloned());
-        for (i, item) in self.items[self.cut.at..].iter().enumerate() {
-            let newest = self.cut.at + i + 1 == self.items.len();
+        if !self.aside.is_empty() {
+            messages.push(Message::text(Role::User, section::ASIDE));
+        }
+        for i in self.in_full() {
+            let newest = i + 1 == self.items.len();
+            let item = &self.items[i];
             if newest && matches!(item, Item::Round(_)) && messages.len() > self.system.len() {
                 marks.push(messages.len() - 1);
             }
@@ -752,8 +880,11 @@ impl Timeline {
     pub(super) fn remember(self) -> Memory {
         Memory {
             known: self.items.iter().map(Item::identity).collect(),
-            live: self.items.into_iter().skip(self.cut.at).collect(),
+            live: (self.items.into_iter().enumerate())
+                .filter(|(i, _)| *i >= self.cut.at || self.aside.contains(i))
+                .collect(),
             cut: self.cut,
+            aside: self.aside,
             section: self.section,
             head: self.head,
             sent: self.sent,

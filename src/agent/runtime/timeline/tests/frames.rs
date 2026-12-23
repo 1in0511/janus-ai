@@ -156,6 +156,152 @@ fn a_new_task_lets_go_of_the_last_one_and_a_related_one_keeps_it() {
     }
 }
 
+/// The files whose content a frame shows, in the order it does.
+fn files_shown(frame: &[String]) -> Vec<String> {
+    let text = frame.concat();
+    text.match_indices("1: src/")
+        .map(|(at, _)| {
+            let name = &text[at + "1: src/".len()..];
+            name.split(' ').next().unwrap().to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn a_frame_sent_anew_shows_the_rounds_most_likely_to_be_needed() {
+    let chat = [user(
+        "find out where the parser of this project drops the comments",
+    )];
+    let glob = |i: usize| {
+        let found: Vec<String> = (0..40).map(|n| format!("lib/d{i}/m{n}.rs")).collect();
+        let arguments = json!({"pattern": format!("lib/d{i}/**")});
+        recorded(
+            "",
+            &[("glob_files", arguments, json!({"paths": found}).to_string())],
+        )
+    };
+    // A list of files, a long file, the same file again, then more than fits.
+    let mut rounds = vec![glob(0)];
+    rounds.push(recorded("", &[read("src/again.rs", 12_000)]));
+    rounds.push(recorded("", &[read("src/again.rs", 12_000)]));
+    rounds.extend(reads(0..60, 8_000));
+    let mut first = opened(&chat, 160_000, None);
+    let warm = worked(&mut first, &rounds, CLAUDE);
+    let shown = files_shown(warm.last().unwrap());
+    let latest =
+        |count: usize| -> Vec<String> { (60 - count..60).map(|i| format!("f{i}.rs")).collect() };
+    // While the service holds the last frame, the latest are in view.
+    assert!(shown.len() < 60);
+    assert_eq!(shown, latest(shown.len()));
+
+    let ended = then(&chat, &rounds, "In lex.rs.", "continue");
+    let paused = |mut memory: Memory| {
+        memory.sent = None;
+        memory
+    };
+    let mut second = opened(&ended, 160_000, Some(paused(first.remember())));
+    let more = reads(70..74, 400);
+    let frames = worked(&mut second, &more, CLAUDE);
+    let text = frames[0].concat();
+    // The list, folded long ago, is worth more than most of the files.
+    assert_eq!(text.matches(section::ASIDE).count(), 1, "{text}");
+    assert_eq!(text.matches("lib/d0/m39.rs").count(), 1, "{text}");
+    let shown = files_shown(&frames[0]);
+    assert!((6..=8).contains(&shown.len()), "{shown:?}");
+    assert_eq!(shown, latest(shown.len()));
+    // What is not shown is a line, so is what is shown out of its place.
+    for i in 0..63 - shown.len() {
+        assert!(text.contains(&format!("[tool:{i}]")), "tool:{i} in {text}");
+    }
+    // The list comes after the folded part and before the files, as it happened.
+    let place = |what: &str| frames[0].iter().position(|m| m.contains(what)).unwrap();
+    assert!(place("[tool:3]") < place(section::ASIDE));
+    assert!(place(section::ASIDE) < place("m39.rs"));
+    assert!(place("m39.rs") < place("1: src/f"));
+    // From there on each frame adds to the last one again.
+    for pair in frames.windows(2) {
+        assert_eq!(shared(&pair[0], &pair[1]), pair[0].len());
+    }
+
+    // The next request goes on from it, with what it shows out of its place.
+    let mut later = then(&ended, &more, "In lex.rs, line 9.", "and why?");
+    let mut third = opened(&later, 160_000, Some(second.remember()));
+    let next = worked(&mut third, &[], CLAUDE);
+    let last = frames.last().unwrap();
+    assert_eq!(shared(last, &next[0]), last.len());
+    // The list goes when newer rounds need the room, with the next fold.
+    let much = reads(80..140, 8_000);
+    let long = worked(&mut third, &much, CLAUDE);
+    let end = long.last().unwrap().concat();
+    assert!(!end.contains(section::ASIDE) && !end.contains("m39.rs"));
+    let folds = (long.windows(2))
+        .filter(|pair| shared(&pair[0], &pair[1]) < pair[0].len())
+        .count();
+    assert!((1..4).contains(&folds), "{folds}");
+
+    // After another pause a short talk is shown as it was: nothing of it is folded.
+    let short = [
+        user("read a file"),
+        glob(1),
+        assistant("Read."),
+        user("go on"),
+    ];
+    let frame = worked(&mut opened(&short, 160_000, None), &[], CLAUDE).remove(0);
+    assert_eq!(frame.len(), 1 + 1 + 2 + 1 + 1, "{frame:#?}");
+    // A frame too long after all lets go of them first.
+    later.truncate(ended.len());
+    let mut tight = opened(&later, 160_000, None);
+    worked(&mut tight, &[], CLAUDE);
+    assert!(!tight.aside.is_empty());
+    let cut = tight.cut.at;
+    assert!(tight.tighten());
+    assert!(tight.aside.is_empty() && tight.cut.at == cut);
+}
+
+#[test]
+fn what_a_round_was_about_tells_how_soon_it_is_needed_again() {
+    let part = |path: &str, from: usize, lines: usize| {
+        (
+            "read_file",
+            json!({"path": path}),
+            json!({"content": vec!["x"; lines].join("\n"), "start_line": from, "total_lines": 900})
+                .to_string(),
+        )
+    };
+    let other = |i: usize| ("run_command", json!({"command": i}), "{}".to_owned());
+    let mut chat = vec![user("compare the parts of the parser with each other")];
+    let calls = [
+        vec![part("a.rs", 1, 100)],
+        vec![part("a.rs", 60, 100)],
+        vec![part("./a.rs", 100, 40), other(0)],
+        vec![("search_files", json!({"pattern": "x"}), "{}".to_owned())],
+        vec![("edit_file", json!({"path": "b.rs"}), "{}".to_owned())],
+        vec![("mcp_tool", json!({"path": 5}), "not json".to_owned())],
+    ];
+    chat.extend(calls.iter().map(|calls| recorded("", calls)));
+    chat.push(user("next"));
+    let handicaps = |chat: &[Message]| {
+        let timeline = opened(chat, 160_000, None);
+        let rounds: Vec<&Round> = (timeline.items.iter())
+            .filter_map(|item| match item {
+                Item::Round(round) => Some(round),
+                _ => None,
+            })
+            .collect();
+        worth::handicaps(&rounds)
+    };
+    // Lines 60 to 100 are less than half of what the first call showed; lines 100 to 140
+    // less than half of the second. All of these files are at hand.
+    assert_eq!(handicaps(&chat), [-35, -35, -35, -500, -135, 0]);
+    // One more look at most of the second part, and eight rounds later on something else.
+    chat.pop();
+    chat.push(recorded("", &[part("a.rs", 50, 60)]));
+    chat.extend((0..8).map(|i| recorded("", &[other(i)])));
+    chat.push(user("next"));
+    let later = handicaps(&chat);
+    assert_eq!(later[..7], [750, 750, 0, -500, 0, 0, 100]);
+}
+
 #[test]
 fn folding_only_adds_to_the_folded_part_and_pays_for_itself() {
     let chat = [user(
@@ -301,6 +447,7 @@ fn only_the_latest_pictures_are_sent_and_dropping_them_is_rare() {
     for i in 0..12 {
         timeline.plan(1., CLAUDE);
         let (messages, _) = timeline.messages();
+        timeline.sending();
         let sent = messages.iter().map(|m| m.attachments.len()).sum::<usize>();
         assert!(sent <= MAX_IMAGES, "{sent}");
         assert!(sent >= i.min(KEPT_IMAGES), "{sent} of {i}");
@@ -337,7 +484,7 @@ fn only_the_latest_pictures_are_sent_and_dropping_them_is_rare() {
     );
     // Kept for the next request, they take no memory once they are not sent.
     let held = timeline.remember();
-    let data = held.live.iter().filter_map(|item| match item {
+    let data = held.live.iter().filter_map(|(_, item)| match item {
         Item::Round(round) => round.exchanges[0].image.as_ref(),
         _ => None,
     });
@@ -390,7 +537,8 @@ fn a_frame_gets_shorter_step_by_step_until_nothing_is_left_to_shorten() {
 fn all_folded(chat: &[Message], input: usize) -> String {
     let mut timeline = opened(chat, input, None);
     let own = timeline.own;
-    timeline.section = Section::lay_out(&timeline.items, own, own, timeline.limits);
+    let texts = timeline.requests().saturating_sub(1 + RECENT_REQUESTS);
+    timeline.section = Section::lay_out(&timeline.items, own, own, timeline.limits, texts);
     timeline.cut = Cut::new(own);
     let (messages, _) = timeline.messages();
     let texts: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
@@ -404,7 +552,7 @@ fn the_latest_requests_stay_in_full_and_older_ones_become_an_index() {
         recorded("", &[read("a.rs", 5), read("b.rs", 5)]),
         assistant(&format!(
             "Renamed it in two files. {} OLDEST_END",
-            "r".repeat(200)
+            "r".repeat(400)
         )),
         user("OLD_REQUEST that failed"),
         recorded("", &[read("c.rs", 5)]),
@@ -441,6 +589,61 @@ fn the_latest_requests_stay_in_full_and_older_ones_become_an_index() {
     );
 }
 
+/// `count` questions with an answer of `words` words each, then `next`.
+fn answered(count: usize, words: usize, next: &str) -> Vec<Message> {
+    let mut chat = Vec::new();
+    for i in 0..count {
+        chat.push(user(&format!("QUESTION_{i} about part {i} of it")));
+        let answer = format!("ANSWER_{i} {}END_{i}", "word ".repeat(words));
+        chat.push(assistant(&answer));
+    }
+    chat.push(user(next));
+    chat
+}
+
+#[test]
+fn old_answers_become_index_lines_when_nothing_is_held_of_them() {
+    let next = "Write everything we found out so far down in a new document.";
+    let chat = answered(40, 600, next);
+    let mut timeline = opened(&chat, 200_000, None);
+    let first = worked(&mut timeline, &[], CLAUDE).pop().unwrap();
+    let all = first.concat();
+    for i in 0..40 {
+        assert!(all.contains(&format!("QUESTION_{i} about")), "{i}: {all}");
+        assert!(all.contains(&format!("ANSWER_{i} ")), "{i}: {all}");
+    }
+    assert!(!all.contains("END_0") && !all.contains("END_20"), "{all}");
+    // The latest are what a request most likely means.
+    assert!(all.contains("END_38") && all.contains("END_39"), "{all}");
+    let full: usize = chat.iter().map(|m| m.content.len()).sum();
+    assert!(all.len() < full / 2, "{} of {full}", all.len());
+    // What was shortened is still there.
+    let answer = read_all(&timeline, "request:0", 4096);
+    assert!(answer.contains("ANSWER_0") && answer.contains("END_0"));
+    // From then on requests only add to what the service holds.
+    let chat = then(
+        &chat,
+        &[],
+        "Written.",
+        "And now shorten its second part a little.",
+    );
+    let mut timeline = opened(&chat, 200_000, Some(timeline.remember()));
+    let second = worked(&mut timeline, &[], CLAUDE).pop().unwrap();
+    assert_eq!(shared(&first, &second), first.len());
+}
+
+#[test]
+fn replies_in_the_index_get_shorter_as_it_fills() {
+    let shown = |count| {
+        let chat = answered(count, 600, "What does the last one mean for the first one?");
+        let frame = all_folded(&chat, 100_000);
+        let line = frame.lines().find(|line| line.starts_with("[request:0]"));
+        line.unwrap().matches("word").count()
+    };
+    assert!((60..=64).contains(&shown(4)), "{}", shown(4));
+    assert!((28..=32).contains(&shown(100)), "{}", shown(100));
+}
+
 #[test]
 fn a_request_the_cut_falls_into_is_not_yet_past() {
     let chat = [
@@ -455,7 +658,7 @@ fn a_request_the_cut_falls_into_is_not_yet_past() {
         user("now look at the documentation of the whole project"),
     ];
     let mut timeline = opened(&chat, 100_000, None);
-    timeline.section = Section::lay_out(&timeline.items, 2, timeline.own, timeline.limits);
+    timeline.section = Section::lay_out(&timeline.items, 2, timeline.own, timeline.limits, 1);
     timeline.cut = Cut::new(2);
     let (messages, _) = timeline.messages();
     let frame = encoded(&messages).concat();
@@ -631,10 +834,19 @@ fn whatever_the_conversation_every_frame_holds_what_it_must() {
                 timeline.plan(1., cache);
                 let (messages, marks) = timeline.messages();
                 timeline.sending();
-                assert!(timeline.cut.at >= cut, "case {case}: the cut went back");
+                // Only a frame that is sent anew may show again what was folded.
+                assert!(
+                    timeline.cut.at >= cut || cache.lifetime.is_zero(),
+                    "case {case}: the cut went back"
+                );
                 cut = timeline.cut.at;
                 assert!(marks.iter().all(|&at| at + 1 < messages.len()));
                 assert!(marks.len() <= 2);
+                // Shown out of its place is only what is folded, and counted as such.
+                let aside = timeline.aside.iter();
+                let tokens: usize = aside.map(|&i| timeline.items[i].inline_tokens()).sum();
+                assert_eq!(timeline.cut.aside, tokens);
+                assert!(timeline.aside.is_sorted() && timeline.aside.iter().all(|&i| i < cut));
                 let text = messages
                     .iter()
                     .map(|m| m.content.as_str())
