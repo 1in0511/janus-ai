@@ -1,4 +1,4 @@
-use crate::domain::tool::ToolBehavior;
+use crate::domain::tool::{ToolBehavior, ToolIcon};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
@@ -55,6 +55,28 @@ pub(crate) fn definitions() -> Vec<Value> {
 pub(crate) fn behavior(name: &str) -> Option<ToolBehavior> {
     if let Some(behavior) = crate::agent::mcp::behavior(name) {
         return Some(behavior);
+    }
+    // Offered by the loop and by the workspace's knowledge, not by the catalog.
+    let own = |label: &str, subject: &str, icon| ToolBehavior {
+        label_template: Some(label.into()),
+        subject: Some(subject.into()),
+        icon,
+        ..Default::default()
+    };
+    match name {
+        "recall" => {
+            let label = t!("回看 {{/ref}}", "Look back {{/ref}}");
+            return Some(own(label, "query", ToolIcon::Document));
+        }
+        "load_skill" => {
+            let label = t!("读取技能", "Read skill");
+            return Some(own(label, "name", ToolIcon::Sparkle));
+        }
+        "load_project_instructions" => {
+            let label = t!("读取规则", "Read rules");
+            return Some(own(label, "path", ToolIcon::Document));
+        }
+        _ => {}
     }
     get(name).map(|tool| {
         if crate::i18n::english() {

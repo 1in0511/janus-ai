@@ -96,6 +96,7 @@ fn frame(
                                 message: &chat.messages[1],
                                 traces: &chat.traces.iter().collect::<Vec<_>>(),
                                 streaming,
+                                latest: true,
                                 cull: false,
                                 busy: streaming,
                                 undoable: false,
@@ -235,15 +236,23 @@ fn pending_and_invalid_positions_keep_all_text_and_actions_without_splitting_utf
     }
     let traces = [&chat.traces[0]];
     let result = parts(&chat.messages[1].content, &traces);
-    assert!(
-        matches!(&result[0], Part::Actions { steps, .. } if steps.len() == chat.traces[0].steps.len())
-    );
+    // All but the first call to the model, which has nothing to say.
+    let end = chat.traces[0].steps.len();
+    assert!(matches!(&result[0], Part::Actions { steps, .. } if *steps == (1..end)));
     assert!(
         matches!(&result[1], Part::Text(range) if *range == (0..chat.messages[1].content.len()))
     );
-    chat.traces[0].steps[0].text_offset = Some(1);
-    chat.traces[0].steps[1].text_offset = Some(usize::MAX);
+    chat.traces[0].steps[1].text_offset = Some(1);
+    chat.traces[0].steps[2].text_offset = Some(usize::MAX);
     let traces = [&chat.traces[0]];
+    let result = parts(&chat.messages[1].content, &traces);
+    assert!(
+        result
+            .iter()
+            .filter(|part| matches!(part, Part::Actions { .. }))
+            .count()
+            > 1
+    );
     let text: String = parts(&chat.messages[1].content, &traces)
         .iter()
         .filter_map(|part| match part {
@@ -252,6 +261,55 @@ fn pending_and_invalid_positions_keep_all_text_and_actions_without_splitting_utf
         })
         .collect();
     assert_eq!(text, chat.messages[1].content);
+}
+
+#[test]
+fn a_call_to_the_model_has_a_line_only_while_it_is_waited_for_or_when_it_failed() {
+    let model = |status, detail: &str| {
+        let mut step = Step::new("model:1".into(), StepKind::Model, "模型决策".into());
+        step.detail = detail.into();
+        if status != StepStatus::Running {
+            step.finish(status, detail);
+        }
+        step
+    };
+    let shown = |text: &str, steps: Vec<Step>| {
+        let trace = Trace {
+            message: 1,
+            request: 1,
+            steps,
+        };
+        let parts = parts(text, &[&trace]);
+        parts
+            .iter()
+            .filter(|part| matches!(part, Part::Actions { .. }))
+            .count()
+    };
+    let waiting = model(StepStatus::Running, "等待模型服务响应");
+    let read = tool(
+        "read",
+        "读取文件 · a.rs",
+        serde_json::json!({"path":"a.rs"}),
+    );
+    assert_eq!(shown("", vec![waiting.clone()]), 1);
+    // Once it says or does something, that is what the reader sees.
+    assert_eq!(shown("I will read", vec![waiting.clone()]), 0);
+    assert_eq!(shown("", vec![waiting.clone(), read.clone()]), 1);
+    assert_eq!(
+        shown("", vec![model(StepStatus::Completed, "模型已完成回复")]),
+        0
+    );
+    assert_eq!(shown("", vec![model(StepStatus::Stopped, "执行已停止")]), 0);
+    assert_eq!(shown("", vec![model(StepStatus::Failed, "连接中断")]), 1);
+    // Text goes on over a call that has no line: a reply cut off and continued reads as one.
+    let mut again = model(StepStatus::Completed, "模型已完成回复");
+    again.text_offset = Some(4);
+    let trace = Trace {
+        message: 1,
+        request: 2,
+        steps: vec![again],
+    };
+    assert!(matches!(&parts("one two", &[&trace])[..], [Part::Text(range)] if *range == (0..7)));
 }
 
 #[test]

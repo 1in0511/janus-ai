@@ -90,7 +90,7 @@ fn expanded_file_chips_wrap_without_overlapping_or_covering_following_content() 
         assert_eq!(chips.len(), 8);
         for (index, chip) in chips.iter().enumerate() {
             assert!(chip.width() > 0.);
-            assert!(chip.left() >= 8. && chip.right() <= 8. + width.min(theme::TOOL_CHIPS_WIDTH));
+            assert!(chip.left() >= 8. && chip.right() <= 8. + width);
             for other in &chips[index + 1..] {
                 assert!(
                     !chip.intersects(*other),

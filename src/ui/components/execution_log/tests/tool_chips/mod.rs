@@ -1,6 +1,7 @@
 mod diffs;
 mod interactions;
 mod progress;
+mod runs;
 
 use super::*;
 use crate::domain::changes::FileChange;

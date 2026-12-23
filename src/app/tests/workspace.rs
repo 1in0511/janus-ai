@@ -177,8 +177,11 @@ fn execution_steps_remain_visible_after_stop_and_reload_and_reset_on_edit() {
         .collect();
     assert!(labels.contains(&"写入 1 行"));
     assert!(labels.contains(&"icon.svg"));
-    assert!(labels.contains(&"1 次工具调用，2 次模型响应"));
-    assert!(labels.contains(&"执行已停止"));
+    // A single call is a line of its own, which ends with the lines it changed.
+    assert!(labels.contains(&"+1−1"));
+    assert!(!labels.iter().any(|label| label.contains("工具调用")));
+    assert!(!labels.iter().any(|label| label.contains("模型响应")));
+    assert!(labels.contains(&"已停止"));
     let position = output
         .shapes
         .iter()

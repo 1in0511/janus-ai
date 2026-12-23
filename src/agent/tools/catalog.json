@@ -169,12 +169,12 @@
       "waiting_for_user": false,
       "instructions": "Read existing files before editing, preserve unrelated changes, and verify edits when appropriate. Do not delete unrelated files or create documentation unless requested. Prefer available file tools for file changes so their diffs are visible.",
       "icon": "edit",
-      "label_template_en": "Write {{/content|lines}} lines",
+      "label_template_en": "Write {{/content|lines}} line{{/content|s}}",
       "label_template": "写入 {{/content|lines}} 行",
       "results": [
         {
           "field": "/written_bytes",
-          "text_en": "Wrote {{/written_bytes}} bytes",
+          "text_en": "Wrote {{/written_bytes}} byte{{/written_bytes|s}}",
           "text": "已写入 {{/written_bytes}} 字节"
         }
       ]
@@ -217,7 +217,7 @@
       "results": [
         {
           "field": "/written_bytes",
-          "text_en": "Wrote {{/written_bytes}} bytes",
+          "text_en": "Wrote {{/written_bytes}} byte{{/written_bytes|s}}",
           "text": "已写入 {{/written_bytes}} 字节"
         }
       ]
@@ -274,7 +274,7 @@
       "results": [
         {
           "field": "/patched_files",
-          "text_en": "Changed {{/patched_files}} files",
+          "text_en": "Changed {{/patched_files}} file{{/patched_files|s}}",
           "text": "已修改 {{/patched_files}} 个文件"
         }
       ]
@@ -434,6 +434,13 @@
           "text_en": "Terminal failed",
           "text": "终端执行失败",
           "equals": "failed"
+        },
+        {
+          "field": "/exit_code",
+          "text_en": "Exit code 0",
+          "text": "退出码 0",
+          "equals": 0,
+          "note": ""
         },
         {
           "field": "/exit_code",
@@ -808,8 +815,10 @@
         },
         {
           "field": "/entries",
-          "text_en": "Listed {{/entries|count}} items",
-          "text": "已列出 {{/entries|count}} 个项目"
+          "text_en": "Listed {{/entries|count}} item{{/entries|s}}",
+          "text": "已列出 {{/entries|count}} 个项目",
+          "note_en": "{{/entries|count}} item{{/entries|s}}",
+          "note": "{{/entries|count}} 项"
         }
       ]
     },
@@ -849,8 +858,10 @@
       "results": [
         {
           "field": "/total_lines",
-          "text_en": "Read · file has {{/total_lines}} lines",
-          "text": "读取完成 · 文件共 {{/total_lines}} 行"
+          "text_en": "Read · file has {{/total_lines}} line{{/total_lines|s}}",
+          "text": "读取完成 · 文件共 {{/total_lines}} 行",
+          "note_en": "{{/total_lines}} line{{/total_lines|s}}",
+          "note": "共 {{/total_lines}} 行"
         }
       ]
     },
@@ -882,7 +893,9 @@
         {
           "field": "/width",
           "text_en": "Viewed · {{/width}}×{{/height}}",
-          "text": "已查看 · {{/width}}×{{/height}}"
+          "text": "已查看 · {{/width}}×{{/height}}",
+          "note_en": "{{/width}}×{{/height}}",
+          "note": "{{/width}}×{{/height}}"
         }
       ]
     },
@@ -1006,7 +1019,7 @@
       "results": [
         {
           "field": "/truncated",
-          "text_en": "Found {{/total_matches}} in {{/total_files}} files · showing {{/matches|count}}",
+          "text_en": "Found {{/total_matches}} in {{/total_files}} file{{/total_files|s}} · showing {{/matches|count}}",
           "text": "在 {{/total_files}} 个文件里找到 {{/total_matches}} 处 · 显示 {{/matches|count}} 项",
           "equals": true
         },
@@ -1018,7 +1031,7 @@
         },
         {
           "field": "/total_matches",
-          "text_en": "Found {{/total_matches}} in {{/total_files}} files",
+          "text_en": "Found {{/total_matches}} in {{/total_files}} file{{/total_files|s}}",
           "text": "在 {{/total_files}} 个文件里找到 {{/total_matches}} 处"
         }
       ]
@@ -1052,7 +1065,7 @@
         {
           "field": "/count",
           "text": "找到 {{/count}} 条结果",
-          "text_en": "{{/count}} results"
+          "text_en": "{{/count}} result{{/count|s}}"
         }
       ]
     },
@@ -1095,7 +1108,7 @@
         {
           "field": "/total_chars",
           "text": "已读取 {{/total_chars}} 个字符",
-          "text_en": "Read {{/total_chars}} characters"
+          "text_en": "Read {{/total_chars}} character{{/total_chars|s}}"
         }
       ]
     },
@@ -1125,7 +1138,10 @@
       "additionalProperties": false
     },
     "behavior": {
-      "label": "create_skill"
+      "label": "保存技能",
+      "label_en": "Save skill",
+      "subject": "name",
+      "icon": "sparkle"
     },
     "group": "authoring"
   }

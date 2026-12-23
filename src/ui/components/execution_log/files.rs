@@ -80,9 +80,6 @@ pub(super) fn show(
         .iter()
         .any(|step| step.status == crate::domain::execution::StepStatus::Running);
     ui.scope(|ui| {
-        ui.set_width(ui.available_width().min(crate::ui::theme::TOOL_CHIPS_WIDTH));
-        ui.add_space(7.);
-        ui.separator();
         ui.add_space(6.);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6., 6.);

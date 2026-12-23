@@ -1,4 +1,3 @@
-use super::history::{self, Measured, sample};
 use crate::{
     domain::{
         Message,
@@ -7,10 +6,11 @@ use crate::{
     ui::{
         components::{execution_log, message},
         content::PreviewRequest,
+        layout::measured::{Measured, sample},
     },
 };
 use eframe::egui;
-use std::ops::Range;
+use std::{hash::Hash, ops::Range};
 
 enum Part<'a> {
     Text(Range<usize>),
@@ -23,12 +23,18 @@ enum Part<'a> {
 fn parts<'a>(text: &str, traces: &[&'a Trace]) -> Vec<Part<'a>> {
     let mut parts = Vec::new();
     let mut cursor = 0;
+    let end = traces.last().and_then(|trace| trace.steps.last());
     for trace in traces {
         for (index, step) in trace.steps.iter().enumerate() {
             // A step awaiting its first text position belongs at the start.
             let mut offset = step.text_offset.unwrap_or(0).clamp(cursor, text.len());
             while !text.is_char_boundary(offset) {
                 offset -= 1;
+            }
+            // A step without a line of its own, as most model calls, parts nothing.
+            let last = end.is_some_and(|end| std::ptr::eq(end, step));
+            if !execution_log::has_row(step, last && text[offset..].trim().is_empty()) {
+                continue;
             }
             if !text[cursor..offset].trim().is_empty() {
                 parts.push(Part::Text(cursor..offset));
@@ -38,9 +44,7 @@ fn parts<'a>(text: &str, traces: &[&'a Trace]) -> Vec<Part<'a>> {
                 Some(Part::Actions {
                     trace: previous,
                     steps,
-                }) if previous.request == trace.request && steps.end == index => {
-                    steps.end += 1;
-                }
+                }) if previous.request == trace.request => steps.end = index + 1,
                 _ => parts.push(Part::Actions {
                     trace,
                     steps: index..index + 1,
@@ -58,6 +62,8 @@ pub(super) struct Reply<'a> {
     pub message: &'a Message,
     pub traces: &'a [&'a Trace],
     pub streaming: bool,
+    /// Whether the chat ends with it.
+    pub latest: bool,
     /// Parts before the last keep the room they were drawn in while out of view. A reply
     /// being written is otherwise laid out whole on every frame, and one that has run
     /// hundreds of commands slowed every frame of its chat while it worked.
@@ -82,6 +88,7 @@ pub(super) fn show(
         message,
         traces,
         streaming,
+        latest,
         cull,
         busy,
         undoable,
@@ -103,7 +110,8 @@ pub(super) fn show(
         if index > 0 {
             ui.add_space(8.);
         }
-        let measured = (cull && index + 1 < parts.len()).then(|| measure(ui, message, part));
+        let last = index + 1 == parts.len();
+        let measured = (cull && !last).then(|| measure(ui, message, part, latest));
         if measured.as_ref().is_some_and(|part| part.skip(ui)) {
             continue;
         }
@@ -115,7 +123,7 @@ pub(super) fn show(
                         message::Assistant {
                             text: &message.content[range.clone()],
                             streaming,
-                            receiving: receiving && index + 1 == parts.len(),
+                            receiving: receiving && last,
                         },
                         preview,
                     )
@@ -123,12 +131,19 @@ pub(super) fn show(
                 opacity = opacity.min(response.inner);
             }
             Part::Actions { trace, steps } => {
-                execution_log::show(ui, trace.request, &trace.steps[steps.clone()], preview)
+                let place = execution_log::Place { latest, last };
+                let steps = &trace.steps[steps.clone()];
+                execution_log::show(ui, trace.request, steps, place, preview)
             }
         }
         if let Some(measured) = measured {
             measured.record(ui);
         }
+    }
+    let ended = traces.last().and_then(|trace| trace.steps.last());
+    if !streaming && ended.is_some_and(|step| step.status == StepStatus::Stopped) {
+        ui.add_space(6.);
+        ui.label(egui::RichText::new(t!("已停止", "Stopped")).weak());
     }
     // A reply that only took steps, as when it was stopped or failed before writing
     // anything, still needs its actions: undoing what it changed above all.
@@ -167,15 +182,16 @@ pub(super) fn show(
     }
 }
 
-fn measure(ui: &egui::Ui, message: &Message, part: &Part<'_>) -> Measured {
+fn measure(ui: &egui::Ui, message: &Message, part: &Part<'_>, latest: bool) -> Measured {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
+    latest.hash(&mut hash);
     let key = match part {
         Part::Text(range) => {
             sample(&message.content[range.clone()], &mut hash);
             ui.id().with(("text-height", range.start))
         }
         Part::Actions { trace, steps } => {
-            history::steps(&trace.steps[steps.clone()], &mut hash);
+            execution_log::sample(&trace.steps[steps.clone()], &mut hash);
             ui.id().with(("actions-height", trace.request, steps.start))
         }
     };

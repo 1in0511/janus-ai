@@ -341,13 +341,22 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
             step.result_confirmed = true;
             step.change = change;
             let result: Value = serde_json::from_str(output).unwrap_or(Value::Null);
-            if let Some(error) = result.get("error").and_then(Value::as_str) {
+            let behavior = super::tools::catalog::behavior(&call.name).unwrap_or_default();
+            let note = if let Some(error) = result.get("error").and_then(Value::as_str) {
                 step.finish(StepStatus::Failed, error);
-            } else {
-                let detail = super::tools::catalog::behavior(&call.name)
+                error
+                    .lines()
+                    .next()
                     .unwrap_or_default()
-                    .result_summary(&result);
-                step.finish(StepStatus::Completed, detail);
+                    .chars()
+                    .take(200)
+                    .collect()
+            } else {
+                step.finish(StepStatus::Completed, behavior.result_summary(&result));
+                behavior.result_note(&result)
+            };
+            if let Some(display) = &mut step.display {
+                display.note = note;
             }
             (self.emit)(step.clone().into());
         }
