@@ -249,7 +249,9 @@ impl Chat {
                 .flat_map(|t| &t.steps)
                 .filter(|s| s.kind == StepKind::Tool && s.status == StepStatus::Completed)
             {
-                if let Some(content) = crate::domain::transcript::answers_note(&step.output) {
+                if let Some(content) =
+                    crate::domain::transcript::answers_note(&step.arguments, &step.output)
+                {
                     messages.push(Message {
                         replay: None,
                         attachments: Vec::new(),

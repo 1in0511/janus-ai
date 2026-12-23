@@ -47,13 +47,30 @@ pub(crate) fn unconfirmed(last_progress: Option<&str>) -> String {
     result.to_string()
 }
 
-/// What the user answered to the model's questions, as words of theirs, where a tool
-/// result holds the answers: a request that leaves the tool round out keeps them.
-pub(crate) fn answers_note(output: &str) -> Option<String> {
-    let value = serde_json::from_str::<Value>(output).ok()?;
-    let listed = |key: &str| value.get(key).is_some_and(Value::is_array);
-    (listed("questions") && listed("answers"))
-        .then(|| format!("My answers to your earlier questions: {value}"))
+/// The model's questions with the user's answers, out of the call that asked them and its
+/// result; earlier versions wrote the questions in the result too. A result that holds
+/// anything else is another tool's.
+pub(crate) fn answered(arguments: &Value, output: &Value) -> Option<Value> {
+    let ours = ["questions", "answers", "skipped", "note"];
+    let mut answered = output.as_object()?.clone();
+    if !answered.keys().all(|name| ours.contains(&name.as_str())) {
+        return None;
+    }
+    // What Janus says of the call is no word of the user's.
+    answered.remove("note");
+    if let Some(questions) = arguments.get("questions") {
+        answered.entry("questions").or_insert(questions.clone());
+    }
+    let listed = |name: &str| answered.get(name).is_some_and(Value::is_array);
+    (listed("questions") && listed("answers")).then(|| answered.into())
+}
+
+/// What the user answered to the model's questions, as words of theirs, where a call and
+/// its result hold them: a request that leaves the tool round out keeps them.
+pub(crate) fn answers_note(arguments: &str, output: &str) -> Option<String> {
+    let parsed = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_default();
+    let answered = answered(&parsed(arguments), &parsed(output))?;
+    Some(format!("My answers to your earlier questions: {answered}"))
 }
 
 #[derive(Clone, Debug, Hash)]

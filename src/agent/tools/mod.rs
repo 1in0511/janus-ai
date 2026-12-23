@@ -1074,9 +1074,8 @@ impl SessionTools {
                     .await
                     .map_err(|_| t!("用户提问已取消", "The question was cancelled"))?;
                 prompt.validate_reply(&answer)?;
-                Ok(
-                    json!({"questions":prompt.questions,"answers":answer.answers,"skipped":answer.skipped}),
-                )
+                // What was asked stands in the call.
+                Ok(json!({"answers":answer.answers,"skipped":answer.skipped}))
             }
             _ => {
                 let notify = if let Some(i) = interaction {

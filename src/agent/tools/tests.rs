@@ -111,6 +111,39 @@ async fn retiring_a_session_cancels_pending_questions_and_cannot_be_reopened() {
     assert!(!fixture.session.workspace().root.join("late.txt").exists());
 }
 
+/// The call right before the result has them, with all their options.
+#[tokio::test]
+async fn answers_come_back_without_the_questions() {
+    use crate::domain::question::Answer;
+    let fixture = Fixture::new();
+    let interaction = Interaction {
+        chat: 1,
+        request: 1,
+        emit: Arc::new(|event| {
+            if let Event::Question { reply, .. } = event {
+                let answer = Answer {
+                    id: "db".into(),
+                    selected: vec!["SQLite".into()],
+                    text: "no server".into(),
+                };
+                let _ = reply.send(QuestionReply {
+                    answers: vec![answer],
+                    skipped: false,
+                });
+            }
+        }),
+    };
+    let asked = json!({"questions":[{"id":"db","question":"Which database?","options":["SQLite","Postgres"]}]});
+    let result = fixture
+        .session
+        .execute("ask_user", &asked.to_string(), Some(&interaction), |_| {})
+        .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.output).unwrap(),
+        json!({"answers":[{"id":"db","selected":["SQLite"],"text":"no server"}],"skipped":false})
+    );
+}
+
 #[tokio::test]
 async fn native_tools_keep_the_existing_one_mib_file_limit_with_json_escaping() {
     let fixture = Fixture::new();

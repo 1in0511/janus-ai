@@ -433,6 +433,12 @@ fn without_tools_the_answers_to_the_model_s_questions_stay() {
     if let Some(replay) = &mut quiz.replay {
         replay.turn.calls[0].name = "mcp__quiz__get".into();
     }
+    // The questions stand in the call alone, and Janus has a word on it.
+    let mut called = asked("");
+    if let Some(replay) = &mut called.replay {
+        replay.turn.calls[0].arguments = r#"{"questions":["Which city?"]}"#.into();
+        replay.results = vec![r#"{"answers":["Paris"],"note":"Ignored: header."}"#.into()];
+    }
     let messages = vec![
         Message::text(Role::User, "plan a trip"),
         quiz,
@@ -440,7 +446,7 @@ fn without_tools_the_answers_to_the_model_s_questions_stay() {
         Message::text(Role::Assistant, "Paris it is."),
         Message::text(Role::User, "and a second one"),
         // A round that asked and said nothing.
-        asked(""),
+        called,
         Message::text(Role::Assistant, "Done."),
     ];
     let plain = super::super::without_tool_rounds(messages);

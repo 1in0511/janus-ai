@@ -1,5 +1,8 @@
 use crate::{
-    domain::execution::{Step, StepStatus},
+    domain::{
+        execution::{Step, StepStatus},
+        transcript::answered,
+    },
     ui::{
         content,
         theme::{self, trace_body_font_size},
@@ -144,6 +147,11 @@ pub(super) fn show(ui: &mut egui::Ui, step: &Step, preview: &mut Option<content:
             let path = arguments.get("path").and_then(Value::as_str);
             let command = arguments.get("command").and_then(Value::as_str);
             let changed = step.change.is_some() || !step.changes.is_empty();
+            // Each question of a call with the user's answer to it.
+            let answered = arguments
+                .get("questions")
+                .filter(|_| command.is_none() && !changed)
+                .and_then(|_| answered(&arguments, &serde_json::from_str(&step.output).ok()?));
             if let Some(command) = command {
                 if let Some(directory) = arguments.get("working_directory").and_then(Value::as_str)
                 {
@@ -155,12 +163,17 @@ pub(super) fn show(ui: &mut egui::Ui, step: &Step, preview: &mut Option<content:
                 log_text(ui, command, false);
             } else if changed {
                 file_changes(ui, step, preview);
+            } else if let Some(answered) = &answered {
+                ui.push_id("answered", |ui| {
+                    content::parameters(ui, &answered.to_string(), None, preview)
+                });
             } else if !step.arguments.is_empty() {
                 ui.push_id("parameters", |ui| {
                     content::parameters(ui, &step.arguments, path, preview)
                 });
             }
             if !step.output.is_empty()
+                && answered.is_none()
                 && (command.is_some() || !changed || step.status == StepStatus::Failed)
             {
                 ui.push_id("result", |ui| output(ui, step, path, preview));
