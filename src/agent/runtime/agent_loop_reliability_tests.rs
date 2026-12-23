@@ -297,12 +297,13 @@ fn a_large_read_after_a_long_request_is_clipped_to_the_room_left_not_the_window(
 }
 
 /// Thirty reads by a model on Anthropic's protocol, the frames folded in between. Each of
-/// its replies begins with thinking, signed with its number.
+/// its replies begins with thinking, signed with its number, that says what comes next.
 fn thirty_reads_on_anthropics_protocol() -> Vec<Value> {
     let line = "x".repeat(150);
     let big: String = (0..100).map(|i| format!("{line}{i}\n")).collect();
     let thinks = |n: usize, then: Value, reason: &str| {
-        let thinking = json!({"type":"thinking","thinking":"","signature":format!("signed-{n}")});
+        let next = format!("Going on after line {n}.");
+        let thinking = json!({"type":"thinking","thinking":next,"signature":format!("signed-{n}")});
         json!({"type":"message","role":"assistant","content":[thinking, then],"stop_reason":reason})
             .to_string()
     };
@@ -352,6 +353,27 @@ fn thinking_goes_back_from_the_first_round_after_each_fold() {
         service.written.insert(format!("signed-{n}"), written);
     }
     assert!(folds > 1, "{folds}");
+}
+
+/// Some models write what they are doing as thinking, which goes when its round folds:
+/// their words stay with the lines of the calls.
+#[test]
+fn what_a_model_wrote_as_thinking_stays_with_the_lines_of_its_folded_calls() {
+    let sent = thirty_reads_on_anthropics_protocol();
+    let last = sent.last().unwrap();
+    assert!(!last.to_string().contains("signed-0"), "nothing folded");
+    let folded = messages_of(last)[0]["content"][1]["text"].clone();
+    let lines: Vec<&str> = folded.as_str().unwrap().lines().collect();
+    let note = lines
+        .iter()
+        .position(|l| *l == "[note:3] Going on after line 3.");
+    let call = lines
+        .iter()
+        .position(|l| l.starts_with("[tool:3] read_file big.txt:4-"));
+    assert!(
+        note.is_some() && note.map(|at| at + 1) == call,
+        "{lines:#?}"
+    );
 }
 
 /// A service that caches a request up to marks finds the next one there only as far as a

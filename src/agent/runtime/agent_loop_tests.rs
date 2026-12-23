@@ -1083,6 +1083,30 @@ fn calls_a_failed_model_call_announced_are_closed_as_not_run() {
 }
 
 #[test]
+fn a_note_written_as_thinking_is_recorded_for_the_chat_s_later_requests() {
+    let mut steps: Vec<crate::domain::execution::Step> = Vec::new();
+    let mut reporter = Reporter::new(|step| step.record(&mut steps));
+    reporter.model_started(1);
+    let mut turn = crate::inference::Turn {
+        thinking_note: Some("Checking session.py.".into()),
+        ..Default::default()
+    };
+    reporter.model_finished(Ok(&turn));
+    reporter.model_started(2);
+    turn.text = "Reading it.".into();
+    reporter.model_finished(Ok(&turn));
+    drop(reporter);
+    let said: Vec<&str> = ["model:1", "model:2"]
+        .iter()
+        .map(|id| {
+            let step = steps.iter().rfind(|step| step.id == *id).unwrap();
+            step.turn.as_ref().unwrap().said()
+        })
+        .collect();
+    assert_eq!(said, ["Checking session.py.", "Reading it."]);
+}
+
+#[test]
 fn calls_past_the_round_limit_are_recorded_as_not_run() {
     use crate::domain::execution::{Step, StepStatus};
     use crate::inference::TurnProgress;

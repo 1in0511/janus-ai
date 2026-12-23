@@ -468,11 +468,12 @@ pub(super) async fn run(
         }
         let said = RecordedTurn {
             origin: turn.origin.take(),
+            // Read before the text is taken, which it stands in for.
+            note: turn.note().map(str::to_owned),
             text: std::mem::take(&mut turn.text),
             calls: Vec::new(),
             output: std::mem::take(&mut turn.output),
             reasoning: turn.reasoning_content.take(),
-            note: None,
         };
         let (index, _) = timeline.next();
         timeline.push(Round::new(index, said, exchanges));

@@ -65,7 +65,6 @@ pub(crate) struct Turn {
 impl Turn {
     /// What the round leaves behind when the model wrote no visible text beside its calls:
     /// the notes it wrote as thinking, or else the end of the summary of its thinking.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn note(&self) -> Option<&str> {
         self.thinking_note
             .as_deref()
