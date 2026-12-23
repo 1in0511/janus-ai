@@ -589,8 +589,8 @@ fn the_latest_requests_stay_in_full_and_older_ones_become_an_index() {
         user("OLDEST_REQUEST rename the parser"),
         recorded("", &[read("a.rs", 5), read("b.rs", 5)]),
         assistant(&format!(
-            "Renamed it in two files. {} OLDEST_END",
-            "r".repeat(400)
+            "Renamed it in two files. {0} OLDEST_MIDDLE {0} Shall I go on with c.rs?",
+            "r".repeat(300)
         )),
         user("OLD_REQUEST that failed"),
         recorded("", &[read("c.rs", 5)]),
@@ -619,8 +619,11 @@ fn the_latest_requests_stay_in_full_and_older_ones_become_an_index() {
         ),
         "{frame}"
     );
-    assert!(frame.contains("…; tool:0 to tool:1)"), "{frame}");
-    assert!(!frame.contains("OLDEST_END"), "{frame}");
+    assert!(
+        frame.contains("rrr Shall I go on with c.rs?; tool:0 to tool:1)"),
+        "{frame}"
+    );
+    assert!(!frame.contains("OLDEST_MIDDLE"), "{frame}");
     assert!(
         frame.contains("[request:1] OLD_REQUEST that failed (no reply; tool:2)"),
         "{frame}"
@@ -632,7 +635,8 @@ fn answered(count: usize, words: usize, next: &str) -> Vec<Message> {
     let mut chat = Vec::new();
     for i in 0..count {
         chat.push(user(&format!("QUESTION_{i} about part {i} of it")));
-        let answer = format!("ANSWER_{i} {}END_{i}", "word ".repeat(words));
+        let half = "word ".repeat(words / 2);
+        let answer = format!("ANSWER_{i} {half}HALF_{i} {half}END_{i}");
         chat.push(assistant(&answer));
     }
     chat.push(user(next));
@@ -649,15 +653,16 @@ fn old_answers_become_index_lines_when_nothing_is_held_of_them() {
     for i in 0..40 {
         assert!(all.contains(&format!("QUESTION_{i} about")), "{i}: {all}");
         assert!(all.contains(&format!("ANSWER_{i} ")), "{i}: {all}");
+        assert!(all.contains(&format!("END_{i}")), "{i}: {all}");
     }
-    assert!(!all.contains("END_0") && !all.contains("END_20"), "{all}");
+    assert!(!all.contains("HALF_0") && !all.contains("HALF_20"), "{all}");
     // The latest are what a request most likely means.
-    assert!(all.contains("END_38") && all.contains("END_39"), "{all}");
+    assert!(all.contains("HALF_38") && all.contains("HALF_39"), "{all}");
     let full: usize = chat.iter().map(|m| m.content.len()).sum();
     assert!(all.len() < full / 2, "{} of {full}", all.len());
     // What was shortened is still there.
     let answer = read_all(&timeline, "request:0", 4096);
-    assert!(answer.contains("ANSWER_0") && answer.contains("END_0"));
+    assert!(answer.contains("ANSWER_0") && answer.contains("HALF_0"));
     // From then on requests only add to what the service holds.
     let chat = then(
         &chat,
@@ -765,6 +770,30 @@ fn a_rule_given_long_ago_is_listed_in_full() {
         frame.contains("still hold unless a later request replaced them"),
         "{frame}"
     );
+}
+
+#[test]
+fn a_rule_below_something_pasted_is_listed() {
+    let log: String = (0..400)
+        .map(|i| format!("  Compiling crate{i} v0.1.0\n"))
+        .collect();
+    let rule = "Fix the first error. Never touch the migrations folder, now or later.";
+    let mut chat = vec![
+        user(&format!("The build fails:\n{log}\n{rule}")),
+        assistant("Fixed."),
+    ];
+    for i in 0..10 {
+        chat.push(user(&format!("routine request {i} about another file")));
+        chat.push(assistant("ok"));
+    }
+    chat.push(user("rename a column of the orders table"));
+    let frame = all_folded(&chat, 100_000);
+    let line = frame.lines().find(|line| line.starts_with("[request:0]"));
+    let line = line.unwrap();
+    assert!(line.contains("The build fails: Compiling crate0"), "{line}");
+    assert!(line.ends_with(&format!("{rule} (reply: Fixed.)")), "{line}");
+    assert!(!line.contains("crate200"), "{line}");
+    assert!(line.len() < 1400, "{}", line.len());
 }
 
 #[test]

@@ -500,7 +500,7 @@ fn index_lines(past: &[Past], budget: usize) -> Vec<String> {
     let line = |past: &Past, reply_chars: usize| {
         let request = past.request;
         let mut outcome = match past.reply.filter(|reply| !reply.text.trim().is_empty()) {
-            Some(reply) => format!("reply: {}", label::shorten(&reply.text, reply_chars)),
+            Some(reply) => format!("reply: {}", label::ends(&reply.text, reply_chars)),
             None => "no reply".to_owned(),
         };
         match past.calls {
@@ -514,7 +514,7 @@ fn index_lines(past: &[Past], budget: usize) -> Vec<String> {
             Some(&earlier) if earlier < request.index => {
                 format!("same request as request:{earlier}")
             }
-            _ => label::shorten(&request.text(), REQUEST_CHARS),
+            _ => label::ends(&request.text(), REQUEST_CHARS),
         };
         format!("[request:{}] {text} ({outcome})", request.index)
     };

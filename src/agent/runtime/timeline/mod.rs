@@ -307,7 +307,7 @@ struct Words {
 impl Words {
     fn new(text: &str, line: usize) -> Self {
         let text_tokens = estimate_tokens(text) + 8;
-        let line_tokens = estimate_tokens(&label::shorten(text, line)) + 8;
+        let line_tokens = estimate_tokens(&label::ends(text, line)) + 8;
         Self {
             text: text_tokens,
             line: line_tokens.min(text_tokens),

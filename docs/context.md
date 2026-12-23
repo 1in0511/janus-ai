@@ -164,8 +164,9 @@ what was sent** lists the messages of that call word for word.
 
 - What a command prints beyond 64 KiB in each of its two streams is not kept: the first
   16 KiB and the last 48 KiB are.
-- In the index, an earlier request keeps its first 1,200 characters. A rule stated at the end
-  of a very long message, many requests ago, is then only a `recall` away and not in view.
+- In the index, an earlier request keeps 1,200 characters, the last third of them from its end.
+  A rule stated in the middle of a very long message, many requests ago, is then only a `recall`
+  away and not in view.
 - Pictures: the latest four stay in the frame.
 - The measurement counts what is quoted word for word. A model can also rely on something it
   does not quote, and a model that finds a fact missing may go wrong instead of looking it

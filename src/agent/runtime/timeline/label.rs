@@ -40,6 +40,21 @@ pub(super) fn shorten(text: &str, chars: usize) -> String {
     line
 }
 
+/// `text` on one line of about `chars` characters. A longer one keeps its end as well as its
+/// start: what a message asks for often stands below what was pasted into it, and a reply
+/// ends with its outcome or with a question, which a short answer then refers to.
+pub(super) fn ends(text: &str, chars: usize) -> String {
+    let line = shorten(text, usize::MAX);
+    let length = line.chars().count();
+    if length <= chars {
+        return line;
+    }
+    let back = chars / 3;
+    let at = |n: usize| line.char_indices().nth(n).map_or(line.len(), |(at, _)| at);
+    let (start, end) = (&line[..at(chars - back)], &line[at(length - back)..]);
+    format!("{}… …{}", start.trim_end(), end.trim_start())
+}
+
 /// What a folded round keeps of the model's own text, labelled `note:N`. A long note
 /// keeps its start; `recall note:N` returns all of it.
 pub(super) fn note(index: usize, text: &str) -> Option<String> {
