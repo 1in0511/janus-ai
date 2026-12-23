@@ -853,6 +853,14 @@ pub(crate) fn http_error(args: &Value) -> Value {
         Some(behind) => behind,
         None => detail,
     };
+    // llama.cpp's server gives the numbers of a request too long beside the message.
+    let count = |name: &str| body["error"][name].as_u64();
+    let detail = match (count("n_prompt_tokens"), count("n_ctx")) {
+        (Some(sent), Some(window)) if !detail.contains(&window.to_string()) => {
+            format!("{detail} (n_prompt_tokens: {sent}, n_ctx: {window})")
+        }
+        _ => detail,
+    };
     // Zhipu gives its codes as text, and some gateways as numbers.
     let code = match body.pointer("/error/code") {
         Some(Value::String(code)) => code.clone(),

@@ -12,8 +12,8 @@ use crate::{
     agent::{
         SessionTools,
         context::{
-            cache, calibrate, calibration, estimate_tokens, expected_usage, input_limit, publish,
-            refused, turn_usage, validate_packet,
+            cache, calibrate, calibration, estimate_tokens, expected_usage, input_limit,
+            prepare_messages, publish, refused, turn_usage, validate_packet,
         },
         reporter::Reporter,
         tools::{Interaction, catalog},
@@ -213,12 +213,51 @@ struct Packet {
 
 struct Request<'a> {
     settings: &'a Settings,
+    tools: &'a SessionTools,
     interaction: Option<&'a Interaction>,
     offer: Offer,
     input: usize,
 }
 
-impl Request<'_> {
+impl<'a> Request<'a> {
+    /// What every call of the request sends, for the window the model has as far as known.
+    fn new(
+        settings: &'a Settings,
+        tools: &'a SessionTools,
+        interaction: Option<&'a Interaction>,
+    ) -> Result<Self, String> {
+        let input = input_limit(settings);
+        // A quarter of what the model takes in, however many tools there are.
+        tools.set_room(input / 4);
+        Ok(Self {
+            settings,
+            tools,
+            interaction,
+            offer: offer(settings, tools, input)?,
+            input,
+        })
+    }
+
+    fn limits(&self) -> FrameBudget {
+        FrameBudget::new(self.input, self.offer.tokens)
+    }
+
+    /// The conversation as it stands when the request begins.
+    fn timeline(&self, prepared: &[Message], transcript: &[Message]) -> Result<Kept<'a>, String> {
+        let timeline = Timeline::new(
+            self.settings,
+            prepared,
+            transcript,
+            &self.offer.specs,
+            self.limits(),
+            self.tools.last_frame(),
+        )?;
+        Ok(Kept {
+            timeline: Some(timeline),
+            tools: self.tools,
+        })
+    }
+
     /// The frame as it stands, with `instruction` after it. An error when the model
     /// could not take it.
     fn packet(
@@ -296,26 +335,8 @@ pub(super) async fn run(
     reporter: &mut Reporter<impl FnMut(StepUpdate)>,
     reply: &mut impl FnMut(Reply),
 ) -> Result<(), String> {
-    let input = input_limit(settings);
-    let offer = offer(settings, tools, input)?;
-    let limits = FrameBudget::new(input, offer.tokens);
-    let mut timeline = Kept {
-        timeline: Some(Timeline::new(
-            settings,
-            prepared,
-            transcript,
-            &offer.specs,
-            limits,
-            tools.last_frame(),
-        )?),
-        tools,
-    };
-    let mut request = Request {
-        settings,
-        interaction,
-        offer,
-        input,
-    };
+    let mut request = Request::new(settings, tools, interaction)?;
+    let mut timeline = request.timeline(prepared, transcript)?;
     let cache = cache(settings);
     // Estimated over actual input tokens, from the last reported usage of this model. The
     // estimate is a byte heuristic; where the provider counts more (code, JSON, some
@@ -331,7 +352,7 @@ pub(super) async fn run(
         };
         // A skill made in the last round is offered from this one on, if it fits.
         if tools.next_round()
-            && let Ok(offer) = self::offer(settings, tools, input)
+            && let Ok(offer) = offer(settings, tools, request.input)
         {
             timeline.offers(settings, &offer.specs);
             request.offer = offer;
@@ -341,7 +362,7 @@ pub(super) async fn run(
         crate::trace::event(|| {
             let (items, folded) = timeline.shape();
             json!({"event":"loop_frame","round":round,"messages":packet.messages,
-                   "items":items,"folded":folded,"budget":limits.tokens,"scale":scale,
+                   "items":items,"folded":folded,"budget":request.limits().tokens,"scale":scale,
                    "frame_bytes":packet.body.to_string().len()})
         });
         if round == 1 {
@@ -356,14 +377,27 @@ pub(super) async fn run(
         // The service counted more than estimated, as a lockfile or minified code after
         // a frame of prose can make it: from now on a quarter more is counted, and the
         // round goes once more folded further, and the latest clipped, to fit.
-        if result
-            .as_ref()
-            .is_err_and(|error| error.contains(inference::CONTEXT_LIMIT_TAG))
+        if let Err(error) = &result
+            && error.contains(inference::CONTEXT_LIMIT_TAG)
         {
             // Never fewer than estimated: a count learned from other text, such as
             // Chinese, says too little about this one.
-            refused(settings, packet.estimate, scale);
+            refused(settings, packet.estimate, scale, error);
             scale = calibration(settings);
+            // The window may turn out to be shorter than everything was laid out for.
+            if input_limit(settings) < request.input {
+                request = Request::new(settings, tools, interaction)?;
+                if round == 1 {
+                    // Attached files are quoted as far as the window allows.
+                    let workspace = Some(tools.workspace());
+                    let prepared = prepare_messages(settings, transcript, workspace, Some(tools))?;
+                    drop(timeline);
+                    timeline = request.timeline(&prepared, transcript)?;
+                } else {
+                    timeline.offers(settings, &request.offer.specs);
+                    timeline.limit(request.limits());
+                }
+            }
             timeline.plan(scale, cache);
             if let Some(shorter) = request.refit(&mut timeline, instruction, scale, &packet) {
                 packet = shorter;

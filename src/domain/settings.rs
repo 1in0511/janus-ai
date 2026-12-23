@@ -201,7 +201,14 @@ impl ModelService {
             .filter(|context| context.valid())
     }
 
+    /// The model's context window: as the service or catalog gives it, or as set by the
+    /// user, unless the service has named a shorter one since.
     pub(crate) fn context_window(&self) -> u32 {
+        super::context::learned::window(self, self.assumed_window())
+    }
+
+    /// The window by what the service, the catalog and the settings say.
+    pub(super) fn assumed_window(&self) -> u32 {
         self.detected_context()
             .map_or_else(|| self.fallback_window(), |context| context.window)
     }

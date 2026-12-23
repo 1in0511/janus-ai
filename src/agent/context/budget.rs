@@ -1,4 +1,5 @@
-use crate::domain::Settings;
+use super::refusal::Refusal;
+use crate::domain::{Settings, context::learned};
 use janus::core::Lock;
 pub(super) use janus_context::text_tokens;
 use serde_json::Value;
@@ -56,10 +57,21 @@ pub(in crate::agent) fn calibrate(settings: &Settings, estimate: usize, actual: 
 }
 
 /// The service found a request of `estimate` tokens too long, though it was sized with
-/// `scale` to fit.
-pub(in crate::agent) fn refused(settings: &Settings, estimate: usize, scale: f64) {
+/// `scale` to fit. What it says in `error` of its window and of how much it was sent
+/// tells how to size the next; where it says nothing, a quarter more is counted.
+pub(in crate::agent) fn refused(settings: &Settings, estimate: usize, scale: f64, error: &str) {
+    let said = Refusal::read(error);
+    if let Some(window) = said.window {
+        learned::learn(settings, window);
+    }
     let limit = super::input_limit(settings);
-    let counted = janus_context::refused_tokens(estimate, scale, limit);
+    let counted = match said.input {
+        // A little more than it counted, or what only just fits would be refused again.
+        Some(input) if input > limit => input + input / 32,
+        // Too long for the shorter window by our own count: that was right, then.
+        _ if (estimate as f64 / scale) as usize > limit => return,
+        _ => janus_context::refused_tokens(estimate, scale, limit),
+    };
     calibrate(settings, estimate, counted);
 }
 

@@ -42,13 +42,14 @@ pub(super) async fn run(
         crate::agent::mcp::went_without_tools(&tools.mcp_root(), why);
         return Ok(Outcome::NoTools);
     }
+    // A quarter of what the model takes in, however many tools there are.
+    tools.set_room(context::input_limit(settings) / 4);
     let specs: Vec<Value> = tools
         .definitions()
         .into_iter()
         .map(|definition| json!({"type": "function", "function": definition}))
         .collect();
     let specs = json!(specs);
-    let input = context::input_limit(settings);
     let mut messages = context::fit(settings, messages, Some(&specs));
     if let Some(system) = messages.first_mut().filter(|m| m.role == Role::System) {
         system.content =
@@ -88,6 +89,8 @@ pub(super) async fn run(
                     body["_janus_cache_key"] =
                         json!(inference::cache_key(settings, interaction.chat));
                 }
+                // Asked for each time: a refusal may have told of a shorter window.
+                let input = context::input_limit(settings);
                 match context::validate_packet(&body, input, scale) {
                     Ok(estimate) => break (body, estimate),
                     Err(error) => {
@@ -133,7 +136,7 @@ pub(super) async fn run(
                 // counted, and earlier rounds make room before it goes once more.
                 Err(error) if !refitted && error.contains(inference::CONTEXT_LIMIT_TAG) => {
                     refitted = true;
-                    context::refused(settings, estimate, scale);
+                    context::refused(settings, estimate, scale, &error);
                     // The same request would only be refused again.
                     if !make_room(&mut messages, &mut first) {
                         return Err(error);

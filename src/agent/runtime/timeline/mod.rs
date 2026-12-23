@@ -626,6 +626,11 @@ impl Timeline {
         self.fresh = true;
     }
 
+    /// The model takes less than the frame was laid out for.
+    pub(super) fn limit(&mut self, limits: FrameBudget) {
+        self.limits = limits;
+    }
+
     fn requests(&self) -> usize {
         self.items
             .iter()

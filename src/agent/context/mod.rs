@@ -1,6 +1,7 @@
 mod budget;
 mod cache;
 mod prepare;
+mod refusal;
 pub(super) use cache::{Cache, cache};
 pub(super) use prepare::messages as prepare_messages;
 #[cfg(test)]
@@ -263,7 +264,7 @@ impl<'a> Context<'a> {
                 // Longer than the service takes, as it counts: from now on at least a
                 // quarter more than estimated is counted, so the next fit leaves room.
                 if error.contains(inference::CONTEXT_LIMIT_TAG) {
-                    refused(settings, estimate, scale);
+                    refused(settings, estimate, scale, &error);
                 }
                 self.publish_usage(settings, live.tokens(), source);
                 Err(error)
