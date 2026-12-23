@@ -188,12 +188,25 @@ fn each_call_s_note_is_kept_and_a_reply_with_text_of_its_own_has_none() {
     );
     // What is shown keeps the two apart as well.
     assert_eq!(two.thinking, "Reading the first file.\n\nThen the second.");
+    // Only what stands right before a call speaks of it.
+    let one = turn(
+        &settings,
+        &reply(vec![thinking(0, "Hm."), thinking(1, UPDATE), call(2)]),
+    );
+    assert_eq!(one.note(), Some(UPDATE));
     let spoken = turn(
         &settings,
         &reply(vec![thinking(0, UPDATE), said(1, "Checking."), call(2)]),
     );
     assert_eq!(spoken.text, "Checking.");
     assert_eq!(spoken.note(), None);
+    // The text is the note where it says something, wherever it stands.
+    let both = turn(
+        &settings,
+        &reply(vec![said(0, "Checking."), thinking(1, UPDATE), call(2)]),
+    );
+    assert_eq!(both.thinking, UPDATE);
+    assert_eq!(both.note(), None);
     let silent = turn(&settings, &reply(vec![thinking(0, ""), call(1)]));
     assert_eq!(silent.note(), None);
     // Blank text, as it may write before a call, is no text of its own.
@@ -202,6 +215,33 @@ fn each_call_s_note_is_kept_and_a_reply_with_text_of_its_own_has_none() {
         &reply(vec![said(0, "\n\n"), thinking(1, UPDATE), call(2)]),
     );
     assert_eq!(blank.note(), Some(UPDATE));
+}
+
+#[test]
+fn a_reply_that_comes_whole_leaves_the_same_notes() {
+    let thinking = |n: usize, text: &str| json!({"type":"thinking","thinking":text,"signature":format!("signature-{n}")});
+    let call = |n: usize| json!({"type":"tool_use","id":format!("toolu-{n}"),"name":"read_file","input":{}});
+    let whole = json!({"type":"message","stop_reason":"tool_use","content":[
+        thinking(0, ""), thinking(1, "Reading the first file."), call(2),
+        thinking(3, "Then the second."), call(4)
+    ]})
+    .to_string();
+    let (mut settings, server) = scripted_service(vec![("200 OK", "application/json", &whole)]);
+    settings.provider = Provider::Anthropic;
+    settings.base_url = settings.base_url.trim_end_matches("/v1").to_owned();
+    settings.model = "claude-opus-5-6".into();
+    let body = canonical(&settings, true);
+    let turn = run_request(crate::inference::request_turn(
+        &settings,
+        || body.clone(),
+        |_| {},
+        |_| {},
+    ))
+    .unwrap();
+    server.join().unwrap();
+    let notes = "Reading the first file.\n\nThen the second.";
+    assert_eq!(turn.note(), Some(notes));
+    assert_eq!(turn.thinking, notes);
 }
 
 #[test]
@@ -236,6 +276,12 @@ fn summarised_thinking_leaves_its_last_paragraph_as_the_note() {
     let note = turn.note().unwrap();
     assert!(note.len() <= 2048 && note.len() > 2000, "{}", note.len());
     assert!(note.ends_with("of what was found"));
+    // One without lines ends with a whole character.
+    let turn = self::turn(
+        &claude("claude-opus-5"),
+        &reply(vec![thinking(0, &"查".repeat(1000)), call(1)]),
+    );
+    assert_eq!(turn.note(), Some("查".repeat(682).as_str()));
     // Another service's thinking is its own, not a summary for the reader.
     let mut other = codec_settings(Api::Anthropic);
     other.connection.model = "MiniMax-M3".into();
@@ -254,12 +300,17 @@ fn other_services_summaries_leave_a_note_too() {
     ]});
     let function =
         json!({"type":"function_call","call_id":"call-1","name":"read_file","arguments":"{}"});
+    // What it thinks after the first call is not what led to it.
+    let later = json!({"type":"reasoning","id":"rs-2","encrypted_content":"opaque","summary":[
+        {"type":"summary_text","text":"A later thought."}
+    ]});
     let turn = self::turn(
         &openai,
         &sse(&[
             json!({"type":"response.output_item.done","output_index":0,"item":item}),
             json!({"type":"response.output_item.done","output_index":1,"item":function}),
-            json!({"type":"response.completed","response":{"status":"completed","output":[item, function]}}),
+            json!({"type":"response.output_item.done","output_index":2,"item":later}),
+            json!({"type":"response.completed","response":{"status":"completed","output":[item, function, later]}}),
         ]),
     );
     assert_eq!(turn.note(), Some("I need to see who refreshes them."));
@@ -272,7 +323,8 @@ fn other_services_summaries_leave_a_note_too() {
         &sse(&[
             parts(json!([{"text":"**Checking**\n\nI need to ","thought":true}])),
             parts(json!([{"text":"read session.py.\n\n\n","thought":true}])),
-            json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":{}}}]},"finishReason":"STOP"}]}),
+            parts(json!([{"functionCall":{"name":"read_file","args":{}}}])),
+            json!({"candidates":[{"content":{"parts":[{"text":"A later thought.","thought":true}]},"finishReason":"STOP"}]}),
         ]),
     );
     assert_eq!(turn.note(), Some("I need to read session.py."));

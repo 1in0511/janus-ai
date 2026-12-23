@@ -146,6 +146,13 @@ fn a_mark_goes_on_the_last_block_that_can_carry_one() {
     messages[4]["content"] = json!(" \n");
     let body = sent(&settings, messages, &[4]);
     assert_eq!(marks(&body), ["Be brief.", "tool_result"]);
+    // Nor has a picture sent without a word, where only texts can carry a mark.
+    let mut messages = conversation();
+    messages.truncate(4);
+    messages[3]["content"][0]["text"] = json!(" \n");
+    let settings = openrouter("anthropic/claude-opus-5.6");
+    let body = sent(&settings, messages, &[3]);
+    assert_eq!(marks(&body), ["Be brief.", "It is set up."]);
 }
 
 #[test]
@@ -442,6 +449,33 @@ fn a_service_that_refuses_what_only_serves_the_cache_is_asked_without_it() {
         let requests = server.join().unwrap();
         let carried = requests.iter().map(|r| body(r).to_string().contains(field));
         assert_eq!(carried.collect::<Vec<_>>(), [true, false, false], "{field}");
+    }
+}
+
+#[test]
+fn only_the_field_for_the_cache_that_was_refused_is_left_out() {
+    let mut openai = codec_settings(Api::Responses);
+    openai.connection.base_url = Provider::OpenAi.base_url().into();
+    openai.connection.model = "gpt-5.6-sol".into();
+    let openrouter = openrouter("anthropic/claude-opus-5.6");
+    for (settings, refused, taken) in [
+        (&openai, "prompt_cache_breakpoint", "prompt_cache_key"),
+        (&openai, "prompt_cache_key", "prompt_cache_breakpoint"),
+        (&openrouter, "cache_control", "session_id"),
+        (&openrouter, "session_id", "cache_control"),
+    ] {
+        let mut canonical = keyed(settings);
+        for message in canonical["messages"].as_array_mut().unwrap() {
+            message[CACHE_POINT] = json!(true);
+        }
+        let mut codec = Codec::new(settings).unwrap();
+        let sent = codec.request(settings, &canonical).unwrap().body;
+        let sent = sent.to_string();
+        assert!(sent.contains(refused) && sent.contains(taken), "{sent}");
+        let refusal = format!("Unknown parameter: '{refused}'.");
+        let again = codec.retry(settings, &canonical, 400, &refusal).unwrap();
+        let again = again.expect("asked again without it").body.to_string();
+        assert!(!again.contains(refused) && again.contains(taken), "{again}");
     }
 }
 

@@ -120,8 +120,7 @@ pub(super) fn unbind(body: &mut Value) {
         return;
     };
     let mut replies: Vec<Reply> = Vec::new();
-    // Whether every reply so far stands where it was written, with all the thinking
-    // before it.
+    // Whether every reply so far stands where it was written.
     let mut whole = true;
     for (index, (message, digest)) in messages.iter_mut().zip(digests).enumerate() {
         let mark = message
@@ -139,7 +138,7 @@ pub(super) fn unbind(body: &mut Value) {
         let unchanged = (recorded.is_some() || whole)
             && mark[PREFIX].as_str().is_none_or(|prefix| prefix == digest);
         let after = recorded.unwrap_or_else(|| before.clone());
-        whole &= unchanged && after == before;
+        whole &= unchanged;
         replies.push(Reply {
             message: index,
             unchanged,

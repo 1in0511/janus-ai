@@ -453,6 +453,12 @@ mod tests {
             (1_600_000, 200_000)
         );
         assert_eq!(total.usage.cached_percent(), Some(80));
+        // Little from the cache is not none.
+        let little = Usage {
+            cached: 1_000,
+            ..used
+        };
+        assert_eq!(little.cached_percent(), Some(1));
         assert!((monthly(&steps, price)[0].cost - 1.25).abs() < 1e-9);
         // A model without a listed price has a cost where the service says it.
         let steps = [step("unlisted", charged)];

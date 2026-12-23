@@ -160,8 +160,8 @@ pub(crate) fn alternates(messages: &Value) -> bool {
 }
 
 /// The check Anthropic's newer models run on the thinking sent back to them, with what each
-/// block was written after, by its signature: the conversation, and the thinking block
-/// before it.
+/// block was written after, by its signature, or its data where the thinking is withheld:
+/// the conversation, and the thinking block before it.
 #[derive(Default)]
 pub(crate) struct ThinkingCheck {
     pub written: BTreeMap<String, (Value, Option<String>)>,
@@ -181,11 +181,15 @@ impl ThinkingCheck {
         for (m, message) in body["messages"].as_array().unwrap().iter().enumerate() {
             let mut blocks: Vec<Value> = Vec::new();
             for (c, block) in message["content"].as_array().unwrap().iter().enumerate() {
-                if block["type"] != "thinking" {
-                    blocks.push(bare(block));
-                    continue;
-                }
-                let signature = block["signature"].as_str().unwrap().to_owned();
+                let signature = match block["type"].as_str().unwrap() {
+                    "thinking" => &block["signature"],
+                    "redacted_thinking" => &block["data"],
+                    _ => {
+                        blocks.push(bare(block));
+                        continue;
+                    }
+                };
+                let signature = signature.as_str().unwrap().to_owned();
                 let (conversation, after) = &self.written[&signature];
                 let unchanged = *conversation
                     == json!([body["system"][0]["text"], body["tools"], messages, blocks]);

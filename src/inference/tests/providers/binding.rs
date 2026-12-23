@@ -5,27 +5,34 @@ use super::*;
 use crate::inference::{codec::Codec, decoder::Decoder, tests::support::ThinkingCheck};
 
 impl ThinkingCheck {
-    /// Answers `body` with two thinking blocks and a tool call, numbered `n`.
-    fn answer(&mut self, body: &Value, n: usize) -> Result<String, String> {
+    /// Answers `body` with two thinking blocks and a tool call, numbered `n`, or keeps
+    /// from the reader what is in the blocks where it is `withheld`.
+    fn answer(&mut self, body: &Value, n: usize, withheld: bool) -> Result<String, String> {
         let (conversation, last) = self.check(body)?;
         let [first, second] = ["a", "b"].map(|part| format!("signature-{n}{part}"));
         self.written
             .insert(first.clone(), (conversation.clone(), last));
         self.written
             .insert(second.clone(), (conversation, Some(first.clone())));
-        Ok(sse(&[
+        let mut events = vec![
             json!({"type":"message_start","message":{"usage":{"input_tokens":23,"output_tokens":0}}}),
-            json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}),
-            json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":first}}),
-            json!({"type":"content_block_stop","index":0}),
-            json!({"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"","signature":""}}),
-            json!({"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":second}}),
-            json!({"type":"content_block_stop","index":1}),
+        ];
+        for (index, signature) in [first, second].into_iter().enumerate() {
+            if withheld {
+                events.push(json!({"type":"content_block_start","index":index,"content_block":{"type":"redacted_thinking","data":signature}}));
+            } else {
+                events.push(json!({"type":"content_block_start","index":index,"content_block":{"type":"thinking","thinking":"","signature":""}}));
+                events.push(json!({"type":"content_block_delta","index":index,"delta":{"type":"signature_delta","signature":signature}}));
+            }
+            events.push(json!({"type":"content_block_stop","index":index}));
+        }
+        events.extend([
             json!({"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":format!("toolu-{n}"),"name":"read","input":{}}}),
             json!({"type":"content_block_stop","index":2}),
             json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":31}}),
             json!({"type":"message_stop"}),
-        ]))
+        ]);
+        Ok(sse(&events))
     }
 }
 
@@ -39,10 +46,15 @@ struct Round {
 struct Loop {
     settings: Settings,
     service: ThinkingCheck,
+    instructions: String,
+    /// What the one tool says it does.
+    tool: String,
     request: String,
     rounds: Vec<Round>,
     /// The messages that end a cached part, by their place.
     points: Vec<usize>,
+    /// The service keeps from the reader what the model thinks.
+    withheld: bool,
     sent: usize,
     refusals: usize,
 }
@@ -57,9 +69,12 @@ impl Loop {
         Self {
             settings,
             service: ThinkingCheck::default(),
+            instructions: "Be brief.".into(),
+            tool: "Reads.".into(),
             request: "Read the files.".into(),
             rounds: Vec::new(),
             points: Vec::new(),
+            withheld: false,
             sent: 0,
             refusals: 0,
         }
@@ -67,7 +82,7 @@ impl Loop {
 
     fn body(&self) -> Value {
         let mut messages = vec![
-            json!({"role":"system","content":"Be brief."}),
+            json!({"role":"system","content":self.instructions}),
             json!({"role":"user","content":self.request}),
         ];
         for Round { n, result, .. } in &self.rounds {
@@ -85,7 +100,7 @@ impl Loop {
             .collect();
         json!({
             "model":self.settings.model, "stream":true, "messages":messages,
-            "tools":[{"type":"function","function":{"name":"read","description":"Reads.","parameters":{"type":"object"}}}],
+            "tools":[{"type":"function","function":{"name":"read","description":self.tool,"parameters":{"type":"object"}}}],
             "_janus_history":history,
         })
     }
@@ -98,7 +113,7 @@ impl Loop {
         let mut request = codec.request(&self.settings, &canonical).unwrap().body;
         assert!(!request.to_string().contains("_janus"), "{request}");
         let reply = loop {
-            match self.service.answer(&request, self.sent) {
+            match self.service.answer(&request, self.sent, self.withheld) {
                 Ok(reply) => break reply,
                 Err(refusal) => {
                     self.refusals += 1;
@@ -126,8 +141,13 @@ impl Loop {
             .filter(|message| message["role"] == "assistant")
             .map(|message| {
                 let blocks = message["content"].as_array().unwrap();
-                let thinking = blocks.iter().filter(|block| block["type"] == "thinking");
-                match thinking.count() {
+                let thinking = |block: &&Value| {
+                    matches!(
+                        block["type"].as_str(),
+                        Some("thinking" | "redacted_thinking")
+                    )
+                };
+                match blocks.iter().filter(thinking).count() {
                     0 => false,
                     2 => true,
                     _ => panic!("half of a reply's thinking was sent: {message}"),
@@ -141,6 +161,15 @@ impl Loop {
         let folded = self.rounds.len() - open;
         self.rounds.drain(..folded);
         self.request.push_str("\n[older rounds folded]");
+    }
+
+    /// Leaves of the records what older versions kept: not which thinking came before.
+    fn record_as_older_versions(&mut self) {
+        for output in self.rounds.iter_mut().flat_map(|round| &mut round.output) {
+            if output.get("janus_prefix").is_some() {
+                *output = json!({"janus_prefix":output["janus_prefix"]});
+            }
+        }
     }
 }
 
@@ -164,6 +193,23 @@ fn thinking_written_after_a_fold_goes_back_and_what_was_written_before_it_does_n
 }
 
 #[test]
+fn thinking_goes_with_the_instructions_and_the_tools_it_was_written_under() {
+    for change in ["instructions", "tools"] {
+        let mut work = Loop::new(change, "claude-sonnet-5-5");
+        for _ in 0..2 {
+            work.round();
+        }
+        match change {
+            "tools" => work.tool = "Reads a file.".into(),
+            _ => work.instructions = "Be thorough.".into(),
+        }
+        assert_eq!(work.round(), [false, false], "{change}");
+        assert_eq!(work.round(), [false, false, true], "{change}");
+        assert_eq!(work.refusals, 0, "{change}");
+    }
+}
+
+#[test]
 fn cache_points_that_move_with_every_request_cost_no_thinking() {
     let mut work = Loop::new("cache points", "claude-opus-5-6");
     for n in 0..5 {
@@ -180,24 +226,27 @@ fn cache_points_that_move_with_every_request_cost_no_thinking() {
 
 #[test]
 fn a_picture_left_out_costs_only_the_thinking_written_right_after_it() {
-    let mut work = Loop::new("picture", "claude-sonnet-5-6");
-    for _ in 0..4 {
-        work.round();
+    for withheld in [false, true] {
+        let mut work = Loop::new("picture", "claude-sonnet-5-6");
+        work.withheld = withheld;
+        for _ in 0..4 {
+            work.round();
+        }
+        // Out of the second round's result: the thinking of the third and fourth goes, and
+        // what is written from here on follows the second's.
+        work.rounds[1].result = "[picture left out]".into();
+        assert_eq!(work.round(), [true, true, false, false], "{withheld}");
+        assert_eq!(work.round(), [true, true, false, false, true], "{withheld}");
+        assert_eq!(work.round(), [true, true, false, false, true, true]);
+        // Another one, after the first: the thinking kept past it goes as well.
+        work.rounds[4].result = "[picture left out]".into();
+        assert_eq!(work.round(), [true, true, false, false, true, false, false]);
+        assert_eq!(
+            work.round(),
+            [true, true, false, false, true, false, false, true]
+        );
+        assert_eq!(work.refusals, 0);
     }
-    // Out of the second round's result: the thinking of the third and fourth goes, and
-    // what is written from here on follows the second's.
-    work.rounds[1].result = "[picture left out]".into();
-    assert_eq!(work.round(), [true, true, false, false]);
-    assert_eq!(work.round(), [true, true, false, false, true]);
-    assert_eq!(work.round(), [true, true, false, false, true, true]);
-    // Another one, after the first: the thinking kept past it goes as well.
-    work.rounds[4].result = "[picture left out]".into();
-    assert_eq!(work.round(), [true, true, false, false, true, false, false]);
-    assert_eq!(
-        work.round(),
-        [true, true, false, false, true, false, false, true]
-    );
-    assert_eq!(work.refusals, 0);
 }
 
 #[test]
@@ -218,6 +267,12 @@ fn thinking_written_after_a_refused_one_goes_back_again() {
     assert_eq!(work.round(), [false]);
     assert_eq!(work.round(), [false, true]);
     assert_eq!(work.refusals, 1);
+    // Another one after the service took thinking again is no more of a reason to keep
+    // all of it back from then on.
+    work.service.written.get_mut("signature-6a").unwrap().0 = Value::Null;
+    assert_eq!(work.round(), [false, false, false]);
+    assert_eq!(work.round(), [false, false, false, true]);
+    assert_eq!(work.refusals, 2);
 }
 
 #[test]
@@ -240,17 +295,33 @@ fn replies_recorded_without_the_block_before_them_go_back_while_nothing_before_t
     for _ in 0..3 {
         work.round();
     }
-    for round in &mut work.rounds {
-        for output in &mut round.output {
-            if output.get("janus_prefix").is_some() {
-                *output = json!({"janus_prefix":output["janus_prefix"]});
-            }
-        }
-    }
+    work.record_as_older_versions();
     assert_eq!(work.round(), [true, true, true]);
+    // The oldest say nothing of what stood before them.
+    let first = &mut work.rounds[0].output;
+    first.retain(|output| output.get("janus_prefix").is_none());
+    assert_eq!(work.round(), [true, true, true, true]);
     work.rounds[0].result = "[picture left out]".into();
-    assert_eq!(work.round(), [true, false, false, false]);
-    assert_eq!(work.round(), [true, false, false, false, true]);
+    assert_eq!(work.round(), [true, false, false, false, false]);
+    assert_eq!(work.round(), [true, false, false, false, false, true]);
+    assert_eq!(work.refusals, 0);
+}
+
+#[test]
+fn thinking_an_older_version_got_after_a_fold_is_not_taken_to_follow_on_itself() {
+    let mut work = Loop::new("older version after a fold", "claude-mythos-5-1");
+    work.round();
+    work.round();
+    work.fold(1);
+    work.round();
+    work.round();
+    // Older versions sent no thinking at all from the first that no longer stood where it
+    // was written: the last reply was written without the one before it, which the
+    // records do not tell.
+    work.service.written.get_mut("signature-3a").unwrap().1 = None;
+    work.record_as_older_versions();
+    assert_eq!(work.round(), [false, false, false]);
+    assert_eq!(work.round(), [false, false, false, true]);
     assert_eq!(work.refusals, 0);
 }
 

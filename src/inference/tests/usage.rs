@@ -52,6 +52,12 @@ fn cached_and_written_tokens_are_kept_apart_from_the_rest_of_the_input() {
         assert_eq!((used.cached, used.cache_write), (700, 200), "{provider:?}");
         assert_eq!(used.total(), 1010);
     }
+    // No more than the input is counted, whatever a service says of its parts.
+    let details = json!({"cached_tokens":700,"cache_write_tokens":500});
+    let wrong =
+        json!({"prompt_tokens":1000,"completion_tokens":10,"prompt_tokens_details":details});
+    let used = recorded(Provider::OpenAi, Api::Chat, wrong);
+    assert_eq!((used.cached, used.cache_write), (700, 300));
     // Anthropic sends the input with the start of the reply, and the output at its end.
     let source = concat!(
         "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":100,\"cache_creation_input_tokens\":200,\"cache_read_input_tokens\":700,\"output_tokens\":1}}}\n\n",
@@ -107,8 +113,11 @@ fn what_openrouter_charged_is_kept_with_the_call() {
         let used = recorded(Provider::OpenRouter, Api::Chat, usage(more));
         assert_eq!(used.charged, Some(charged), "{own}");
     }
-    let used = recorded(Provider::OpenRouter, Api::Chat, usage(json!({"cost":null})));
-    assert_eq!(used.charged, None);
+    // A charge that is none is unknown, not nothing.
+    for cost in [json!(null), json!(-0.5)] {
+        let used = recorded(Provider::OpenRouter, Api::Chat, usage(json!({"cost":cost})));
+        assert_eq!(used.charged, None, "{cost}");
+    }
     // Another service may count in credits or its own currency.
     let used = recorded(Provider::OpenAi, Api::Chat, usage(json!({})));
     assert_eq!(used.charged, None);
