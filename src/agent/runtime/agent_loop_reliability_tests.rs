@@ -47,6 +47,8 @@ fn drive_files_with(
     set_protocol(&mut settings, inference::Api::Chat);
     settings.model = "fixture".into();
     configure(&mut settings);
+    // As a request does before it starts.
+    tools.set_room(crate::agent::context::input_limit(&settings) / 4);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

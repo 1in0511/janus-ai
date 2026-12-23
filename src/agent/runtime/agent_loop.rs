@@ -16,7 +16,7 @@ use crate::{
             refused, turn_usage, validate_packet,
         },
         reporter::Reporter,
-        tools::Interaction,
+        tools::{Interaction, catalog},
     },
     domain::{
         Message, Role, Settings, attachment::Attachment, execution::StepUpdate,
@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 /// well over a hundred rounds. The one before last is told to save its results, the
 /// last to reply without tools.
 pub(super) const MAX_ROUNDS: usize = 200;
-/// Pages fetched or searches run at the same time, at most.
+/// Calls run at the same time, at most.
 const MAX_AT_ONCE: usize = 4;
 
 /// Sent as the last message of the round before the final one, so results the user
@@ -87,10 +87,10 @@ fn repeat_note<'a>(
 
 /// Whether a call may change what a later one finds: anything but looking around.
 fn changes_things(name: &str) -> bool {
-    !(matches!(name, "recall" | "read_process_output" | "list_processes")
+    !(catalog::reads_only(name)
         || matches!(
-            crate::agent::tools::catalog::group(name),
-            Some("workspace-browser" | "web" | "ask-user")
+            name,
+            "recall" | "read_process_output" | "list_processes" | "ask_user"
         ))
 }
 
@@ -143,35 +143,6 @@ async fn all<F: std::future::Future>(futures: impl IntoIterator<Item = F>) -> Ve
     outputs.into_iter().flatten().collect()
 }
 
-/// The first sentence of a tool's description, which says what it does.
-fn first_sentence(text: &str) -> &str {
-    let mut from = 0;
-    while let Some(at) = text[from..].find(['.', '。', '\n']) {
-        let end = from + at;
-        let sentence = text[..end].trim();
-        let after = text[end..].chars().nth(1);
-        let ends = match text[end..].chars().next() {
-            Some('\n') => !sentence.is_empty(),
-            Some('。') => return &text[..end + '。'.len_utf8()],
-            _ => {
-                after.is_none_or(char::is_whitespace)
-                    && !["e.g", "i.e", "etc"]
-                        .iter()
-                        .any(|word| sentence.ends_with(word))
-            }
-        };
-        if ends {
-            return if text[end..].starts_with('.') {
-                &text[..end + 1]
-            } else {
-                text[..end].trim_end()
-            };
-        }
-        from = end + 1;
-    }
-    text
-}
-
 /// The tools a request offers, and what their description takes of every frame.
 struct Offer {
     specs: Value,
@@ -183,15 +154,6 @@ fn offer(settings: &Settings, tools: &SessionTools, input: usize) -> Result<Offe
     // Pictures go only to models known to take them.
     if !settings.model_takes_images(&settings.model) {
         definitions.retain(|definition| definition["name"] != "view_image");
-    }
-    // On a small window, as local models are often run with, the tools say only what
-    // they do: their full descriptions would take much of it.
-    if estimate_tokens(&json!(definitions).to_string()) > input / 4 {
-        for definition in &mut definitions {
-            if let Some(description) = definition["description"].as_str() {
-                definition["description"] = json!(first_sentence(description));
-            }
-        }
     }
     // `recall` reads back earlier tool results; with every tool group disabled there
     // are none, and the request must advertise no tools at all.
@@ -537,15 +499,15 @@ async fn execute(
             exchanges.push(Exchange::new(index, call, output, share));
             continue;
         }
-        // Calls that wait on the network and need no approval, side by side in the
-        // round, run at the same time: five pages take as long as the slowest.
+        // Calls that only read and need no approval, side by side in the round, run at
+        // the same time: five pages take as long as the slowest.
         let alongside = |call: &ToolCall| {
-            matches!(call.name.as_str(), "fetch_url" | "web_search")
+            catalog::reads_only(&call.name)
                 && !tools.asks(&call.name, &call.arguments, interaction.map(|i| i.request))
         };
         if alongside(&call) && calls_left.peek().is_some_and(&alongside) {
-            // A few at a time: each holds a connection and up to a page in memory,
-            // and search engines turn away bursts.
+            // A few at a time: each holds a file or a page in memory, and search engines
+            // turn away bursts.
             let mut group = vec![call];
             while group.len() < MAX_AT_ONCE
                 && let Some(next) = calls_left.next_if(|next| {
@@ -569,11 +531,12 @@ async fn execute(
                 }
             }))
             .await;
-            for (call, result) in group.into_iter().zip(results) {
+            for (call, mut result) in group.into_iter().zip(results) {
+                let image: Option<Attachment> = result.image.take();
                 let output = repeat_note(timeline.own_rounds(), &call, result.output.clone());
                 reporter.tool_completed(&call, result);
                 let index = first + exchanges.len();
-                exchanges.push(Exchange::new(index, call, output, share));
+                exchanges.push(Exchange::new(index, call, output, share).with_image(image));
             }
             continue;
         }
@@ -677,8 +640,7 @@ pub(super) async fn stream_round(
 fn resolve_names(tools: &SessionTools, calls: &mut [ToolCall]) {
     tools.resolve_names(calls);
     for call in calls {
-        use crate::agent::tools::catalog::{bare, key};
-        if call.name != "recall" && key(bare(&call.name)) == "recall" {
+        if call.name != "recall" && catalog::key(catalog::bare(&call.name)) == "recall" {
             call.name = "recall".into();
         }
     }

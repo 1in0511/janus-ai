@@ -198,8 +198,10 @@ fn outcome(name: &str, args: &Value, result: &Value, output: &str) -> String {
             if count == 0 {
                 return "no matches".into();
             }
-            let more = if result["truncated"] == true { "+" } else { "" };
-            format!("{count}{more} in {places}")
+            // One that ran out of time knows of no more; one with further pages knows how
+            // many there are.
+            let cut = result["truncated"] == true && result["next_offset"].is_null();
+            format!("{count}{} in {places}", if cut { "+" } else { "" })
         }
         "glob_files" | "list_directory" => {
             let entries = result["matches"]
