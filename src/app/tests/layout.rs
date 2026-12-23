@@ -71,6 +71,117 @@ fn long_conversation_switch_benchmark() {
     eprintln!("400 messages: cold={cold:?}, switch={:?}", start.elapsed());
 }
 
+#[test]
+#[ignore = "synthetic benchmark of a chat at work for hours"]
+fn long_run_benchmark() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    let mut app = app();
+    let context = egui::Context::default();
+    theme::apply(&context);
+    let source = "    let value = compute(&input)?; // as before\n".repeat(80);
+    // Three finished requests and one still running, with two hundred rounds each.
+    for request in 0..4 {
+        let chat = &mut app.state.chats[0];
+        chat.begin(format!("Synthetic request {request}"));
+        let mut text = String::new();
+        let mut steps = Vec::new();
+        for round in 0..200 {
+            let mut thought = Step::new(
+                format!("model-{request}-{round}"),
+                StepKind::Model,
+                "模型已完成回复".into(),
+            );
+            thought.text_offset = Some(text.len());
+            thought.thinking = "The parser drops the sign before it reads the number. ".repeat(12);
+            thought.finish_thinking();
+            thought.finish(StepStatus::Completed, "");
+            steps.push(thought);
+            // Every fourth round says what comes next, the others only work.
+            if round % 4 == 0 {
+                text.push_str(&format!(
+                    "Round {round}: I'll look at `src/parse.rs` and **fix** the sign.\n\n"
+                ));
+            }
+            for (call, name) in ["read_file", "search_files", "run_command"]
+                .iter()
+                .enumerate()
+            {
+                let arguments = match *name {
+                    "read_file" => serde_json::json!({"path": format!("src/module_{round}.rs")}),
+                    "search_files" => serde_json::json!({"pattern": format!("fn round_{round}")}),
+                    _ => serde_json::json!({"command": format!("cargo test round_{round}")}),
+                };
+                let mut step = Step::new(
+                    format!("call-{request}-{round}-{call}"),
+                    StepKind::Tool,
+                    (*name).into(),
+                );
+                step.text_offset = Some(text.len());
+                step.arguments = arguments.to_string();
+                step.output = serde_json::json!({"content": source, "exit_code": 0}).to_string();
+                let behavior = crate::agent::tools::catalog::behavior(name).unwrap();
+                step.display = Some(behavior.display(name, &step.arguments));
+                step.finish(StepStatus::Completed, "");
+                steps.push(step);
+            }
+        }
+        let position = chat.messages.len() - 1;
+        chat.messages[position].content = text;
+        chat.traces.retain(|trace| trace.message != position);
+        chat.traces.push(crate::domain::execution::Trace {
+            message: position,
+            request,
+            steps,
+        });
+        chat.touch();
+    }
+    let mut mean = |app: &mut JanusApp, name: &str, events: &dyn Fn() -> Vec<egui::Event>| {
+        let first = Instant::now();
+        let given = events();
+        app.events();
+        chat_frame(app, &context, given);
+        let first = first.elapsed();
+        let start = Instant::now();
+        for _ in 0..20 {
+            let given = events();
+            app.events();
+            chat_frame(app, &context, given);
+        }
+        eprintln!(
+            "{name}: first {first:.1?}, then {:.1?} a frame",
+            start.elapsed() / 20
+        );
+    };
+    mean(&mut app, "at the end", &Vec::new);
+    // The last request goes on: text arrives before every frame.
+    let (cancel, _cancelled) = oneshot::channel();
+    app.active.insert(1, Active::reply(3, cancel));
+    let emit = app.emit.clone();
+    let delta = move || {
+        emit(Event::Delta {
+            chat: 1,
+            request: 3,
+            text: "One more word. ".into(),
+        });
+        Vec::new()
+    };
+    mean(&mut app, "while text arrives", &delta);
+    let wheel = |by: f32| {
+        move || {
+            vec![
+                egui::Event::PointerMoved(egui::pos2(450., 300.)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Page,
+                    delta: egui::vec2(0., by),
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        }
+    };
+    mean(&mut app, "scrolling up", &wheel(2.));
+    mean(&mut app, "at rest further up", &Vec::new);
+}
+
 /// Text that overlaps other text, runs past the window or is cut off at the side of
 /// its area, which is how a longer translation breaks a layout drawn for the other
 /// language. Text cut off at the top or bottom is a scroll area's and is fine.
