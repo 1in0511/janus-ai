@@ -135,7 +135,7 @@ fn long_run_benchmark() {
         });
         chat.touch();
     }
-    let mut mean = |app: &mut JanusApp, name: &str, events: &dyn Fn() -> Vec<egui::Event>| {
+    let mean = |app: &mut JanusApp, name: &str, events: &dyn Fn() -> Vec<egui::Event>| {
         let first = Instant::now();
         let given = events();
         app.events();

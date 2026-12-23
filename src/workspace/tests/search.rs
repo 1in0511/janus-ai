@@ -871,7 +871,8 @@ fn a_glob_may_be_a_full_path_or_name_a_folder() {
         fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
         fs::write(root.join(file), "needle\n").unwrap();
     }
-    let full = root.display();
+    let full = janus::paths::plain(&root);
+    let full = full.display();
     let ui = ["src/ui/parts/button.rs", "src/ui/view.rs"];
     for (glob, expected) in [
         (
