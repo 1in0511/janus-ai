@@ -219,6 +219,28 @@ fn a_command_reports_the_files_it_changed_and_they_can_be_undone() {
 
 #[cfg(unix)]
 #[test]
+fn a_command_s_own_note_stays_beside_the_one_on_its_copies() {
+    let Some((workspace, store)) = workspace() else {
+        return;
+    };
+    let root = workspace.root.clone();
+    fs::write(root.join("logo.png"), [0x89, b'P', b'N', b'G', 0]).unwrap();
+    let args = json_args("rm logo.png; echo 'sandbox_apply: not permitted' >&2; exit 71");
+    let result = crate::agent::run_request(async {
+        Ok(workspace.execute_async("run_command", &args, |_| {}).await)
+    })
+    .unwrap();
+    let output: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    let note = output["note"].as_str().unwrap();
+    assert!(note.contains("--disable-sandbox"), "{note}");
+    assert!(note.contains("kept_in holds copies"), "{note}");
+    fs::remove_dir_all(output["kept_in"].as_str().unwrap()).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(store).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn a_command_that_changes_many_files_names_the_first_of_them() {
     let Some((workspace, store)) = workspace() else {
         return;

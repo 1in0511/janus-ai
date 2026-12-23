@@ -61,15 +61,20 @@ impl ToolResult {
 
     /// Adds what the model is to know of the call to the result, after any note there.
     pub(crate) fn add_note(&mut self, note: &str) {
-        if let Ok(Value::Object(mut fields)) = serde_json::from_str(&self.output) {
-            let note = match fields.get("note").and_then(Value::as_str) {
-                Some(there) => format!("{there} {note}"),
-                None => note.to_owned(),
-            };
-            fields.insert("note".into(), note.into());
-            self.output = Value::Object(fields).to_string();
+        if let Ok(mut output @ Value::Object(_)) = serde_json::from_str(&self.output) {
+            add_note(&mut output, note);
+            self.output = output.to_string();
         }
     }
+}
+
+/// Adds `note` to a result, a JSON object, after any note there.
+fn add_note(output: &mut Value, note: &str) {
+    let note = match output["note"].as_str() {
+        Some(there) => format!("{there} {note}"),
+        None => note.to_owned(),
+    };
+    output["note"] = note.into();
 }
 
 pub(crate) fn arguments(source: &str) -> Result<Value, String> {
@@ -357,9 +362,9 @@ impl Workspace {
                     for (path, bytes) in std::mem::take(&mut changed.lost) {
                         keeper.keep_bytes(Path::new(&path), &bytes);
                     }
-                    let mut note = json!({});
-                    files::kept_note(&mut note, &keeper);
-                    Some((changed, note))
+                    let mut kept = json!({});
+                    files::kept_note(&mut kept, &keeper);
+                    Some((changed, kept))
                 })
                 .await
                 .ok()
@@ -371,7 +376,7 @@ impl Workspace {
             // other's: undoing them would revert that work.
             let seen = watch.seen();
             drop(watch);
-            let changed = changed.and_then(|(mut changed, note)| {
+            let changed = changed.and_then(|(mut changed, kept)| {
                 if seen.shared {
                     return None;
                 }
@@ -382,12 +387,16 @@ impl Workspace {
                 changed
                     .untracked
                     .retain(|path| !seen.written.contains(path));
-                Some((changed, note))
+                Some((changed, kept))
             });
             match (changed, &mut result) {
-                (Some((changed, note)), Ok(output)) => {
-                    if let (Value::Object(output), Value::Object(note)) = (&mut *output, note) {
-                        output.extend(note);
+                (Some((changed, kept)), Ok(output)) => {
+                    for (name, value) in kept.as_object().into_iter().flatten() {
+                        match value.as_str().filter(|_| name == "note") {
+                            // The command's result may have a note of its own.
+                            Some(note) => add_note(output, note),
+                            None => output[name] = value.clone(),
+                        }
                     }
                     let known = changed.changes.iter().map(|change| &change.path);
                     let paths: Vec<&String> = known.chain(&changed.untracked).collect();

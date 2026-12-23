@@ -20,16 +20,21 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-/// Says in a tool's result where the copies of what undo cannot put back are kept, and
-/// how many of those files were not copied.
+/// Says in a tool's result where the copies of what undo cannot put back are kept, how
+/// many of those files were not copied, and what either means for the user.
 pub(super) fn kept_note(output: &mut Value, keeper: &super::kept::Keeper) {
     if let Some(place) = keeper.place() {
         output["kept_copies"] = json!(keeper.kept);
         output["kept_in"] = json!(place.to_string_lossy());
         output["kept_days"] = json!(super::kept::KEPT_FOR.as_secs() / 86_400);
+        super::add_note(
+            output,
+            "kept_in holds copies, for kept_days days, of what undo cannot restore: tell the user if they may want it back.",
+        );
     }
     if keeper.missed > 0 {
         output["not_kept"] = json!(keeper.missed);
+        super::add_note(output, &super::kept::without_a_copy());
     }
 }
 
@@ -944,8 +949,8 @@ pub(super) fn execute(
             "The text written has no line breaks but {literal} \\n written out as text. If line breaks were meant, write it again with real ones (\\n in the JSON, not \\\\n)"
         ));
     }
-    if !notes.is_empty() {
-        written["note"] = json!(notes.join(" "));
+    for note in &notes {
+        super::add_note(&mut written, note);
     }
     Ok(written)
 }

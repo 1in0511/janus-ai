@@ -495,9 +495,10 @@ fn the_result_of_a_patch_lists_each_file_with_what_was_done() {
     // Neither the picture nor the file that was moved as it is goes back with undo.
     assert_eq!(output["not_undoable"], 2);
     assert_eq!(output["kept_copies"], 1);
-    assert_eq!(
-        output["note"],
-        "e.txt: This replaced a file that had not been read with read_file in this session: 1 line, 2 bytes. If that was not meant, tell the user, who can undo it."
+    let note = output["note"].as_str().unwrap();
+    assert!(
+        note.starts_with("e.txt: This replaced a file that had not been read with read_file in this session: 1 line, 2 bytes. If that was not meant, tell the user, who can undo it. kept_in holds copies"),
+        "{note}"
     );
     assert_eq!(
         fs::read(folder.root.join("data/data.bin")).unwrap(),

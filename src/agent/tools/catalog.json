@@ -66,7 +66,7 @@
   },
   {
     "name": "delete_file",
-    "description": "Delete one file or symbolic link in the workspace. Does not delete directories or follow a final symbolic link. Only delete files requested by the user or required by their task. A binary or large file that undo cannot restore is copied first, when it can be, to the folder named by kept_in, for kept_days days; not_kept says it was not (over 256 MiB, or in a dependency, build or cache folder such as node_modules or target). Tell the user if they may want it back.",
+    "description": "Delete one file or symbolic link in the workspace. Does not delete directories or follow a final symbolic link. Only delete files requested by the user or required by their task.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -99,7 +99,7 @@
   },
   {
     "name": "delete_directory",
-    "description": "Delete a workspace directory. Empty directories only unless recursive is explicitly true. Cannot delete the workspace root. Recursive deletion removes its contents; use only when requested or necessary. Files in it that undo cannot restore (binary, large, or past what undo keeps) are copied first, when they can be, to the folder named by kept_in, for kept_days days; not_kept counts those that were not (over 256 MiB, in dependency, build or cache folders such as node_modules or target, or past 1 GiB or 2000 files a call).",
+    "description": "Delete a workspace directory. Empty directories only unless recursive is explicitly true. Cannot delete the workspace root. Recursive deletion removes its contents; use only when requested or necessary.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -135,7 +135,7 @@
   },
   {
     "name": "write_file",
-    "description": "Create or replace a UTF-8 file (at most 1 MiB). Read existing files first. Missing parent directories are created. A file with CRLF line endings keeps them unless line_endings is 'lf', and one with a UTF-8 byte order mark keeps it. PDF, Word, Excel, PowerPoint and binary files are not replaced with text. With append true, content is added to the end of the file instead (or starts it): write a long file in parts this way, a few hundred lines a call, so no reply runs past the model's output limit. Replacing a file undo cannot restore (not UTF-8, or over 1 MiB) copies it first to the folder named by kept_in, for kept_days days.",
+    "description": "Create or replace a UTF-8 file (at most 1 MiB). Read existing files first. Missing parent directories are created. A file with CRLF line endings keeps them unless line_endings is 'lf', and one with a UTF-8 byte order mark keeps it. PDF, Word, Excel, PowerPoint and binary files are not replaced with text. With append true, content is added to the end of the file instead (or starts it): write a long file in parts this way, a few hundred lines a call, so no reply runs past the model's output limit.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -374,7 +374,7 @@
   },
   {
     "name": "run_command",
-    "description": "Run a non-interactive {shell} command in the workspace OS filesystem sandbox. Supports pipelines, builds, tests, git, and network clients. working_directory is relative to the workspace (default '.'). Commands find the user's installed tools on PATH and commit as the user, but get a private HOME, and personal files outside the workspace are denied. TMPDIR is emptied after every call and /tmp may not be writable: keep files a later call needs in the workspace. The repository's .git/config and .git/hooks are read-only, so set one-off git options with git -c name=value instead of git config. Streams stdout/stderr and captures at most 64 KiB per stream: when there is more, the first 16 KiB and the end are kept with a note of how much was left out between them. timeout_ms defaults to 120000 (2 minutes); raise it, up to 600000, for long installs, builds or test suites. Kills the process group on timeout or stop. No background sessions survive a call. Use start_process for development servers; never detach them with nohup, setsid, '&', or start_new_session. Never claim tests passed unless exit_code is zero. Files a command deleted or changed that undo cannot restore (binary, up to 1 MiB) are copied from the snapshot before it to the folder named by kept_in, for kept_days days.",
+    "description": "Run a non-interactive {shell} command in the workspace OS filesystem sandbox. Supports pipelines, builds, tests, git, and network clients. working_directory is relative to the workspace (default '.'). Commands find the user's installed tools on PATH and commit as the user, but get a private HOME, and personal files outside the workspace are denied. TMPDIR is emptied after every call and /tmp may not be writable: keep files a later call needs in the workspace. The repository's .git/config and .git/hooks are read-only, so set one-off git options with git -c name=value instead of git config. Streams stdout/stderr and captures at most 64 KiB per stream: when there is more, the first 16 KiB and the end are kept with a note of how much was left out between them. timeout_ms defaults to 120000 (2 minutes); raise it, up to 600000, for long installs, builds or test suites. Kills the process group on timeout or stop. No background sessions survive a call. Use start_process for development servers; never detach them with nohup, setsid, '&', or start_new_session. Never claim tests passed unless exit_code is zero.",
     "parameters": {
       "additionalProperties": false,
       "required": [
