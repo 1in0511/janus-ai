@@ -66,51 +66,21 @@ fn unsigned_tool_round(body: &Value) -> bool {
         })
 }
 
-/// The output limit asked of one of Anthropic's models that can write long replies, where
-/// none is set: its thinking counts toward it, and a reply that reaches it is cut off.
-pub(crate) fn claude_output(settings: &Settings) -> Option<u32> {
-    use ReasoningEffort::{Max, Xhigh};
-    let most = settings.most_output?;
-    let effort = super::profile(settings)
-        .map(|profile| profile.select(settings.reasoning.get(&settings.model).copied()));
-    Some(most.min(if matches!(effort, Some(Xhigh | Max)) {
-        128_000
-    } else {
-        64_000
-    }))
-}
-
-/// The room of the window to keep free for the answer with no limit set: what a request
-/// asks for, as a service refuses input and an output limit that together exceed the
-/// window. Anthropic's newer models do not, and are asked for more than this, which few
-/// replies need.
+/// The room of the window to keep free for the answer with no limit set in Settings: what a
+/// request asks for, as a service refuses input and an output limit that together exceed
+/// the window, but at most a quarter of it. Anthropic's newer models do not mind, and are
+/// asked for more than most replies need, so that not all of that is kept.
 pub(crate) fn requested_output(settings: &Settings) -> Option<u32> {
-    use ReasoningKind::*;
-    if settings.max_output_tokens.is_some() {
-        return None;
-    }
     let api = settings.api();
-    if api != Api::Anthropic {
-        return crate::inference::native::wire::default_output(settings, api);
-    }
-    let usual = settings
-        .default_output
-        .map(|tokens| tokens.min(super::ANTHROPIC_MAX_TOKENS));
-    let thinking = super::profile(settings).and_then(|profile| {
-        let effort = profile.select(settings.reasoning.get(&settings.model).copied());
-        if effort == ReasoningEffort::Off {
-            return None;
-        }
-        match profile.kind {
-            AnthropicAdaptive | ThinkingEffort | EffortOnly => Some(super::ANTHROPIC_MAX_TOKENS),
-            AnthropicBudget => Some(
-                (profile.budget_tokens(effort, settings) + super::ANTHROPIC_REPLY_TOKENS)
-                    .min(super::ANTHROPIC_MAX_TOKENS),
-            ),
-            _ => None,
-        }
-    });
-    thinking.or(usual)
+    let asked = settings
+        .given_output
+        .or_else(|| crate::inference::native::wire::default_output(settings, api))?
+        .min(settings.window / 4);
+    Some(if api == Api::Anthropic {
+        asked.min(super::ANTHROPIC_MAX_TOKENS)
+    } else {
+        asked
+    })
 }
 
 pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
@@ -160,15 +130,9 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
                 if effort != ReasoningEffort::On {
                     body["output_config"] = json!({"effort":effort.value()});
                 }
-                // Thinking counts toward max_tokens, and the model decides how much it
-                // thinks; without a limit set, it gets the room a budget would.
-                make_room(settings, body, super::ANTHROPIC_MAX_TOKENS);
             } else {
                 let budget = profile.budget_tokens(effort, settings);
                 body["thinking"] = json!({"type":"enabled","budget_tokens":budget});
-                // Thinking is part of max_tokens; without a limit set, leave the reply its
-                // own room instead of what is left over from the budget.
-                make_room(settings, body, budget + super::ANTHROPIC_REPLY_TOKENS);
             }
         }
         GeminiLevel | GeminiBudget if api == Api::Gemini => {
@@ -190,15 +154,13 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
                 json!({"max_tokens":profile.budget_tokens(effort, settings)})
             }
         }
-        // In Anthropic's format other vendors read the level where Anthropic does, and
-        // their thinking counts toward `max_tokens` too.
+        // In Anthropic's format other vendors read the level where Anthropic does.
         EffortOnly | ThinkingEffort if api == Api::Anthropic => {
             if off || profile.kind == ThinkingEffort {
                 body["thinking"] = json!({"type":if off {"disabled"} else {"enabled"}});
             }
             if !off {
                 body["output_config"] = json!({"effort":graded(effort)});
-                make_room(settings, body, super::ANTHROPIC_MAX_TOKENS);
             }
         }
         EffortOnly => body["reasoning_effort"] = json!(graded(effort)),
@@ -266,14 +228,6 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
     }
 }
 
-/// Raises a request's output limit to `tokens` for the thinking that counts toward it,
-/// unless it is the user's own or already what the model writes at most.
-fn make_room(settings: &Settings, body: &mut Value, tokens: u32) {
-    if settings.max_output_tokens.is_none() && settings.most_output.is_none() {
-        body["max_tokens"] = json!(tokens.min(super::ANTHROPIC_MAX_TOKENS));
-    }
-}
-
 /// The level as a word for a model that takes no "on": one stands for it, as LM Studio
 /// takes any.
 fn graded(effort: ReasoningEffort) -> &'static str {
@@ -296,9 +250,7 @@ pub(crate) fn validate(settings: &Settings) -> Result<(), String> {
         let effort = profile.select(settings.reasoning.get(&settings.model).copied());
         if profile.kind == ReasoningKind::AnthropicBudget
             && effort != ReasoningEffort::Off
-            && settings
-                .max_output_tokens
-                .is_some_and(|tokens| tokens < 2048)
+            && settings.limit().is_some_and(|tokens| tokens < 2048)
         {
             return Err(
                 t!("此模型开启思考需要至少 2048 个输出 token，请调高输出上限或关闭思考", "Turning on thinking for this model needs at least 2048 output tokens; raise the output limit or turn thinking off").into(),

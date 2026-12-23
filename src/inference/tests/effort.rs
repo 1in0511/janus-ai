@@ -832,13 +832,75 @@ fn a_claude_thinking_budget_leaves_the_reply_its_own_room() {
     assert_eq!(body["thinking"]["budget_tokens"], 32_000 - 8192);
     assert_eq!(body["max_tokens"], 32_000);
     // A limit the user set is kept, and the budget fits inside it: beside the room of a
-    // reply, or at least 1024 tokens where the limit is small.
-    for (limit, budget) in [(20_000, 20_000 - 8192), (10_000, 8192), (6000, 6000 - 1024)] {
+    // reply, or half of a limit too small for both.
+    for (limit, budget) in [(20_000, 20_000 - 8192), (10_000, 5000), (6000, 3000)] {
         settings.max_output_tokens = Some(limit);
         let body = request_body(&settings, &[], Api::Anthropic);
         assert_eq!(body["max_tokens"], limit);
         assert_eq!(body["thinking"]["budget_tokens"], budget, "{limit}");
     }
+}
+
+#[test]
+fn a_thinking_budget_leaves_the_reply_half_of_a_short_limit_the_user_set() {
+    let router = "anthropic/claude-opus-4.1";
+    let services = [
+        (
+            Provider::Anthropic,
+            "claude-haiku-4-5",
+            Api::Anthropic,
+            r#"{"max_tokens": LIMIT}"#,
+            "/thinking/budget_tokens",
+        ),
+        (
+            Provider::Gemini,
+            "gemini-2.5-pro",
+            Api::Gemini,
+            r#"{"generationConfig": {"maxOutputTokens": LIMIT}}"#,
+            "/generationConfig/thinkingConfig/thinkingBudget",
+        ),
+        (
+            Provider::OpenRouter,
+            router,
+            Api::Chat,
+            r#"{"max_completion_tokens": LIMIT}"#,
+            "/reasoning/max_tokens",
+        ),
+    ];
+    for (provider, model, api, parameters, field) in services {
+        let mut settings = configured(provider, model, Effort::High);
+        settings.base_url = provider.base_url().into();
+        set_protocol(&mut settings, api);
+        if model == router {
+            let mut profile = ReasoningProfile::empty(ReasoningKind::OpenRouterBudget);
+            profile.levels = vec![Effort::Low, Effort::Medium, Effort::High];
+            settings.reasoning_profiles.insert(model.into(), profile);
+        }
+        for (limit, budget) in [(8192, 4096), (16_000, 8000), (64_000, 24_576)] {
+            settings.max_output_tokens = Some(limit);
+            settings.parameters.clear();
+            let body = request_body(&settings, &[], api);
+            assert_eq!(body.pointer(field), Some(&json!(budget)), "{model} {body}");
+            // One among the request parameters takes the place of any other later on.
+            settings.max_output_tokens = None;
+            settings.parameters = parameters.replace("LIMIT", &limit.to_string());
+            let body = request_body(&settings, &[], api);
+            assert_eq!(body.pointer(field), Some(&json!(budget)), "{model} {body}");
+        }
+    }
+    // As much of the window is kept free as such a limit asks for.
+    let mut chat = configured(Provider::DeepSeek, "deepseek-chat", Effort::Off);
+    chat.context_window_tokens = 131_072;
+    chat.parameters = r#"{"max_tokens": 20000}"#.into();
+    let kept = crate::inference::requested_output(&chat.connection);
+    assert_eq!(kept, Some(20_000));
+    // Too small a one leaves no room to think and to answer.
+    let mut claude = configured(Provider::Anthropic, "claude-haiku-4-5", Effort::High);
+    claude.parameters = r#"{"max_tokens": 1500}"#.into();
+    let body = crate::inference::protocol::request_body(&claude, &[]);
+    let mut codec = crate::inference::codec::Codec::new(&claude).unwrap();
+    let error = codec.request(&claude, &body).err().unwrap();
+    assert!(error.contains("2048"), "{error}");
 }
 
 #[test]
@@ -1006,15 +1068,139 @@ fn claude_is_asked_for_long_replies_within_what_the_model_writes() {
         .model_contexts
         .insert("claude-opus-5-5".into(), context);
     assert_eq!(asked(&listed), 100_000);
-    // One that refuses the limit is asked for less, then for what it gives by itself.
+    // One that refuses the limit is asked for less, down to what a reply needs.
     let body = crate::inference::protocol::request_body(&listed, &[]);
     let mut codec = crate::inference::codec::Codec::new(&listed).unwrap();
     codec.request(&listed, &body).unwrap();
     let refusal = "max_tokens: 100000 > 8192, which is the maximum allowed number of output tokens";
     let mut resent = || codec.retry(&listed, &body, 400, refusal).unwrap();
     assert_eq!(resent().unwrap().body["max_tokens"], 32_000);
+    assert_eq!(resent().unwrap().body["max_tokens"], 8192);
+    assert!(resent().is_none());
     listed.max_output_tokens = Some(6000);
     assert_eq!(asked(&listed), 6000);
+}
+
+/// A model at an address for Claude's clients, with what is known of its window and of the
+/// longest reply it writes.
+fn in_claude_s_format(
+    base_url: &str,
+    model: &str,
+    effort: Option<Effort>,
+    window: Option<u64>,
+    writes: Option<u32>,
+) -> Settings {
+    use crate::domain::model::{ContextSource, ModelContext};
+    let mut settings = Settings {
+        connection: ModelService {
+            base_url: base_url.into(),
+            model: model.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    if let Some(effort) = effort {
+        settings.reasoning.insert(model.into(), effort);
+    }
+    if let Some(window) = window {
+        let mut context = ModelContext::new(window, None, ContextSource::ModelsDev).unwrap();
+        context.output = writes;
+        settings.model_contexts.insert(model.into(), context);
+    }
+    settings
+}
+
+#[test]
+fn a_short_or_unknown_window_is_not_all_kept_for_the_reply_in_claude_s_format() {
+    let gateway = "https://gateway.example/anthropic";
+    for model in [
+        // One each that takes a switch and a level, a level alone, a budget and neither.
+        "deepseek-v4-pro",
+        "kimi-k3",
+        "qwen3.7-plus",
+        "some-other-model",
+        "claude-haiku-4-5",
+        "claude-opus-5-5",
+    ] {
+        let kept = |window| {
+            let settings = in_claude_s_format(gateway, model, None, window, None);
+            let asked = request_body(&settings, &[], Api::Anthropic)["max_tokens"].clone();
+            let kept = crate::inference::requested_output(&settings.connection);
+            (kept.unwrap(), asked.as_u64().unwrap())
+        };
+        // With nothing known, 32K is assumed, of which most is left for the request. The
+        // window may well be longer, so that thinking is not held to that.
+        let (free, asked) = kept(None);
+        assert_eq!(free, 8192, "{model}");
+        let thinks = model != "some-other-model";
+        assert_eq!(asked >= 32_000, thinks, "{model} {asked}");
+        // A known one is not asked to hold more than it does: some services refuse what
+        // together with the request exceeds it.
+        for (window, room) in [(32_768, 8192), (16_384, 4096)] {
+            let (free, asked) = kept(Some(window));
+            assert_eq!(free, room, "{model}");
+            // Anthropic's own newer ones stop once it is full.
+            assert!(
+                asked == u64::from(room) || model.starts_with("claude"),
+                "{model} {asked}"
+            );
+        }
+        let (free, asked) = kept(Some(200_000));
+        assert_eq!(free, if thinks { 32_000 } else { 8192 }, "{model}");
+        assert!(asked >= u64::from(free), "{model} {asked}");
+    }
+}
+
+#[test]
+fn a_model_in_claude_s_format_is_asked_for_no_more_than_it_writes() {
+    let dashscope = "https://dashscope.aliyuncs.com/apps/anthropic";
+    let asked = |settings: &Settings| {
+        let body = request_body(settings, &[], Api::Anthropic);
+        let budget = body["thinking"]["budget_tokens"].as_u64();
+        (body["max_tokens"].as_u64().unwrap(), budget)
+    };
+    for (model, effort, writes, limit, budget) in [
+        // The budget leaves the reply its half of a short limit.
+        ("qwen3-32b", Effort::High, 16_384, 16_384, Some(8192)),
+        ("glm-5.3", Effort::High, 16_384, 16_384, None),
+        // As much as a model may write that is known to write more, also at a low level.
+        ("qwen3.7-plus", Effort::Low, 131_072, 32_000, Some(1024)),
+    ] {
+        let settings = in_claude_s_format(
+            dashscope,
+            model,
+            Some(effort),
+            Some(1_000_000),
+            Some(writes),
+        );
+        assert_eq!(asked(&settings), (limit, budget), "{model}");
+    }
+    // A limit Janus chose is lowered once the service refuses it, whether one is known.
+    let refusal =
+        "<400> InternalError.Algo.InvalidParameter: Range of max_tokens should be [1, 8192]";
+    for writes in [None, Some(65_536)] {
+        let settings = in_claude_s_format(
+            dashscope,
+            "qwen3-32b",
+            Some(Effort::High),
+            Some(131_072),
+            writes,
+        );
+        let body = crate::inference::protocol::request_body(&settings, &[]);
+        let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+        codec.request(&settings, &body).unwrap();
+        let again = codec.retry(&settings, &body, 400, refusal).unwrap();
+        let again = again.expect("another request").body;
+        assert_eq!(again["max_tokens"], 8192, "{again}");
+        assert_eq!(again["thinking"]["budget_tokens"], 4096, "{again}");
+        // There is nothing less to ask for.
+        assert!(
+            codec
+                .retry(&settings, &body, 400, refusal)
+                .unwrap()
+                .is_none()
+        );
+    }
 }
 
 #[test]

@@ -1,6 +1,7 @@
 pub(crate) use crate::domain::settings::{ApiProtocol, Provider};
 use crate::inference::native::reasoning::{ReasoningEffort, ReasoningProfile};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,11 +20,22 @@ pub(crate) struct ModelService {
     pub base_url: String,
     pub model: String,
     pub max_output_tokens: Option<u32>,
+    /// A limit among the user's request parameters, which takes the place of any other once
+    /// they are merged into a request.
+    pub given_output: Option<u32>,
     /// What to ask for where no limit is set and the service's own default may be short.
     pub default_output: Option<u32>,
     /// How long a reply one of Anthropic's models may be asked for where no limit is set;
     /// none for the older ones, and once the service refused such a limit.
     pub most_output: Option<u32>,
+    /// Set once the service refused the limit it was asked for where none is set.
+    pub short_output: bool,
+    /// The model's context window, and whether the service, the catalog or the user says how
+    /// long it is, rather than Janus assuming one.
+    #[serde(skip)]
+    pub window: u32,
+    #[serde(skip)]
+    pub window_known: bool,
     /// Set once the service asked for the thinking behind every answer handed back to it.
     pub wants_thinking: bool,
     /// Set once the service refused to be asked for tool arguments as they are written.
@@ -33,6 +45,9 @@ pub(crate) struct ModelService {
     pub reasoning: BTreeMap<String, ReasoningEffort>,
     pub reasoning_profiles: BTreeMap<String, ReasoningProfile>,
 }
+/// The window a model nothing is known of is given in Settings, unless the user set another.
+const ASSUMED_WINDOW: u32 = 32_768;
+
 // Project only the active model and public options. Credentials belong to transport.
 impl From<&crate::domain::settings::ModelService> for ModelService {
     fn from(source: &crate::domain::settings::ModelService) -> Self {
@@ -42,6 +57,11 @@ impl From<&crate::domain::settings::ModelService> for ModelService {
             base_url: source.base_url.clone(),
             model: source.model.clone(),
             max_output_tokens: source.max_output_tokens,
+            given_output: source
+                .request_parameters()
+                .ok()
+                .flatten()
+                .and_then(|parameters| given_output(&parameters)),
             default_output: source.default_output(),
             most_output: source
                 .max_output_tokens
@@ -51,6 +71,11 @@ impl From<&crate::domain::settings::ModelService> for ModelService {
                     claude_output(&source.model, listed.and_then(|context| context.output))
                 })
                 .flatten(),
+            short_output: false,
+            window: source.context_window(),
+            window_known: !source.auto_context_window
+                || source.detected_context().is_some()
+                || source.context_window() != ASSUMED_WINDOW,
             wants_thinking: false,
             whole_arguments: false,
             checks_schemas: false,
@@ -70,6 +95,10 @@ impl From<&crate::domain::settings::ModelService> for ModelService {
     }
 }
 impl ModelService {
+    /// The output limit the user set, in Settings or among the request parameters.
+    pub(crate) fn limit(&self) -> Option<u32> {
+        self.given_output.or(self.max_output_tokens)
+    }
     /// The protocol to speak. One set in Settings wins. Otherwise a preset speaks its
     /// own, except OpenAI at an address other than OpenAI's: that is a compatible
     /// gateway, and `Auto` detects its protocol from the address and model as before.
@@ -182,6 +211,16 @@ impl ModelService {
         };
         service
     }
+}
+
+/// The output limit among request parameters, by the names the formats have for it.
+fn given_output(parameters: &serde_json::Map<String, Value>) -> Option<u32> {
+    ["max_tokens", "max_completion_tokens", "max_output_tokens"]
+        .iter()
+        .find_map(|name| parameters.get(*name))
+        .or_else(|| parameters.get("generationConfig")?.get("maxOutputTokens"))
+        .and_then(Value::as_u64)
+        .and_then(|tokens| u32::try_from(tokens).ok())
 }
 
 /// The longest reply one of Anthropic's models writes, by its version, within what the

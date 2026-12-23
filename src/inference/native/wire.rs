@@ -643,7 +643,7 @@ pub(crate) fn request(
             // conversation reads it from the cache.
             let marks = cache::MARKS - usize::from(!system.is_empty());
             cache::mark_end(&mut output, marks);
-            let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"max_tokens":service.max_output_tokens.or_else(|| default_output(service, Api::Anthropic)).unwrap_or(8192)});
+            let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"max_tokens":service.limit().unwrap_or_else(|| reasoning::longest_reply(service))});
             if !system.is_empty() {
                 b["system"] = json!([{"type":"text","text":system.join("\n\n"),"cache_control":cache::ephemeral()}]);
             }
@@ -828,10 +828,9 @@ pub(crate) fn validate(service: &ModelService, api: Api, has_pdf: bool) -> Resul
 /// model's limit, with its thinking counted toward it.
 pub(crate) fn default_output(service: &ModelService, api: Api) -> Option<u32> {
     match api {
-        Api::Chat if !service.official_openai() => service.default_output,
-        Api::Anthropic => reasoning::apply::claude_output(service).or(service
-            .default_output
-            .map(|tokens| tokens.min(reasoning::ANTHROPIC_MAX_TOKENS))),
+        _ if service.limit().is_some() => None,
+        Api::Chat if !service.official_openai() && !service.short_output => service.default_output,
+        Api::Anthropic => Some(reasoning::longest_reply(service)),
         _ => None,
     }
 }

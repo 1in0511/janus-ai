@@ -296,8 +296,15 @@ impl Codec {
         }
         let detail = error.to_ascii_lowercase();
         // A limit the service will not take, one that with the request exceeds the model's
-        // window, a rate limit counting it or a balance that cannot cover it.
-        let long = native::wire::default_output(&self.connection, self.api).is_some()
+        // window, a rate limit counting it or a balance that cannot cover it. Anthropic's
+        // format has to say one, and is not asked for less than a reply needs.
+        let least = if self.api == Api::Anthropic {
+            native::reasoning::ANTHROPIC_REPLY_TOKENS
+        } else {
+            0
+        };
+        let long = native::wire::default_output(&self.connection, self.api)
+            .is_some_and(|asked| asked > least)
             && [
                 "max_tokens",
                 "max_completion_tokens",
@@ -309,7 +316,7 @@ impl Codec {
             .iter()
             .any(|field| detail.contains(field));
         // What is asked of Anthropic's newer models comes down to the limit all of them
-        // take, and any other is left to the service's own default.
+        // take, and any other to what a reply needs, or is left to the service's own default.
         let longest = self.api == Api::Anthropic && self.connection.most_output.is_some();
         let bound = !self.unbound && detail.contains("bound to a different conversation");
         // An address may refuse the beta, or lose it on the way and refuse what it allows.
@@ -630,9 +637,7 @@ enum Level {
 impl Refused {
     /// Makes a connection ask for what its service takes.
     fn heed(self, connection: &mut ModelService) {
-        if self.output {
-            connection.default_output = None;
-        }
+        connection.short_output = self.output;
         if self.longest {
             connection.most_output = None;
         }
