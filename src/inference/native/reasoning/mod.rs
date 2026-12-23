@@ -102,27 +102,18 @@ impl ReasoningProfile {
             return 0;
         }
         let tokens = self.level_tokens(effort);
-        if self.kind == ReasoningKind::AnthropicBudget {
-            // Thinking counts against max_tokens. A limit the user set leaves the reply its
-            // room, or at least 1024 tokens where the limit is small; without one,
-            // max_tokens grows to fit the budget, as far as the model and its window go.
-            match service.max_output_tokens {
-                Some(max) => tokens
-                    .min(
-                        max.saturating_sub(ANTHROPIC_REPLY_TOKENS)
-                            .max(max.saturating_sub(1024).min(ANTHROPIC_REPLY_TOKENS)),
-                    )
-                    .max(1024),
-                None => {
-                    let most = longest_reply_at(service, Some((self, effort)));
-                    tokens
-                        .min(most - ANTHROPIC_REPLY_TOKENS.min(most / 2))
-                        .max(1024)
-                }
-            }
-        } else {
-            tokens
-        }
+        // Thinking counts toward these limits: beside it the reply keeps its room, or half of
+        // a limit too small for both. A budget is of at least 1024 tokens.
+        let limit = match self.kind {
+            ReasoningKind::AnthropicBudget => service
+                .limit()
+                .or_else(|| Some(longest_reply_at(service, Some((self, effort))))),
+            ReasoningKind::GeminiBudget | ReasoningKind::OpenRouterBudget => service.limit(),
+            _ => None,
+        };
+        limit.map_or(tokens, |limit| {
+            tokens.min((limit - ANTHROPIC_REPLY_TOKENS.min(limit / 2)).max(1024))
+        })
     }
 
     pub(crate) fn native_field(

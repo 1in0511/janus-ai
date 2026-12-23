@@ -66,17 +66,18 @@ fn unsigned_tool_round(body: &Value) -> bool {
         })
 }
 
-/// The room of the window to keep free for the answer with no limit set: what a request
-/// asks for, as a service refuses input and an output limit that together exceed the
-/// window. In Anthropic's format that may be more than few replies need, or than a window
-/// only assumed has: at most a quarter of it is kept.
+/// The room of the window to keep free for the answer with no limit set in Settings: what a
+/// request asks for, as a service refuses input and an output limit that together exceed
+/// the window, but at most a quarter of it. Anthropic's newer models do not mind, and are
+/// asked for more than most replies need, so that not all of that is kept.
 pub(crate) fn requested_output(settings: &Settings) -> Option<u32> {
     let api = settings.api();
-    let asked = crate::inference::native::wire::default_output(settings, api)?;
+    let asked = settings
+        .given_output
+        .or_else(|| crate::inference::native::wire::default_output(settings, api))?
+        .min(settings.window / 4);
     Some(if api == Api::Anthropic {
-        asked
-            .min(super::ANTHROPIC_MAX_TOKENS)
-            .min(settings.window / 4)
+        asked.min(super::ANTHROPIC_MAX_TOKENS)
     } else {
         asked
     })
@@ -249,9 +250,7 @@ pub(crate) fn validate(settings: &Settings) -> Result<(), String> {
         let effort = profile.select(settings.reasoning.get(&settings.model).copied());
         if profile.kind == ReasoningKind::AnthropicBudget
             && effort != ReasoningEffort::Off
-            && settings
-                .max_output_tokens
-                .is_some_and(|tokens| tokens < 2048)
+            && settings.limit().is_some_and(|tokens| tokens < 2048)
         {
             return Err(
                 t!("此模型开启思考需要至少 2048 个输出 token，请调高输出上限或关闭思考", "Turning on thinking for this model needs at least 2048 output tokens; raise the output limit or turn thinking off").into(),

@@ -560,7 +560,7 @@ pub(crate) fn request(
             b
         }
         Api::Anthropic => {
-            let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"max_tokens":service.max_output_tokens.unwrap_or_else(|| reasoning::longest_reply(service))});
+            let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"max_tokens":service.limit().unwrap_or_else(|| reasoning::longest_reply(service))});
             if !system.is_empty() {
                 // Claude caches only up to explicit breakpoints. One closes the stable
                 // tools + system prefix, so every request of the conversation reads it.
@@ -766,7 +766,7 @@ pub(crate) fn validate(service: &ModelService, api: Api, has_pdf: bool) -> Resul
 /// model's limit, with its thinking counted toward it.
 pub(crate) fn default_output(service: &ModelService, api: Api) -> Option<u32> {
     match api {
-        _ if service.max_output_tokens.is_some() => None,
+        _ if service.limit().is_some() => None,
         Api::Chat if !service.official_openai() && !service.short_output => service.default_output,
         Api::Anthropic => Some(reasoning::longest_reply(service)),
         _ => None,

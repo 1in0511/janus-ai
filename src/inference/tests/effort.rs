@@ -832,13 +832,75 @@ fn a_claude_thinking_budget_leaves_the_reply_its_own_room() {
     assert_eq!(body["thinking"]["budget_tokens"], 32_000 - 8192);
     assert_eq!(body["max_tokens"], 32_000);
     // A limit the user set is kept, and the budget fits inside it: beside the room of a
-    // reply, or at least 1024 tokens where the limit is small.
-    for (limit, budget) in [(20_000, 20_000 - 8192), (10_000, 8192), (6000, 6000 - 1024)] {
+    // reply, or half of a limit too small for both.
+    for (limit, budget) in [(20_000, 20_000 - 8192), (10_000, 5000), (6000, 3000)] {
         settings.max_output_tokens = Some(limit);
         let body = request_body(&settings, &[], Api::Anthropic);
         assert_eq!(body["max_tokens"], limit);
         assert_eq!(body["thinking"]["budget_tokens"], budget, "{limit}");
     }
+}
+
+#[test]
+fn a_thinking_budget_leaves_the_reply_half_of_a_short_limit_the_user_set() {
+    let router = "anthropic/claude-opus-4.1";
+    let services = [
+        (
+            Provider::Anthropic,
+            "claude-haiku-4-5",
+            Api::Anthropic,
+            r#"{"max_tokens": LIMIT}"#,
+            "/thinking/budget_tokens",
+        ),
+        (
+            Provider::Gemini,
+            "gemini-2.5-pro",
+            Api::Gemini,
+            r#"{"generationConfig": {"maxOutputTokens": LIMIT}}"#,
+            "/generationConfig/thinkingConfig/thinkingBudget",
+        ),
+        (
+            Provider::OpenRouter,
+            router,
+            Api::Chat,
+            r#"{"max_completion_tokens": LIMIT}"#,
+            "/reasoning/max_tokens",
+        ),
+    ];
+    for (provider, model, api, parameters, field) in services {
+        let mut settings = configured(provider, model, Effort::High);
+        settings.base_url = provider.base_url().into();
+        set_protocol(&mut settings, api);
+        if model == router {
+            let mut profile = ReasoningProfile::empty(ReasoningKind::OpenRouterBudget);
+            profile.levels = vec![Effort::Low, Effort::Medium, Effort::High];
+            settings.reasoning_profiles.insert(model.into(), profile);
+        }
+        for (limit, budget) in [(8192, 4096), (16_000, 8000), (64_000, 24_576)] {
+            settings.max_output_tokens = Some(limit);
+            settings.parameters.clear();
+            let body = request_body(&settings, &[], api);
+            assert_eq!(body.pointer(field), Some(&json!(budget)), "{model} {body}");
+            // One among the request parameters takes the place of any other later on.
+            settings.max_output_tokens = None;
+            settings.parameters = parameters.replace("LIMIT", &limit.to_string());
+            let body = request_body(&settings, &[], api);
+            assert_eq!(body.pointer(field), Some(&json!(budget)), "{model} {body}");
+        }
+    }
+    // As much of the window is kept free as such a limit asks for.
+    let mut chat = configured(Provider::DeepSeek, "deepseek-chat", Effort::Off);
+    chat.context_window_tokens = 131_072;
+    chat.parameters = r#"{"max_tokens": 20000}"#.into();
+    let kept = crate::inference::requested_output(&chat.connection);
+    assert_eq!(kept, Some(20_000));
+    // Too small a one leaves no room to think and to answer.
+    let mut claude = configured(Provider::Anthropic, "claude-haiku-4-5", Effort::High);
+    claude.parameters = r#"{"max_tokens": 1500}"#.into();
+    let body = crate::inference::protocol::request_body(&claude, &[]);
+    let mut codec = crate::inference::codec::Codec::new(&claude).unwrap();
+    let error = codec.request(&claude, &body).err().unwrap();
+    assert!(error.contains("2048"), "{error}");
 }
 
 #[test]
