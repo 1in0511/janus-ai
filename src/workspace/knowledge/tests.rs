@@ -359,7 +359,9 @@ fn long_rules_leave_room_for_the_result_they_come_with() {
         let note = text.lines().last().unwrap();
         assert!(text.contains(" rule 20: 每个"), "{text}");
         assert!(note.contains(file) && note.contains("read_file"), "{note}");
-        let told = |warning: &String| warning.contains(file);
+        let place =
+            janus::paths::plain(&root.join(file.replace('/', std::path::MAIN_SEPARATOR_STR)));
+        let told = |warning: &String| warning.starts_with(&place.display().to_string());
         assert!(knowledge.warnings.iter().any(told), "{file}");
     }
     fs::remove_dir_all(root).unwrap();

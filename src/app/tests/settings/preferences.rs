@@ -119,13 +119,14 @@ fn settings_list_the_skills_of_the_chat_and_what_keeps_some_from_being_used() {
         assert!(Instant::now() < deadline, "{shown}");
         std::thread::sleep(Duration::from_millis(10));
     };
+    let rules = janus::paths::plain(&root).join("src").join("AGENTS.md");
     for expected in [
         "notes",
         long,
         "可用 1 个",
         "broken",
         "frontmatter",
-        "src/AGENTS.md",
+        &rules.display().to_string(),
     ] {
         assert!(shown.contains(expected), "{expected}: {shown}");
     }

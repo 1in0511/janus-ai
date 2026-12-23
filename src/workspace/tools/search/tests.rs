@@ -135,6 +135,8 @@ fn a_stopped_search_ends_at_once() {
     assert_eq!(walked.left.unwrap().0, 200 - visited);
     let args = json!({"pattern":"needle"});
     assert!(execute(&workspace, "search_files", &args, &stop).is_err());
+    // Windows removes no folder that is still open.
+    drop(dir);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -192,6 +194,8 @@ fn a_search_out_of_time_gives_what_it_has_and_says_what_is_missing() {
         walked.found[0].0.ends_with("0.log"),
         "in the order of names"
     );
+    // Windows removes no folder that is still open.
+    drop(dir);
     fs::remove_dir_all(root).unwrap();
 }
 

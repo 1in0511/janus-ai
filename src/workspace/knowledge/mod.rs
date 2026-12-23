@@ -134,7 +134,7 @@ impl Knowledge {
                 self.warn(tf!(
                     "{}：技能路径超出允许范围",
                     "{}: The skill path is outside the allowed scope",
-                    path.display()
+                    janus::paths::plain(&path).display()
                 ));
                 continue;
             }
@@ -157,7 +157,10 @@ impl Knowledge {
                     }
                     self.skills.insert(skill.id.clone(), skill);
                 }
-                Err(error) => self.warn(format!("{}: {error}", path.display())),
+                Err(error) => {
+                    let path = janus::paths::plain(&path);
+                    self.warn(format!("{}: {error}", path.display()));
+                }
             }
         }
     }

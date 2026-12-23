@@ -1,5 +1,6 @@
 use crate::workspace::Workspace;
 use cap_std::{ambient_authority, fs::Dir};
+use janus::paths::plain;
 use janus_context::{byte_floor, fair_shares, head, weight};
 use std::{io::Read, path::Path};
 
@@ -162,7 +163,7 @@ fn read(directory: &Path, folder: Option<String>, anywhere: bool) -> Result<Opti
     {
         // Rules that cannot be read stop the request rather than be left out, so
         // the user is told which file it is.
-        let shown = directory.join(name).display().to_string();
+        let shown = plain(directory).join(name).display().to_string();
         let unreadable = || -> String { tf!("无法读取 {}", "Cannot read {}", shown) };
         let opened = if anywhere {
             crate::workspace::open_any_to_read(&directory.join(name))
@@ -178,7 +179,7 @@ fn read(directory: &Path, folder: Option<String>, anywhere: bool) -> Result<Opti
                     "{} 是指向 {} 以外的符号链接，不会读取；请把规则复制到这里，或放进 ~/.janus/AGENTS.md",
                     "{} is a symbolic link out of {}, which is not read; copy the rules here, or put them in ~/.janus/AGENTS.md",
                     shown,
-                    directory.display()
+                    plain(directory).display()
                 ));
             }
             Err(_) => return Err(unreadable()),
@@ -224,7 +225,7 @@ fn read(directory: &Path, folder: Option<String>, anywhere: bool) -> Result<Opti
             folder: match folder {
                 Some(folder) if folder.is_empty() => ".".into(),
                 Some(folder) => folder,
-                None => directory.display().to_string(),
+                None => plain(directory).display().to_string(),
             },
             file,
             shown,
@@ -252,7 +253,7 @@ mod tests {
         std::fs::write(root.join("AGENTS.md"), [0x80, 0x00, 0x81, 0xff, 0x00]).unwrap();
         let error = workspace.project_instructions(".").unwrap_err();
         assert!(
-            error.contains(&root.join("AGENTS.md").display().to_string()),
+            error.contains(&plain(&root).join("AGENTS.md").display().to_string()),
             "{error}"
         );
         std::fs::remove_dir_all(root).unwrap();

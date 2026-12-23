@@ -39,10 +39,8 @@ pub(super) fn show(
         ),
     );
     if let Some(workspace) = workspace {
-        ui.add(
-            egui::Label::new(RichText::new(workspace.workspace.root.display().to_string()).weak())
-                .wrap(),
-        );
+        let folder = janus::paths::plain(&workspace.workspace.root);
+        ui.add(egui::Label::new(RichText::new(folder.display().to_string()).weak()).wrap());
         changed |= controls::multiline(
             ui,
             &mut workspace.text,
@@ -222,7 +220,7 @@ fn skills(ui: &mut egui::Ui, knowledge: Option<&Knowledge>) {
             for skill in skills {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&skill.id).strong())
-                        .on_hover_text(skill.root.display().to_string());
+                        .on_hover_text(janus::paths::plain(&skill.root).display().to_string());
                     ui.add(egui::Label::new(RichText::new(&skill.description).weak()).wrap());
                 });
             }
