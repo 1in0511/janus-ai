@@ -4,760 +4,163 @@ All notable changes to Janus. Versions follow [Semantic Versioning](https://semv
 
 ## 1.1.0
 
+*Not released yet: the latest release is 1.0.2. Delete this line when releasing.*
+
+Janus 1.0 was in Chinese only. This version also speaks English, reads most kinds of documents and the web, uses MCP servers, and lets you approve, check and take back what the model does in your files. It chooses in a new way what the model sees of a long chat, so long work costs less and what it needs stays in view. Your data is kept more safely, commands behave more like those in your own terminal, and more model services work.
+
 ### Highlights
 
-- **English interface and dark appearance**, both following the system.
-- **MCP tools**: local servers and remote ones (Streamable HTTP or SSE, with OAuth sign-in), in chats with or without a workspace, with common servers a click away.
-- **Safer workspaces**: optional approval before commands, MCP tools or file changes; read-only chats; undo for a reply's file changes; `.git` hooks and settings kept out of the model's reach; remote pictures load only on a click.
-- **More files read**: Word, Excel, PowerPoint (old and new), OpenDocument, EPUB, emails, archives and notebooks, and PDFs with every model.
-- **Web pages and search**: `fetch_url` and `web_search` in workspace chats, linked pages and an optional search in other chats.
-- **Chat tools**: find with Cmd+F (Ctrl+F), pinned chats, chats listed by folder, branches, earlier replies kept, chat instructions, saved prompts with `/`, `@` file mentions, usage and cost, and chats saved as Markdown or as a web page.
-- **With your editor**: changed files, the chat's folder and file names in replies, as `src/main.rs:42`, open in VS Code, Cursor, Windsurf, Zed or Sublime Text.
-- **Easier setup**: presets for Tencent TokenHub, Baidu Qianfan, StepFun, Fireworks, NVIDIA NIM, Hugging Face and ModelScope, keys from environment variables such as `OPENAI_API_KEY`, one-click Ollama, LM Studio or llama.cpp, custom models and headers, the other region's address tried by itself, and imports from ChatGPT and Claude.
-- **Smooth with long chats**: only what is in view is laid out and highlighted, photos are shown from small copies made in the background and stand as they were taken, and searches narrow as you type.
-- **Your data kept**: a copy of the history each day, the 1.0 file kept before the upgrade, and confirmation before deleting a chat or later messages, with a deleted chat brought back by Undo for a few seconds.
+- **English and dark**: the interface is in English or Simplified Chinese, light or dark. Both follow your system; Settings → General fixes either.
+- **Long work costs less**: in a chat with a workspace, older steps go to the model as one line each once that is cheaper, and it can read them back at any time. On recorded runs, with a model window of 200K tokens, the input for five tasks in one chat cost about half of sending everything with every call. [How it works](https://github.com/1in0511/janus-ai/blob/main/docs/context.md)
+- **Undo and approvals**: what a reply changed in your files can be undone, and so can what its commands changed in text files when Git is installed. Janus can ask before commands, MCP tools and file changes, and workspace chats can be made read-only.
+- **MCP servers**, on your computer or remote, work in every chat. Common ones can be added with a click.
+- **Documents**: Word, Excel, PowerPoint, OpenDocument, EPUB, RTF, e-mails, archives and notebooks are read as text, and PDFs work with every model.
+- **The web**: in workspace chats the model searches the web and reads pages; in other chats, a button adds a search to your message. No key is needed.
+- **Easier setup**: seven more model services, API keys taken from the usual environment variables, and one click for Ollama, LM Studio, llama.cpp, vLLM or SGLang running on your computer.
+- **Chats you can find and keep**: search, pins, a list by folder, branches, chats saved as Markdown or as a web page, and imports from ChatGPT and Claude.
+- **Tokens and cost** of each reply, each chat and each month, and a panel that shows what the last model call held.
+- **Safer history**: a copy is kept each day, Janus asks before it deletes, and a deleted chat can be brought back for a few seconds.
 
-### Added
+### When you update
 
-- Files copied in Finder, File Explorer or a Linux file manager are attached when pasted into the message field, instead of their names being typed (or, on Windows, nothing happening); a folder pasted on its own becomes the chat's workspace, as a dropped one does.
-- A chat opened again goes on with its own model: the one picked in it this session, or else the one that last answered in it, instead of whatever another chat was using.
-- With many models on offer, as a gateway lists, the five that answered in chats most recently come first in the model menu.
-- Code blocks have a Save… button that writes the code to a file named for its language; saving a picture from a reply says when it fails.
-- A new chat can start in the folder another chat works in: from that chat's menu in the sidebar, or with Cmd+Shift+N (Ctrl+Shift+N) while it is open.
-- The chat instructions dialog offers the instructions other chats have, newest first, to start from, so a role written once can be used again.
-- In a workspace, a folder's `CLAUDE.md` is read as its rules where it has no `AGENTS.md`, so a project kept for Claude Code keeps its rules.
-- The files a reply changed have a menu on right-click: Show in Finder (File Explorer on Windows; the folder that holds it on Linux) and Copy path, which copies the full path. A diff shown on pointing at a file no longer covers that menu.
-- An approval can allow its tool for the rest of the chat, as well as once or for the request, so a chat that asks before file changes or MCP tools stops asking about the ones you trust there; it lasts until Janus quits, the chat moves to another folder or tools are turned off, as read-only mode does. Commands outside any sandbox (PowerShell on Windows) are still allowed one at a time, and a page on this computer or the local network is never allowed for the whole chat, since the next one could be any other.
-- Several chats can be deleted at once: pick them in the sidebar with Cmd-click (Ctrl-click) or a run of them with Shift-click, and choose Delete from the bar above the list or from the menu of one of them; the dialog names them, and after confirming, Undo brings them all back, each in its place, for a few seconds; chats deleted while that notice is up join it, so none is lost to a quick second delete. Esc, opening another chat or hiding the sidebar lets the picked chats go.
-- A file a reply names in code, as `src/main.rs:42` or `Cargo.toml`, is a link while the chat's folder holds it: a click opens it in the first code editor found, at the line and column given, or shows it in the file manager when there is none. Names that would lead out of the folder, and files that are not there, stay plain text, and links the reply wrote keep their own address.
-- Ctrl+Tab and Ctrl+Shift+Tab open the next and the previous chat in the sidebar's order, going round from either end, as tabs do in a browser; they are listed with the other shortcuts under Settings → About.
-- A changed file, or the chat's folder, opens in a code editor installed here from its right-click menu: VS Code, Cursor, Windsurf, Zed or Sublime Text, found as an app on macOS or as its command on PATH. Only the editor is started; a file is never opened with whatever the system would run it with. In editors that open folders, the file opens in the folder's window.
-- The sidebar can list chats by the folder each works in instead of by date, the folder used most recently first: right-click any heading, or choose it under Settings → General. Two folders of the same name show their parent's name too, and a folder's heading starts a new chat in it.
-- A chat can be saved as a web page from its menu in the sidebar, to read in any browser, print to PDF or send: replies keep their formatting, messages read as typed, and the page follows light or dark appearance and runs nothing.
-- Copy reply puts the reply on the clipboard formatted as well as in Markdown: pasted into Word, Pages, Google Docs, mail or a chat app it keeps its headings, lists, tables, code and line breaks, and editors and terminals still get the Markdown. Links keep web and mail addresses only, and pictures go as links, so pasting loads nothing.
+- The first start brings your data to a new format that older versions cannot open. The file as 1.0 left it stays in the data folder as `backups/before-upgrade-v6.sqlite3`; 1.0 opens it again in place of `state.sqlite3`.
+- When it starts, Janus asks GitHub for the latest release and points out a newer one. Settings → About turns this off.
+- In a chat without a workspace, the first few web pages a message links to are read and sent with it. Settings → Workspace and tools turns this off.
+- Pictures from the web in a reply load only when you click them. Links open only when they lead to a web or mail address.
+- On Linux, commands see the workspace at its real path instead of `/workspace`, so a virtual environment made there works in and out of Janus. One that commands of 1.0 made has to be made again.
+- Stopping a reply, sending while one is written, or pressing Escape no longer ends the development servers that earlier replies started.
+- Your home folder can no longer be a workspace: commands could change anything in it, such as `.ssh` and your shell's startup files.
 
-- The workspace button's menus offer Show in Finder (Show in File Explorer on Windows, Open in file manager on Linux), opening the chat's folder; a folder that is gone says so.
-- Each reply shows when it was written beside its tokens: the time for today's, the date for older ones; pointing at it shows the full time and how long the reply took, a reply continued later counting only its own requests.
-- The interface size set with Cmd or Ctrl and + or − is kept for the next start, and Settings → About lists those keys.
-- `janus ~/project` from a terminal opens a workspace chat in that folder, or in the folder of a file named instead: a chat with nothing in it yet that is already there, or a new one; the chat being written in keeps its draft. Where Janus already runs, the running window opens it and comes forward, instead of a second copy saying it is already running; one that is not being drawn, as a minimized window on Windows is not, opens it once it is shown again, which the launch says. A folder asked for while a dialog is open waits for it to close, and settings given for one launch on macOS, such as `-AppleLanguages '(en)'`, are not taken for a folder. `janus --version` and `janus --help` print the version and the options, on Windows too, in the terminal Janus was started from.
-- On Linux, app launchers show what Janus is under its name and find it by a search for "AI", "agent", "chat" or "聊天", in English and Chinese; and software centers, such as Ubuntu's App Center when the `.deb` is opened, show a description and screenshots, as `apt show janus` shows the description.
-- With no file of extra root certificates chosen, the one `NODE_EXTRA_CA_CERTS` or `SSL_CERT_FILE` names, as a company that inspects HTTPS sets for Node, Claude Code, curl or Python, is trusted for model requests, web tools, MCP servers and the update check, from the login shell too when Janus is opened from the Finder or a launcher. One that cannot be read is passed over rather than stopping requests; Settings → Model services → Network proxy says which is in use, and how many certificates were read from it or why none could be.
-- Presets for Tencent TokenHub (Hunyuan), Baidu Qianfan (ERNIE), StepFun, Fireworks AI, NVIDIA NIM, Hugging Face and ModelScope, with their logos, key pages, the key variables their tools read (`TENCENT_TOKENHUB_API_KEY`, `QIANFAN_API_KEY`, `STEPFUN_API_KEY`, `FIREWORKS_API_KEY`, `NVIDIA_API_KEY`, `HF_TOKEN`, `MODELSCOPE_API_KEY`) and, except for Qianfan, model details from models.dev; a StepFun key from the international platform is tried at its address. Nemotron models show NVIDIA's logo.
-- Mermaid diagrams in replies are drawn in the browser with one click: the page loads a pinned Mermaid from jsDelivr, unpkg or npmmirror in turn, checked against its hash, and shows the diagram's source if none can be reached.
-- A copy of the history each day: on the first start of a day, Janus writes a consistent copy of `state.sqlite3` to `backups/` in the data folder, readable only by you, and keeps the newest three, so a file a failing disk, a full disk or a bad upgrade damaged can be replaced by an earlier day's. It runs in the background, saves wait for it, and a copy that fails never pauses saving; a database over 1 GiB and attachments are not copied, nor is anything copied on a disk too full to keep room for saving. Settings → Data says how many copies there are and their size, and when the history cannot be read, the notice at the bottom of the window offers to put the newest copy in its place once it is known to open, setting the damaged file aside. Before a new version changes the file's format, the file as the earlier version left it is kept there as well, as `before-upgrade-v6.sqlite3` for data from 1.0, so that version can open it again.
-- `write_file` can append (`append: true`), so a model writes a long file in parts, a few hundred lines a call, instead of in one reply that runs past its output limit; each part can be undone. A workspace reply cut off at the output limit is marked so for the model, with that advice, rather than as an ordinary error, so asking it to continue does not end the same way.
-- An empty API key for a preset provider is taken from the environment variable its own tools read, such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `DASHSCOPE_API_KEY` or `OPENROUTER_API_KEY`, including one set in a shell profile when Janus is opened from the Finder or a launcher. Only the provider's own address, in either region, is sent it, never a gateway's, and not when the provider's `*_BASE_URL` variable, such as `OPENAI_BASE_URL`, names another service, whose key it then is; the key field says which variable is in use, and a first start without a service offers the provider whose key it finds in one click, before a local Ollama.
-- When a newer version is out, Settings → About shows what its release notes say is new, from the same request to GitHub that finds it.
-- o3, o4-mini and the GPT-5 models at OpenAI show a summary of their thinking as they think, where the organization is verified; for one that is not, OpenAI refuses summaries, and Janus asks once and leaves them out from then on for that model and key. When a service refuses one thing after another, such as streaming and then summaries, each is left out in turn instead of the request failing.
-- An API key pasted with a `Bearer ` in front, quotes around it, or a line break from the page it was copied from is saved without them, instead of failing every request.
-- A service address given as a full endpoint copied from a provider's example, such as `…/v1/chat/completions`, `/messages`, `/responses` or `/models`, is read as the address before it; and one that names a server alone, such as `https://api.example.com`, is tried at `/v1` when testing the connection finds nothing there, and changed to it, with a note, if the service answers.
-- An API key for Kimi (Moonshot), Qwen, MiniMax or SiliconFlow from the provider's other region works with the same preset, as does a Z.ai key with the Zhipu preset and the other way round, and a BytePlus ModelArk key with the Doubao one: these providers keep accounts in mainland China and elsewhere apart, so when the preset's address refuses the key or cannot be reached, loading the models or testing the connection tries the other region's address, and moves the service there, with a note, if the key works there. An address of your own is left alone. A request refused at either region's address says where the other region is.
-- Release builds can be signed: with a Developer ID certificate and an Apple ID among the repository's secrets, the macOS app and disk image are signed and notarized, so macOS opens them without asking; with a code-signing certificate, the Windows program, in the installer and the portable zip, and the installer itself are signed. Without those secrets the installers are built as before. CONTRIBUTING.md lists them.
-- A click on an attachment, on its name, size or icon, in the message field or in a sent message, shows it: a picture at its size, or the text the model gets, such as the text Janus took out of a PDF, Word file or archive, so a scanned PDF with no text to take out is seen before it is sent; it says when the current model's window will take only the start and end, and the message field has the keys again once it closes.
-- Pasting a long text into the message field, over 20,000 characters or 500 lines such as a log, attaches it as a text file instead, so the field stays quick and the text is cut to fit the model's window where it must be; terminal colour codes and other control characters are left out, and text that cannot be attached, as past the eighth file, goes back into the field. Shorter text goes into the field as before.
-- Custom models for a service, under its Advanced connection: models it does not list, such as Azure OpenAI deployment names or a gateway's aliases, are offered after the listed ones, and still when the service lists none, with no error in the model menu; the connection test then tries the first of them. Choosing another provider clears them.
-- Request headers for a service, under its Advanced connection: a JSON object sent with every request to it, model listing included, for gateways that ask for their own, such as Cloudflare AI Gateway, Portkey or Helicone. A header of the same name replaces the one Janus would send, the API key's included. Their values are hidden from error messages, as the API key is, and choosing another provider clears them.
-- English interface, following the system language, alongside Simplified Chinese.
-- Dark appearance that follows the system, or can be fixed to light or dark.
-- MCP tools in workspace chats, from local servers or remote ones over Streamable HTTP, set up with the usual `mcpServers` JSON.
-- MCP tools in chats without a workspace too: their servers start in an empty folder of Janus's own, so a relative path such as `.` reaches none of your files, and are given no workspace as a root; the history and attachments go out as in any such chat.
-- Remote MCP servers on the older HTTP+SSE transport, picked by an address ending in `/sse` or by `"type": "sse"`.
-- Pictures MCP tools return, such as browser screenshots, reach a model that takes images after the round, in chats with or without a workspace, scaled down as `view_image` does; only the latest few are sent again.
-- Common MCP servers a click away under Settings → Workspace and tools: Playwright, Context7, Memory, GitHub, Notion, Linear and Sentry, each saying what it needs.
-- Switch off an MCP server's tools one by one: once it connects, Settings → Workspace and tools lists them with checkboxes, saved as `"disabledTools"` in its configuration; the server keeps running, and the model is no longer offered them, which saves room in every request.
-- Sign in to remote MCP servers that ask for it (OAuth with PKCE and client registration, as Notion, Linear or Sentry use): a Sign in button under Settings → Workspace and tools opens the server's page in the browser; tokens are kept in `mcp-auth.json` in the data folder, readable only by you, and refreshed when they expire.
-- Read-only workspace chats: the eye button beside the message field leaves requests only the tools that read, search and look things up, with no file changes, commands or MCP tools, and the model is told to describe the changes it would make instead.
-- Extra trusted root certificates, under the network proxy settings of a service: a PEM or DER file, such as a company network that inspects HTTPS or a gateway with its own certificate authority needs. Model requests, web tools, MCP servers and update checks trust them besides the built-in roots; the field says how many certificates it read, or why it could not.
-- The workspace button lists the folders other chats used lately, newest first, with the full path on hover, so starting another chat in the same project needs no folder dialog; "Choose another folder…" opens it as before.
-- A reply cut off because the app closed or crashed says so when Janus starts again, with Continue to pick the task up and Retry to redo it.
-- Closing the window while replies are being written asks first, since it stops them; what they have written is kept either way. Cmd+Q on macOS goes through the system menu and quits without asking.
-- Send after the reply: while a reply is being written, the clock button beside the send button, or Tab, holds the message in the field and sends it when the reply finishes, without interrupting it; it stays in the field if the reply fails or is stopped, and Enter still interrupts and sends at once. While a reply is written the Stop button now stays in its place even with a message in the field, with the interrupt-and-send and clock buttons beside it.
-- A `recall` search gives each match the offset of its line, so the model reads on from a match in a long result, such as the error in a build log, instead of paging through it from the start.
-- `fetch_url` tool: workspace chats can read a web page as text.
-- `web_search` tool: workspace chats can search the web through DuckDuckGo, or Bing where DuckDuckGo cannot be reached, with no key to set up, and get titles, addresses and snippets to read further with `fetch_url`.
-- `view_image` tool: with a model the catalog lists as taking images, workspace chats can look at a PNG, JPEG or WebP picture in the workspace; large pictures are scaled down, and only the latest few stay in the request.
-- In chats without a workspace, the pages a message links to are read when it is sent and attached as text, so any model can use them; links in code and to local addresses are left alone, and it can be turned off under Settings → Workspace and tools.
-- Web search for chats without a workspace: with the globe button beside the message field on, Janus searches the web for the message, reads the top three pages and sends them with the results, dated, as one text attachment; a follow-up is first turned into a search query by the model, using the conversation.
-- Models are told today's date on your computer's clock, so questions about the latest version or how long until a day come out right.
-- A bar points out a newer release when Janus starts, with a download link and a way to skip that version; the check can be turned off under Settings → About.
-- Request parameters per service: a JSON object, such as `{"temperature": 0.7}`, merged into every request body it gets; objects merge level by level and null removes a field.
-- Settings transfer: Settings → Data exports the model services with their API keys and request headers, MCP servers, saved prompts and other settings to a file readable only by you, and imports such a file on another computer, replacing its settings after asking; chats are left alone. The question names the programs the file's MCP servers would run on this computer that the current settings do not, with any environment they add, and the environment variables a remote server in it would be sent, and says when the file asks before running fewer tools than now, so a file from someone else is not let in unread. Before any service is set up, the empty chat offers it too.
-- Import from ChatGPT and Claude: Settings → Data takes their data export (the .zip file or its conversations.json) and adds each conversation as a chat, as last shown, keeping its dates, its text and Claude's extracted attachments.
-- Text in GBK (GB18030) or UTF-16, as Excel and Notepad on Windows often save it, is decoded instead of refused: attachments are kept as UTF-8, and `read_file` says which encoding a file was in.
-- Word, Excel and PowerPoint attachments (.docx, .xlsx, .pptx): kept as their text, with headings, lists and tables from Word, each sheet as comma-separated rows numbered as in Excel, and each slide's text, so any model reads them; `read_file` reads them in workspace chats. Files in the old .doc, .xls and .ppt formats say to save them in a newer one.
-- PowerPoint speaker notes are read under each slide, and slides left out of the show are marked; Word footnotes, endnotes and reviewers' comments (with their authors) are read after the text, numbered where the text refers to them, and then the headers and footers, each line once and without page numbers.
-- Pictures a model draws show in its reply: Gemini's drawing models, and the ones OpenRouter serves (asked for pictures when the model's name says it draws), have each picture saved under `images/` in the data folder and shown where the model put it; right-click a picture to save a copy. With a model that takes images, the next message carries the pictures of the latest reply that has any, so asking for a change to a picture works. A stream event may now be up to 48 MiB and a whole response up to 64 MiB, room for a large picture.
-- OpenDocument text, spreadsheets and presentations, as LibreOffice saves them (`.odt`, `.ods`, `.odp`), EPUB books and RTF files, as TextEdit and WordPad save them, can be added to messages and read with `read_file`, as their text: headings, lists, tables, footnotes and speaker notes as in Word and PowerPoint files, sheets as Excel's are, a book's chapters in reading order after its title, and an RTF file's text in the code page each font names, GBK and Big5 included.
-- Word 97–2003 documents (`.doc`), as Word, WPS and TextEdit save them, are read as their text too, tables included, with fields shown as their results and a password-protected one named as such; a `.doc` that is really RTF, a newer Word file, a web page or plain text, as some sites and Word itself save them, is read as what it is. So are Excel 97–2003 workbooks (`.xls`), and Excel 5 and 95 ones in their code page, sheet by sheet as Excel's newer files are, with dates, formula results and shared strings, and the Excel 2003 XML, web pages and tab-separated text that many systems export as `.xls`. And so are PowerPoint 97–2003 presentations (`.ppt`), slide by slide in the order of the slide list as the last save left it, with speaker notes and hidden slides marked; old Office files are no longer refused.
-- Emails, as mail programs save them (`.eml`) and as Outlook does (`.msg`), are read as their sender, recipients, date and subject, then their text (the plain version where there is one, in the charset each part names), then each attached file by name with the text of those Janus reads: Office files, PDFs, text and forwarded messages.
-- ZIP, tar and gzip archives (`.zip`, `.tar`, `.tar.gz`, `.tgz`, `.gz`) are read as the list of their files, with sizes, then the text of each file Janus reads (text and code, Office files, PDFs, emails, archives a few levels deep), up to the limit; ZIP names that Windows in Chinese saved in GBK are read as such, and encrypted files are marked; a `.gz` of one file, such as a log, is read as that file.
-- Jupyter notebooks (`.ipynb`), attached or read in a workspace, leave out the base64 of their pictures and cut very long outputs short, line for line, so a notebook full of plots fits in a request and edit_file still changes it.
-- fetch_url, and the links a message carries in a chat without a workspace, read PDFs and Office files (up to 32 MiB) as their text, page by page; reading a long one on does not fetch it again.
-- BMP and TIFF pictures, as Windows and scanners save them, can be attached and viewed with view_image; they are sent as PNG or JPEG.
-- HEIC photos, as iPhones take them, can be attached on macOS, converted to JPEG by the system's own `sips`; elsewhere, and for view_image, Janus says to convert them first.
-- PDFs work with every model: where a service cannot read PDFs itself (DeepSeek, Ollama and other Chat Completions services), Janus takes out the text, page by page, and sends that instead; a scanned or encrypted PDF says why it cannot be read. In workspace chats, `read_file` reads a PDF as its text, page by page, with any model.
-- Writing the last reply again in a chat without a workspace keeps the earlier replies; arrows beside the reply switch between them (up to ten), and the next message follows the one shown. The data format moves to version 10.
-- Windows without WSL: commands can run in Windows PowerShell instead, chosen under Settings → Workspace and tools; there is no sandbox then, so every command asks first, and the model is told to write PowerShell.
-- Optional approval before commands, MCP tools or file changes run. Every MCP tool asks, also one its server marks read-only (`readOnlyHint`): the mark is the server's word, which it can change at any time.
-- Undo for the file changes a reply made with the file tools, and, when Git is installed, for the text files its shell commands changed or deleted; a command's step shows the files it changed, and lists the files it created, which undo keeps.
-- Find in the open chat with Cmd+F (Ctrl+F), with matches marked in replies, code and your own messages; chat search from the sidebar with Cmd+K (Ctrl+K), opening the chat on the match; it also finds chats by the name of their workspace folder.
-- Drop a folder on the window to make it the chat's workspace; a folder dropped with files is not attached, and says how.
-- HTML and SVG code blocks open in the browser with one click, where a page can load the chart or style libraries it uses from the network; the preview inside Janus stays offline.
-- Copy or export a chat as Markdown from the sidebar.
-- Pin chats to the top of the sidebar from their right-click menu.
-- In a workspace chat, `@` and part of a file name in the message field lists the workspace's files that match; Enter, Tab or a click writes the file's path into the message.
-- Continue from any reply in a new chat, keeping the original conversation as it was; editing an earlier message offers the same.
-- Copy a sent message from beside its edit button; the up arrow in an empty message field edits the last one.
-- Edit a reply's text in place, without asking the model again; later messages stay as they are and the next request sees the edited text.
-- Sidebar dots for chats that are replying, waiting for an answer or have a new reply; hovering a chat shows the workspace folder it works in.
-- The Dock icon bounces or the taskbar flashes when a reply finishes, or needs you, while Janus is in the background.
-- Option to keep workspace commands off the network.
-- Crash reports saved locally, with a way to open them or report the problem on the next start.
-- The window opens at the size it was left.
-- Cmd+1 … Cmd+9 (Ctrl on Windows and Linux) open the chats in the order the sidebar lists them; `Cmd+\` (`Ctrl+\`) shows or hides the sidebar.
-- Instructions for a single chat, such as a role to play or a standing request, set from the sparkle button beside the workspace and sent after the default instructions; a branch keeps them.
-- Saved prompts under Settings → General: type `/` in the message field to pick one, and it is sent around what you type (`{{input}}` marks where).
-- Keyboard shortcuts listed under Settings → About.
-- A first start without a model service points to adding one, and offers a one-click setup when Ollama, LM Studio, llama.cpp's server, vLLM or SGLang is running on the computer. llama.cpp's server (`llama-server`, at port 8080), vLLM (port 8000) and SGLang (port 30000) are told apart from other programs on those ports by the owner their model lists name.
-- A new chat without a workspace says what choosing one adds.
-- A button over the conversation takes you back to the newest message after scrolling up.
-- Each reply names the model that wrote it, beside its copy and regenerate buttons; picking another model there writes the reply again with it.
-- A reply cut off at the model's output limit offers Continue beside Retry, going on from where it stopped; this includes the Responses API's `max_output_tokens` stop. A task stopped at the limit of model rounds for one request offers Continue too, instead of only a Retry that would start it over.
-- After a chat's first reply, the model that wrote it suggests a short title for the sidebar, asked once with as little thinking as the model allows; a chat you renamed keeps your title, and editing the first message asks again.
-- The model menu has a search field once it lists more than eight models; Enter picks the first match.
-- Each reply shows how many tokens its model calls used and, when models.dev lists the model's price, about what they cost (or, for OpenRouter and similar gateways, at the prices they list); hovering shows input, cached input and output. The context figure in the message box also gives the whole chat's total.
-- Settings → Data shows usage month by month: calls, tokens and estimated cost across all chats, broken down by model; a branch's copied calls count once, and earlier versions of a reply count too.
-- A "Get an API key" link beside the key field opens the chosen provider's key page, while the address is still the provider's own.
+### The agent and its context
 
-### Changed
+- In a workspace chat, a follow-up still sees the results the last answer was built on; before, it saw only the text of earlier requests and replies.
+- A step folds into one line when keeping it costs more than it is worth at your service's prices. The line says what came of it: a command's exit code and telling lines, the files a search found, how much an edit changed. No model writes summaries, and nothing is deleted.
+- After a pause, when the service no longer has the chat in its cache, the steps most likely to be needed again are sent in full.
+- The model reads back anything in the chat with its `recall` tool, by reference or by searching for words, a phrase or a regular expression.
+- The meter beside the message field opens a panel: what the last call was made of, how much came from the service's cache and what it cost. "See what was sent" lists its messages word for word.
+- A chat without a workspace goes on past the model's window: the first exchange and the newest ones are sent, and the model is told how many messages were left out. Before, the request was refused.
+- When a service finds a request too long, Janus goes by the window the service names and sends the request again, laid out to fit.
+- Files attached to earlier requests stay within the model's reach in workspace chats.
+- Calls that only read run side by side. Stop is heard while files are searched or read.
+- Text in workspace chats shows while it is written, and stays when the request fails.
+- Each step's line ends with what came of it: lines added and removed, matches, why it failed, how long it took. The steps of earlier replies are one line until you open them.
+- A reply cut off at the output limit, at the limit of model calls, or because Janus closed can be continued.
+- Slips of smaller models are mended where the meaning is plain: altered tool names, argument names of other agents, numbers written as text, broken JSON, patches in another format. Otherwise the model is told what to do instead.
+- A folder's `AGENTS.md` comes with the first file read there, and `CLAUDE.md` counts where there is no `AGENTS.md`. Rules that are too long are cut with a notice; before, they stopped every request.
+- The model is told today's date.
 
-- A request that waits for MCP servers to start before it is sent names them, as "Waiting for the MCP server playwright to start…", instead of only "Starting request…": the first start of a server run with `npx` or `uvx` can take a while as its package is downloaded.
-- A request that goes without an MCP server, because it could not start or was still starting, says so and why, and where to look (Settings → Workspace and tools), instead of leaving the model to say it has no tools for the task; the same reason is not repeated for each request. So does a chat without a workspace whose model takes no tools, once per model, with what to start a llama.cpp or vLLM server with where that is the cause. Longer notices stay up long enough to read, up to 8 seconds.
-- On Windows, when commands cannot run because WSL2 or Bubblewrap in it is missing, the model is told of the setting that runs them in PowerShell instead, and to tell you, rather than only that the sandbox is unavailable. On Linux, a missing Bubblewrap names the command that installs it on Debian and Ubuntu, Fedora and Arch.
-- A model that writes its tool calls out as text, as models do on a server started without the tool-call parser that matches them, ends the turn with an error that names the format and the fix (`--tool-call-parser` for vLLM and SGLang, `--jinja` for llama.cpp), and nothing is run. Only DeepSeek's DSML was caught before; Hermes `<tool_call>` (Qwen, GLM and many others), Qwen3-Coder `<function=…>`, Mistral `[TOOL_CALLS]`, Llama `<|python_tag|>`, DeepSeek, Kimi, MiniMax and gpt-oss calls used to end the turn as a reply that showed the markup.
-- Ollama's and LM Studio's own descriptions of their models are read when the models are listed: embedding models, which cannot chat, are left out of the list; a model that calls tools is the one picked first, so a workspace works from the start; vision models such as Gemma 3 are known to take pictures, so they can look at images in a workspace and others warn before a picture is sent; a model trained on a shorter window than the fallback, such as Llama 2, is given its own instead of more context than it can use; and a model LM Studio has loaded is given the context it was loaded with.
-- On a small window, as local models are often run with (8K or 16K tokens), a workspace chat sends each tool with only the first sentence of its description, which leaves the conversation room the full descriptions would take: they come to about 4,000 tokens. A window too small even so, such as 4K, is named with what to do (load the model with 16K or more, correct the window, or switch off tools) before anything is sent, instead of the general note that the request exceeds the context.
-- llama.cpp's server is asked what it runs (`/props`) when its model is listed: the model is given the context the server was started with (`-c`), so a server started with a shorter one than the model was trained on no longer refuses the first long request in a workspace, and a model started with its vision projector (`--mmproj`) is known to take pictures.
-- An Ollama model is offered a thinking setting where Ollama says it thinks, not where its name suggests it: models no rule named, such as Magistral, DeepSeek V3.1, GLM 4.7 Flash or a model under a name of its own, get one, gpt-oss under any name gets its levels, and a model Ollama says does not think, such as a Qwen3 Instruct under another name, is not sent `think`, which Ollama refuses. An older Ollama that does not say is still judged by the name.
-- LM Studio 0.4.8 and later name how each model can be told to think, and Janus offers just those settings: Off and On for Gemma 4 or Qwen, the levels gpt-oss takes, and none for a model such as DeepSeek R1 that always thinks. They are sent as `reasoning_effort`, the one form LM Studio's Chat Completions honour, with On as a level since `reasoning_effort` has no "on"; before, Qwen models were sent DashScope's `enable_thinking`, which LM Studio ignores, and Gemma 4 had no setting at all.
-- Qwen3 and GLM 4.5 to 4.7 on a server of your own, on this computer or the local network, such as vLLM, SGLang or llama.cpp, are switched between thinking and not through the chat template (`chat_template_kwargs`), the one way these servers take it; Off used to be sent as DashScope's `enable_thinking`, which they ignore, so the model thought anyway, and budget levels they cannot apply were offered. Qwen3's 2507 Instruct and Thinking models, which cannot be switched, get no setting there. GLM is still sent Zhipu's `thinking` beside it, for a gateway on your network that passes requests on to Zhipu, and the setting a model was given from an earlier list of its models no longer keeps the selected one from getting the new one.
-- A model service on the local network, such as Ollama on another computer at home, a `.local` name or a Tailscale address, is reached directly when the proxy is found on its own (Auto), as one on this computer already was: a proxy set for the internet in a shell profile or the system settings may not reach it. Its first answer is also given the longer wait a model loading on this computer gets.
-- Numbers and yes-or-no values a model writes as text in a tool call, as smaller models do (`"start_line": "50"`, `"append": "true"`), are read as meant, for MCP servers' tools too by the types their schemas name, and so are the names other coding agents' tools give arguments (`file_path` for `path`, `old_string` and `new_string` for `old_text` and `new_text`, `offset` and `limit` to read part of a file) where only one such name is used. They used to be turned away as not matching the tool's schema, and a small model would often write them the same way again. Arguments a server encoded twice, as a string holding the object, and no arguments at all are taken too, rather than failing as not JSON.
-- A full path given to a file tool is taken as the path within the workspace where it lies inside it, as models copy one from the workspace's location they are told, from a command's output or from `/workspace`, where the shell sees it on Linux and Windows. Every full path used to be refused, which cost a round and could send a small model round in circles; one outside the workspace is still refused, and is now told where the workspace is. The change is listed, and undone, under the path within the workspace, and the instructions of the folder it lies in load as for a relative path.
-- Tool arguments a smaller model gets wrong as JSON are mended where what it meant is plain: the object fenced as a code block, a line break typed as is inside a string, a backslash that escapes nothing (`"\.rs$"`, and `\b`, which such text means as written), a comma before a closing bracket, or text after the object. The call runs, and is replayed, as mended, rather than the round being thrown away and asked for again; arguments a server encoded twice are replayed as the object too. Two objects run together, as two calls' arguments, are turned away with that reason rather than one of them run, and arguments that cannot be mended are answered with where the JSON went wrong.
-- A file written as one long line holding `\n`s, as a model that escaped its line breaks twice writes it, comes back with a note saying so, and so does an edit that replaced lines with such a line; the model used to go on unaware that the file was no longer code.
-- A path that does not exist is answered with the entries of its name elsewhere in the workspace (`main.py` → `app/core/main.py`), nearest first, or with the tools that find it; reading a folder or listing a file says which it is and the tool to use; `list_directory` without a path lists the workspace root; and a command given as a list of arguments, as Codex's shell tool takes it (`["bash", "-lc", "ls"]`), runs as one command line. A search for a pattern that reads as a regular expression but was not marked as one (`fn main|fn run`) is tried as one when nothing matches it as plain text, and says so. Each used to be an error, or nothing found, that named none of this, and smaller models would try the same call again.
-- `apply_patch` takes a patch written as text, as models trained on Codex or on git diffs give it: Codex's `*** Begin Patch` format and unified diffs, under any argument name or as the whole arguments. Each hunk is applied as an exact replacement of whole lines, checked against the files before any is written; a patch that adds, deletes, renames or copies a file is turned away naming the tool for that. It used to be an error that `edits` was missing.
-- A tool called under a name its server or model changed is run as the tool meant: a namespace passed on with it (`functions.read_file`, `default_api:read_file`), a format's markers after it (`read_file<|channel|>commentary`, as some servers pass on from gpt-oss) or another case (`ReadFile`), `recall` included. A call to a tool the chat does not offer is answered with the tools it does, and, for the tools of other coding agents (`Bash`, `Read`, `Edit`, `Grep`, `WebFetch`), the one to use instead; it used to say only that the tool was unavailable.
-- A workspace chat with a model that cannot call tools, such as Gemma 3 on Ollama, says so under the service's refusal: pick a model that supports tool calls, or remove the workspace. Where Ollama says a model calls no tools, the message field of a workspace chat says so before anything is sent. A chat without a workspace already went on without tools.
-- A request too long for llama.cpp's server, LM Studio or SGLang is recognized as one, as other services' already were, so Janus fits it again and counts more carefully from then on. When it still does not fit, the error says where to set the window by hand, and that LM Studio and llama.cpp need the model loaded with a longer context.
-- The program is about a quarter smaller, built as one optimized whole: the macOS one goes from 30 MB to 23 MB.
-- Download, on the notice of a new version and on the About page, now fetches the installer for this computer rather than opening the release page: the `.dmg` for its chip, the `.msi` or the zip, the `.deb` or the tarball, as Janus was installed: the `.msi` records the folder it installs to, wherever that is, and the `.deb` is offered only where dpkg lists Janus, not for a tarball installed to `/usr`. Only a file of the release on GitHub is offered; without one, the release page opens as before.
-- Open an issue in Settings → About, and Report an issue after a crash, open the bug report form with Janus's version and system filled in.
-- Building from source needs Rust 1.88, as the code already did: it uses let chains, which Rust 1.85 to 1.87 cannot build, although 1.85 was stated. CI now builds with 1.88 too, and `time` is updated to 0.3.55, past RUSTSEC-2026-0009, which needed it.
-- The provider and model logos are built in, so they show at once, offline and where cdn.jsdelivr.net is slow or blocked, and Janus no longer fetches them from it.
-- An attached text file that would take most of the model's window, such as a long log, is sent as its start and end, a quarter of the window each, with a note of how much was left out between them, as a long PDF already was; the request used to fail as too long for the model. Text files up to 10 MB can be attached, up from 1 MB.
-- read_file reads text files up to 50 MiB, page by page, such as long logs, and search_files searches them (up to 256 MiB of such files in one search); both stopped at 1 MiB. Files over 1 MiB still cannot be edited.
-- A command that fails because the sandbox refused a path tells the model so, with what commands may write, so it does not spend rounds on `sudo`, `chmod` or the same command again.
-- The sidebar groups chats older than a month by month this year and by year before that, and draws only the chats in view, so a long or imported history stays quick.
-- Workspace replies stream as they arrive and are kept when a request fails.
-- Plain chats keep within the model's window: the first exchange and the newest ones are sent, and the model is told how many messages were left out.
-- Earlier requests stay in the index from both ends, so rules given at the start remain in force.
-- Overloaded services (529 and overload errors inside a stream) are retried, and Claude's reply keeps room beside its thinking.
-- Messages about an unreachable service say whether the connection was refused, the host was not found or its certificate was rejected.
-- Regenerating or editing an earlier message, deleting a chat and removing a service ask for confirmation first. A deleted chat can also be brought back for eight seconds with Undo in the notice that says it was deleted.
-- `edit_file` and `apply_patch` no longer fail over spaces at the ends of lines or line numbers copied from `read_file`; when the text is in the file with other indentation, or only its first line is, the error shows how those lines really read, so the model can try again without reading the file.
-- On Windows, the message about a missing WSL2 or Bubblewrap gives the commands that install them.
-- `write_file` creates the folders a new file goes in, instead of failing until `create_directory` is called.
-- `search_files` and `glob_files` skip what the workspace's `.gitignore` lists (build output, dependencies, logs) and say how many entries that was, and a very long matching line, such as minified code, comes back as the part around the match instead of ending the search; `read_file` cuts a line over 48 KiB short, so a file of such lines can still be read.
-- `search_files` can return the lines around each match (`context_lines`, up to 10), so the model often needs no `read_file` call to see where a match sits.
-- Pages and searches a model asks for together in one round (`fetch_url`, `web_search`) are read at the same time, so five pages take about as long as the slowest.
-- A command's long output keeps its first 16 KiB beside its end, with a note of how much was left out between them, so the first error of a long build is not lost.
+### Tools and files
+
+- Attachments and workspace files are read in many more formats: Word with footnotes and comments, Excel, PowerPoint with speaker notes, the older `.doc`, `.xls` and `.ppt`, OpenDocument, EPUB, RTF, e-mails (`.eml`, `.msg`) with their attachments, ZIP, tar and gzip archives, and Jupyter notebooks without the data of their pictures.
+- Where a service cannot read PDFs, Janus sends their text. A scanned or locked PDF says why it cannot be read.
+- Text in GBK, Big5, Shift-JIS, EUC-JP, EUC-KR, UTF-16 and Windows-1252 is read in its own encoding.
+- Text files up to 10 MB can be attached, up from 1 MB. One that would fill the model's window goes as its start and end.
+- Pictures up to 50 MB and 100 megapixels can be attached and are made smaller. BMP and TIFF work too, and HEIC on macOS.
+- A click on an attachment shows it, or the text the model gets from it. Files copied in the file manager can be pasted, and a long pasted text becomes a file. A folder dropped on the window becomes the chat's workspace.
+- Workspace chats search the web with DuckDuckGo, or Bing, and read pages, PDFs and Office files in parts. In other chats, the globe button searches the web for your message.
+- The model can look at pictures in the workspace. Pictures a model draws show in its reply, are saved, and go back with your next message.
+- Searches take regular expressions, follow `.gitignore`, give totals, come in pages and say what they left out.
+- Text files up to 50 MiB are read and searched; before, 1 MiB was the limit. Long files can be written in parts, and missing folders are made.
+- Edits no longer fail over spaces at the ends of lines. When the text is not found, the model is told how the lines really read.
+- HTML and SVG blocks also open in the browser, and Mermaid diagrams are drawn there.
+
+### Commands, safety and approvals
+
+- By default, commands run in the sandbox without asking, and MCP tools run without asking too. With "Ask before running" under Settings → Workspace and tools they wait for your approval, and file changes too if you want. You allow a call once, for the request, or its tool for the chat.
+- The eye button makes workspace chats read-only: the model reads and searches, and describes the changes it would make.
+- Undo on a reply puts back the files it wrote, edited, moved or deleted. Files changed since are left alone, and files a command created stay. Janus says beforehand what cannot be put back.
+- Writing a reply again, or editing its question, asks whether to restore the files it changed.
+- Pictures, documents and other files undo cannot restore are copied before the file tools delete them, and kept for 7 days (Settings → Data).
+- Commands may use the network, as before; Settings → Workspace and tools can now keep them off it.
+- Commands find the programs on your login shell's `PATH` and use your git name and e-mail, package mirrors, proxy and extra root certificates.
+- Each workspace keeps a home and a cache for its commands, so installed tools and downloads are there for the next one. Before, both were deleted after every command.
+- Long output keeps its start as well as its end. Progress bars and colour codes no longer fill it.
+- Reading a page on this computer or the local network follows the rules for commands: it asks when they ask, and is refused when they are off.
+
+### Models and services
+
+- New presets: Tencent TokenHub, Baidu Qianfan, StepFun, Fireworks AI, NVIDIA NIM, Hugging Face and ModelScope. A link beside the key field opens the provider's key page.
+- An API key left empty is read from the provider's usual environment variable, such as `OPENAI_API_KEY`, and sent only to the provider's own address.
+- Kimi, Qwen, MiniMax, SiliconFlow, StepFun, Zhipu and Doubao give separate keys for each of their regions; testing the connection finds the one a key belongs to. Full endpoint addresses, and keys pasted with `Bearer` or quotes, are put right.
+- Ollama, LM Studio and llama.cpp are asked what their models can do, so tools, pictures, thinking and the context are set to match.
+- Each service can have its own request parameters, request headers and names of models it does not list, for gateways and Azure OpenAI.
+- A chat stays with the service that answered it, so the service's cache is used; before, several services for one model took turns with every message. Another service takes over when a key is refused, the credit is used up or a service is overloaded.
+- A chat keeps its own model when you open it again, and a reply can be written again with another model.
+- With no output limit set, Janus asks for the model's own, within a quarter of its window and 64,000 tokens (32,000 for Claude). Before, Claude stopped at 8,192 and others at their service's default.
+- OpenAI's models, for verified organizations, and newer Claude models show a summary of their thinking. Thinking written between `<think>` tags no longer shows as part of the reply.
+- Each reply shows its tokens and about what they cost. Settings → Data adds them up by month and model.
+- Extra root certificates can be trusted, for networks that inspect HTTPS. The proxy of your shell profile or system is used, and services on the local network are reached directly. SOCKS proxies still do not work; the error says so.
+- Errors name the cause, such as a refused connection, a wrong address, an untrusted certificate or a model that cannot call tools, and say what to do.
+
+### MCP and skills
+
+- Under Settings → Workspace and tools, paste an `mcpServers` configuration or VS Code's `mcp.json`, or pick Playwright, Context7, Memory, GitHub, Notion, Linear or Sentry from the list.
+- Local programs and remote servers work, over Streamable HTTP or the older SSE, with sign-in in the browser. `${VAR}` is filled in from your environment, so tokens can stay out of the configuration.
+- Local servers run as you, outside the sandbox: add only ones you trust. They start in an empty folder unless you name one.
+- Pictures a tool returns reach models that take images. Tools can be switched off one by one.
+- A request says when it waits for a server, or goes without one and why. A server that stopped is started again.
+- The model is told what each skill is for and can use one it has just made. The settings list the chat's skills and what keeps others from being used.
+
+### Interface
+
+- The start page offers model services until one is set up, then the folders of recent chats and a few things to ask for.
+- Cmd+F finds text in the chat, Cmd+K searches all chats (Ctrl on Windows and Linux). Settings → About lists every shortcut.
+- While a reply is written, Tab or the clock button holds your next message until it is done.
+- In the message field, `@` names a workspace file, `/` a saved prompt, and the up arrow edits your last message. A chat can have its own instructions.
+- File names in replies, such as `src/main.rs:42`, and changed files open in VS Code, Cursor, Windsurf, Zed or Sublime Text.
+- Copied replies keep their formatting in documents and mail. Code blocks have a Save… button, and a reply's text can be edited in place.
+- The Dock icon or the taskbar tells you when a reply is done or needs you, and dots in the sidebar show which chat it is.
+- The model menu has a search field and lists the models used last first.
+- Scrolling and typing no longer stutter in long chats. The interface size set with Cmd or Ctrl and + or − is kept.
+- Screen readers read links by their words and attached files by their names.
+
+### Chats, storage and backup
+
+- Chats can be pinned, listed by folder and deleted several at a time, and get a short title from the model.
+- Any reply can be continued in a new chat. In a chat without a workspace, writing the last reply again keeps the earlier ones, up to ten.
+- Janus asks before it deletes a chat, removes a service, or drops later messages because an earlier one is edited or answered again. A deleted chat can be brought back for eight seconds.
+- Once a day the history is copied to `backups/` in the data folder, and the newest three copies are kept. Attachments are not part of them. When the history cannot be read, Janus offers to put the newest copy back.
+- Chats can be saved as Markdown or as a web page, and exports from ChatGPT and Claude can be imported.
+- Settings can be moved to another computer in a file. It holds your API keys, so keep it safe.
+- Closing the window asks first while a reply is being written.
+- After a crash, a report is saved on your computer and pointed out at the next start. Nothing is sent.
+
+### Windows, Linux and macOS
+
+- Windows: without WSL, commands can run in PowerShell. There is no sandbox then, so each one asks first. When WSL 2 or Bubblewrap is missing, the message gives the commands that install it.
+- macOS: on Apple silicon, commands can use the GPU through Metal, PyTorch included.
+- `janus ~/project` in a terminal opens a chat in that folder, in the Janus already running if there is one.
+
+### Installing and updating
+
+- One command installs the latest release for your user, without root or an administrator, and checks the download:
+  - macOS, and Linux on x86-64: `curl -fsSL https://raw.githubusercontent.com/1in0511/janus-ai/main/script/install.sh | sh`
+  - Windows: `irm https://raw.githubusercontent.com/1in0511/janus-ai/main/script/install.ps1 | iex`
+- Releases also have a `.zip` for Windows that runs without installing, a `.tar.gz` for Linux distributions without dpkg, and SHA-256 checksums.
+- Settings → About shows what a new version brings and downloads the file for your computer. A version can be skipped.
+- The program is about a quarter smaller, and logos are built in instead of fetched from the web.
+- Building from source needs Rust 1.88.
 
 ### Fixed
 
-- Undoing a moved file puts its old place back first and removes the moved copy only once that worked, so a folder made read-only since no longer leaves the file's text nowhere.
-- "Restore files and regenerate" no longer drops the reply when a file could not be put back, as one an editor holds: the reply stays, with what it changed, to be put back once it can.
-- A command stopped while it ran is marked as having changes that were not recorded, so Undo says so instead of reporting everything put back; so is a command that ran beside another in the same workspace.
-- A command no longer counts as its own the files another chat's request edited in the same workspace while it ran, so undoing it leaves that work alone.
-- What a command overwrote past the limits undo can show, such as a formatter run over the whole project or a file grown too large, is kept as a copy for a week instead of being lost the next day.
-- A redo waiting for its reply to stop says so when another chat is open by then, instead of doing nothing without a word.
-- Claude Sonnet 4.5, Opus 4.5, Haiku 4.5 and earlier models with a thinking budget keep thinking through a task that calls tools three times or more, instead of having thinking turned off, and their cache dropped, from the third request on.
-- An address given for Claude's clients, as DeepSeek's `https://api.deepseek.com/anthropic`, Kimi's and Zhipu's, is sent to `…/v1/messages` and found to be Claude's format on its own.
-- An error OpenRouter passes on from the provider behind it says the provider's reason instead of only "Provider returned error", so a request too long for the model is fitted again; Claude's "credit balance is too low" and DashScope's arrears count as out of credit, so another service set up for the model takes over.
-- A reply that came back whole rather than streamed no longer makes every later request of the chat fail at Mistral, Groq or OpenAI over a field of Janus's own.
-- Gemini models after Gemini 3 have their thinking shown and their tool calls signed as Gemini 3's are.
-- A message sent while the find bar is on a match is followed again as its reply comes in, and so is the chat once "Back to the newest message" is clicked.
-- With "Follow the latest output" off, a chat opens on its newest message instead of forty messages back.
-- "Load earlier messages" keeps the message being read at the top of the view instead of leaving the reader at the oldest message just loaded.
-- A folded section whose hidden text the find bar matches opens while the search goes on, so the match it counts can be seen; closed by hand, it stays closed for that search.
-- A find bar left on another chat no longer takes the Escape meant for what is in front, and Settings no longer mark the word it was looking for.
-- A page of history never starts on a reply without its question, so retrying that reply keeps the question in view.
-- "Copy reply" and a chat saved as a web page now read as the reply shows: prices such as `$50-$100`, bold Chinese such as `**注意：**请先`, `\[ … \]` formulas and folded sections written without blank lines are no longer lost or garbled.
-- A picture a reply names by a relative path, such as `chart.png` the model saved or `sales%20chart.png` for `sales chart.png`, loads from the chat's folder instead of from wherever Janus was started.
-- A web page reply whose stylesheet has a blank line between indented rules is shown as one page with Preview again, and a script file without an extension is shown as code instead of as Markdown.
-- A `diff` block with a second file's header right after a hunk no longer colors that header as removed and added lines, and a last line changed only for its missing line break says so, as git does.
-- Thinking that was over before a reply was stopped or failed keeps saying how long it took instead of "Thinking stopped".
-- A tool call that was stopped shows the stop mark, and its group says how many were stopped instead of looking finished.
-- Details of moving or copying a file show the source path beside the destination instead of as a separate block of text.
-- The address that "Test connection" found working is saved when the address typed ended in a slash, instead of being lost on leaving Settings.
-- Adding a second common MCP server no longer shows an "Apply" button for edits never made, nor locks the other presets and tool switches.
-- An address typed without `http://` or `https://`, such as `localhost:11434`, says what it lacks instead of "Enter the API base URL first".
-- Picking another provider by mistake loses nothing: picking the earlier one again brings back its address, key, headers and custom models.
-- Services named by their number ("Service 2") follow the interface language like the default service does.
-- A skill in a repository whose metadata repeats a YAML alias inside aliases no longer makes Janus use up its memory as the workspace opens; such metadata is refused.
-- A PDF whose pages draw more than Janus reads from one file says on which page it stopped, instead of saying every later page has no text; drawing pictures no longer counts toward that limit.
-- Emoji and rarer Chinese characters in RTF files, which RTF writes in two halves, are kept.
-- Word: text moved with changes tracked is read once, where it went, rather than also where it was.
-- Excel: numbers show as Excel shows them, 0.3 rather than 0.30000000000000004, and characters Excel writes as `_x000D_` are read as themselves.
-- A Word, Excel or PowerPoint file saved with a password says so, and an older file given the newer name is read, instead of both being called an unsupported type.
-- Jupyter notebooks larger than 10 MB because of their plots are read, with the plots left out as for smaller ones.
-- Office files whose parts are named with other letter case or backslashes, as some tools write them, are read.
-- Imported chats can't undo file changes through an earlier version of a reply either; only the reply shown was kept from it, and a step of an earlier version saved as running no longer looks like it still is.
-- Importing all chats keeps a branch that had not gone on from where it was made; it was taken for a copy of the chat it came from and left out, with its draft.
-- Undoing a chat's deletion brings back a message being edited in it, and files still being read for it, which are waited for again or join its draft if they were read meanwhile.
-- With the sidebar hidden, Cmd/Ctrl+1…9 and Ctrl+Tab go through every chat instead of only those a search left in it matched.
-- Sidebar search and find in a chat ignore letter case in every script, as in "Привет" or "Élan", not only in English letters.
-- On Windows, a V typed into a Chinese or Korean input method no longer attaches what is on the clipboard: its key coming up looked like the paste shortcut.
-- Each chat keeps its own message being edited: pressing Up in an empty message box, or editing in another chat, no longer throws away the changes.
-- Files dropped together are added without the one that cannot be, which is named; a single unsupported file used to keep all of them out, with an error that did not say which.
-- A named pipe dropped or pasted as a file is refused at once instead of leaving the message box waiting for it for good; picked to import settings or chats, it no longer freezes Janus.
-- An answer pasted past 16,000 characters says the rest was left out, instead of being cut without notice.
-- Links in a message, and search results, are not read when their name leads to this computer or the local network, as a NAS's or a tailnet's can however public it looks; such a page went to the model unasked.
-- A chat named before its first message keeps the name; sending the message replaced it with the message's opening words, then with a title from the model.
-- A link closed by curly quotes, as input methods and smart quotes write them, is read without the quote.
-- A key changed while the service was being checked keeps the service at its address; a check of the old key, which belonged to the provider's other region, could still move it there.
-- A release tagged as a release candidate is not offered as an update; skipping it hid the release that followed.
-- A certificate file that is a pipe or device is refused; set as the extra root certificates, it held the settings page and every request that trusted it. The file is now checked off the window's thread, so a path on a network share that is gone no longer freezes Settings while it is typed.
-- A picture from the web in a reply, once you choose to load it, goes through the proxy and certificates set in Janus, as web pages do; it went direct, so it failed behind a proxy. A redirect can no longer send it on to this computer or the local network.
-- Importing settings keeps each service's chosen model, the models it lists and their reasoning efforts as the file has them; they were cleared, or replaced by this computer's, when a service here had the same number.
-- A settings file saved again by an editor with a byte order mark is read; one from a newer Janus, or damaged, says so instead of "not a settings file".
-- Janus says why it cannot start when its data folder cannot be made or locked, as on a read-only or network volume; it closed without a word.
-- The PATH and variables from your login files are read when your interactive shell start-up hands over to another program, as `exec tmux` in `.zshrc` does; MCP servers and tools then could not find their programs.
-- File dialogs on Windows and Linux open over Janus's window, so one cannot fall behind it.
-- On Windows, an HTML or SVG preview too large to show inside Janus says so and points to the browser; it could leave the previous preview shown, or turn previews off.
-- A chat with pictures in it can go on with a model that reads no pictures: those sent before go as a note. They went again, and the service refused every later message in the chat.
-- A chat whose workspace was removed keeps what you answered to the model's questions; with no MCP tools on, the answers were left out of later requests.
-- A message queued in a chat goes to that chat's model and service when its reply ends, even with another chat open meanwhile; it went to the open chat's, sending the conversation to a service it had not been sent to. The links it reads are searched for with its own model too.
-- Writing a reply again with another model and continuing in a new chat uses that model in the new chat; it went back to the earlier model, and the original chat kept the one picked.
-- Undoing a reply in a chat, or in a copy of it continued in a new chat, is recorded in both, so neither offers the undo again or leaves its next request unaware that the files went back.
-- Editing or writing again the latest exchange while its reply runs, and putting its files back, waits for the reply to have stopped before the files go back, so a command it was still ending cannot write over them.
-- What a reply sent in its last moments before Janus quits, such as the end of its text or a step that changed files, is saved, and a message queued behind it stays in the message box.
-- A named pipe a command leaves in the workspace, as `AGENTS.md` or a file the model then edits, views or reads, no longer holds up that request and every later one; it is told apart as no regular file, and `delete_file` removes it.
-- `edit_file` and `apply_patch` with `replace_all` stop as soon as the result passes 1 MiB, instead of first building a result that could take more memory than the computer has.
-- A page whose name looks like one on the internet but leads to this computer or the local network is treated as a local page: it is asked for under Ask before running, refused while commands are off, and read only from where the name led when it was asked for. Pages read side by side ask one at a time, where the second question used to cancel the first.
-- On Windows, settings and hooks that run a program, added to the workspace repository's own `.git/config` and `.git/hooks`, are commented out or renamed as in any other repository: commands in WSL could write them under another case or short name, which the sandbox does not keep read-only.
-- The “Commands can use the network” setting says that on macOS a proxy running on this computer stays reachable, as the README does.
-- A workspace chat whose first request is refused as too long by the service goes once more with less of the earlier exchanges, and the count is corrected for the next request; before, it failed the same way each time it was sent again.
-- A file attached to an earlier request in a workspace chat is read again when the model recalls it after Janus restarts, instead of being found empty; a file that is gone says so.
-- In a workspace chat, a streamed reply that holds only thinking or blank lines is treated as no reply and asked again, as an empty one already was, instead of ending the request with nothing said.
-- A model that refused tools is offered them again after five minutes, so a server restarted with the setting it lacked takes them without restarting Janus, and each request that goes without them says why.
-- In a chat with connectors, a call repeated with another between them, such as pressing a key, taking a screenshot and pressing it again, runs each time; only the same call twice in a row runs once.
-- Calls a request makes after reaching its round limit are kept as not run, so a later request does not take them for calls that may have been cut off partway.
-- A tool call the model named with a namespace or another case is kept under the tool's own name, so later requests replay it as it ran.
-- Ollama's count of prompt tokens served from its cache is shown with the usage.
-- A history file gone or found empty while its attachment files are still there is no longer read as a fresh start, which swept every attachment away on the next start; it is told as the missing file with daily copies beside it is, and can be set aside with its files kept. A history too big for daily copies, or on a disk too full for them, was not covered before.
-- Importing a ChatGPT, Claude or Janus file of more than 10,000 chats brings in the newest 10,000 and says how many older ones stayed out, instead of importing nothing.
-- A message in a Claude export with more than 8 attachments keeps the rest as text in the message instead of leaving them out without a word.
-- The chats written to a file when saving fails as Janus quits are the newest ones that fit one file and one import, so a long history no longer leaves no file at all or one that cannot be imported.
-- A Janus chat file that cannot be read says whether it comes from a newer Janus or is damaged, instead of calling it no chat file at all.
-- Settings → Data says when there is no daily copy yet, as when the history is over 1 GiB or the disk is short of space.
-- On Linux, a new attachment's name is written to disk with its contents, so a power cut just after sending no longer leaves the message saying it is missing; a restore that fails puts the history's journal back along with it.
-- An MCP tool whose input is one of several shapes, as a union written with zod gives, is offered with every value its tag may take and the fields every shape needs marked required, rather than only the first shape's tag; shapes named with `$ref`, and choices within a shape, keep their fields, and a default or example that looks like a list is no longer changed.
-- A reply whose tool arguments came back garbled is still used, its calls marked, when the try after it fails or there is none left, instead of the request ending with an error.
-- A service that asked for a long wait before its next try is asked again once that wait is over, should the other services for the model refuse, rather than the request ending with the last refusal.
-- An error a service wrote as plain text at the very end of a reply is shown as it is, instead of as a connection that ended early and was tried again; an empty reply is said to be empty.
-- Turning tools off, as read-only mode does, also takes back "Allow for this request", so calls once tools are back ask again.
-- A JSON log line a local MCP server prints, with an `id` and an `error` of its own, is no longer taken for the answer to a request.
-- A remote MCP server's open stream, where it says its tools changed, is opened again after a failed try (no connection, the server restarting or still holding the last stream) instead of being given up until the session ends.
-- A server set up without a transport that turns out to speak neither is reported with what it first answered, as `HTTP 404: …`, beside why the older transport failed, rather than only the latter.
-- A command's output cut to its start and end no longer loses its end when the cut falls inside a colour or link sequence, and `ESC ( B` and other two-character sequences, as `tput sgr0` writes, leave no letter behind.
-- Model requests, from a review of how Janus talks to model services:
-  - Mistral's models, at Mistral or served by vLLM or NVIDIA NIM, refused a workspace request once a tool returned a picture, or once a long request was asked to wrap up: they take no user message straight after tool results.
-  - A service speaking Claude's protocol whose tool call ids Claude would not take, as Kimi's does, was sent each call twice, one of them unanswered, and refused every round after the first tool call.
-  - A service that asked to be retried in an hour, as Azure does when a quota is used up, ended the request even when another service serves the model; a long wait now hands the request to the next service at once.
-  - An error llama.cpp's server reports while it answers, such as a request over its context, was lost, so the request was not shortened to fit and was tried again in vain.
-  - A reply cut off by the connection closing partway, streamed or not, ended with an error about unreadable JSON instead of being asked for again.
-  - An empty answer after a failed try was not asked for again as an empty answer alone is.
-- MCP servers, from a review of the MCP client:
-  - A tool whose input schema offers a choice of shapes at the top, as a union written with zod does, or a list without saying what it holds, made Claude or OpenAI refuse every request in the chats that use its server; such schemas are now sent in a shape both take, with the tool's name and description unchanged.
-  - A server that took longer than a request waits to start the first time never had its tools listed again when it said they changed.
-  - VS Code's `mcp.json`, with its servers under `servers` beside the `inputs` it asks for, can be pasted in as it is.
-  - A server that writes a request's number back as text or with a decimal point, as some do, is no longer waited on for an answer it already gave.
-  - A remote server on the older HTTP+SSE transport at an address not ending in `/sse`, set up without `"type": "sse"`, failed with the 404 or 405 its address gives a POST; such a server is now tried on the older transport when its address offers an event stream, and the first answer is shown when it does not.
-  - A remote server on Streamable HTTP that says its tools changed, or asks something of its own, on the stream it keeps open between requests was never heard there; Janus now listens on it, opening it again with longer waits each time it ends soon, and not at all for a server that keeps none.
-- Commands, from a review of how they run and what the model is told of them:
-  - A download's or a training run's progress bar, written over and over after a carriage return, reached the model as thousands of lines, along with colour codes; in a process that keeps running it also pushed out of the kept output what was printed before it, such as a traceback. The model is now told what a terminal would show.
-  - Stopping a process gave the model all its kept output again, up to 64 KiB it had already read; it now gets only what it has not.
-  - A command stopped, or one that ran past its time, was ended at once, so a server could not save its data and a test runner could not say which test hung. On macOS it is now asked to end and given two seconds first; on Linux, Bubblewrap ends it at once as before.
-  - Output too long to keep whole was cut partway through a line on both sides of what was left out, so a path could read as another one; it is now cut at whole lines.
-  - A process that ended with an error just as it was stopped was reported as stopped, and its error left out.
-  - On Windows, the first command after WSL had gone idle was given ten seconds to start its virtual machine; one that took longer left the chat without commands for half a minute. It now has a minute, as PowerShell does.
-- File tools, from a review of how they read, edit and move files:
-  - A patch given as text, as models trained on other agents write it, could land inside a longer line: a stale hunk changing `x = 1` turned `max = 1` into `max = 2`, reported as done. A hunk's lines now match only where a line starts, its indent aside.
-  - A line in a hunk that read like a diff's header, such as an added line holding "file mode" or a context line starting with `index `, ended the hunk and was dropped; the rest was applied as if it were whole. Headers are only read as such before a file's first hunk.
-  - A blank line after a patch's last hunk, or between its files, was taken as a line the file must have there, and the patch failed though its text matched.
-  - edit_file could change the wrong line when the one meant had spaces at its end, which read_file does not show: `x = 1` was found at the end of `max = 1`. When lines are found only partway through another line while a whole line matches elsewhere, which is meant is asked.
-  - `move_path` and `copy_file` to a destination ending in `/` made a folder that was not there the file's new name; the file now goes into the folder, and a missing folder is said to be missing.
-  - apply_patch naming one file in its two Unicode spellings, as macOS takes `café` to be, planned each edit from the file as it was, and the second write undid the first.
-  - write_file over a file in GBK, Big5 or another older encoding wrote it in UTF-8 without a word; the result now says so. A UTF-16 file, which read_file decodes, was refused as binary.
-  - write_file could replace an RTF document or an email, which read_file shows as their words, with those words alone; they are now kept as other documents are.
-- Slow frames with long chats and long histories, from a performance review:
-  - A reply that ran hundreds of commands was laid out again in full on every frame, even far out of view and long finished, so scrolling or typing in its chat stuttered: 17 ms a frame with tool details shown, now under 1 ms. Only the part of a reply being written that is in view is laid out again.
-  - Opening a chat, or showing its earlier messages, highlighted every code block and drew every formula on the page at once; those out of view now wait until they are scrolled to. A chat of long code blocks opened in 184 ms, now 7 ms.
-  - With thousands of workspace chats, the message field went through every chat once for each of their folders on every frame: 13 ms, now under 1 ms.
-  - A code block being written was highlighted again up to 128 lines at a time for each piece of text that arrived; now 32 at most.
-  - Settings → Data counted monthly usage again on every frame while a reply was being written.
-  - A photo attached to a message was decoded at full size each time its card was shown, holding up the window for about 60 ms per 12-megapixel photo, and kept at full size, about 100 MB per card. Cards now show a small copy, made away from the window.
-  - Typing on in the sidebar search, or in the find bar, read every message again at each key; only the chats or messages that held the shorter text are read again.
-  - The files a reply changed were compared again each time the reply came back into view, tens of milliseconds for a long file written anew; the comparison is now kept.
-- Screen readers such as VoiceOver and Narrator named nothing for a link in a reply or a file attached to a message; a link is now read by its words, and a file by its name.
-- Data that could be lost, from an audit of saving, restoring and undo:
-  - A history file gone from the data folder while its daily copies were still there was read as a first start: the old chats' attachments were deleted on the next start, and their copies pushed out of `backups/` a few days later. Janus now offers to restore the newest copy, as it does for an emptied file.
-  - Editing a message whose reply had been written again several times dropped every kept reply without asking; it now asks first, with Continue in a new chat as the other choice.
-  - With ten replies kept, writing the reply again while looking at the oldest one dropped exactly that one; the next oldest goes instead.
-  - A last save that failed as Janus quit, which Cmd+Q on macOS does without asking, lost what was not saved. The chats now go to a file in the data folder, which the next start points out and Import chats reads back.
-  - Files over 1 MiB and files Git ignores, such as `.env`, that a command changed or deleted went unseen; they are now counted among what undo cannot put back, and so is a folder Git ignores that a command deleted.
-  - A saved prompt with text in it now takes a second click to remove, as a model service does.
-- Crashes that text from outside could cause, from an audit of what models, services and files can send:
-  - A reply with a definition list inside a quote, as in `> Term` then `> : Definition`, closed the window whenever its chat was shown, and at every start if it was the chat left open. Definition lists are no longer read, since models hardly write them; should the Markdown reader still trip over a reply, it shows as plain text.
-  - A reply with `<detailſ>`, its last letter a long s, closed the window the same way.
-  - A picture in a reply larger than the graphics card takes, such as a full-page screenshot, closed the window; it is scaled down to fit. A drawing (SVG) far taller than wide was drawn billions of pixels high and took more memory than there is; it is drawn no larger than a picture can be shown.
-  - A service asking to wait far too long before trying again, as in `"retryDelay": "1e300s"`, left the model list loading and a connection test testing until Janus was restarted. Any background request that trips over a bug now ends with an error, and so does reading an attachment to preview it.
-  - A Word heading style numbered past any real level was read without a crash.
-- Replies as drawn, from a review of the Markdown renderer:
-  - A task in a numbered list, as in `1. [ ] First step`, lost its number to the box; it keeps both.
-  - A line inside a `$$` formula starting with `+ `, `- ` or `#`, as a long equation goes on, began a list or a heading and cut the formula in two; it stays one formula.
-  - A formula or picture on a line of its own inside a paragraph, as models often write display math, had an empty row above and below it; so did an HTML comment or block.
-  - Text already shown faded out and in again as a reply streamed in, whenever what held it changed shape, as a list does when an item is followed by a blank line.
-  - A line holding only `-` or `=` while a reply streamed in, the start of a list item or a rule, made the line above a heading for a moment.
-  - Bold prices, as in `**$5**` and `**$10**`, were taken for a formula, and the asterisks between them showed as typed.
-  - GitHub alerts (`> [!WARNING]`, `> [!NOTE]` and the rest) lost their label; it is shown above the text, and the bar takes the alert's colour.
-  - A `<details>` tag named in a sentence folded the rest of the reply into a panel; a panel now opens only where its tag starts the line.
-  - Every table column was the same width, so a column of numbers took as much room as one of sentences; each is as wide as its text, and long text shares the rest.
-  - Bold text or inline code still streaming in showed its opening `**` or backtick as typed until the closing one arrived; it shows as it will.
-  - A web address with an apostrophe, as `https://en.wikipedia.org/wiki/Conway's_Game_of_Life`, was cut off at it.
-  - A `$$` formula in a table cell or a heading showed as its LaTeX source; it is drawn in the line.
+What went wrong in 1.0.2, and how it is now.
 
-- Long tasks in workspace chats, from a review of the agent loop:
-  - Files attached to an earlier request were left out of later ones, so "now fix the bug in the log I sent" found nothing; their text stays within recall, and the request names the reference that reads it.
-  - A task carried on with a run of short requests ("continue", "go on") lost its first request once that fell out of the recent ones; the latest request that set the task is kept in full while only short ones follow it.
-  - A tool call whose arguments were not valid JSON twice in a row ended the whole request with an error; the model is now told the call did not run and goes on.
-  - A call cut off by the model's output limit, as a long file written in one go, was asked for again only to be cut at the same place, and then ended the request; the model is told at once to write it in parts.
-  - A call repeated after a change in the same round, as reading a file again after editing it or running the tests again after a fix, was refused as a repeat; only repeats with nothing in between that changes things are.
-  - The numbers recall uses for earlier tool results shifted once a recall step left the window, so a reference read back the wrong result; they now stay fixed.
-  - A long file read was cut mid-line, and the next page began after the part sent rather than at the first line left out; reads now keep whole lines and go on from where they stopped, and recall returns plain text instead of escaped JSON.
-  - Folded earlier calls named only the tool for page reads, searches and edits; they now name the page, the query or the file.
-
-- Workspace safety, from a review of what a model told to misbehave could get around:
-  - Git's settings and hooks planted by a command in a nested or linked repository were missed once the workspace held a few hundred folders that looked like repositories, as a monorepo's packages or a model can make; the workspace's own repository and what it links to are now looked at first, each with room of its own.
-  - Hooks run through a hook manager were not taken for hooks: Husky 9's (in the folder above `.husky/_`), and the pre-commit and lefthook configs a hook runs. Changes there are now set aside like any planted hook.
-  - What a command planted and then waited on, as a `git` call later in the same command, could run before the command ended; git settings are now also swept every few seconds while a command runs, not only while a background process does.
-  - A path spelling `.git` as a file system reads it, as `.GIT.`, `.git::$DATA`, `GIT~1` or with characters macOS drops from names, got past the file tools' refusal to write in `.git`.
-  - A local MCP server started in the workspace, where a package or `.npmrc` the model wrote could run in place of the server named by `npx`, `uvx` or `python -m`; servers now start in an empty folder of Janus's own unless `cwd` names one, and are told the workspace as their root. The example uses `${workspaceFolder}`.
-  - With Ask before running set, text sent to a running process, which a shell runs as a command, never asked; it asks as a command does. So does reading a page on this computer or the local network, as a router's or a development server's, where a plain request can change something; with commands off, as in read-only mode, such a page is not read.
-  - Turning read-only mode or commands off, or the network for commands, left the processes already running as they were, and the model could go on typing into them; they are stopped.
-  - A name on the internet that answered with a local address, at once or on a later lookup, took a page read for the model to this computer or the local network; over a direct connection, a page now goes only where its name first led, and a name it redirects to must lead to the internet.
-  - On macOS, commands could use the clipboard, start or drive other apps through `open` or Apple events, and read the databases and logs Homebrew's services keep in its `var` folder; none of these is reachable from the sandbox now.
-  - A file tool's write that a process running meanwhile turned into `.git` by swapping a folder for a link could change the repository's own config or hooks, which commands cannot; what changes there during a file tool's write is put back.
-  - A git setting a command planted could be reported twice, with that command and again with the next one, when the background check found it at the moment the command's own check did; checks now run one at a time and each setting is told once.
-
-- First start, packaging and the READMEs, from a review of what a new user meets:
-  - A key pasted into the first service, still on the OpenAI preset, left the address empty and Test connection greyed out without saying why; the key now fills in the provider's address, and the button says when an address is missing.
-  - Add model service on the start page, and sending with no service, opened Settings on whichever tab was open last; they open Model services.
-  - A local server with no model yet, as Ollama before a pull, passed the connection test and left an empty model menu; the test and the menu now say to pull or load one, or to name one under Custom models.
-  - On a Windows PC without the Visual C++ runtime, as a fresh install or Windows Sandbox, Janus did not start for want of `VCRUNTIME140.dll`; the runtime is now built into `janus.exe`, and the release checks it. Its Properties also show its name and version.
-  - On Linux, message boxes such as "Janus is already running" need `zenity`, which KDE systems often lack; the `.deb` recommends it, and `install.sh` says when it, GTK 3 or WebKitGTK 4.1 is missing, instead of installing an app that silently does not start.
-  - The Chinese and Japanese READMEs said Linux commands see the workspace at `/workspace`, left out the Windows proxy and package mirror notes, and named Japanese menus the app does not have. The READMEs now also say how to add a local server after the first start and what building an installer needs.
-
-- Attachments, saved history and web pages, from a review of them:
-  - A photo a phone took sideways, as phones tag one in the file rather than turn it, went to the model and was kept on its side; it is turned upright.
-  - A picture over 10 MB or 40 megapixels, as a camera or a long screenshot makes, was refused; it is kept smaller, as it would be sent anyway, up to 50 MB and 100 megapixels.
-  - A picture an older Janus kept as it was attached, over a few megabytes or 8000 pixels a side, was sent as it is, so Claude refused it and the chat could not go on; it is sent smaller.
-  - A log with terminal colour codes, or a text file with a stray control character such as the end-of-file mark old Windows editors wrote, could not be attached; it is kept without them, as pasted text already was.
-  - A history file put back in place while Janus ran, as an older copy a sync tool or a restore brings back, took only the chats changed since and silently lost the rest; Janus now notices the file is not the one it last wrote and writes everything again.
-  - A page with many links left open, one inside another, took `fetch_url` seconds to minutes to read; a link starting inside another closes it, as a browser reads them.
-  - A page on the internet could send a read of it on to the local network under a name: `.lan`, `.home.arpa`, `.internal` and other home or office names, names that spell a local address such as `10.0.0.1.nip.io`, and IPv6 forms of local addresses are now taken as local.
-
-- Model services, from a review of how each is spoken to:
-  - Claude Opus 4.7 and later, Sonnet 5 and later, Haiku 5.5 and Fable streamed their thinking empty, so nothing showed for minutes and a long think could be taken for a stalled stream; they are now asked for a summary of it, which shows as it comes. A gateway that refuses the request for it is asked again without.
-  - With Claude Fable 5.2, and at times Opus 5.5, Sonnet 5.5, Haiku 5.5 and Fable 5.1, a long workspace task failed with "The block is bound to a different conversation" once older rounds folded or older pictures were left out, as these models refuse thinking sent back after anything before it changed. Each reply now records the conversation it was written in, and the thinking of rounds whose conversation changed is left out, as the service itself would; a refusal for any other change sends the request once more without thinking.
-  - Blank text Claude wrote before a tool call was sent back with the round, which Claude refuses.
-  - Together's model list, a bare array, was read as no list.
-  - Kimi's token usage, which it reports inside the last choice, was not counted, and an empty finish reason a later event carried replaced the real one, so a reply cut off at its limit was not marked so.
-  - An empty event some gateways send to keep a stream open ended the reply as unreadable; a line that is not JSON is now shown in the error.
-  - The Ollama preset with the address tools for OpenAI's format give, `http://localhost:11434/v1`, answered every request 404; Ollama's own API is found beside it.
-  - Kimi's account out of credit and Zhipu's empty balance (code 1113) were tried again as rate limits, instead of said at once or handed to another service that serves the model.
-
-- Replies on screen, from a review of how they are drawn and copied:
-  - Chinese bold, italic or struck-through text with punctuation just inside its markers, as in `**注意：**这个` or `这是**“重要”**的`, showed the `**` as typed, since CommonMark asks for a space or punctuation beside them; such text is now emphasised. Code, math and English read as before.
-  - A web address written straight before Chinese text, as in `访问https://example.com了解更多`, took the sentence into the link; it now ends where the Chinese starts, unless that follows a `/`, `=` or another part of the address.
-  - Copying a selection with an inline formula in it gave two blank spaces where the formula was; it now copies the formula as written, `$…$`.
-  - A selection running through a code block left the code out and copied its language label instead; it now copies the code, and the header's labels are not selected.
-  - Pasting a picture with Command (Ctrl) let go before V did nothing; it is attached as when the keys come up the other way round.
-
-- Commands, from a review of the sandboxes on each system:
-  - On macOS and in WSL, commands ran in UTC, so `date`, logs and commits were hours off; they now have the computer's time zone.
-  - On macOS, a Unix socket in the workspace or the temporary folder could not be made or reached, and the temporary folder's path was too long for one, so Python's `multiprocessing.Manager`, test servers and language servers on sockets failed; so could a local PostgreSQL or MySQL on its default socket. They now work.
-  - On macOS, Swift and Objective-C with modules could not build, as Clang's module cache was out of reach; `swift build` is told to run with `--disable-sandbox` when it tries to start a sandbox of its own.
-  - On Linux, commands saw the workspace at `/workspace`, so a virtual environment made outside Janus failed inside it ("bad interpreter") and one made inside failed outside; they now see it where it is.
-  - On Linux, certificates on Arch and openSUSE, and Java's configuration on Debian, Ubuntu and Fedora, linked to folders commands could not read, so HTTPS and `java` failed.
-  - In WSL, commands found neither the tools they had installed in their own home nor rustup's, had no user name, and could not reach a proxy on `127.0.0.1`, which is the Linux machine there; a proxy on localhost is now reached at the Windows host's address unless WSL mirrors Windows' network.
-  - Package mirrors set in the shell profile, `pip.conf`, `.npmrc` or Cargo's configuration did not reach commands, so installs that work in a terminal timed out in Janus; they now do, without any that holds a password.
-  - On Windows, the system proxy, as Clash sets it, and on Linux the one set in GNOME's settings, was not used in Auto mode for commands, nor on Linux for model requests; and on Windows in PowerShell mode an "offline" setting left from WSL took commands' proxy away while showing them online.
-  - The home folder, or a folder holding it, could be chosen as a workspace, which opened `.ssh` and the shell's startup files to commands; it is now refused.
-
-- Tool calls and MCP servers, from a review of the agent loop:
-  - A tool result holding JSON, as many MCP servers return, or build output in colour, could reach the model as only an "omitted" marker: the quotes, line breaks and escape codes it is written with counted against the room of the result itself. Each field now weighs as it is written and keeps its share.
-  - The same call twice in one round, as a model repeating itself makes it, ran twice: an issue filed or a message sent twice. It now runs once, and the copy is told so.
-  - In a chat without a workspace, the last of the 50 rounds ran its calls and then stopped with no reply. As with a workspace, the round before it is told to save its work and the last to reply without tools.
-  - An MCP server that never finished starting held up most requests for 30 seconds each, with nothing on screen to say why, even ones that used none of its tools. Only the first request now waits for it in full; the next go without it until it is ready, also when it is started again.
-  - Each workspace kept its own copy of every MCP server until Janus quit, however many folders a day's work went through. A folder's servers now stop once no chat there uses them, as when its last chat is deleted or moved to another folder, and start again with the next request there.
-  - MCP servers still running as Janus quit were left behind with what they had started, as a browser. They are given a moment and then ended with it; on Windows a stopped server's whole process tree ends, not only `npx.cmd`.
-
-- Document readers, from a review of them with damaged and crafted files:
-  - A Word, Excel, PowerPoint, OpenDocument, EPUB, e-mail or archive file over 10 MB added from disk was cut at 10 MB and then called damaged or encrypted; such files, kept as their text, are now taken up to 50 MB.
-  - An Excel cell naming a shared string past the first megabyte of them came out blank, as Excel keeps strings in the order they were first typed; they are read further now, as for `.xls`.
-  - A malformed OpenDocument footnote could stop the reading of the whole file, and with it a model's request.
-  - A spreadsheet cell repeated across a row was copied up to 16,384 times before the size limit was checked: a 365-byte `.ods` took half a gigabyte.
-  - A Word note left open held every token after it, so a 49 KB file could take most of a gigabyte.
-  - An e-mail header of many `=?` that never close took minutes to read; it now reads in one pass.
-  - A small PDF drawing a large empty form many times could read for minutes; content is now counted by the byte as well.
-  - PDFs inside e-mails and archives, and the streams of an Outlook message, now share the outer file's limit, so a thousand copies of one attachment cannot each take a full one.
-  - The form fields of a PDF locked only against changes showed as scrambled bytes; strings are now decrypted along with streams.
-
-- History and undo, from a review of how they are kept:
-  - Setting an unreadable history aside to start over let the daily copies of the new one push the last copies of the old history out of `backups/` within three days. They now go along with it, as links, to the `unreadable-…` folder.
-  - A history written by a newer Janus with a provider, tool or other kind this one does not know read as damaged, and was offered to be set aside; it now asks for an upgrade, as a newer data version does.
-  - An undo that put no file back, as when an editor held them locked, could not be tried again; now it can.
-  - The daily copy was made only at start, so a window left open for weeks made none; it is now made after the first save of each day.
-  - A copy put back in place of an unreadable history is on disk before it takes the history's name, so a power cut just after cannot leave an empty file.
-  - Restoring the newest daily copy when it is damaged too, as by the same failing disk, now falls back to the day before instead of stopping.
-  - A history file found empty while daily copies of it remain read as a fresh start, and the empty history was saved over it until the copies aged out; it now counts as unreadable, so the copy can be put back.
-
-- Workspace tools, from a review of them:
-  - Text appended to a file whose last line had no line break was glued onto that line, `return 1def b():`; it now starts a line of its own, in the file's line endings.
-  - An `AGENTS.md` that could not be read stopped every request without saying which file it was; the message now names it. The user's own `~/.janus/AGENTS.md` may be a link to anywhere, as to the rules another agent reads, and one saved as UTF-16 or GBK by Windows tools is read.
-  - `edit_file` replaced the first of two overlapping places that `old_text` matches, such as `}\n}\n` in `}\n}\n}\n`, without saying there were two; it now asks for context, as for any other text found twice.
-  - When `old_text` differs from the file only by characters that look alike, such as a no-break space, curly quotes or full-width punctuation, the error says where it is and which characters differ, instead of only "read the file again", which showed nothing different.
-  - A GBK, Big5, Shift-JIS or Korean file whose last character is cut off, as a log still being written is, can be read, the cut character shown as �.
-  - A glob with many brace groups, such as `{a,b}` thirty times over, no longer hangs the request.
-  - Git settings and hooks that run programs, in a repository laid out file by file with the file tools rather than by a command, are disabled after them as after a command.
-  - Undo says that a command's changes to files Git ignores, such as `.env`, and inside nested repositories are not put back.
-
-- Model requests, from a review of how they are made:
-  - Google's OpenAI-compatible address for Gemini, `https://generativelanguage.googleapis.com/v1beta/openai`, which most tools give, was sent Gemini's own requests, so listing models failed and every chat answered 404 unless Chat Completions was set by hand; it now speaks Chat Completions.
-  - Gemini 3 over that protocol gets its calls' signatures back on the next request, which it otherwise refuses with "Function call is missing a thought_signature"; calls it did not make there get Google's stand-in.
-  - A chat whose earlier tool calls another service made, such as Kimi's `functions.search:0`, no longer fails every request once Claude or Mistral answers it: their ids are fitted to the rules those services keep.
-  - A refused key, an empty balance or a used-up quota on one service no longer ends the request where another configured service serves the model: that service is asked straight away. A request no service would take is still not sent on.
-  - Replies a service ended abnormally were taken as finished: Zhipu's `sensitive`, `network_error` and `model_context_window_exceeded`, vLLM's and SGLang's `abort` and OpenRouter's `error`. They are now reported, those that say the service failed partway are tried again, and a full context window is fitted as Claude's is.
-
-- Chats, from a review of how the window handles them:
-  - Undoing a reply's file changes after the chat moved to another folder put the files back there, recreating deleted ones in a folder they never were in. A reply's changes are now undone only in the folder they were made in; elsewhere, or without a folder, the reply offers no undo, and back in that folder it does again.
-  - Quitting while the history could not be read, so that nothing was being saved, closed the window without a word and lost the session's chats; it now asks first, as it does when a save fails.
-  - A pinned chat with nothing in it was taken for the next new chat, or for the chat `janus <folder>` opens; it now stays as it is.
-  - Files still being read for a chat that was deleted and brought back no longer end the wait for files dropped in it since, which let a message go without them.
-  - A message held for the reply being written (Tab) is no longer dropped when a restart from an earlier message, once confirmed, stops that reply; it goes after the reply the restart starts, as the dialog says. The same holds when the question being answered is edited, which asks nothing.
-  - Asking before commands, set while a reply was running them, now holds for its next command, not only from the next request.
-  - A search left in the sidebar read every chat again for each word a reply streamed, which slowed the window as the history grew; only the chat that changed is read again.
-  - A chat shown from far back, as after Find goes to an early message, read the whole text of every message shown on each frame, which kept it slow for the rest of the session; each frame now looks at little of each.
-  - A held message whose model was gone, going while Settings were open, opened no menu but kept the window redrawing at full speed until Settings closed; it is now only reported, and stays in the message field.
-  - Cmd+Z (Ctrl+Z) in a chat's rename or instructions dialog could bring back another chat's title or instructions, and in a saved prompt or a newly added service what was typed in one removed before it, such as its key; each field now keeps its own undo history.
-
-- MCP servers, from a review of the client:
-  - A local server that writes a lot before it reads, as a Node server does when a large answer and a large call cross, no longer holds up every call to it for good: what Janus sends it is written apart from what it reads.
-  - Over HTTP, a cancellation sent to a server that stopped answering no longer holds up every chat's next call to it for up to 30 seconds.
-  - A server given a proxy of its own in `env` (`HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`, in either case) keeps it instead of the proxy settings for tools, set in both cases so a variable inherited in the other case does not win; one given only `NO_PROXY` keeps the proxy for tools with its own list. `${PATH}` there is the login shell's PATH, the one the server is started with, not the shorter one an app opened from the Finder gets.
-  - What a server program printed as it failed, which can hold a token, stays on the settings page; the model is told why it stopped and pointed there.
-  - A line of JSON a server logs to its output with an `id` of its own is no longer taken for the answer to the call with that number.
-  - A chat still holding a server that crashed takes the one another chat started in its place, or starts it again if that one failed too, and starts none once the server has left the settings.
-  - Two tools whose names read the same once cut to the characters every provider takes, as two named in Chinese do, are both offered; the later one used to be left out without a word. A name that loses characters is marked with a few of its own, the same whichever other tools are offered or switched off, and the model is told the tool's own name; asking before a call and the steps show the server's and tool's names as the server gives them.
-
-- llama.cpp's server started without its chat templates refuses tools with HTTP 500 ("tools param requires --jinja flag"). Janus took that for a passing server error and tried again several times; now a chat without a workspace goes on at once without tools, and a workspace chat says to drop `--no-jinja` (or a `jinja = 0` in llama.cpp's config file), or to start older builds with `--jinja`.
-- vLLM started without a tool-call parser refuses tools ("\"auto\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set"). A chat without a workspace now goes on without tools, as with Ollama models that take none, and a workspace chat names the two flags with the parser for common models.
-- A chat whose history held a tool call with arguments that were not JSON, as a local model can make through an OpenAI-compatible server, failed every later request with "Invalid tool arguments" once it was switched to Claude or Ollama, which take the arguments as an object. They are replayed as they ran, mended, or as none (to Gemini too, which was sent a null).
-- The licenses shipped with Janus are complete: the Windows installer puts the one for the provider and model logos (LobeHub Icons, MIT) beside the other notices, as the other packages already did, and packaging now stops if it leaves out any; and `THIRD-PARTY-LICENSES.txt` adds the licenses of the fonts built into the interface (Ubuntu, Hack, Noto Emoji and its icon font), the Unicode data in regular expressions and code that crates copied from elsewhere, which those crates keep below their top folder.
-- On macOS, the system's own parts of Janus's panels, such as Cancel, New Folder and the sidebar of the folder picker and the save dialog, are in Chinese on a Chinese system (Simplified or Traditional) rather than in English; and on a Mac with two graphics chips, Janus no longer keeps the more powerful, battery-hungry one on while it is open.
-- On Windows, the keys a Chinese, Japanese or Korean input method uses for what it is composing are left to it: Enter confirming the text no longer also sends the message, starts a new line or saves a rename half-typed, Esc cancelling it no longer stops the reply or closes the dialog, and Backspace no longer takes a character out of the field too. The next Enter sends as usual, also on Linux when the next words start composing in the same moment.
-- A proxy exported in a shell profile, as `export https_proxy=127.0.0.1:7890`, now reaches model requests, remote MCP servers and the update check when Janus is opened from the Finder or a launcher, as it already reached commands and web tools; before, those went without it unless the system's proxy settings named one too. An address written without `http://` is taken as an HTTP proxy, as curl takes it.
-- When a model service cannot be reached and the only proxy found is a SOCKS one, such as `all_proxy=socks5://127.0.0.1:7890`, which Janus cannot use, the error says so and how to give it an HTTP proxy instead, naming the proxy without its user name and password; the network settings say that only HTTP proxies can be used.
-- A request that runs into an internal error while it holds something shared, such as the list of running MCP servers, no longer leaves it unusable: Janus already stopped that request alone, but the settings page, later requests and quitting then stopped too.
-- A model service or gateway that sends a stream event that is not a JSON object, such as `data: 0`, ends the reply with "Could not parse the model stream event", like any other damaged event, instead of stopping the request with an internal error and a crash report. Every field of every kind of service's events, left out or made odd, is now tested to end the reply without one, and the replies taken to go back in the next request.
-- A chat from a damaged or hand-edited backup, or a damaged history, no longer stops Janus when it is opened: earlier replies kept for a message that has no reply after it, a reply shown past those kept, and steps or saved prompts of messages that are not there are dropped as it is imported or loaded, and the history is saved as mended, with the steps after a dropped one kept in place. A reply shown far past the end had the debug build stop on drawing its "1 / 2".
-- A picture, document or other binary or large file that the file tools delete, in a folder deleted whole too, or a file in an encoding undo cannot read that `write_file` writes over, is no longer gone for good: it is copied first to a folder of Janus's own and kept for 7 days, up to 256 MiB a file and 1 GiB or 2,000 files a tool call; a binary file up to 1 MiB that a command deletes or changes is copied there too, from the snapshot taken before the command; past 2 GiB in all, the oldest copies go first; installed packages and build output, such as `node_modules` or `target`, are left out. The tool's result tells the model where, the undo question says how many were kept, and Settings → Data opens the folder.
-- Signing in to remote MCP servers follows the standards that keep a sign-in from being steered elsewhere: an authorization server's details that name another issuer are not used, and a browser that comes back from another one (RFC 9207 `iss`) is turned away. Everything found along the way must be https or on this computer, servers on plain http elsewhere are neither signed in to nor sent saved tokens, and say so when they ask, and the address named to the authorization server leaves out a user name, password or query. Requests to a remote server follow redirects only within its own host, never down to plain http, so its headers are not handed to another site; its answers during sign-in and the refusals it explains are read only so far. Signing in or out that could not be saved no longer looks done.
-- Importing a large ChatGPT or Claude export takes far less memory: its conversations are parsed one at a time instead of the whole file at once, which took several times its size, and an export past the 10,000-chat limit is refused before Claude's attachments are written for the chats past it.
-- Importing a backup again, or after its chats went on here, no longer adds a second copy of every chat: a chat whose messages, attachments and instructions are all in one already here is left out, and so is one a file holds twice; the notice says how many.
-- Chats imported from a file start without a workspace, so a folder the file names is never handed to the model, and the file changes their replies record are shown but cannot be undone, since nothing shows they were made on this computer. Imported titles are kept to 200 characters, a damaged attachment in a backup comes back as no longer available instead of stopping the whole restore, a backup no longer carries the hash that ties recorded replies to their connection, which is derived from its API key, and a ChatGPT or Claude export whose zip records too few entries is still read.
-- A gateway that refuses a field it does not know, the usage report asked of a stream (`stream_options`) or the thinking handed back with earlier replies (`reasoning_content`), gets the request again without it, and once that is answered is not sent it again for that model. Only the part of the error that names the field counts, so a service that asks for missing thinking, or complains about something else, keeps getting it. The problems a FastAPI-based service such as vLLM lists with HTTP 422 are shown with the error, where before only the status was.
-- A reply, or a file written in one tool call, is no longer cut off at a service's short default output limit, such as DeepSeek's 4096 tokens or the 1024 of early Kimi models, nor at 8192 tokens for Claude without thinking: with no limit set, Janus asks for the model's own output limit, from the service's model list or models.dev, within a quarter of its window and 64K (32K for Claude), and the context check leaves it that room. A service that refuses the limit gets the request again without it, and is not sent it again.
-- o3 and the GPT-5 models work for OpenAI accounts whose organization is not verified: OpenAI refuses to stream these models to them, which ended every request with an error although the connection test passed. Janus now asks for the reply whole, remembers that for the model while it runs, and waits for it as long as for the whole request rather than the minute it gives a stream to begin.
-- Dependency updates for RustSec advisories: serde_json 1.0.157 no longer overflows the stack on deeply nested untrusted JSON, and url 2.5.9 no longer overflows it on nested `blob:` addresses.
-- A file, linked page or chat export or import that trips an internal error while it is read no longer leaves the chat, or Settings → Data, waiting for it until Janus restarts: the error is said, the message goes without the pages, and a crash report is saved as before.
-- Reading archives is bounded across nesting and shared data: archives and documents inside an archive share one budget of what is unpacked, and ZIP entries that name the same data are read once. A long text file inside an archive gives its start instead of being left out, the list of files leaves room for their text, with long names cut, and a gzip file with no name that holds a PDF is read as one.
-- `fetch_url` does not read a document whose download stopped partway, and does not give an older copy of a document for an address that now serves something else; documents are parsed off the network thread.
-- Text attachments of one message share the model's window, so several long logs that each fit alone no longer overflow it together; the estimate of what text takes counts code and logs at three bytes a token.
-- Notebooks: only pictures and files are left out as base64, not a long line of `=` or letters in a cell, a stray backslash at a line end no longer joins two lines, and a notebook over 1 MiB is not said to be editable with `edit_file`.
-- `read_file` and `search_files` pass over a long binary file after its first 8 KiB, so it no longer uses up what one search reads of long files, and keep less in memory for long ones.
-- Reading old Office files is bounded: a compound file whose sectors loop, a workbook with values far to the right or shared strings cut short, and a presentation that lists one long slide many times or names one persist directory from every save no longer take unbounded memory or time or stop the app; a damaged earlier save of a presentation is no longer reported as a password; Word tables with empty cells keep their rows, from the paragraph properties that mark row ends; Excel 2003 XML cells merged across columns push the next cell along.
-- Regenerating, or editing and resending, a workspace reply that changed files asks first: Restore the files and regenerate, or Keep the changes and regenerate. It used to drop the reply's undo for good and leave the new reply to start from files it did not know were changed. Restarting further back says when the turns it deletes changed files.
-- A regeneration stopped, failed or cut off by closing the app before it said or did anything puts the reply it replaced back, instead of leaving the question unanswered and the earlier replies out of reach.
-- Agent runtime:
-  - Chats without a workspace, with or without MCP tools, recover when the service says a request is too long: the count is corrected and the history, fitted again with earlier turns left out, goes once more. A retry used to fail the same way every time. MCP chats also learn from the token counts services report.
-  - A count learned from one kind of text (say Chinese, which counts fewer tokens than estimated) is no longer trusted after the service refuses a request as too long.
-  - A frame that does not fit folds step by step, keeping the model's notes on earlier rounds as long as it can, instead of folding every round to one line for the rest of the request.
-  - Polling a quiet process that is still running is no longer called a repeat ("running it again will not change it"), which made models give up on slow builds and servers.
-  - A request that fails after its last model call completed (round limit, a reply that could not be used, a request grown too large) is marked unfinished to later requests, instead of reading as a finished answer.
-  - Tool calls a failed model call or the round limit left unrun are closed as not run, so the reply no longer reads as stopped by the user.
-- A message waiting to be sent no longer goes out while Janus asks whether to restart or undo in its chat; it used to become a turn the dialog had not counted and be deleted with the rest. It goes once the dialog is closed.
-- A waiting message sent on its own leaves the cursor where the user is typing, instead of pulling it into the message field mid-word.
-- The rename and chat instructions dialogs are modal, and shortcuts wait while a dialog is open, so switching chats no longer throws away what was typed in them.
-- Restore the files and regenerate checks that the workspace is free before it stops the reply.
-- The quit dialog closes the window by itself once every reply it was about has finished.
-- Files dropped while the settings page or a dialog is open are said not to have been added, instead of disappearing.
-- History and backups:
-  - A backup holding a picture saved by an earlier Janus larger than services take imports, with the picture made smaller, instead of failing as a whole with "The backup attachment info doesn't match its content".
-  - An attachment whose stored id names no file (as a hand-edited backup can leave) shows as no longer available, instead of keeping the whole history from opening.
-  - Imported chats with a time in the future or too large to store, or with steps, saved prompts or earlier replies of messages they do not hold, no longer stop every later save.
-  - Exporting many long chats with many attachments leaves attachments out to fit, instead of failing with "The export exceeds 256 MiB".
-  - A history file another program holds, or that cannot be opened or written now, is no longer offered to be set aside as if damaged; Janus says to close that program or fix the permissions and reopen.
-  - If the data file goes away while Janus runs, the next save writes everything again instead of only what changed since, which used to leave a new file with fragments of chats.
-  - A data folder whose permissions cannot be changed (FAT, exFAT) still takes attachments.
-- File tools:
-  - A folder that cannot be read no longer makes the whole search fail; it is left out and counted.
-  - Files in GBK and the other encodings `read_file` reads are searched too.
-  - A search that finds nothing says what it left out, such as `node_modules` and `target` folders or unreadable files, and that a pattern with a line break can never match, since files are searched line by line.
-  - `edit_file` in a CRLF file no longer leaves a stray `\r` when the old text starts with a line break.
-  - `apply_patch` reads past a byte order mark as `edit_file` does, takes the workspace's full path in its edits, says which edit failed and in which file, and loads the instructions of the folders its edits are in.
-  - `write_file` no longer replaces a text file over 1 MiB, which it could not put back.
-  - `write_file` refuses a path ending in `/` instead of writing a file named after the folder.
-- Commands:
-  - Commands on macOS can stop the processes they started and use POSIX semaphores and shared memory, so `kill` of a background job, Python's `multiprocessing` and test runners that use it work.
-  - On Linux, a package upgrade that replaces the Janus binary while it runs no longer makes every later command fail to start.
-  - On Linux, commands run as a user the system knows, with `USER` and `LOGNAME` set, so tools that look up the current user (`whoami`, `getpass`, `npm`, `ssh`) work.
-  - Git settings that let a repository run a program through a transport (`protocol.allow`, `protocol.ext.allow`, `url.<ext::…>.insteadOf`) are caught and turned off like hooks.
-  - Stopping a request checks the repositories for settings its commands left, as a finished command does.
-  - With the command sandbox on, the hooks and settings at the top of a repository, which commands cannot change, are the user's own and are left alone; only the ones nested elsewhere are turned off.
-  - A workspace where most files were removed after many snapshots no longer goes without undo for commands for an hour.
-  - Commands in one workspace no longer wait while a large workspace is being snapshotted for another chat.
-  - Turning off a setting a command added to a Git config keeps the rest of the file byte for byte, instead of replacing characters in another encoding, such as a Latin-1 name.
-  - A command that ends just before its time limit, while its last output is still being read, is no longer reported as having run too long.
-- Text and platform:
-  - A UTF-8 file with a character cut off at the end, as a log still being written leaves it, or with a stray byte from another encoding, is read as UTF-8 with those bytes replaced, instead of being refused or read as GBK or Windows-1252 nonsense.
-  - GBK and Big5 text with the euro sign as Windows writes it is read, and so are logs in GBK and other legacy encodings that hold terminal colour codes.
-  - Korean text shows on macOS and Windows, where the interface fonts have no Hangul.
-  - Fonts take a fraction of the memory on macOS (the Chinese system font is no longer read whole twice and copied again), and half on Linux and Windows.
-  - The HTML preview on macOS stays on its page: a link, a refresh or a script can no longer load another address inside Janus, as on Linux and Windows.
-  - A login shell profile that could not be read at start-up is read again later without making commands wait, and MCP servers then find the tools it puts on the PATH; tcsh, csh, PowerShell and Nushell login shells are read too.
-  - MCP servers get the variables the login shell exports, such as `JAVA_HOME`, also when Janus is opened from the Finder or a launcher.
-  - If the window cannot open, Janus says why and saves a report, and opening it again on Linux or Windows while it runs says it is already running, instead of doing nothing.
-- Sidebar: a chat's right-click menu, or a click, no longer acts on the chat next to it when the list scrolls a little in between, as with a trackpad's momentum; rows keep one height at larger text sizes, so the list no longer jumps while scrolling; a search no longer lists the empty new chat; chats are grouped by the days of the computer's clock, so last night's are no longer under Today and a chat from early on the 1st is under its own month. Menus widen to fit their labels at larger text sizes.
-- Selected text is plainly marked in the light appearance; it was all but invisible on white.
-- PDF, Word, Excel and PowerPoint:
-  - A small PDF whose object stream names one place many times, or whose fonts share one map naming every code, no longer takes gigabytes of memory; nor does one with a code space of millions of ranges take minutes.
-  - A PDF encrypted with AES whose dictionary gives a short key no longer crashes Janus, and AES and RC4 files that give their key length only in the crypt filter open without a password.
-  - PDFs made with LaTeX, whose fonts carry their own encoding, keep their ligatures, dashes and quotes ("find", not "nd"); Greek letters, math symbols and ligatures named in a font's encoding come out as text, and ligature characters are spelled out, so "overflow" is found as typed.
-  - A PDF object whose dictionary never closes no longer hides the objects after it, so a damaged page no longer leaves the file without text.
-  - What was typed into a PDF form follows the pages, field by field; text in PowerPoint and Word SmartArt comes out in the order it is shown; and PDFs compressed with LZW, as older writers saved them, give their text.
-  - A PDF whose text is drawn only with fonts that do not say which characters they are says so, with a picture of the page as the way to read it, instead of passing for a scan; where such fonts carry much of the text, or the file holds more than Janus decodes, the text says what is missing.
-  - Excel sheets keep columns past IV, up to Excel's own XFD, and an empty shared string no longer shifts every later text cell to the wrong string.
-  - Word documents with very many footnote or comment references, headers with many lines and presentations listing a slide many times no longer take minutes to read.
-- A request the service finds too long for the model is folded and sent again also when it says so inside its answer, as OpenAI's Responses API and Claude's context-window stop do, and in the words Kimi, Qwen, GLM and Grok use; what the round began to say is taken back first.
-- An empty answer, as Gemini sometimes gives after tool results, Gemini's malformed function calls and tool calls whose arguments are not JSON are asked for once more; DeepSeek's "server busy" stop is tried again. Out of credit (OpenAI's `insufficient_quota`) or a day's Gemini quota is said at once instead of after half a minute of retries, and the wait Gemini asks for after a per-minute limit is kept.
-- Large requests, as messages with big attachments, have time to be sent on a slow connection before the wait for an answer runs out, instead of timing out and being sent again.
-- Chat Completions tool calls come together when a service repeats their id and name with every part, numbers parallel calls all 0, or leaves out the index; an empty finish reason no longer counts as the end of the answer.
-- A chat without a workspace no longer starts guarding Git repositories in the system's temporary folder when a model calls a command tool it was not offered; such a call now does nothing.
-- An approval shows the whole call, with a command's lines as lines; a very long one keeps its start and its end, so nothing at its end goes unseen.
-- MCP: a notification or the body of a refusal sent over a connection gone quiet no longer holds up every later call to the server; connections left half open, as after sleep, are found out. A server whose tool list changed keeps offering the tools it had when listing them again fails or is slow. Stopping a server also ends what it started, such as the server npx or uvx runs or a browser it opened, after a moment to finish. A working folder that does not exist is named as such, not as a missing program. Saved sign-ins that cannot be read for a moment are no longer taken for none and written over by the next sign-in.
-- Regenerating or editing a message no longer stops a dev server an earlier turn started and the chat goes on naming; only the processes of the replies it drops are stopped, and the chat's MCP connections and tool state stay.
-- Switching to another version of a reply no longer lets a late result of a stopped request land in it, and no longer leaves the newest version's error and Continue under it.
-- Continuing or regenerating in one chat no longer closes a message edit open in another.
-- A model that makes the same tool call and gets the same result three rounds in a row is told that running it again will not change it, instead of spending the request's rounds on it; a fix-and-retest cycle, whose result changes, is not affected.
-- Pasting a large picture no longer holds up the window while it is turned into pixels: the pasteboard is read with the rest of the attachment work.
-- A large tool result after a long request no longer ends the task with "exceeds the model's context limit" after the tool already ran: each round's results now share what the request, recent exchanges and index leave of the window, not half of all of it, and when even that does not fit the latest results are clipped harder, the rest one `recall` away. A model whose window is not detected (32K assumed) hit this with a 400-line read after a long message.
-- When the service itself refuses a round as too long, Janus counts a quarter more from then on and sends the round once more with every earlier round folded, instead of ending the task. Claude's wording ("input length and `max_tokens` exceed context limit") is recognised.
-- Claude models that think adaptively are sent `max_tokens` 32,000, and that much of the window is now kept for the answer, so the request no longer goes over the window by the difference.
-- `recall` with a query shows a long matching line around the match, not its two ends: a match in the middle of a long Chinese paragraph or a minified line used to be cut out of the very line found for it.
-- Reading a long result page by page with `recall` no longer gets the hint to stop rereading it: only reading the same part again does.
-- Reading the pages a message links to, or searching the web for it, can be stopped with Escape or the Stop button beside "Reading from the web…": the message stays in the field and goes without them when sent. Sending used to be locked for up to a minute while a slow site timed out.
-- Interrupt and send now interrupts when the message links a page or web search is on: the reply used to go on while the pages were read, the message waited for it, and was dropped if it ended in an error.
-- Files dropped or pasted while a message's pages are read go with that message, as they do with a message waiting for a reply; they used to arrive in the empty field after it went.
-- The message field no longer looks up the folders other chats used in every frame: a folder on a network share that is gone could hold up the window in every chat.
-- A link read for a draft that was then cleared is read again when sent later, and a toast about pages that could not be read says the message is sent only when it is, in one toast with any refused attachments.
-- Deleting a chat while its pages are read lets go of the files dropped meanwhile, and attachments that arrive for a deleted chat, or are refused, are removed from disk.
-- A folder dropped on a chat writing a reply says the workspace can change once the reply ends, instead of nothing happening.
-- A long code block with few blank lines streams more smoothly: its highlighting is cut into parts of at most 128 lines, not 256, so each new piece of text colours less of it again.
-- Undoing a reply that renamed a file only in case, as `button.tsx` to `Button.tsx`, gives it its old name back on macOS and Windows: it used to leave it renamed and report both names as changed since.
-- The model chats use no longer changes by itself when Settings shows, adds or removes another service before a model was ever picked by hand, as on the first day after setup: it used to follow the service on screen, or become the first model of every service in alphabetical order.
-- Saving settings while the address is typed no longer trims it under the cursor: a pause after `https://` or `…/` used to turn `v1` typed next into `https:v1` or `…comv1`.
-- Each service's fields in Settings keep their own undo history, so Cmd+Z in one no longer brings back a key or address typed in another.
-- Imported settings in another language switch the interface to it at once.
-- The context window line in Settings names the model it is for: the one chats use when the service knows it, otherwise the service's first model.
-- A reply stopped or failed before it wrote anything, after it had already changed files or run commands, keeps its buttons: Undo file changes, Regenerate, Branch and the arrows to its earlier versions no longer disappear with its text.
-- Closing a reply's model menu on the model already checked, or pressing Enter in it with nothing typed, no longer writes the reply again, with the first model in the list in the second case.
-- The chat's cost beside the message field counts replies written again too, as Settings → Data does, so it no longer falls after Regenerate.
-- In the `/` and `@` lists, a pointer resting over the list no longer takes the choice from the arrow keys, and the choice starts over at the best match as you type.
-- Cells copied from a spreadsheet paste as text without the picture of them that Excel and Numbers put beside it also being attached.
-- Long answers in Chinese or Japanese to the model's questions no longer leave Submit greyed out: the 16,000 limit counts characters, as the field does.
-- Replies that changed large files no longer copy those files' contents every frame they are shown.
-- Formulas written as `\[ … \]` and `\( … \)`, as DeepSeek, Qwen and GPT often write them, show as math instead of as bracketed text with their backslashes gone; `\[1\]` and code are left alone. A price range such as `$50-$100` stays text instead of turning the part between the dollar signs into a formula.
-- Replies keep `--release`, straight quotes and `...` as written, and a reply that opens with a `---` line no longer loses everything up to the next one; `~5 to ~10` is no longer read as subscript.
-- `<br>` in a reply, as tables often have it, starts a new line; `<sup>` and `<sub>` raise or lower smaller text, as in `mc<sup>2</sup>` or `H<sub>2</sub>O`; HTML comments and formatting tags such as `<kbd>` or `<span>` are left out instead of shown as written.
-- Code in a finished reply is highlighted as a whole, so a long string or comment no longer changes colour part way, and a long block scrolled back into view is not highlighted again, which held up the window; a long reply full of formulas no longer renders them all again each frame, and inline formulas no longer fill the font texture, which grew with every formula shown and was rebuilt once full; formula pictures out of view for a while are let go, as other pictures are.
-- The find bar looks for the text a reply shows: a phrase across bold or a link is found, and link addresses and Markdown marks no longer count as matches with nothing marked on screen.
-- `fetch_url` and pages read for a message: inline scripts and styles no longer hide the rest of the page (a script's `i<n` or `'it\'s'` used to swallow it), a tag left open no longer makes reading take minutes, the longest `<article>` is taken as the content with ones nested inside it kept, and a link around a block in preformatted text no longer stops the request.
-- A page whose connection drops or times out part way is read as far as it came, with a note saying so, instead of failing; text a server sends with no type of its own (`application/octet-stream`), such as source files and logs, is read too.
-- Pages in GBK, GB2312, Big5, Shift_JIS, EUC-JP, EUC-KR, Windows-125x and other charsets they or their server name are read in that charset, through the system's converter, instead of as garbled text.
-- A page on the internet that `fetch_url` reads can no longer redirect it to this computer or the local network, and addresses that only looked public are recognized: `localhost.`, IPv4 written as IPv6 (`[::ffff:127.0.0.1]`), shared CGNAT addresses (`100.64.0.0/10`, as Tailscale uses) and `0.0.0.0/8`.
-- In the Auto proxy mode, the web tools use the same proxy as commands, the login shell's included; a certificate the site's chain does not reach is reported as such, pointing at the extra root certificates setting.
-- Git settings and hooks a command plants are found in more of the places the user's git or editor would run them: repositories up to three folders deep and bare ones, ones reached through a `.git` link, linked worktrees, `commondir` and `core.hooksPath` folders (Husky's included) and files a config includes. A `.git`, `commondir` or config that newly leads outside the workspace, or a config made a link, is set aside. Configs are read as git reads them (a byte-order mark, a backslash inside a comment, escapes), checked against git's own reading, and put back as they were when the two disagree; aliases that set options with `-c`, `gpg.ssh.defaultKeyCommand`, `submodule.*.update = !…`, `tar.*.command`, `sendemail.*cmd`, `trailer.*.command` and `guitool.*.cmd` count as running programs.
-- The check that disables those settings no longer writes through a link a command swapped in, which could have changed a file outside the workspace.
-- Undoing a reply no longer deletes a file it moved when the file's old place has been taken since; the moved file is kept and the undo says why.
-- Undo brings back the text files of a folder the model deleted whole (up to 500 files, 8 MiB), where it used to bring back nothing.
-- The undo question says what undo leaves: changes it could not record (new, binary or large files, including ones the file tools moved, copied or overwrote, moved folders, or every change of a command run where the workspace could not be snapshotted), and that a command's changes include whatever you or other programs changed while it ran. A command's step says when its changes could not be recorded.
-- Undo waits while another chat is writing a reply in the same workspace, whose changes would be tangled with the files it puts back.
-- Git hooks and settings that a background process adds after its tool call returned are disabled within seconds while it runs, not only at the next command or request, since you may run git in between; the next command's result tells the model about them.
-- Closing the window while a save runs in the background waits for it, and asks before closing if it failed; before, a failure in that second was lost without a word, with everything since the last save.
-- A data file left empty by a first save that failed or was cut short, as on a full disk or a crash in the first second, is read as no history instead of an unreadable file that paused saving on every start.
-- Importing chats saves them in the background, so a large export no longer freezes the window.
-- MCP servers whose answers carry `"error": null` beside the result, as some JSON-RPC libraries write them, connect and work instead of failing with "null".
-- A remote MCP call that was stopped or timed out no longer keeps its connection open for as long as the server runs.
-- MCP tool results over 1 MiB keep their start and end with a note of what was left out, so a page snapshot or table on every call no longer makes the chat hundreds of megabytes.
-- A sandbox that does not start the first time, as WSL starting slowly can, is tried again half a minute later instead of leaving the chat without commands until Janus restarts.
-- OpenAI reasoning models that think for minutes before writing anything, such as GPT-5 at high effort, are no longer taken for a stalled stream after the idle limit and asked again from the start; until they begin, only the overall limit applies.
-- A Responses stream that fails part way with a server error or rate limit is tried again, as the same error over HTTP is.
-- Qwen3 Coder and Qwen3 Instruct models on Ollama no longer fail every request: they do not think, and Ollama refused the thinking switch Janus sent them.
-- When neither Chat Completions nor Responses is found at an address, the first refusal is shown, such as a model that does not exist, instead of the second protocol's plain not found.
-- A model run on this computer, or by Ollama, has the overall time limit to start answering rather than the response timeout, so a large model loading for its first request is not cut off and restarted.
-- OpenAI reasoning models (o-series, GPT-5 and later) get their output limit as `max_completion_tokens` at any address, such as Azure OpenAI, which refuses `max_tokens` for them.
-- After failing over to another service in the middle of a tool round, Claude with a thinking budget answers that round without thinking instead of being refused for the thinking the round lost, and Gemini 3 gets Google's stand-in signature for calls written elsewhere. Mistral and Groq no longer get thinking that another service wrote, which they refuse.
-- Snapshots of workspaces not used for two days are removed when Janus starts, instead of staying in the cache folder for good; and the daily fresh start of a workspace's snapshots waits while another command there still needs its own, whose changes were otherwise lost.
-- A command can no longer swap the home or cache folder kept for its workspace, or the workspace folder itself, for a link and so give the next command whatever the link leads to: on macOS they cannot be removed or moved from inside, and a link found in their place is replaced, not followed.
-- The git name and email and `.tool-versions` given to a command's home no longer write through a link, or wait on a pipe, that an earlier command left there.
-- A folder on the login shell's `PATH` that lies in the workspace, or in another folder commands write, no longer makes readable where it leads, since a command could make it a link to anywhere; outside the home folder, a `bin` folder beside or around it is read alone, and Conda installs are recognized by their `conda-meta` folder rather than their name.
-- Commands can run programs from a Nix profile, whose links lead across the store, and from SDKs kept in the home folder such as Flutter, the Google Cloud SDK, rvm, goenv, jenv, tfenv and rye, which need more of their folder than `bin`.
-- The login shell's environment is read even when the profile leaves an agent running, given 10 seconds instead of 5, and tried again a minute after it could not be read instead of never; what the profile starts ends with it.
-- The system proxy is taken from the top-level settings only, not a single network service's, `169.254/16` and other short networks are written out in full, and `scutil` is given two seconds and asked at most every five.
-- The settings page no longer waits while an MCP server's placeholders and proxy are filled in.
-- On macOS, programs a command or terminal detaches with `setsid` or a double fork, as daemons and Node's `detached` children do, now end with it, as they already did on Linux, instead of running on unseen; ones in other commands are left alone.
-- Input a terminal stops reading part way says how many of its bytes were sent, so sending it again does not repeat them; terminals are listed, and the oldest finished one dropped, in the order they started (`term-10` after `term-9`).
-- A terminal's output keeps its first 8 KiB, where a development server prints its address, beside the newest output once it passes 64 KiB, with a note of how much was left out between them.
-- Closing the window saves first, and if the latest changes cannot be saved it asks before quitting instead of losing them without a word.
-- Workspace commands find the programs on your login shell's `PATH`, such as those of Homebrew, nvm, pyenv, Bun, Conda or `~/.local/bin`, not only the system's and Cargo's; the folders those programs live in become readable to commands, never the home folder itself or folders of secrets such as `.ssh`. What a command installs with `cargo install` or `pipx` is found by the next one.
-- Commits that commands make carry the name and email from your git config instead of a name git made up from the computer's.
-- In the Auto proxy mode, commands use the proxy your login shell exports or, on macOS, the one set in System Settings, with its exceptions, when Janus itself was opened without one; each proxy is passed in both cases, as curl reads only `http_proxy`. Extra trusted root certificates from the network settings reach commands too.
-- Stopping a reply, or sending while it is written, no longer stops the development servers that earlier replies started; only the processes the stopped reply started end.
-- A command that leaves a background process holding its output returns as soon as it ends, with what was printed so far and a note, instead of waiting until the timeout.
-- A command ended by a signal says which one.
-- A workspace that is slow to snapshot is no longer snapshotted before and after every command for an hour, so commands there stop waiting up to 40 seconds each.
-- Going back to an earlier reply in the middle of a chat, then going on or editing a later question, no longer saves the wrong tool steps: the newest reply's steps and model could be lost after a restart, and the middle reply showed the steps of the version left. Traces moved in the list are now saved again in their new places.
-- A workspace folder whose name is not UTF-8, as folders unpacked from archives made on Chinese Windows can be on Linux, is refused when chosen; one already saved no longer makes every save fail.
-- Saving keeps going on a drive that takes no permissions (FAT, exFAT) and leaves a folder named by `JANUS_DATA_DIR` that Janus did not make with its own permissions; the database file is still kept to you where the drive allows it.
-- Saves on macOS flush the drive's cache (`fullfsync`), so a power cut no longer loses a save that said it was done.
-- History saved by a newer Janus is no longer offered to be set aside and started afresh, which would only hide it until the upgrade; the notice says to upgrade, and the data folder can still be opened.
-- While saving keeps failing, it is tried after 2, 4, 8 … up to 64 seconds rather than every second, each try no longer stalling the window by copying every chat again.
-- `glob_files` and the `glob` of `search_files` take `{a,b}` alternatives, such as `**/*.{ts,tsx}`, a leading `./`, and folder names in brackets, such as Next.js's `app/[id]/`; before, these matched nothing and said nothing, so a rename could miss its other uses.
-- Searches leave out hidden files as well as folders, as before, but now say how many when nothing is found, and look in them when the glob names them, as `**/.eslintrc*` or `.github/**` do; `.git` is never searched.
-- `move_path` can change only the case of a name, as `button.tsx` to `Button.tsx`, on macOS and Windows, where the new name used to count as an existing file.
-- `apply_patch` no longer places an edit by `read_file` line numbers that an earlier edit in the same batch has moved; it asks for more context instead. If a file cannot be written, the files already written are put back, so a batch is all or nothing. One file named in two spellings of its case is edited once.
-- `read_file` stops a page of long lines at 64 KiB and goes on from there, instead of refusing it; it says `line_endings: "crlf"` for files with Windows line endings, and `write_file` takes `line_endings: "lf"` to change them, where it used to keep CRLF whatever was written.
-- A remote MCP server that forgets its session, after a restart or a redeploy or when it ends idle sessions, gets a new one and the call is sent again, whether it answers with 404, as the protocol says, or with 400, as servers built on the official SDKs do; before, every call failed until Janus restarted. Notifications are sent in order, so a server no longer refuses the tool list for arriving before Janus said it was ready.
-- An MCP server that stops during a request, such as a program that crashed or a connection a proxy closed while idle, is started again by its next call instead of failing the rest of the request.
-- Turning an MCP server off, removing it or changing its configuration stops its program at once, even while another chat still holds its tools; before, a browser server could keep running beside its replacement.
-- An MCP server program that prints a log line in another code page than UTF-8, as Python does on Chinese Windows, no longer loses its connection.
-- An MCP server that offers prompts or resources but no tools is ready with none, rather than failing and being retried every minute.
-- MCP configurations pasted from other clients keep `"cwd"`, where a local program starts, and fill in `${VAR}`, `${env:VAR}`, `${VAR:-default}` and `${workspaceFolder}` as the server starts, from the environment the login shell sets up too, so a token can stay out of the settings; a VS Code `${input:…}` placeholder says to put in the actual value.
-- Claude calling a tool that takes no parameters, such as `list_processes` or many MCP tools, no longer fails the turn as an incomplete tool call: Claude streams no arguments for it, which now count as `{}`.
-- Claude models that think adaptively (Opus 4.6 and later, Sonnet 5, Haiku 5.5) get up to 32,000 output tokens when no limit is set, as thinking counts toward it; a long think no longer cuts off the reply and its tool calls at 8,192.
-- A round that only called tools, replayed to Claude or Gemini without their own blocks, as after switching models or services, no longer sends an empty text block, which they refuse.
-- Parallel Gemini calls to the same function each get their own answer; the second no longer answers to the first call's id.
-- Tool calls Gemini or Ollama give no id get one no other round has, so a conversation later replayed to Claude does not repeat ids.
-- xAI's Grok reasoning models are asked for their reasoning as encrypted content, as with OpenAI, so it goes back with the tool rounds that follow it.
-- A refusal sent beside empty content, as some Chat Completions services do, shows instead of an empty reply.
-- A Responses stream's `error` event in its documented form shows its message, and an overloaded server is retried, instead of "the connection ended early".
-- Pictures attached to a message that a service would refuse as they are, over 3 MiB or 8,000 pixels a side, are kept scaled down; others stay as they were.
-- In workspace chats, a picture or PDF on the request no longer counts as the text of its data when the frame is sized, which folded every earlier round of the request at once; pictures the model viewed count the same in folding as in the size check.
-- In workspace chats, a saved prompt sent with nothing typed beside it keeps its place in later requests, with its reply and tool results.
-- On small windows, when the request, the recent exchanges and the index take more than half the frame, folding leaves the rounds half of the room left instead of folding all of them at once.
-- Pictures in chats no longer stay in memory for the rest of the run: one not drawn for 30 seconds is released and loads again, in the room it had, when it comes back into view. egui keeps every decoded picture at full size, even behind a small attachment thumbnail, so going through chats with photos or screenshots could take gigabytes.
-- An API address that answers with a web page, such as a website, a sign-in page or a gateway's start page, is now reported as such, with the page's title and a hint to check the address, instead of looking like a dropped connection and being retried; listing models and testing the connection say the same.
-- A 404 from an address with no version in its path, as when `/v1` was left off an OpenAI-compatible base URL, says that it usually ends in `/v1`.
-- Thinking a model writes at the start of its reply between `<think>` and `</think>`, as MiniMax does and as Qwen, DeepSeek-R1 or GLM do when served without a reasoning parser, shows as thinking instead of as part of the reply; within a task it goes back with the reply to the same model, as these services ask, and to no other. A reply that only closes the tag, because the chat template opened it (Qwen3's thinking models, QwQ, DeepSeek-R1 served without a reasoning parser), is split the same way when it ends, when the tag starts or ends a line, even if nothing follows it; a closing tag in a sentence or code, or after thinking the service sent apart, stays in the reply.
-- A certificate the system does not trust, as behind a company proxy that inspects HTTPS, now points to the setting for extra trusted root certificates.
-- A request with pictures that the service refuses, sent to a model not known to take images, says the model may not take image input and suggests another model or removing the pictures; the services' own messages seldom say so, and OpenRouter answers with a 404. When the model catalog says the chosen model does not take images, the field says so under the attached pictures before sending.
-- A code block over about 100 KB in a reply shows without highlighting, instead of holding up the window for seconds when it is first drawn (a 2 MB block took about 5 s).
-- A long code block streaming into a reply is highlighted in parts, so the parts already complete are not highlighted again with every piece of text: streaming a 100 KB block now takes about 3 s of drawing in all instead of 17 s, and no frame more than about 30 ms instead of 140 ms. The finished reply is highlighted whole.
-- A reply nested thousands of levels deep (quotes, lists or emphasis) no longer overflows the stack and aborts Janus, again each time the chat holding it is opened; past 32 levels its text is shown as plain lines.
-- MCP tools in chats without a workspace: a model that refuses tools is answered without them, and Janus remembers this for that model; the system message no longer tells the model that no tools are connected when they are; when a request outgrows the context window, older history goes first, then older tool results, and the newest result is shortened rather than left out; empty replies between tool rounds are no longer sent again.
-- Pictures from MCP tools: a failed call no longer promises a picture; base64 with line breaks, a `data:` prefix, missing padding or the URL-safe alphabet is read; a picture over 20 MiB is refused before it is decoded, and decoding no longer holds up other requests; a picture already sent is described as such when the chat continues.
-- An MCP server's tool switches wait while its JSON has unapplied edits, which a switch used to throw away.
-- A picture a model drew that is over 10 MB, or is not the type the service called it, is still shown but no longer goes back with later messages, where it stopped the chat from sending; pictures are named for what their bytes are, and an archive of exactly 65,535 files imports.
-- Reading a PDF, Word, Excel or PowerPoint file stops a little past its text limit, so a small crafted file can no longer fill memory or run for minutes: shared strings repeated in every cell, long runs of `&`, font width and ToUnicode tables, forms that draw themselves, and pages sharing one large stream are all bounded; forms and fonts are read once per document.
-- An object saved again in a later part of a PDF replaces the earlier copy; letters with accents named in a font's encoding (`eacute`, `Udieresis`) come out; Word text boxes are read once, not twice.
-- Restoring a backup with Word, Excel or PowerPoint attachments works again; Claude exports keep the text of attached PDFs and Word files as text files, and text too long for a file stays in the message; ChatGPT voice chats keep what was said; an export's ZIP file imports however large it is, ZIP64 included, since only its conversations.json is read, and a conversations.json over 256 MB says so.
-- Text in Windows-1252, as Western European versions of Windows save it, is read as such instead of as GBK; text starting like a picture format ("P2P", "BMW") is still text.
-- A PDF's text sent to services that cannot read PDFs no longer changes when another PDF is added to the chat, and a PDF further back that cannot be read goes as a note instead of stopping the chat; encrypted PDFs say how to make a readable copy.
-- `read_file` reads a long PDF or Office file in parts without taking its text out again for each part.
-- Pictures `view_image` sends are made small enough for providers' size limits: opaque ones go as 8-bit JPEG, and large ones are scaled down further until they fit.
-- With more pictures viewed than a request carries, the newest ones are sent, and the model is told how many earlier ones were left out.
-- Pages read for a message or a web search no longer follow redirects to this computer or the local network, and search results pointing there are skipped.
-- A search query written from a follow-up knows today's date.
-- Checking for updates from Settings → About while the check on start is still running shows its result there.
-- A single line break in a reply starts a new line, so poems and addresses keep their shape and two lines of Chinese no longer run together with a space.
-- `AGENTS.md` and skill files that link with an absolute path to a file in their own folder load again.
-- Command snapshots start over by themselves when Git's index can no longer be updated (a stopped Git, a file that became a folder, an unreadable file), instead of stopping for a day; they keep to Janus's own Git settings and are readable only by the user.
-- A chat titled from a multi-line first message no longer carries its line breaks or runs of spaces.
-- Remote images in replies load only when clicked; links open only for web and mail addresses.
-- Commands and file tools can no longer change `.git` configuration or hooks, and git settings planted by commands are disabled.
-- `AGENTS.md` files and skill files are read through their own folder, so a link swapped in after the check cannot lead outside it.
-- An unreadable database can be set aside from the notice bar instead of silently stopping saves.
-- Escape stops only a running request, not an idle chat's background processes.
-- CRLF files can be edited; GBK and UTF-16 files are reported instead of failing.
-- Code fenced as `rust`, `python`, `javascript`, `bash` and other common names is highlighted.
-- Commands run with older Bubblewrap versions on Linux.
-- MCP servers are told when a tool call is stopped or times out.
-- The window size is remembered on Wayland, under keyboard zoom and after minimizing.
-- Two crashes in the same millisecond keep both reports.
-- A PDF attachment counts against the model's window by its pages, about 2,500 tokens each, as the providers that read PDFs count them, instead of by its file size, so a small scanned PDF no longer passes as tiny and a large one with few pages no longer crowds out the history.
-- Token estimates follow what each model reports it used: where a model counts Chinese text well under the estimate, as DeepSeek and Qwen do, chats keep more of their history and requests are no longer refused as too large; where it counts more, the history is cut sooner, so the request still fits.
-- A remote MCP server whose address is written with `${VAR}` can be signed in to: Settings → Workspace and tools offers the Sign in button and shows the sign-in under the address the server was reached at, as connecting uses it, and signing in or out reconnects it.
-- An MCP server that sends a message over 64 MiB, or a line that never ends, is stopped with an error saying so instead of filling the memory, and a large message arriving in many pieces over HTTP is no longer searched again with each piece.
-- Exporting chats no longer fails as a whole when their attachments pass 40 MiB or one of them can no longer be read: attachments up to 160 MiB are included and the rest left out, with a note saying how many, and the export may be up to 256 MiB. Importing such a backup keeps the attachments it does not hold in their messages, as no longer available, and says how many.
-- An attachment that is gone from an earlier message, such as one left out of a backup or deleted from the data folder, no longer stops every later request in the chat: it goes to the model as a note saying it is no longer available.
-- Searches, file globs and the `@` file list follow the `.gitignore` files of folders inside the workspace too, each for what is below its folder, as Git does, so a package's own build output in a monorepo is skipped like the root's.
-- Read-only holds for a request already running: saving any setting no longer gives it back the tools that change files and run commands, and the eye button takes them away, or gives them back, at once.
-- Escape closes the list of saved prompts or files under the message field instead of stopping the reply being written; pressed again, it stops it.
-- Files dropped or pasted while others are still being added, or while a message's links are read, are added after them instead of being dropped without a word.
-- A message sent after the reply, or after the pages it links to, no longer closes an earlier message being edited; and pages that arrive while a regenerated reply is being written no longer cut it off: the message goes after it.
-- "Regenerate with" another model chooses that model only once the confirmation is accepted; cancelled, the model stays as it was.
-- A new chat holding only attachments or a saved prompt stays in the list and is not reused for the next new chat.
-- A request that runs into an internal error ends with a message pointing to the crash report, instead of leaving the chat waiting until Stop.
-- PDFs go as their text to LM Studio, llama.cpp and other services set up with the OpenAI preset, and to MiniMax, which refuse PDF files; only OpenAI's own address, OpenRouter, Claude and Gemini get the file itself.
-- A PDF of more than 100 pages, or one whose pages would take most of the model's window, goes as its text, which fits where the file would be refused.
-- In workspace chats, files attached to earlier requests are named beside them, so the model still knows they were sent.
-- A PDF with a stray line or byte order mark before its header can be attached.
-- Dates and times in Excel workbooks reach the model as `2024-03-15`, `13:30` or `2024-03-15 13:30`, as their cells show them, instead of serial numbers such as 45366; lengths of time (`[h]:mm`) as hours, and 1904 workbooks too.
-- Chinese, Japanese and Korean PDFs whose fonts use a predefined GBK, GB2312, Big Five, Shift-JIS, EUC-JP or UHC encoding and carry no Unicode map give their text instead of nothing.
-- Text files in Big5, Shift-JIS, EUC-JP or EUC-KR, as Excel in Taiwan, Hong Kong, Japan and Korea saves CSV files, are read in their encoding instead of as GBK or Western text, or refused; each encoding is tried and the one whose characters read most like its language is kept, so text that reads like none of them is refused rather than garbled.
-- PowerPoint slides are read in the order they are shown, which moving slides in PowerPoint changes, instead of the order they were made in.
-- PDFs that are encrypted but open without a password, as files restricted only against copying, printing or changes are, give their text (RC4, AES-128 and AES-256), and go as that text even to services that read PDFs, since Claude refuses encrypted ones; files that need a password to open still say so.
-- `write_file` no longer replaces a PDF, Word, Excel, PowerPoint or binary file with plain text, which could not be undone; `read_file` says such a file's text cannot be edited, and `edit_file` says why a file cannot be edited instead of calling every such file non-UTF-8.
-- Files keep a UTF-8 byte order mark through `edit_file` and `write_file`, which Windows PowerShell 5 needs to read scripts with Chinese text, and `read_file` no longer shows it as an invisible character on line 1; a GBK or UTF-16 file with CRLF line endings keeps them when rewritten.
-- `glob_files` and `search_files` skip folders a glob cannot reach and never walk into `.git`, so a narrow glob in a large repository is not cut short; `glob_files` looks at up to 100,000 entries and says when it stopped. A glob that repeats `path`, as `src/**/*.ts` with path `src`, finds its files.
-- File tools take the workspace's own absolute paths, and outside Windows read `\` in paths as `/`, instead of refusing them or making a file named `src\util\x.ts`; a new file can be written through a link to another folder of the workspace.
-- English interface text, from a review: counts read "1 file" and "3 files" instead of "1 files"; an MCP error no longer swaps the server's name and its folder; file kinds take their article ("an Excel workbook"); settings paths in messages match the tabs they point to; dialog buttons are shorter; and wording is clearer throughout, with "image", "API base URL" and "message box" used everywhere.
-- Photos taken on a phone, which store a portrait photo as a landscape one with a note to turn it, stand upright on their cards and in the full preview, as the model already saw them; the full preview is also made away from the window.
-- A photo whose card scrolled out of view before its file was read no longer keeps the file's bytes for the rest of the session, and a card of a picture not yet sent lets go of its bytes once it is out of view.
-- After zooming in or out, parts of a long chat out of view are measured again, instead of the chat jumping as each one comes back into view.
-- Chinese interface text, from a review: two request-header and request-parameter hints named a settings page that does not exist; messages about unread links, unreachable services and deleted files now say what the English says; one word is used for each thing (思考, 快捷指令, 技能, 服务商, API 根地址, 响应, 侧栏); settings paths are quoted the same way everywhere; durations say 秒; and buttons that open a file dialog end in "…".
-
-### Release
-
-- Releases ship the licenses of every bundled crate and SHA-256 checksums.
-- A release's notes are its section of this changelog, filled into the draft release by the Release workflow.
-- Windows releases add a `.zip` beside the `.msi` that runs without installing; it keeps its data in `%LOCALAPPDATA%\Janus`, as the installed app does.
-- Linux releases add a portable `.tar.gz` beside the `.deb`, for distributions without dpkg: its `install.sh` installs Janus for the current user under `~/.local`, with its icon and app menu entry, and `--uninstall` removes it.
-- Saved data moves to version 10 (pinned chats, suggested titles, chat instructions and earlier replies) on first start. Earlier versions of Janus then refuse to open it and leave it unchanged; the file as 1.0 left it is kept as `backups/before-upgrade-v6.sqlite3` in the data folder, which 1.0 opens again in place of `state.sqlite3`.
+- **Lost chats**: a last save that failed as Janus closed was lost without a word; Janus now asks, or writes the chats to a file. When the history file could not be read, nothing was saved for the whole session. When it was missing, Janus began a new one and deleted the attachments of all earlier chats at the next start. When it was moved or replaced while Janus ran, only the chats that changed after that were saved. Every save failed on a drive that refuses file permissions, as FAT drives can, and with a workspace folder whose name is not UTF-8. On macOS, a power cut could undo a save.
+- **Overwritten files**: the file tools replaced a PDF, Office or other binary file with plain text when the model wrote to it; they now refuse. When one file of a patch could not be written, the others stayed changed; now all are changed or none.
+- **Safety**: pictures from the web in a reply loaded without a click, so their address could carry text of the chat to a server. Commands and file tools could change the settings and hooks in `.git`, which your own git would then run; these are out of reach now, and ones planted in other repositories of the workspace are turned off. An imported chat worked in whatever folder its file named; it now starts without one. A link swapped in at the right moment could have Janus read a file outside the workspace as rules. Two libraries with known flaws are updated.
+- **Safety on macOS**: commands could use the clipboard, control other apps and read the data of Homebrew's services, and an HTML preview could leave its page.
+- **Crashes**: very deep nesting in a reply, a definition list inside a quote, or a picture too large for the graphics card closed Janus, again each time the chat was opened. Chats with many photos filled the memory.
+- **Chats that could not go on**: a missing attachment, a picture too large for the service, or a model that reads no pictures made every later request fail.
+- **Commands on macOS**: `kill`, Python's `multiprocessing`, Unix sockets and local databases work, times are in your time zone, programs that detach themselves end with the command, and a stopped command has two seconds to finish.
+- **Commands on Linux and in WSL**: they work with older Bubblewrap versions, know your user name, and find certificates on Arch and openSUSE and Java's configuration. In WSL they find your installed tools and a proxy on `127.0.0.1`.
+- **Edits and searches**: files with Windows line endings can be edited, and a byte order mark is kept. `*.{ts,tsx}` and folders such as `[id]` match. A name can change only its case on macOS and Windows. One unreadable folder no longer stops a search.
+- **Model services**: o3 and the GPT-5 models failed for OpenAI accounts whose organization is not verified. Claude failed when it called a tool without parameters, and the newest Claude models in a long task once older steps were folded. Qwen3 Coder failed on Ollama. A local model was cut off after a minute while it loaded, and a model that thought for minutes was asked again from the start.
+- **Replies**: formulas written as `\[…\]` are drawn, and prices such as `$50-$100` are not taken for one. `--release` and straight quotes stay as written, line breaks are kept, and a reply that opens with `---` keeps its beginning. Bold Chinese text with punctuation at its edge is bold, and a web address ends where the Chinese after it starts. Table columns are as wide as their text, notes and warnings show their title, code marked `rust`, `python` or `bash` is coloured, and selected text is easy to see. A copied selection includes the code and formulas in it.
+- **Attachments**: one file that could not be added kept out all the others dropped with it, and files dropped while others loaded were left out without a word. Photos taken sideways stand upright. A picture is pasted also when Cmd or Ctrl is let go before V.
+- **Input methods on Windows**: Enter that confirms a word no longer sends the message, and Escape that cancels one no longer stops the reply.
+- **Moving chats**: an export with many or missing attachments no longer fails as a whole, and importing a file twice adds no copies.
+- **Windows and fonts**: Janus starts on a PC without the Visual C++ runtime, and Korean text shows on Windows and macOS.
+- **Sidebar and editing**: chats are grouped by calendar day, and a chat named before its first message keeps its name. An edit begun in one chat stays when you send or edit a message in another.
 
 ## 1.0.2
 
