@@ -1,6 +1,9 @@
 use crate::domain::tool::ToolIcon;
 use crate::{
-    domain::execution::{Step, StepKind, StepStatus},
+    domain::{
+        changes::FileChange,
+        execution::{Step, StepKind, StepStatus},
+    },
     ui::{atoms::Icon, content, theme},
 };
 use eframe::egui::{self, FontId, TextFormat, text::LayoutJob};
@@ -99,28 +102,17 @@ fn note(ui: &egui::Ui, step: &Step) -> LayoutJob {
         let told = step.display.as_ref().map_or("", |display| &display.note);
         let why = if told.is_empty() { &step.detail } else { told };
         add(why.lines().next().unwrap_or_default(), colors.error_text());
-    } else if step.change.is_some() || !step.changes.is_empty() {
-        // Counted once: whole files are compared for it.
-        let key = ui.id().with(("lines-changed", step.finished_at));
-        let counted = ui.data(|data| data.get_temp::<(usize, usize)>(key));
-        let (added, removed) = counted.unwrap_or_else(|| {
-            let changes = step.change.iter().chain(&step.changes);
-            let counts = changes.fold((0, 0), |(added, removed), change| {
-                let before = change.before.as_deref().unwrap_or_default();
-                let diff = content::text_diff(ui, before, &change.after);
-                (added + diff.added, removed + diff.removed)
-            });
-            ui.data_mut(|data| data.insert_temp(key, counts));
-            counts
-        });
+    } else {
+        let (added, removed) = lines_changed(ui, step);
         if added > 0 {
             add(&format!("+{added}"), colors.diff_added_text());
         }
         if removed > 0 {
             add(&format!("−{removed}"), colors.diff_removed_text());
         }
-    } else if let Some(display) = &step.display {
-        add(&display.note, weak);
+        if let (0, 0, Some(display)) = (added, removed, &step.display) {
+            add(&display.note, weak);
+        }
     }
     let elapsed = step.elapsed_ms();
     if elapsed >= LONG && step.started_at > 0 {
@@ -131,6 +123,37 @@ fn note(ui: &egui::Ui, step: &Step) -> LayoutJob {
         }
     }
     job
+}
+
+/// How many lines a step added and removed, without those that only went to another file
+/// with all of theirs.
+fn lines_changed(ui: &egui::Ui, step: &Step) -> (usize, usize) {
+    let changes = || step.change.iter().chain(&step.changes);
+    if changes().next().is_none() {
+        return (0, 0);
+    }
+    // Counted once: whole files are compared for it.
+    let key = ui.id().with(("lines-changed", step.finished_at));
+    let counted = ui.data(|data| data.get_temp::<(usize, usize)>(key));
+    counted.unwrap_or_else(|| {
+        let stayed = changes().filter(|change| !changes().any(|other| moved(change, other)));
+        let counts = stayed.fold((0, 0), |(added, removed), change| {
+            let before = change.before.as_deref().unwrap_or_default();
+            let diff = content::text_diff(ui, before, &change.after);
+            (added + diff.added, removed + diff.removed)
+        });
+        ui.data_mut(|data| data.insert_temp(key, counts));
+        counts
+    })
+}
+
+/// Whether two changes are the two halves of a file's move, which is recorded as a file
+/// that went and one that came with the same text.
+fn moved(one: &FileChange, other: &FileChange) -> bool {
+    let halves = |from: &FileChange, to: &FileChange| {
+        from.after.is_empty() && to.before.is_none() && from.before.as_ref() == Some(&to.after)
+    };
+    halves(one, other) || halves(other, one)
 }
 
 /// A time the way a clock is read: `8 s`, `2 m 5 s`, `1 h 3 m`.
