@@ -245,6 +245,7 @@ async fn ollama_details(
                 levels,
                 budget: None,
                 controls: Default::default(),
+                default: None,
             }
         });
         described.insert(
@@ -320,11 +321,16 @@ fn lm_studio_reasoning(reasoning: &Value) -> ReasoningProfile {
     if levels.len() < 2 {
         levels.clear();
     }
+    let default = levels
+        .iter()
+        .copied()
+        .find(|level| *level > On && reasoning["default"] == level.value());
     ReasoningProfile {
         kind: EffortOnly,
         levels,
         budget: None,
         controls: Default::default(),
+        default,
     }
 }
 

@@ -167,6 +167,7 @@ impl<F: FnMut(StepUpdate)> Reporter<F> {
                 TurnProgress::Receiving => {
                     t!("模型已响应，正在生成", "Model responded, generating")
                 }
+                TurnProgress::Thinking => t!("模型正在思考", "Model is thinking"),
                 TurnProgress::Heartbeat => t!(
                     "服务心跳正常，等待模型继续输出",
                     "Service is alive, waiting for the model to continue"

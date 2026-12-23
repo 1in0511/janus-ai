@@ -299,3 +299,123 @@ fn gemini_3_signatures_over_openai_s_protocol_go_back_with_their_calls() {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+fn gemini_round(
+    streaming: bool,
+    replies: Vec<(&str, &str)>,
+) -> (Result<crate::inference::Turn, String>, Vec<Value>) {
+    let kind = if streaming {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    let (mut settings, server) = scripted_service(
+        replies
+            .into_iter()
+            .map(|(status, reply)| (status, kind, reply))
+            .collect(),
+    );
+    settings.provider = Provider::Gemini;
+    settings.model = "gemini-fixture".into();
+    let turn = run_request(async {
+        Ok(crate::inference::request_round(
+            &settings,
+            || json!({"messages":[{"role":"user","content":"hi"}],"stream":streaming}),
+            |_| {},
+            |_| {},
+        )
+        .await)
+    })
+    .unwrap();
+    let requests = server.join().unwrap();
+    (turn, requests.iter().map(|request| body(request)).collect())
+}
+
+#[test]
+fn a_gemini_reply_written_in_parts_comes_back_as_one() {
+    let first = sse(&[
+        json!({"candidates":[{"content":{"parts":[{"text":"第一部分，"}]}}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":20}}),
+        json!({"candidates":[{"content":{"parts":[{"text":"还没完，"}]},"continuationToken":"dG9rZW4="}]}),
+        json!({"candidates":[{"finishReason":"CONTINUATION"}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":50}}),
+    ]);
+    let rest = sse(&[
+        json!({"candidates":[{"content":{"parts":[{"text":"第二部分。"},{"functionCall":{"id":"call-1","name":"read_file","args":{"path":"a.txt"}},"thoughtSignature":"signed"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":150,"cachedContentTokenCount":90,"candidatesTokenCount":7}}),
+    ]);
+    let (turn, requests) = gemini_round(true, vec![("200 OK", &first), ("200 OK", &rest)]);
+    let turn = turn.unwrap();
+    assert!(!turn.cut_off());
+    assert_eq!(turn.text, "第一部分，还没完，第二部分。");
+    assert_eq!(turn.calls.len(), 1);
+    assert_eq!(turn.calls[0].name, "read_file");
+    let blocks = turn.output[0]["janus_provider_output"].as_object().unwrap();
+    assert_eq!(blocks.len(), 4);
+    assert_eq!(blocks["3"]["thoughtSignature"], "signed");
+    // Every request is paid for, while the conversation was read once.
+    assert_eq!(turn.usage.input_tokens(), Some(100));
+    assert_eq!(turn.usage.context_tokens(), Some(157));
+    let recorded = turn.usage.recorded().unwrap();
+    assert_eq!(
+        (recorded.input, recorded.cached, recorded.output),
+        (250, 90, 57)
+    );
+    let mut again = requests[1].clone();
+    let token = again.as_object_mut().unwrap().remove("continuationToken");
+    assert_eq!(token, Some(json!("dG9rZW4=")));
+    assert_eq!(again, requests[0]);
+}
+
+#[test]
+fn a_gemini_reply_whose_rest_does_not_come_is_one_cut_off() {
+    let part = |token: Value| json!({"candidates":[{"content":{"parts":[{"text":"第一部分"}]},"finishReason":"CONTINUATION","continuationToken":token}]});
+    let refused = r#"{"error":{"message":"Unknown name \"continuationToken\""}}"#;
+    for (streaming, replies, asked) in [
+        (
+            true,
+            vec![
+                ("200 OK", sse(&[part(json!("dG9rZW4="))])),
+                ("400 Bad Request", refused.to_owned()),
+            ],
+            2,
+        ),
+        (true, vec![("200 OK", sse(&[part(Value::Null)]))], 1),
+        (
+            false,
+            vec![("200 OK", part(json!("dG9rZW4=")).to_string())],
+            1,
+        ),
+    ] {
+        let replies = replies
+            .iter()
+            .map(|(status, reply)| (*status, reply.as_str()))
+            .collect();
+        let (turn, requests) = gemini_round(streaming, replies);
+        let turn = turn.unwrap();
+        assert!(turn.cut_off());
+        assert_eq!(turn.text, "第一部分");
+        assert_eq!(requests.len(), asked);
+    }
+}
+
+#[test]
+fn what_gemini_ended_a_reply_for_says_what_to_do() {
+    for (reason, said) in [
+        ("SAFETY", "换一种说法"),
+        ("PROHIBITED_CONTENT", "换一种说法"),
+        ("RECITATION", "自己的话"),
+        ("LANGUAGE", "换一种语言"),
+        ("OTHER", "请重试"),
+    ] {
+        for streaming in [true, false] {
+            let reply = json!({"candidates":[{"content":{"parts":[{"text":"部分"}]},"finishReason":reason}]});
+            let reply = if streaming {
+                sse(&[reply])
+            } else {
+                reply.to_string()
+            };
+            let (turn, requests) = gemini_round(streaming, vec![("200 OK", &reply)]);
+            let error = turn.err().unwrap();
+            assert!(error.contains(reason) && error.contains(said), "{error}");
+            assert_eq!(requests.len(), 1);
+        }
+    }
+}

@@ -8,6 +8,11 @@ pub(crate) fn profile(model: &Value, api: Api) -> Option<ReasoningProfile> {
     use ReasoningEffort::*;
     use ReasoningKind::*;
     let ordered = [Off, Minimal, Low, Medium, High, Xhigh, Max];
+    // OpenRouter names the level a model thinks at when none is asked for. "none" stands
+    // for a model that thinks only on request, not for a level to start at.
+    let default = model
+        .pointer("/reasoning/default_effort")
+        .and_then(|value| ordered[1..].iter().find(|level| value == level.value()));
     let (kind, levels) = if let Some(values) = model
         .pointer("/reasoning/supported_efforts")
         .and_then(Value::as_array)
@@ -68,5 +73,6 @@ pub(crate) fn profile(model: &Value, api: Api) -> Option<ReasoningProfile> {
         levels,
         budget: None,
         controls: Default::default(),
+        default: default.copied(),
     })
 }

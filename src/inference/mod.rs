@@ -1,5 +1,7 @@
 mod codec;
+mod connections;
 mod decoder;
+mod endings;
 mod errors;
 mod images;
 mod models;
@@ -16,7 +18,7 @@ mod usage;
 mod watch;
 
 pub(crate) use codec::provider_profile;
-pub(crate) use errors::CONTEXT_LIMIT_TAG;
+pub(crate) use errors::{CONTEXT_LIMIT_TAG, request_id};
 pub(crate) use native::requested_output;
 
 pub(crate) use models::{CATALOG_URL, cached_contexts, enrich_models};

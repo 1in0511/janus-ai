@@ -1,7 +1,7 @@
 use crate::inference::native::{
     binding,
     model::{Api, ModelService, Provider},
-    reasoning,
+    reasoning, schema,
 };
 use crate::inference::wire_types::{Auth, Framing, WireRequest};
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ pub(crate) fn auth(service: &ModelService, api: Api) -> Auth {
                     Some("api.minimax.io" | "api.minimax.chat" | "api.minimaxi.com")
                 )
             });
-    match api {
+    let mut auth = match api {
         Api::Anthropic => Auth {
             header: if minimax {
                 "authorization"
@@ -33,7 +33,14 @@ pub(crate) fn auth(service: &ModelService, api: Api) -> Auth {
             headers: Default::default(),
         },
         _ => Auth::default(),
+    };
+    if api == Api::Anthropic && reasoning::apply::interleaves(service) {
+        auth.headers.insert(
+            "anthropic-beta".into(),
+            "interleaved-thinking-2025-05-14".into(),
+        );
     }
+    auth
 }
 pub(crate) fn path(service: &ModelService, api: Api, suffix: &str) -> String {
     let url = reqwest::Url::parse(&service.base_url).ok();
@@ -173,6 +180,8 @@ pub(crate) fn request(
     let mut system = Vec::new();
     let mut turn = 0;
     let binds = api == Api::Anthropic && binding::binds(service);
+    let wants_thinking = api == Api::Chat && wants_thinking(service);
+    let labels = api == Api::Responses && service.labels_answers();
     let mut names = std::collections::BTreeMap::new();
     for message in messages {
         let role = &message["role"];
@@ -192,6 +201,12 @@ pub(crate) fn request(
         } else {
             (vec![], None)
         };
+        // A service may have answered earlier rounds in the other of OpenAI's formats: only
+        // what was written in this one goes back. Responses items carry a type, and a Chat
+        // message does not.
+        if matches!(api, Api::Chat | Api::Responses) {
+            opaque.retain(|item| item["type"].is_string() == (api == Api::Responses));
+        }
         match api {
             Api::Chat => {
                 if content
@@ -229,10 +244,18 @@ pub(crate) fn request(
                         m[key] = json!(items.into_iter().map(|(_, v)| v).collect::<Vec<_>>());
                     }
                 }
+                // The same thinking twice, once in blocks a service may have signed.
+                if m["reasoning_details"]
+                    .as_array()
+                    .is_some_and(|details| !details.is_empty())
+                {
+                    m.as_object_mut().unwrap().remove("reasoning");
+                }
                 // Mistral and Groq refuse fields they do not know: they get back only
                 // the thinking they wrote themselves, never another service's.
                 let strict = matches!(service.provider, Provider::Mistral | Provider::Groq);
                 let preserve = !opaque.is_empty()
+                    || service.wants_thinking
                     || !strict
                         && (service.provider != Provider::OpenAi
                             || ["deepseek", "kimi", "glm", "qwen"]
@@ -240,6 +263,11 @@ pub(crate) fn request(
                                 .any(|s| service.model.to_ascii_lowercase().contains(s)));
                 if !preserve {
                     m.as_object_mut().unwrap().remove("reasoning_content");
+                }
+                // An answer another model wrote came without its thinking: that there was
+                // none is said, not left out.
+                if wants_thinking && role == "assistant" && !m["reasoning_content"].is_string() {
+                    m["reasoning_content"] = json!("");
                 }
                 // Mistral's models refuse a user message straight after tool results,
                 // as the pictures a tool returned are sent: a word from the assistant
@@ -274,9 +302,17 @@ pub(crate) fn request(
                     continue;
                 }
                 if !content.is_null() && content != "" {
-                    output.push(
-                        json!({"type":"message","role":role,"content":parts(content,role,api)?}),
-                    );
+                    let mut item =
+                        json!({"type":"message","role":role,"content":parts(content,role,api)?});
+                    // What was said before a call is commentary, and what ended a turn
+                    // its answer; the model's own items, above, have their labels.
+                    if labels && role == "assistant" {
+                        item["phase"] = json!(match calls {
+                            Some(_) => "commentary",
+                            None => "final_answer",
+                        });
+                    }
+                    output.push(item);
                 }
                 if let Some(calls) = calls {
                     for call in calls {
@@ -581,6 +617,18 @@ pub(crate) fn request(
             Api::Anthropic=>json!(defs.map(|d|json!({"name":d["name"],"description":d["description"],"input_schema":d["parameters"]})).collect::<Vec<_>>()),
             Api::Gemini=>json!([{"functionDeclarations":defs.map(|d|json!({"name":d["name"],"description":d["description"],"parametersJsonSchema":d["parameters"]})).collect::<Vec<_>>()}]),
         };
+        if stream && !service.whole_arguments {
+            stream_arguments(service, api, &mut body);
+        }
+        if service.moonshot() || service.checks_schemas {
+            for tool in body["tools"].as_array_mut().into_iter().flatten() {
+                for path in ["/function/parameters", "/parameters", "/input_schema"] {
+                    if let Some(parameters) = tool.pointer_mut(path) {
+                        schema::complete(parameters);
+                    }
+                }
+            }
+        }
         // With store:false, reasoning goes back only as its encrypted content; xAI's
         // Grok reasoning models document the same.
         if api == Api::Responses && matches!(service.provider, Provider::OpenAi | Provider::Xai) {
@@ -634,6 +682,26 @@ pub(crate) fn request(
     })
 }
 
+/// Asks for tool arguments as they are written, where a service otherwise sends each once
+/// it is complete: a long file would arrive at once, after a silence like a stall.
+fn stream_arguments(service: &ModelService, api: Api, body: &mut Value) {
+    match api {
+        // What serves these models elsewhere takes the field too, or refuses it by name.
+        Api::Anthropic if service.names(&["claude"]) => {
+            for tool in body["tools"].as_array_mut().into_iter().flatten() {
+                tool["eager_input_streaming"] = json!(true);
+            }
+        }
+        Api::Chat
+            if service.names(&["glm-5"]) && (service.zhipu() || service.dashscope())
+                || service.names(&["glm-4.6", "glm-4.7"]) && service.zhipu() =>
+        {
+            body["tool_stream"] = json!(true);
+        }
+        _ => {}
+    }
+}
+
 /// Put a moving Claude cache breakpoint on the last block of the conversation. The tool
 /// loop appends each round to an unchanged prefix, so the next round reads everything up
 /// to here from the cache and pays full price only for what it adds. Thinking blocks
@@ -653,6 +721,17 @@ fn mark_cache_tail(messages: &mut Value) {
     }) {
         block["cache_control"] = json!({"type":"ephemeral"});
     }
+}
+
+/// Whether the service refuses, while the model thinks, a conversation in which an answer
+/// comes without the thinking behind it, as two of the vendors do.
+fn wants_thinking(service: &ModelService) -> bool {
+    service.wants_thinking
+        || matches!(service.provider, Provider::DeepSeek | Provider::Moonshot)
+            && reasoning::profile(service).is_some_and(|profile| {
+                let level = service.reasoning.get(&service.model).copied();
+                profile.select(level) != reasoning::ReasoningEffort::Off
+            })
 }
 
 /// Whether the service takes PDFs as they are; for the others Janus sends their text.
@@ -688,10 +767,9 @@ pub(crate) fn validate(service: &ModelService, api: Api, has_pdf: bool) -> Resul
 pub(crate) fn default_output(service: &ModelService, api: Api) -> Option<u32> {
     match api {
         Api::Chat if !service.official_openai() => service.default_output,
-        // As much as Claude is given to think adaptively.
-        Api::Anthropic => service
+        Api::Anthropic => reasoning::apply::claude_output(service).or(service
             .default_output
-            .map(|tokens| tokens.min(super::reasoning::ANTHROPIC_MAX_TOKENS)),
+            .map(|tokens| tokens.min(reasoning::ANTHROPIC_MAX_TOKENS))),
         _ => None,
     }
 }

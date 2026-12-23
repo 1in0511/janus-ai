@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::settings::{ReasoningEffort::*, ReasoningKind::*};
+use crate::domain::settings::{ReasoningEffort::*, ReasoningKind::*, ReasoningProfile};
 
 fn capabilities() -> Catalog {
     Catalog::parse(&json!({
@@ -31,7 +31,7 @@ fn capabilities() -> Catalog {
 }
 
 #[test]
-fn canonical_dated_models_use_real_upstream_levels_and_default_to_low() {
+fn canonical_dated_models_use_real_upstream_levels_and_start_at_the_recommended_one() {
     let catalog = capabilities();
     let mut settings = Settings {
         connection: ModelService {
@@ -44,7 +44,12 @@ fn canonical_dated_models_use_real_upstream_levels_and_default_to_low() {
     let profile = catalog.reasoning(&settings, &settings.model).unwrap();
     assert_eq!(profile.kind, ThinkingEffort);
     assert_eq!(profile.levels, [Off, Low, High, Max]);
-    assert_eq!(profile.selected(&settings), Low);
+    let mut listed = settings.clone();
+    listed
+        .reasoning_profiles
+        .insert(settings.model.clone(), profile.clone());
+    let used = ReasoningProfile::for_service(&listed).unwrap();
+    assert_eq!(used.selected(&listed), High);
     assert_eq!(profile.value_label(High, &settings), "high");
     assert!(catalog.reasoning(&settings, "deepseek-v5-flash").is_none());
     settings.provider = Provider::Qwen;

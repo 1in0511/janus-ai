@@ -108,11 +108,13 @@ pub(crate) fn response(service: &ModelService, api: Api, value: Value) -> Result
             .pointer("/architecture/input_modalities")
             .and_then(Value::as_array)
             .map(|kinds| kinds.iter().any(|kind| kind == "image"));
-        // Gemini, OpenRouter and gateways like it list how long a reply may be.
+        // Google, Anthropic, OpenRouter and gateways like it list how long a reply may be.
         let output = item
             .get("outputTokenLimit")
             .or_else(|| item.get("max_output_tokens"))
             .or_else(|| item.pointer("/top_provider/max_completion_tokens"))
+            // Elsewhere the name stands for the window.
+            .or_else(|| item.get("max_tokens").filter(|_| api == Api::Anthropic))
             .and_then(Value::as_u64);
         // Who serves it, by which llama.cpp, vLLM and SGLang are known.
         let owner = item["owned_by"].as_str();

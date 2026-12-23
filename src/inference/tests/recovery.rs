@@ -320,8 +320,54 @@ fn a_reply_the_connection_cuts_off_partway_is_asked_for_again() {
 }
 
 #[test]
+fn a_reply_that_is_coming_along_is_not_cut_off_and_every_try_has_its_own_clock() {
+    let limits = super::super::watch::Limits {
+        generation_idle: Duration::from_secs(1),
+        total: Duration::from_secs(2),
+        restart: false,
+    };
+    let ask = |replies: Vec<Vec<(u64, String)>>| {
+        let (mut settings, server) = paced_service(replies);
+        settings.model = "clock-fixture".into();
+        let turn = run_request(super::super::turn::request_turn_with_limits(
+            &settings,
+            || crate::inference::request_body(&settings, &[]),
+            |_| {},
+            |_| {},
+            limits,
+        ));
+        server.join().unwrap();
+        turn.map(|turn| turn.text)
+    };
+    // A reply written for longer than the total limit.
+    let mut long = vec![(0, SSE_HEAD.to_owned())];
+    long.extend((0..25).map(|_| {
+        let word = json!({"choices":[{"delta":{"content":"x"}}]});
+        (100, format!("data: {word}\n\n"))
+    }));
+    let finish = json!({"choices":[{"delta":{},"finish_reason":"stop"}]});
+    long.push((0, format!("data: {finish}\n\ndata: [DONE]\n\n")));
+    assert_eq!(ask(vec![long]).unwrap(), "x".repeat(25));
+    // The first try brings nothing for a second; the next takes longer than what would
+    // have been left of the limit.
+    let silent = vec![(0, SSE_HEAD.to_owned()), (1300, String::new())];
+    let whole = vec![
+        (
+            0,
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                DONE.len()
+            ),
+        ),
+        (1400, DONE.to_owned()),
+    ];
+    assert_eq!(ask(vec![silent, whole]).unwrap(), "done");
+}
+
+#[test]
 fn retry_after_respects_dates_and_cancellation_interrupts_backoff() {
-    use super::super::recovery::{delay, retry_after};
+    use super::super::recovery::{Advice, delay};
+    let retry_after = |headers: &reqwest::header::HeaderMap| Advice::of(headers).wait;
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("retry-after", "120".parse().unwrap());
     assert_eq!(delay(0, retry_after(&headers)), Duration::from_secs(120));
@@ -353,6 +399,200 @@ fn retry_after_respects_dates_and_cancellation_interrupts_backoff() {
     }).unwrap();
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
+fn a_service_says_whether_and_when_to_try_again() {
+    use super::super::recovery::Advice;
+    let advice = |headers: &[(&'static str, &'static str)]| {
+        let mut map = reqwest::header::HeaderMap::new();
+        for (name, value) in headers {
+            map.insert(*name, value.parse().unwrap());
+        }
+        Advice::of(&map)
+    };
+    for (headers, again, wait) in [
+        (&[("x-should-retry", "true")][..], Some(true), None),
+        (&[("x-should-retry", "false")], Some(false), None),
+        (&[("x-should-retry", "maybe")], None, None),
+        (&[("retry-after", "2.5")], None, Some(2500)),
+        // Given to the millisecond as well.
+        (
+            &[("retry-after-ms", "1250"), ("retry-after", "2")],
+            None,
+            Some(1250),
+        ),
+        (
+            &[("retry-after-ms", "soon"), ("retry-after", "2")],
+            None,
+            Some(2000),
+        ),
+        // Nothing to wait for, or no time at all.
+        (&[("retry-after", "0")], None, None),
+        (&[("retry-after", "-5")], None, None),
+        (&[("retry-after", "1e300")], None, None),
+        (
+            &[("retry-after", "Sun, 06 Nov 1994 08:49:37 GMT")],
+            None,
+            None,
+        ),
+    ] {
+        let expected = Advice {
+            again,
+            wait: wait.map(Duration::from_millis),
+        };
+        assert_eq!(advice(headers), expected, "{headers:?}");
+    }
+
+    let ask = |script: Vec<(&'static str, &'static str, &'static str)>, fallback: bool| {
+        let (mut settings, server) = scripted_service(script);
+        settings.model = "advice-fixture".into();
+        let next = fallback.then(|| {
+            let (mut next, healthy) = scripted_service(vec![("200 OK", "application/json", DONE)]);
+            next.id = 2;
+            next.model = settings.model.clone();
+            settings.other_services.push(next.connection);
+            healthy
+        });
+        let result = run_request(super::super::request_turn(
+            &settings,
+            || crate::inference::request_body(&settings, &[]),
+            |_| {},
+            |_| {},
+        ));
+        if let Some(next) = next {
+            assert_eq!(next.join().unwrap().len(), 1);
+        }
+        (result.map(|turn| turn.text), server.join().unwrap().len())
+    };
+    let done = ("200 OK", "application/json", DONE);
+    let error = r#"{"error":{"message":"not this time"}}"#;
+    // A failure that would come again, though its status is one of a passing failure:
+    // another service may still answer.
+    let final_failure = (
+        "500 Internal Server Error",
+        "application/json\r\nx-should-retry: false",
+        error,
+    );
+    let (result, requests) = ask(vec![final_failure], false);
+    assert!(result.unwrap_err().contains("not this time"));
+    assert_eq!(requests, 1);
+    let (result, requests) = ask(vec![final_failure], true);
+    assert_eq!((result.unwrap().as_str(), requests), ("done", 1));
+    for passing in [
+        (
+            "425 Too Early",
+            "application/json\r\nx-should-retry: true",
+            error,
+        ),
+        ("409 Conflict", "application/json", error),
+        // A limit on use that lifts at once is one on the rate of requests.
+        (
+            "429 Too Many Requests",
+            "application/json\r\nretry-after-ms: 20",
+            r#"{"error":{"message":"The usage limit of 3 requests a second is reached"}}"#,
+        ),
+    ] {
+        let (result, requests) = ask(vec![passing, done], false);
+        assert_eq!(
+            (result.unwrap().as_str(), requests),
+            ("done", 2),
+            "{passing:?}"
+        );
+    }
+    // A wait longer than recovery goes on is said, with what to do.
+    let (result, requests) = ask(
+        vec![(
+            "429 Too Many Requests",
+            "application/json\r\nRetry-After: 5400",
+            r#"{"error":{"message":"Rate limit reached for tokens per day"}}"#,
+        )],
+        false,
+    );
+    let error = result.unwrap_err();
+    assert!(error.contains("tokens per day"), "{error}");
+    assert!(
+        error.contains("90 分钟") && error.contains("重试"),
+        "{error}"
+    );
+    assert_eq!(requests, 1);
+}
+
+#[test]
+fn waits_between_tries_differ_and_stop_growing() {
+    use super::super::recovery::delay;
+    let first = delay(0, None).max(delay(0, None));
+    let whole = Duration::from_millis(10);
+    let waits: Vec<_> = (0..50).map(|_| delay(0, None)).collect();
+    assert!(
+        waits
+            .iter()
+            .all(|wait| (whole * 3 / 4..=whole).contains(wait)),
+        "{waits:?}"
+    );
+    assert!(waits.iter().any(|wait| *wait != first), "{waits:?}");
+    for attempt in [20, 1000] {
+        let wait = delay(attempt, None);
+        assert!(
+            (Duration::from_secs(45)..=Duration::from_secs(60)).contains(&wait),
+            "{wait:?}"
+        );
+    }
+}
+
+#[test]
+fn a_limit_on_spending_or_use_is_said_at_once_with_what_to_do() {
+    for (status, body, returns) in [
+        (
+            "429 Too Many Requests",
+            r#"{"type":"error","error":{"type":"rate_limit_error","message":"You have crossed your monthly threshold. You will regain access on 2026-09-01 at 00:00 UTC.","details":{"error_code":"enforced_spend_limit_reached"}}}"#,
+            "2026-09-01",
+        ),
+        (
+            "400 Bad Request",
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2026-10-01 at 00:00 UTC."}}"#,
+            "2026-10-01",
+        ),
+        (
+            "429 Too Many Requests",
+            r#"{"error":{"code":"1308","message":"已达到 5 小时的使用上限。您的限额将在 2026-08-01 12:00:00 重置。"}}"#,
+            "2026-08-01",
+        ),
+        (
+            "429 Too Many Requests",
+            r#"{"error":{"type":"rate_limit_error","message":"usage limit exceeded, 5-hour window (2056)"}}"#,
+            "5-hour",
+        ),
+    ] {
+        let (mut settings, limited) = scripted_service(vec![(status, "application/json", body)]);
+        settings.model = "spent-fixture".into();
+        let ask = |settings: &Settings| {
+            run_request(super::super::request_turn(
+                settings,
+                || crate::inference::request_body(settings, &[]),
+                |_| {},
+                |_| {},
+            ))
+        };
+        let error = ask(&settings).err().unwrap();
+        assert_eq!(limited.join().unwrap().len(), 1, "{error}");
+        assert!(error.contains(returns), "{error}");
+        assert!(
+            error.contains("限额") && error.contains("控制台"),
+            "{error}"
+        );
+        assert!(!error.contains("请求参数"), "{error}");
+        // Another service that serves the model is asked instead.
+        let (mut settings, limited) = scripted_service(vec![(status, "application/json", body)]);
+        let (mut fallback, healthy) = scripted_service(vec![("200 OK", "application/json", DONE)]);
+        settings.model = "spent-fixture".into();
+        fallback.id = 2;
+        fallback.model = settings.model.clone();
+        settings.other_services.push(fallback.connection);
+        assert_eq!(ask(&settings).unwrap().text, "done", "{body}");
+        assert_eq!(limited.join().unwrap().len(), 1);
+        assert_eq!(healthy.join().unwrap().len(), 1);
+    }
 }
 
 #[test]
@@ -474,9 +714,9 @@ fn a_single_service_keeps_trying_through_a_longer_outage_then_gives_up() {
     .unwrap();
     assert_eq!(turn.text, "done");
     assert_eq!(server.join().unwrap().len(), attempts);
-    // Each wait doubles.
+    // Each wait is about twice as long.
     assert!(
-        delays.windows(2).all(|pair| pair[1] == pair[0] * 2),
+        delays.windows(2).all(|pair| pair[1] > pair[0]),
         "{delays:?}"
     );
 
@@ -764,4 +1004,82 @@ fn an_empty_answer_is_asked_for_once_more_and_used_up_quota_not_at_all() {
     ]);
     assert!(result.is_ok_and(|turn| turn.calls.len() == 1));
     assert_eq!(requests, 2);
+}
+
+#[test]
+fn an_error_names_the_request_for_the_service_s_support() {
+    let refused = r#"{"error":{"message":"bad field"}}"#;
+    for (status, kind, body, id) in [
+        (
+            "400 Bad Request",
+            "application/json\r\nx-request-id: req-header",
+            refused,
+            "req-header",
+        ),
+        (
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"bad field"},"request_id":"req_body"}"#,
+            "req_body",
+        ),
+        (
+            "400 Bad Request",
+            "application/json\r\nx-request-id: req-said",
+            r#"{"error":{"message":"bad field, see req-said"}}"#,
+            "req-said",
+        ),
+        (
+            "200 OK",
+            "application/json\r\nrequest-id: req_whole",
+            refused,
+            "req_whole",
+        ),
+        (
+            "200 OK",
+            "text/event-stream\r\nrequest-id: req_stream",
+            "data: {\"error\":{\"message\":\"bad field\"}}\n\n",
+            "req_stream",
+        ),
+    ] {
+        let (mut settings, server) = scripted_service(vec![(status, kind, body)]);
+        settings.model = "numbered-fixture".into();
+        let error = run_request(crate::inference::request_round(
+            &settings,
+            || serde_json::json!({"messages":[],"stream":true}),
+            |_| {},
+            |_| {},
+        ))
+        .err()
+        .unwrap();
+        assert!(error.contains("bad field"), "{error}");
+        assert_eq!(error.matches(id).count(), 1, "{error}");
+        server.join().unwrap();
+    }
+
+    // One that comes again is told once, though each request has a number of its own.
+    let tries: Vec<_> = (0..super::super::recovery::ATTEMPTS)
+        .map(|n| {
+            (
+                format!("application/json\r\nx-request-id: req-{n}"),
+                format!(r#"{{"error":{{"message":"it failed, see req-{n}"}}}}"#),
+            )
+        })
+        .collect();
+    let (mut settings, server) = scripted_service(
+        tries
+            .iter()
+            .map(|(kind, body)| ("500 Internal Server Error", kind.as_str(), body.as_str()))
+            .collect(),
+    );
+    settings.model = "numbered-fixture".into();
+    let error = run_request(crate::inference::request_round(
+        &settings,
+        || serde_json::json!({"messages":[],"stream":true}),
+        |_| {},
+        |_| {},
+    ))
+    .err()
+    .unwrap();
+    assert_eq!(error.matches("it failed").count(), 1, "{error}");
+    server.join().unwrap();
 }

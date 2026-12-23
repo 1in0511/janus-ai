@@ -9,7 +9,86 @@ pub(super) fn templated_glm(model: &str) -> bool {
         .any(|name| model.contains(name))
 }
 
+/// The level a model's vendor starts agent work at, by the model's name: the one its
+/// guides or its own agent use, or else what the service does unasked. `model` is in
+/// lower case.
+fn recommended(model: &str) -> Option<ReasoningEffort> {
+    use ReasoningEffort::*;
+    let name = model.replace('.', "-");
+    let any = |parts: &[&str]| parts.iter().any(|part| name.contains(part));
+    let effort = if any(&["claude-"]) {
+        if any(&["opus-4-7", "opus-4-8"]) {
+            Xhigh
+        } else if any(&[
+            "sonnet-4-6",
+            "sonnet-5-5",
+            "sonnet-5-6",
+            "opus-5-5",
+            "opus-5-6",
+            "haiku-5-5",
+        ]) {
+            Medium
+        } else {
+            High
+        }
+    } else if any(&["gemini-"]) {
+        if any(&["flash-lite", "-image"]) {
+            return None;
+        } else if any(&[
+            "gemini-3-5",
+            "gemini-3-6",
+            "gemini-3-7",
+            "gemini-3-8",
+            "gemini-4-argon",
+            "gemini-4-carbon",
+        ]) {
+            Medium
+        } else {
+            High
+        }
+    } else if any(&["glm-5-", "minimax-m3-1", "minimax-m4"]) {
+        Max
+    } else if model.contains("qwen3.8") {
+        Xhigh
+    } else if any(&[
+        "deepseek",
+        "kimi-k3",
+        "qwen",
+        "grok-4-5",
+        "grok-4-6",
+        "grok-4-7",
+        "mistral-",
+        "gpt-5-pro",
+        "gpt-5-2-pro",
+        "gpt-5-4-pro",
+        "gpt-5-5-pro",
+    ]) {
+        High
+    } else if any(&["gpt-5", "gpt-6", "gpt-oss", "o1", "o3", "o4"]) {
+        Medium
+    } else {
+        return None;
+    };
+    Some(effort)
+}
+
 pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningProfile> {
+    let mut profile = offered(service, name)?;
+    profile.default = recommended(&name.to_ascii_lowercase()).or(profile.default);
+    // In Anthropic's format DashScope reads Anthropic's own fields, and says of its latest
+    // models alone that they take a level there.
+    if service.api() == Api::Anthropic {
+        profile.kind = match profile.kind {
+            ReasoningKind::QwenToggle => ReasoningKind::ThinkingToggle,
+            ReasoningKind::QwenEffort if name.contains("qwen4") => ReasoningKind::ThinkingEffort,
+            ReasoningKind::QwenEffort | ReasoningKind::QwenBudget => ReasoningKind::AnthropicBudget,
+            kind => kind,
+        };
+    }
+    Some(profile)
+}
+
+fn offered(service: &ModelService, name: &str) -> Option<ReasoningProfile> {
     use ReasoningEffort::*;
     use ReasoningKind::*;
     let model = name.to_ascii_lowercase();
@@ -19,6 +98,7 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
             levels: levels.to_vec(),
             budget: None,
             controls: Default::default(),
+            default: None,
         })
     };
     if let Some(profile) = service
@@ -70,7 +150,7 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
     }
     // Hosted copies can expose different controls from the original vendor.
     // DashScope documents enable_thinking/thinking_budget for these models.
-    let dashscope = service.provider == Provider::Qwen || service.base_url.contains("dashscope.");
+    let dashscope = service.dashscope();
     // A server of one's own, such as vLLM, SGLang or llama.cpp, turns the thinking of
     // Qwen3 and GLM 4.5 to 4.7 on or off through their chat templates' `enable_thinking`,
     // and takes no budget or level. Qwen3's 2507 Instruct models never think and its
@@ -115,11 +195,24 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
         {
             return profile(QwenBudget, &[Off, Low, Medium, High]);
         }
-        if model.contains("glm-5.3") || model.contains("deepseek-r1") {
+        if model.contains("deepseek-r1") {
             return profile(QwenBudget, &[Low, Medium, High]);
+        }
+        if model.contains("glm-5.3") || model.contains("glm-5.4") {
+            return profile(EffortOnly, &[Low, High, Max]);
         }
         if model.contains("kimi-k2.5") || model.contains("kimi-k2.6") || model.contains("glm-5") {
             return profile(QwenToggle, &[Off, On]);
+        }
+        // These take a level, and refuse a budget beside it. A level left out here counts
+        // as another: high as xhigh for 3.8, and medium as high for 4.
+        if !model.contains("omni") && !model.contains("-a95b") {
+            if model.contains("qwen3.8") {
+                return profile(QwenEffort, &[Off, Low, Medium, Xhigh]);
+            }
+            if model.contains("qwen4") {
+                return profile(QwenEffort, &[Off, Low, High, Xhigh]);
+            }
         }
     }
     if model.contains("gemini-") {
@@ -185,7 +278,7 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
             None
         };
     }
-    if model.contains("minimax-m3.1") {
+    if model.contains("minimax-m3.1") || model.contains("minimax-m4") {
         return profile(
             if anthropic {
                 AnthropicAdaptive
@@ -207,10 +300,14 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
     if model.contains("kimi-k3") {
         return profile(EffortOnly, &[Low, High, Max]);
     }
-    if model.contains("kimi-k2.5") {
+    if model.contains("kimi-k2.5") || model.contains("kimi-k2.6") {
         return profile(ThinkingToggle, &[Off, On]);
     }
-    if model.contains("glm-5.3") {
+    // It always thinks, and refuses to be asked not to.
+    if model.contains("kimi-k2.7") && service.moonshot() {
+        return profile(ThinkingToggle, &[On]);
+    }
+    if model.contains("glm-5.3") || model.contains("glm-5.4") {
         return profile(EffortOnly, &[Low, High, Max]);
     }
     if model.contains("glm-5.2") {
@@ -256,7 +353,10 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
     if model.contains("gpt-5-pro") {
         return profile(OpenAi, &[High]);
     }
-    if model.contains("gpt-5.2-pro") {
+    if ["gpt-5.2-pro", "gpt-5.4-pro", "gpt-5.5-pro"]
+        .iter()
+        .any(|name| model.contains(name))
+    {
         return profile(OpenAi, &[Medium, High, Xhigh]);
     }
     if model.contains("gpt-5")
@@ -266,7 +366,12 @@ pub(super) fn for_model(service: &ModelService, name: &str) -> Option<ReasoningP
         || model.contains("o4")
         || model.contains("o1")
     {
-        return if model.contains("gpt-6") || model.contains("gpt-5.6") {
+        return if ["gpt-5.6", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra"]
+            .iter()
+            .any(|name| model.contains(name))
+        {
+            profile(OpenAi, &[Off, Low, Medium, High, Xhigh, Max])
+        } else if model.contains("gpt-6") {
             profile(OpenAi, &[Low, Medium, High, Xhigh, Max])
         } else if model.contains("gpt-5.2")
             || model.contains("gpt-5.3")

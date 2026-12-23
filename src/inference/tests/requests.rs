@@ -302,6 +302,100 @@ fn only_a_complaint_about_the_thinking_itself_takes_it_out() {
 }
 
 #[test]
+fn a_service_that_asks_for_the_thinking_behind_every_answer_is_given_it() {
+    let reply = r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"answered"},"finish_reason":"stop"}]}"#;
+    // How two vendors say it.
+    let complaints = [
+        r#"{"error":{"message":"The `reasoning_content` in the thinking mode must be passed back to the API.","type":"invalid_request_error"}}"#,
+        r#"{"error":{"message":"thinking is enabled but reasoning_content is missing in assistant tool call message at index 1","type":"invalid_request_error"}}"#,
+    ];
+    for (index, complaint) in complaints.into_iter().enumerate() {
+        let (mut settings, server) = scripted_service(vec![
+            ("400 Bad Request", "application/json", complaint),
+            ("200 OK", "application/json", reply),
+            ("200 OK", "application/json", reply),
+        ]);
+        // A gateway's own name for the model says nothing of what is behind it.
+        settings.model = format!("house-model-{index}");
+        let mut history = thinking_history().to_vec();
+        history.extend([
+            Message::text(Role::Assistant, "an answer of another model"),
+            Message::text(Role::User, "third question"),
+        ]);
+        for _ in 0..2 {
+            run_request(stream_chat(&settings, &history, |_| {}, |_| {})).unwrap();
+        }
+        let thinking: Vec<Vec<Value>> = server
+            .join()
+            .unwrap()
+            .iter()
+            .map(|request| {
+                let body: Value =
+                    serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+                body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|message| message["role"] == "assistant")
+                    .map(|message| message["reasoning_content"].clone())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(thinking[0], [Value::Null, Value::Null]);
+        // What was thought goes back, and that nothing was is said; the next request does
+        // so from the start.
+        for request in &thinking[1..] {
+            assert_eq!(request[..], [json!("thought it over"), json!("")]);
+        }
+    }
+}
+
+#[test]
+fn a_service_that_refuses_thinking_under_its_own_name_for_it_is_asked_without_it() {
+    use crate::domain::transcript::{RecordedCall, RecordedTurn, Replay};
+    let mut settings = Settings::default();
+    settings.connection.base_url = "https://gateway.example/v1".into();
+    settings.connection.model = "named-reasoning-fixture".into();
+    let mut round = Message::text(Role::Assistant, "");
+    round.replay = Some(Replay {
+        turn: RecordedTurn {
+            origin: Some(crate::inference::protocol::origin(&settings)),
+            text: String::new(),
+            calls: vec![RecordedCall {
+                index: 0,
+                id: "call_1".into(),
+                name: "read_file".into(),
+                arguments: "{}".into(),
+            }],
+            output: vec![
+                json!({"janus_provider_output":[{"role":"assistant","reasoning":"Look first."}]}),
+            ],
+            reasoning: None,
+            note: None,
+        },
+        results: vec!["contents".into()],
+    });
+    let body = crate::inference::request_body(&settings, &[round]);
+    let retried = |error: &str| {
+        let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+        let sent = codec.request(&settings, &body).unwrap();
+        assert_eq!(sent.body["messages"][0]["reasoning"], "Look first.");
+        codec.retry(&settings, &body, 400, error).unwrap()
+    };
+    let again = retried(
+        "messages.0.assistant.reasoning: property 'messages.0.assistant.reasoning' is unsupported",
+    )
+    .unwrap();
+    assert!(
+        again.body["messages"][0].get("reasoning").is_none(),
+        "{}",
+        again.body
+    );
+    // The thinking level is another field.
+    assert!(retried("Unsupported parameter: 'reasoning_effort'").is_none());
+}
+
+#[test]
 fn a_refusal_is_kept_only_once_going_without_it_worked() {
     let reply = "data: {\"choices\":[{\"delta\":{\"content\":\"answered\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
     let refusal = r#"{"error":{"message":"property 'stream_options' is unsupported","type":"invalid_request_error"}}"#;
@@ -552,6 +646,158 @@ fn unsupported_chat_endpoint_falls_back_once_and_remembers_responses_for_followu
     );
 }
 
+/// How a service refuses a model that takes tools while it thinks only in OpenAI's other
+/// format.
+const ONLY_RESPONSES: &str = r#"{"error":{"message":"Function tools with reasoning_effort are not supported for gpt-5.4 in /v1/chat/completions. Please use /v1/responses instead.","type":"invalid_request_error","param":"reasoning_effort"}}"#;
+
+#[test]
+fn a_model_that_needs_the_responses_api_is_asked_there_once_the_service_says_so() {
+    let reply = |text: &str| {
+        json!({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}]})
+            .to_string()
+    };
+    let (first, second) = (reply("first reply"), reply("second reply"));
+    let (mut settings, server) = scripted_service(vec![
+        ("400 Bad Request", "application/json", ONLY_RESPONSES),
+        ("200 OK", "application/json", &first),
+        ("200 OK", "application/json", &second),
+    ]);
+    settings.model = "gpt-5.4".into();
+    for expected in ["first reply", "second reply"] {
+        let mut answer = String::new();
+        run_request(stream_chat(
+            &settings,
+            &[Message::text(Role::User, "question")],
+            |text| answer.push_str(&text),
+            |_| {},
+        ))
+        .unwrap();
+        assert_eq!(answer, expected);
+    }
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("POST /v1/chat/completions HTTP/1.1"));
+    for request in &requests[1..] {
+        assert!(
+            request.starts_with("POST /v1/responses HTTP/1.1"),
+            "{request}"
+        );
+        let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        // The thinking level was not what the service minded.
+        assert!(body["reasoning"]["effort"].is_string(), "{body}");
+    }
+}
+
+#[test]
+fn a_model_that_needs_the_responses_api_and_cannot_get_it_says_what_to_change() {
+    let ask = |settings: &Settings| {
+        run_request(stream_chat(
+            settings,
+            &[Message::text(Role::User, "question")],
+            |_| {},
+            |_| {},
+        ))
+        .unwrap_err()
+    };
+    // Chosen in Settings, the protocol is kept.
+    let (mut settings, server) = service("400 Bad Request", ONLY_RESPONSES, 1);
+    settings.model = "gpt-5.4".into();
+    set_protocol(&mut settings, crate::inference::Api::Chat);
+    let error = ask(&settings);
+    assert!(
+        error.contains("Please use /v1/responses") && error.contains("API 协议"),
+        "{error}"
+    );
+    server.join().unwrap();
+    // A gateway may not have it.
+    let (mut settings, server) = scripted_service(vec![
+        ("400 Bad Request", "application/json", ONLY_RESPONSES),
+        ("404 Not Found", "application/json", "{}"),
+    ]);
+    settings.model = "gpt-5.4".into();
+    let error = ask(&settings);
+    assert!(
+        error.contains("Please use /v1/responses") && error.contains("关闭思考"),
+        "{error}"
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn a_round_written_in_one_of_openai_s_formats_goes_back_in_the_other_without_its_own_blocks() {
+    use crate::domain::transcript::{RecordedCall, RecordedTurn, Replay};
+    use crate::inference::Api;
+    let mut settings = Settings::default();
+    settings.connection.base_url = "https://gateway.example/v1".into();
+    settings.connection.model = "both-formats-fixture".into();
+    let round = |output: Value| {
+        let mut message = Message::text(Role::Assistant, "");
+        message.replay = Some(Replay {
+            turn: RecordedTurn {
+                origin: Some(crate::inference::protocol::origin(&settings)),
+                text: "Reading it.".into(),
+                calls: vec![RecordedCall {
+                    index: 0,
+                    id: "call_1".into(),
+                    name: "read_file".into(),
+                    arguments: r#"{"path":"a"}"#.into(),
+                }],
+                output: vec![json!({"janus_provider_output":output})],
+                reasoning: None,
+                note: None,
+            },
+            results: vec!["contents".into()],
+        });
+        [Message::text(Role::User, "goal"), message]
+    };
+    let chat = round(
+        json!([{"role":"assistant","content":"Reading it.","reasoning_details":[{"type":"reasoning.text","text":"x"}],"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a\"}"}}]}]),
+    );
+    let responses = round(json!([
+        {"type":"reasoning","id":"rs_1","encrypted_content":"sealed","summary":[]},
+        {"type":"function_call","id":"fc_1","call_id":"call_1","name":"read_file","arguments":"{\"path\":\"a\"}"}
+    ]));
+    let types = |body: &Value| -> Vec<String> {
+        body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["type"].as_str().unwrap_or("none").to_owned())
+            .collect()
+    };
+    let body = request_body(&settings, &chat, Api::Responses);
+    assert_eq!(
+        types(&body),
+        [
+            "message",
+            "message",
+            "function_call",
+            "function_call_output"
+        ],
+        "{body}"
+    );
+    let body = request_body(&settings, &responses, Api::Responses);
+    assert_eq!(
+        types(&body),
+        [
+            "message",
+            "reasoning",
+            "function_call",
+            "function_call_output"
+        ],
+        "{body}"
+    );
+    let body = request_body(&settings, &responses, Api::Chat);
+    let answer = &body["messages"][1];
+    assert!(answer.get("type").is_none(), "{answer}");
+    assert!(answer.get("encrypted_content").is_none(), "{answer}");
+    assert_eq!(answer["tool_calls"][0]["id"], "call_1");
+    let body = request_body(&settings, &chat, Api::Chat);
+    assert!(
+        body["messages"][1]["reasoning_details"].is_array(),
+        "{body}"
+    );
+}
+
 #[test]
 fn server_errors_keep_the_remote_reason_redact_credentials_and_do_not_retry_blindly() {
     let (mut settings, server) = service(
@@ -649,4 +895,321 @@ fn request_parameters_merge_objects_level_by_level() {
             "safetySettings": [],
         })
     );
+}
+
+#[test]
+fn tool_arguments_are_asked_for_as_they_are_written_where_a_service_takes_that() {
+    use crate::domain::settings::Provider;
+    use crate::inference::{Api, codec::Codec};
+    let tools = json!([
+        {"type":"function","function":{"name":"write_file","description":"Writes.","parameters":{"type":"object","properties":{"content":{"type":"string"}}}}},
+        {"type":"function","function":{"name":"read_file","description":"Reads.","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}}
+    ]);
+    let at = |provider: Provider, address: &str, model: &str, api: Api| {
+        let mut settings = Settings {
+            connection: crate::domain::settings::ModelService {
+                provider,
+                base_url: address.into(),
+                model: model.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        set_protocol(&mut settings, api);
+        settings
+    };
+    let body = |settings: &Settings, tools: &Value| {
+        let mut body = crate::inference::protocol::request_body(settings, &[]);
+        body["tools"] = tools.clone();
+        body
+    };
+    let sent = |settings: &Settings, body: &Value| {
+        let mut codec = Codec::new(settings).unwrap();
+        codec.request(settings, body).unwrap().body
+    };
+    let anthropic = Provider::Anthropic.base_url();
+    let claude = at(
+        Provider::Anthropic,
+        anthropic,
+        "claude-opus-5-5",
+        Api::Anthropic,
+    );
+    let written = sent(&claude, &body(&claude, &tools));
+    for tool in written["tools"].as_array().unwrap() {
+        assert_eq!(tool["eager_input_streaming"], true, "{tool}");
+        assert!(tool["input_schema"].is_object(), "{tool}");
+    }
+    // A reply that comes in one piece has nothing to send early.
+    let mut whole = body(&claude, &tools);
+    whole["stream"] = json!(false);
+    let whole = sent(&claude, &whole).to_string();
+    assert!(!whole.contains("eager_input_streaming"), "{whole}");
+
+    let dashscope = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+    for (provider, address, model, api, asked) in [
+        (
+            Provider::Zhipu,
+            Provider::Zhipu.base_url(),
+            "glm-5.3",
+            Api::Chat,
+            true,
+        ),
+        (
+            Provider::Zai,
+            Provider::Zai.base_url(),
+            "glm-4.7",
+            Api::Chat,
+            true,
+        ),
+        // Not documented for these.
+        (
+            Provider::Zhipu,
+            Provider::Zhipu.base_url(),
+            "glm-4.5",
+            Api::Chat,
+            false,
+        ),
+        (Provider::Qwen, dashscope, "glm-5.3", Api::Chat, true),
+        (Provider::Qwen, dashscope, "glm-4.7", Api::Chat, false),
+        (Provider::Qwen, dashscope, "qwen3.8-max", Api::Chat, false),
+        (
+            Provider::OpenAi,
+            "https://gateway.example/v1",
+            "glm-5.3",
+            Api::Chat,
+            false,
+        ),
+        // Another vendor's models in Anthropic's format.
+        (
+            Provider::Zhipu,
+            "https://open.bigmodel.cn/api/anthropic",
+            "glm-5.3",
+            Api::Anthropic,
+            false,
+        ),
+        (
+            Provider::MiniMax,
+            Provider::MiniMax.base_url(),
+            "minimax-m3.1",
+            Api::Anthropic,
+            false,
+        ),
+    ] {
+        let settings = at(provider, address, model, api);
+        let written = sent(&settings, &body(&settings, &tools));
+        assert_eq!(
+            written["tool_stream"] == true,
+            asked,
+            "{address} {model}: {written}"
+        );
+        assert!(
+            !written.to_string().contains("eager_input_streaming"),
+            "{address} {model}: {written}"
+        );
+        // Without tools there is nothing to ask for.
+        let plain = sent(&settings, &body(&settings, &json!([])));
+        assert!(plain.get("tool_stream").is_none(), "{plain}");
+    }
+
+    // A gateway that does not know the field is asked without it from then on.
+    for (settings, refusal) in [
+        (
+            at(
+                Provider::Anthropic,
+                "https://relay.example",
+                "claude-opus-5-5",
+                Api::Anthropic,
+            ),
+            "tools.0.custom.eager_input_streaming: Extra inputs are not permitted",
+        ),
+        (
+            at(
+                Provider::Zhipu,
+                "https://relay.example/v4",
+                "glm-5.3",
+                Api::Chat,
+            ),
+            "Unrecognized request argument supplied: tool_stream",
+        ),
+    ] {
+        let body = body(&settings, &tools);
+        let asks = |body: &Value| {
+            let body = body.to_string();
+            body.contains("eager_input_streaming") || body.contains("tool_stream")
+        };
+        let mut codec = Codec::new(&settings).unwrap();
+        assert!(asks(&codec.request(&settings, &body).unwrap().body));
+        let again = codec
+            .retry(&settings, &body, 400, refusal)
+            .unwrap()
+            .unwrap();
+        assert!(!asks(&again.body), "{}", again.body);
+        assert_eq!(again.body["tools"].as_array().unwrap().len(), 2);
+        codec.remember();
+        assert!(!asks(&sent(&settings, &body)));
+    }
+}
+
+#[test]
+fn a_tool_with_a_loose_schema_does_not_keep_kimi_from_answering() {
+    use crate::domain::settings::Provider;
+    use crate::inference::{Api, codec::Codec};
+    let tools = json!([{"type":"function","function":{"name":"search","description":"Searches.","parameters":{
+        "type":"object",
+        "properties":{"mode":{"enum":["smart","full"]},"tags":{"type":"array","items":{}}}
+    }}}]);
+    let at = |provider: Provider, address: &str, api: Api| {
+        let mut settings = Settings {
+            connection: crate::domain::settings::ModelService {
+                provider,
+                base_url: address.into(),
+                model: "kimi-k3".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        set_protocol(&mut settings, api);
+        settings
+    };
+    let body = |settings: &Settings| {
+        let mut body = crate::inference::protocol::request_body(settings, &[]);
+        body["tools"] = tools.clone();
+        body
+    };
+    let as_given = &tools[0]["function"]["parameters"];
+    let complete = json!({
+        "type":"object",
+        "properties":{
+            "mode":{"type":"string","enum":["smart","full"]},
+            "tags":{"type":"array","items":{"type":"string"}}
+        }
+    });
+    let own = Provider::Moonshot.base_url();
+    for (provider, address, api, path) in [
+        (
+            Provider::Moonshot,
+            own,
+            Api::Chat,
+            "/tools/0/function/parameters",
+        ),
+        (
+            Provider::OpenAi,
+            "https://api.kimi.com/coding/v1",
+            Api::Chat,
+            "/tools/0/function/parameters",
+        ),
+        (
+            Provider::Moonshot,
+            "https://api.moonshot.cn/anthropic",
+            Api::Anthropic,
+            "/tools/0/input_schema",
+        ),
+    ] {
+        let settings = at(provider, address, api);
+        let mut codec = Codec::new(&settings).unwrap();
+        let sent = codec.request(&settings, &body(&settings)).unwrap().body;
+        assert_eq!(sent.pointer(path), Some(&complete), "{address}: {sent}");
+    }
+
+    // The same service behind a gateway says so, and is remembered. Every other service
+    // gets the schema as the tool gives it.
+    let settings = at(Provider::OpenAi, "https://kimi-relay.example/v1", Api::Chat);
+    let body = body(&settings);
+    let parameters = |sent: &Value| sent["tools"][0]["function"]["parameters"].clone();
+    let mut codec = Codec::new(&settings).unwrap();
+    let sent = codec.request(&settings, &body).unwrap().body;
+    assert_eq!(parameters(&sent), *as_given);
+    let refusal = "Invalid request: tools.function.parameters is not a valid moonshot flavored json schema, details: <At path 'properties.mode': type is not defined>";
+    let again = codec
+        .retry(&settings, &body, 400, refusal)
+        .unwrap()
+        .unwrap();
+    assert_eq!(parameters(&again.body), complete);
+    // Refused again, it is not sent the same way once more.
+    assert!(
+        codec
+            .retry(&settings, &body, 400, refusal)
+            .unwrap()
+            .is_none()
+    );
+    codec.remember();
+    let next = Codec::new(&settings)
+        .unwrap()
+        .request(&settings, &body)
+        .unwrap()
+        .body;
+    assert_eq!(parameters(&next), complete);
+}
+
+#[test]
+fn earlier_answers_are_labelled_for_the_models_that_read_the_label() {
+    let said = |text: &str| json!([{"type":"output_text","text":text}]);
+    let call =
+        json!({"id":"call-1","type":"function","function":{"name":"read_file","arguments":"{}"}});
+    let conversation = json!({
+        "messages":[
+            {"role":"user","content":"读 a.txt"},
+            {"role":"assistant","content":"先看看。","tool_calls":[call]},
+            {"role":"tool","tool_call_id":"call-1","content":"ok"},
+            {"role":"assistant","content":"读完了。"},
+            {"role":"user","content":"继续"},
+        ],
+        "stream":true,
+    });
+    let settings = |base: &str, model: &str| {
+        let mut settings = support::codec_settings(crate::inference::Api::Responses);
+        settings.provider = crate::domain::settings::Provider::OpenAi;
+        settings.base_url = base.into();
+        settings.model = model.into();
+        settings
+    };
+    let labels = |body: &Value| {
+        body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "message")
+            .map(|item| item["phase"].clone())
+            .collect::<Vec<_>>()
+    };
+    let official = "https://api.openai.com/v1";
+    let labelled = json!([null, "commentary", "final_answer", null]);
+    let plain = json!([null, null, null, null]);
+    for (base, model, expected) in [
+        (official, "gpt-5.4", &labelled),
+        ("https://eu.api.openai.com/v1", "gpt-5.3-codex", &labelled),
+        (
+            "https://fixture.openai.azure.com/openai/v1",
+            "gpt-5.6",
+            &labelled,
+        ),
+        // Models that give their messages no label, and a gateway that may not know it.
+        (official, "gpt-5.3", &plain),
+        (official, "gpt-5.2", &plain),
+        ("https://gateway.example/v1", "gpt-5.4", &plain),
+    ] {
+        let settings = settings(base, model);
+        let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+        let body = codec.request(&settings, &conversation).unwrap().body;
+        assert_eq!(json!(labels(&body)), *expected, "{base} {model}");
+    }
+
+    // The items of a round the model wrote itself go back with the labels it gave them.
+    let mut own = conversation;
+    own["_janus_history"] = json!([{"output":[{"janus_provider_output":[
+        {"type":"message","role":"assistant","content":said("先看看。"),"phase":"final_answer"},
+        {"type":"function_call","call_id":"call-1","name":"read_file","arguments":"{}"},
+    ]}]}]);
+    let settings = settings(official, "gpt-5.4");
+    let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+    let body = codec.request(&settings, &own).unwrap().body;
+    assert_eq!(
+        json!(labels(&body)),
+        json!([null, "final_answer", "final_answer", null])
+    );
+
+    // A service that does not know the label is asked again without any.
+    let refused = "Unknown parameter: 'input[1].phase'.";
+    let again = codec.retry(&settings, &own, 400, refused).unwrap().unwrap();
+    assert_eq!(json!(labels(&again.body)), plain);
 }

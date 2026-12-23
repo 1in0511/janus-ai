@@ -649,7 +649,8 @@ pub(super) async fn stream_round(
             reporter.progress(progress)
         },
     )
-    .await;
+    .await
+    .and_then(inference::Turn::whole);
     let streamed = streamed.into_inner();
     if refit
         && !streamed.is_empty()

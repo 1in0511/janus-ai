@@ -63,7 +63,7 @@ pub(crate) fn cache_lifetime(settings: &Settings) -> std::time::Duration {
     std::time::Duration::from_secs(minutes * 60)
 }
 /// The version in a name such as `gpt-5.6-mini` or `openai/gpt-6`.
-fn openai_version(model: &str) -> Option<(u32, u32)> {
+pub(crate) fn openai_version(model: &str) -> Option<(u32, u32)> {
     let name = model
         .rsplit('/')
         .next()
