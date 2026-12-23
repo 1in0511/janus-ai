@@ -649,6 +649,14 @@ fn a_refused_level_is_replaced_by_the_nearest_the_service_takes() {
             Some("high"),
         ),
         (
+            "gpt-5.5",
+            Xhigh,
+            Api::Chat,
+            "Invalid effort: unexpected `xhigh`, expected one of `low`, `medium`, `high`",
+            chat,
+            Some("high"),
+        ),
+        (
             "claude-opus-5-5",
             Xhigh,
             Api::Anthropic,
@@ -705,6 +713,109 @@ fn a_refused_level_is_replaced_by_the_nearest_the_service_takes() {
                 .is_none(),
             "{refusal}"
         );
+    }
+}
+
+#[test]
+fn a_service_that_names_no_level_it_takes_is_asked_for_each_that_is_left() {
+    for (model, first, then) in [
+        // From the highest down, and at last without the field.
+        (
+            "gpt-6-sol",
+            "max",
+            &["xhigh", "high", "medium", "low", ""][..],
+        ),
+        ("minimax-m4", "max", &["xhigh", "high", "medium", "low", ""]),
+        // The nearest first, the higher of two; never off, which is another choice.
+        ("gpt-5.5", "medium", &["high", "xhigh", "low", ""]),
+    ] {
+        let mut settings = configured(Provider::OpenAi, model, Effort::named(first).unwrap());
+        settings.base_url = "https://levels.example/v1".into();
+        set_protocol(&mut settings, Api::Chat);
+        let body = crate::inference::protocol::request_body(&settings, &[]);
+        let mut codec = crate::inference::codec::Codec::new(&settings).unwrap();
+        let mut wire = codec.request(&settings, &body).unwrap().body;
+        let mut asked = first;
+        for next in then {
+            assert_eq!(wire["reasoning_effort"], asked, "{model}");
+            let refusal = format!(
+                "litellm.UnsupportedParamsError: reasoning_effort='{asked}' is not supported by this model"
+            );
+            let again = codec.retry(&settings, &body, 400, &refusal).unwrap();
+            wire = again.expect(&refusal).body;
+            asked = next;
+        }
+        assert!(wire.get("reasoning_effort").is_none(), "{model} {wire}");
+    }
+    // As a whole request, whose answer is what the next one goes by.
+    let refusals: Vec<_> = ["max", "xhigh", "high", "medium"]
+        .iter()
+        .map(|level| format!(r#"{{"error":{{"message":"effort='{level}' is not supported by this model. Got model: fixture"}}}}"#))
+        .collect();
+    let answer =
+        r#"{"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}"#;
+    let replies = refusals
+        .iter()
+        .map(|refusal| ("400 Bad Request", "application/json", refusal.as_str()))
+        .chain([("200 OK", "application/json", answer); 2])
+        .collect();
+    let (mut settings, server) = scripted_service(replies);
+    settings.model = "gpt-6-sol".into();
+    settings.reasoning.insert("gpt-6-sol".into(), Effort::Max);
+    set_protocol(&mut settings, Api::Chat);
+    let question = [Message::text(Role::User, "question")];
+    for _ in 0..2 {
+        run_request(stream_chat(&settings, &question, |_| {}, |_| {})).unwrap();
+    }
+    let levels: Vec<String> = server
+        .join()
+        .unwrap()
+        .iter()
+        .map(|request| {
+            let body: Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            body["reasoning_effort"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(levels, ["max", "xhigh", "high", "medium", "low", "low"]);
+}
+
+#[test]
+fn a_refused_level_takes_no_other_out_of_the_menu() {
+    let refusal = r#"{"error":{"message":"Unsupported value: 'low' is not supported with the 'gpt-5.5' model. Supported values are: 'medium', 'high', and 'xhigh'.","param":"reasoning_effort"}}"#;
+    let answer =
+        r#"{"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}"#;
+    let (mut settings, server) = scripted_service(vec![
+        ("400 Bad Request", "application/json", refusal),
+        ("200 OK", "application/json", answer),
+        ("200 OK", "application/json", answer),
+    ]);
+    settings.model = "gpt-5.5".into();
+    settings.known_models = vec!["gpt-5.5".into()];
+    settings.reasoning.insert("gpt-5.5".into(), Effort::Low);
+    set_protocol(&mut settings, Api::Chat);
+    let offered = |settings: &Settings| {
+        let menu = settings.model_reasoning("gpt-5.5").unwrap().levels;
+        // Short side requests, as for a title, choose from the same.
+        let side = ReasoningProfile::for_service(settings).unwrap().levels;
+        assert_eq!(menu, side);
+        menu
+    };
+    let before = offered(&settings);
+    assert!(
+        before.contains(&Effort::Off) && before.contains(&Effort::High),
+        "{before:?}"
+    );
+    let question = [Message::text(Role::User, "question")];
+    run_request(stream_chat(&settings, &question, |_| {}, |_| {})).unwrap();
+    assert_eq!(offered(&settings), before);
+    // Another is sent as it is chosen.
+    settings.reasoning.insert("gpt-5.5".into(), Effort::High);
+    run_request(stream_chat(&settings, &question, |_| {}, |_| {})).unwrap();
+    let requests = server.join().unwrap();
+    for (request, level) in requests.iter().zip(["low", "medium", "high"]) {
+        let level = format!(r#""reasoning_effort":"{level}""#);
+        assert!(request.contains(&level), "{request}");
     }
 }
 

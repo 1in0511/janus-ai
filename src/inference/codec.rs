@@ -50,14 +50,14 @@ impl Codec {
         let refused = refusals()
             .lock()
             .ok()
-            .and_then(|refusals| refusals.get(&session_key).copied())
+            .and_then(|refusals| refusals.get(&session_key).cloned())
             .unwrap_or_default();
         refused.heed(&mut connection);
         Ok(Self {
             api,
             retried: false,
-            refused,
             unbound: refused.bound > 1,
+            refused,
             sent: Sent::default(),
             state: Value::Null,
             framing: Framing::Sse,
@@ -323,6 +323,9 @@ impl Codec {
         // A summary, which needs none, is asked for next.
         let updates =
             self.sent.updates && ["display", "beta"].iter().any(|word| detail.contains(word));
+        let level = self.other_level(status, &detail);
+        let mut levels = self.refused.levels.clone();
+        levels.extend(level.and(self.sent.level));
         // OpenAI streams o3 and the GPT-5 models, and summarizes their thinking, only for
         // verified organizations, and refuses the request otherwise; the same request
         // without what was refused is answered.
@@ -356,7 +359,8 @@ impl Codec {
                 || self.sent.key && CACHE_KEYS.iter().any(|field| refuses_field(&detail, field)),
             // A service that will not have an answer back without the thinking behind it.
             bare: self.refused.bare || self.sent.bare && asks_for(&detail, "reasoning_content"),
-            level: self.other_level(status, &detail).or(self.refused.level),
+            level: level.or(self.refused.level),
+            levels,
             eager: self.refused.eager
                 || self.sent.eager
                     && ["eager_input_streaming", "tool_stream"]
@@ -374,7 +378,7 @@ impl Codec {
         };
         if matches!(status, 400 | 402 | 413 | 422) && refused != self.refused {
             self.refused = refused;
-            refused.heed(&mut self.connection);
+            self.refused.heed(&mut self.connection);
             self.unbound |= bound;
             return self.request(settings, body).map(Some);
         }
@@ -400,7 +404,7 @@ impl Codec {
     }
     /// What to ask for in place of the thinking level a refusal is about: the nearest of
     /// the levels it names, or else of the others the model is offered. A service that
-    /// does not know the field is no longer sent one.
+    /// does not know the field, or refused every level, is no longer sent one.
     fn other_level(&self, status: u16, detail: &str) -> Option<Level> {
         let asked = self.sent.level?;
         // A model that takes tools while it thinks only in OpenAI's other format minds
@@ -429,11 +433,12 @@ impl Codec {
         if named.is_empty() {
             return Some(Level::Unknown);
         }
+        if !named.contains(&asked) {
+            return None;
+        }
         let mut others = native::reasoning::profile(&self.connection)?.levels;
-        others.retain(|level| *level != asked);
-        named
-            .contains(&asked)
-            .then(|| asked.nearest(&others).map(Level::Of))?
+        others.retain(|level| *level != asked && !self.refused.levels.contains(level));
+        Some(asked.nearest(&others).map_or(Level::Unknown, Level::Of))
     }
     /// Whether tool arguments come as the model writes them, without the check that they are
     /// JSON which Anthropic's service otherwise makes.
@@ -453,7 +458,7 @@ impl Codec {
             }
             cache.insert(self.session_key.clone(), self.api);
         }
-        let mut refused = self.refused;
+        let mut refused = self.refused.clone();
         let taken = self
             .binding
             .as_ref()
@@ -590,7 +595,7 @@ pub(crate) fn provider_profile(
 }
 
 /// What a service refused for a model and account.
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct Refused {
     stream: bool,
     summary: bool,
@@ -613,6 +618,8 @@ struct Refused {
     bare: bool,
     /// The thinking level, and what to ask for in its place.
     level: Option<Level>,
+    /// The levels refused so far.
+    levels: Vec<ReasoningEffort>,
     /// Tool arguments as they are written.
     eager: bool,
     /// A tool whose schema leaves out what Moonshot's service insists on.
@@ -636,7 +643,7 @@ enum Level {
 
 impl Refused {
     /// Makes a connection ask for what its service takes.
-    fn heed(self, connection: &mut ModelService) {
+    fn heed(&self, connection: &mut ModelService) {
         connection.short_output = self.output;
         if self.longest {
             connection.most_output = None;
@@ -644,15 +651,17 @@ impl Refused {
         connection.wants_thinking = self.bare;
         connection.whole_arguments = self.eager;
         connection.checks_schemas = self.schemas;
-        if let Some(level) = self.level
-            && let Some(mut profile) = native::reasoning::profile(connection)
-        {
-            profile.levels = match level {
-                Level::Of(level) => vec![level],
-                Level::Unknown => Vec::new(),
-            };
-            let model = connection.model.clone();
-            connection.reasoning_profiles.insert(model, profile);
+        match self.level {
+            Some(Level::Of(level)) => connection.taken_level = Some(level),
+            // None is offered either.
+            Some(Level::Unknown) => {
+                if let Some(mut profile) = native::reasoning::profile(connection) {
+                    profile.levels.clear();
+                    let model = connection.model.clone();
+                    connection.reasoning_profiles.insert(model, profile);
+                }
+            }
+            None => {}
         }
     }
 }
@@ -706,6 +715,8 @@ fn levels_taken(detail: &str) -> Vec<ReasoningEffort> {
     LISTING
         .iter()
         .flat_map(|listing| detail.match_indices(listing))
+        // Not the level it calls unexpected.
+        .filter(|(at, _)| !detail[..*at].ends_with("un"))
         .map(|(at, listing)| {
             let list = &detail[at + listing.len()..];
             let end = list.find(['.', '\n', '。']).unwrap_or(list.len());

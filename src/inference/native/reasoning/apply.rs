@@ -9,14 +9,13 @@ use serde_json::{Value, json};
 /// models send nothing until they answer unless a summary is asked for, which needs a
 /// verified organization.
 pub(crate) fn thinks_quietly(settings: &Settings, api: Api) -> bool {
-    let Some(profile) = super::profile(settings) else {
-        return false;
-    };
-    matches!(
-        profile.kind,
-        ReasoningKind::OpenAi | ReasoningKind::OpenRouter
-    ) && matches!(api, Api::Chat | Api::Responses)
-        && profile.select(settings.reasoning.get(&settings.model).copied()) != ReasoningEffort::Off
+    matches!(api, Api::Chat | Api::Responses)
+        && super::chosen(settings).is_some_and(|(profile, effort)| {
+            matches!(
+                profile.kind,
+                ReasoningKind::OpenAi | ReasoningKind::OpenRouter
+            ) && effort != ReasoningEffort::Off
+        })
 }
 
 /// Whether to ask for thinking between tool calls, which Anthropic's models that take a
@@ -24,10 +23,8 @@ pub(crate) fn thinks_quietly(settings: &Settings, api: Api) -> bool {
 pub(crate) fn interleaves(settings: &Settings) -> bool {
     reqwest::Url::parse(&settings.base_url)
         .is_ok_and(|url| url.host_str() == Some("api.anthropic.com"))
-        && super::profile(settings).is_some_and(|profile| {
-            profile.kind == ReasoningKind::AnthropicBudget
-                && profile.select(settings.reasoning.get(&settings.model).copied())
-                    != ReasoningEffort::Off
+        && super::chosen(settings).is_some_and(|(profile, effort)| {
+            profile.kind == ReasoningKind::AnthropicBudget && effort != ReasoningEffort::Off
         })
 }
 
@@ -85,10 +82,9 @@ pub(crate) fn requested_output(settings: &Settings) -> Option<u32> {
 
 pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
     use ReasoningKind::*;
-    let Some(profile) = super::profile(settings) else {
+    let Some((profile, effort)) = super::chosen(settings) else {
         return;
     };
-    let effort = profile.select(settings.reasoning.get(&settings.model).copied());
     // Claude with a thinking budget refuses a tool round whose answer does not begin
     // with its signed thinking, which a round written at another service lost.
     let off = effort == ReasoningEffort::Off
@@ -246,16 +242,14 @@ fn template_kwargs(settings: &Settings, api: Api) -> bool {
 }
 
 pub(crate) fn validate(settings: &Settings) -> Result<(), String> {
-    if let Some(profile) = super::profile(settings) {
-        let effort = profile.select(settings.reasoning.get(&settings.model).copied());
-        if profile.kind == ReasoningKind::AnthropicBudget
-            && effort != ReasoningEffort::Off
-            && settings.limit().is_some_and(|tokens| tokens < 2048)
-        {
-            return Err(
-                t!("此模型开启思考需要至少 2048 个输出 token，请调高输出上限或关闭思考", "Turning on thinking for this model needs at least 2048 output tokens; raise the output limit or turn thinking off").into(),
-            );
-        }
+    if let Some((profile, effort)) = super::chosen(settings)
+        && profile.kind == ReasoningKind::AnthropicBudget
+        && effort != ReasoningEffort::Off
+        && settings.limit().is_some_and(|tokens| tokens < 2048)
+    {
+        return Err(
+            t!("此模型开启思考需要至少 2048 个输出 token，请调高输出上限或关闭思考", "Turning on thinking for this model needs at least 2048 output tokens; raise the output limit or turn thinking off").into(),
+        );
     }
     Ok(())
 }

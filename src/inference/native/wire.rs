@@ -790,10 +790,8 @@ fn stream_arguments(service: &ModelService, api: Api, body: &mut Value) {
 fn wants_thinking(service: &ModelService) -> bool {
     service.wants_thinking
         || matches!(service.provider, Provider::DeepSeek | Provider::Moonshot)
-            && reasoning::profile(service).is_some_and(|profile| {
-                let level = service.reasoning.get(&service.model).copied();
-                profile.select(level) != reasoning::ReasoningEffort::Off
-            })
+            && reasoning::chosen(service)
+                .is_some_and(|(_, level)| level != reasoning::ReasoningEffort::Off)
 }
 
 /// Whether the service takes PDFs as they are; for the others Janus sends their text.
