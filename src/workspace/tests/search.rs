@@ -619,6 +619,16 @@ fn a_pattern_may_span_lines() {
     assert_eq!(paths(&found), ["unix.rs", "windows.rs"], "{found}");
     assert_eq!(found["matches"][0]["text"], "struct A {\n    id: u8,");
     assert_eq!(found["matches"][1]["text"], "struct C {\n    id: u8,");
+    // Where such a match ends is said, as the lines after it are not numbered.
+    let around = get(json!({"pattern":r"struct \w+ \{[^}]*\}","multiline":true,"context_lines":1}));
+    let place = |at: usize| {
+        let entry = &around["matches"][at];
+        (entry["line"].clone(), entry["end_line"].clone())
+    };
+    assert_eq!(place(0), (json!(1), json!(4)), "{around}");
+    assert_eq!(place(1), (json!(5), json!(7)), "{around}");
+    let within = get(json!({"pattern":"id: u8","multiline":true}));
+    assert!(within["matches"][0].get("end_line").is_none(), "{within}");
     let any = get(json!({"pattern":r"struct B.*name","multiline":true}));
     assert_eq!(any["matches"][0]["line"], 5, "{any}");
     // One with a line break in it can only be meant so, as plain text too.
