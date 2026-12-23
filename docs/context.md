@@ -124,24 +124,41 @@ it replaces, a path or the name of a function, still in the frame?
 - **whole**: the share of the calls quoting something from earlier rounds that have all of
   it in view. For the others the model has to call `recall` or read the file again.
 
-With a window of 200,000 tokens, at two of the usual prices, a cached token at a twentieth of a
-new one and new ones at 1.25 times the plain price, and a cached token at a tenth:
+The other usual way to keep a long conversation within the window is to let the model write a
+summary of it and to go on from that. The second column of each window is that way: once a
+request would take more than 85% of the window, a call sums everything up in 2,500 tokens,
+paid at five times the price of input, and the conversation goes on from what the user said
+and the summary.
 
-| | cost 1/20 | cost 1/10 | whole |
-| --- | ---: | ---: | ---: |
-| One task | 101 | 100 | 99.4–99.8 |
-| One task in six requests | 99 | 94 | 98.2–99.3 |
-| the same, with a pause before each request | 78 | 76 | 97.4 |
-| Five tasks in one request | 75 | 64 | 99.3–99.4 |
-| Five tasks in one chat | 63 | 48 | 99.2–99.4 |
-| the same, with pauses | 44 | 42 | 99.1–99.4 |
-| Forty questions, then a task | 88 | 75 | 98.9–99.4 |
-| the same, with pauses | 53 | 54 | 99.3–99.7 |
+A cached token costs a tenth of a new one here. Each cell is the **cost** and what is still
+**whole**, both in percent:
 
-A single task is short enough that nothing has to go, and a fold that does not pay itself back
-before the task ends costs about one percent. The longer the chat, the more it saves.
+| | 200K: Janus | summaries | 64K: Janus | summaries | 32K: Janus | summaries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| One task | 99 · 99.5 | 100 · 100 | 99 · 99.4 | 94 · 98.0 | 82 · 95.1 | 80 · 87.7 |
+| One task in six requests | 91 · 98.3 | 100 · 100 | 91 · 98.1 | 93 · 97.9 | 73 · 92.6 | 79 · 87.2 |
+| the same, with a pause before each request | 73 · 96.6 | 100 · 100 | 73 · 96.5 | 94 · 97.9 | 58 · 92.1 | 75 · 87.2 |
+| Five tasks in one request | 59 · 99.5 | 83 · 98.6 | 52 · 99.0 | 40 · 92.0 | 30 · 91.7 | 32 · 79.7 |
+| Five tasks in one chat | 49 · 99.5 | 83 · 98.6 | 45 · 99.2 | 40 · 92.7 | 30 · 93.8 | 31 · 81.9 |
+| the same, with pauses | 41 · 99.5 | 84 · 98.6 | 39 · 99.1 | 39 · 92.7 | 27 · 93.6 | 30 · 81.9 |
+| Forty questions, then a task | 75 · 99.3 | 100 · 100 | 73 · 98.8 | 79 · 88.2 | 56 · 92.3 | 64 · 79.4 |
+| the same, with pauses | 54 · 99.4 | 100 · 100 | 49 · 99.2 | 92 · 88.2 | 42 · 92.4 | 71 · 79.4 |
 
-These numbers are from every fourth run.
+- A single task is short enough that nothing has to go. The longer the chat, the more Janus
+  saves, and what the model quotes stays in view.
+- On a window that fills up, a summary can cost less, because it throws everything out at once.
+  Then one call in thirteen misses what it quotes instead of one in a hundred, and what it
+  does to find that again is not in the cost. A summary may name some of it; it counts as holding
+  nothing word for word.
+- With a cached token at a twentieth and new ones at 1.25 times the plain price, the first
+  column reads 101, 98, 75, 71, 62, 44, 87 and 53.
+
+## Seeing it
+
+The meter beside the message field, `21.3K / 200K`, opens a panel that says what the last
+call held: the descriptions of the tools, earlier requests, how many steps are folded into a
+line and how many are there in full, and how much of it the service read from its cache. **See
+what was sent** lists the messages of that call word for word.
 
 ## Limits
 
