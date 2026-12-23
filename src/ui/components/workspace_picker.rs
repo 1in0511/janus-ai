@@ -65,7 +65,8 @@ pub(crate) fn show(
         )
         .size()
         .x;
-    let width = (18. + ui.spacing().icon_spacing + label_width).clamp(32., 160.);
+    // With two points to spare: cut to the very width, a name can lose its end.
+    let width = (18. + ui.spacing().icon_spacing + label_width + 2.).clamp(32., 180.);
     let response = ui.add_sized(
         [width, 32.],
         egui::Button::image_and_text(image, label)

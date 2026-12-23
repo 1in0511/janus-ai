@@ -66,6 +66,15 @@ pub(super) fn show(
     });
 }
 
+fn focus_key_id() -> egui::Id {
+    egui::Id::new("focus-service-key")
+}
+
+/// Puts the caret in the field of the API key when the page is next drawn.
+pub(crate) fn focus_service_key(context: &egui::Context) {
+    context.data_mut(|data| data.insert_temp(focus_key_id(), true));
+}
+
 fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, action: &mut Action) {
     ui.add_space(12.);
     let previous_provider = draft.provider;
@@ -118,12 +127,16 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
             );
         }
     });
-    let key_edited = atoms::text_input(
+    let key = atoms::text_field(
         ui,
         &mut draft.api_key,
         t!("输入 API Key", "Enter API key"),
         true,
     );
+    if ui.data_mut(|data| data.remove_temp::<bool>(focus_key_id())) == Some(true) {
+        key.request_focus();
+    }
+    let key_edited = key.changed();
     action.edited |= key_edited;
     // A key pasted before any address is for the provider's own, which the field only
     // hinted at.

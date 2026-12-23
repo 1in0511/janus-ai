@@ -145,11 +145,7 @@ impl JanusApp {
             self.show_toast(error, true);
             return false;
         }
-        let settings = &self.state.settings;
-        if !settings
-            .services()
-            .any(|service| settings.service_available(service))
-        {
+        if self.needs_service() {
             self.open_service_settings();
             self.show_toast(
                 t!(
@@ -161,7 +157,8 @@ impl JanusApp {
             return false;
         }
         let id = index.map(|index| self.state.chats[index].id);
-        if settings.selected_model().trim().is_empty() || self.next_route(id).is_none() {
+        let chosen = self.state.settings.selected_model().trim();
+        if chosen.is_empty() || self.next_route(id).is_none() {
             self.model_menu_requested = true;
             return false;
         }

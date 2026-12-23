@@ -6,6 +6,7 @@ mod data;
 mod general;
 mod prompts;
 mod services;
+pub(crate) use services::focus_service_key;
 
 use crate::{
     domain::Settings,

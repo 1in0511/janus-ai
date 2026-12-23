@@ -352,10 +352,6 @@ impl JanusApp {
                 )
                 .show(context, |ui| {
                     if empty {
-                        let needs_service = self.needs_service();
-                        let has_workspace = self
-                            .current_index()
-                            .is_some_and(|index| self.state.chats[index].workspace.is_some());
                         // A key the user keeps for a provider comes before a local model.
                         let offer = self
                             .environment_key
@@ -365,10 +361,47 @@ impl JanusApp {
                             .or(self
                                 .local_server
                                 .map(|(server, models)| welcome::Offer::Local(server, models)));
-                        match welcome::show(ui, needs_service, offer, has_workspace, |ui| {
-                            self.composer(ui)
-                        }) {
-                            Some(welcome::Action::AddService) => self.open_service_settings(),
+                        // None while the history could not be read.
+                        let index = self.current_index();
+                        let recent = index
+                            .map(|index| self.recent_workspaces(index))
+                            .unwrap_or_default();
+                        let chat = index.map(|index| &self.state.chats[index]);
+                        let folder = chat.and_then(|chat| chat.workspace.as_deref());
+                        let start = if self.needs_service() {
+                            welcome::Start::Service(offer)
+                        } else if let Some(folder) = folder {
+                            if chat.is_some_and(|chat| chat.draft.trim().is_empty()) {
+                                let code = holds_code(ui.ctx(), folder);
+                                welcome::Start::Task { code }
+                            } else {
+                                welcome::Start::Nothing
+                            }
+                        } else {
+                            welcome::Start::Folder(&recent)
+                        };
+                        match welcome::show(ui, start, |ui| self.composer(ui)) {
+                            Some(welcome::Action::AddService(None)) => self.open_service_settings(),
+                            Some(welcome::Action::AddService(Some(provider))) => {
+                                self.add_service_of(ui.ctx(), provider)
+                            }
+                            Some(welcome::Action::ChooseFolder) => {
+                                self.choose_workspace();
+                                context.request_repaint();
+                            }
+                            Some(welcome::Action::OpenFolder(folder)) => {
+                                self.change_workspace(Some(&folder));
+                                context.request_repaint();
+                            }
+                            Some(welcome::Action::Ask(text)) => {
+                                if let Some(index) = index {
+                                    let chat = &mut self.state.chats[index];
+                                    chat.draft = text.into();
+                                    chat.touch();
+                                    self.dirty = true;
+                                    self.focus_input = true;
+                                }
+                            }
                             Some(welcome::Action::UseLocalServer(server)) => {
                                 self.use_local_server(server)
                             }
@@ -413,6 +446,34 @@ impl JanusApp {
             context.request_repaint_after(Duration::from_secs(1));
         }
     }
+}
+
+/// Whether `folder` looks like a project of source code: what makes it one at its top.
+/// Looked up once for each folder, as one on a network share that is gone takes seconds.
+fn holds_code(context: &egui::Context, folder: &std::path::Path) -> bool {
+    const SIGNS: [&str; 14] = [
+        ".git",
+        "src",
+        "Cargo.toml",
+        "package.json",
+        "pyproject.toml",
+        "setup.py",
+        "requirements.txt",
+        "go.mod",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "CMakeLists.txt",
+        "Makefile",
+        "composer.json",
+    ];
+    let id = egui::Id::new("workspace-holds-code").with(folder);
+    if let Some(known) = context.data(|data| data.get_temp(id)) {
+        return known;
+    }
+    let found = SIGNS.iter().any(|name| folder.join(name).exists());
+    context.data_mut(|data| data.insert_temp(id, found));
+    found
 }
 
 impl JanusApp {

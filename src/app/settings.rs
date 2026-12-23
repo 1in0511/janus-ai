@@ -94,6 +94,35 @@ impl JanusApp {
         self.services_tab = true;
     }
 
+    /// The settings of a new service of `provider`, ready for its key to be pasted.
+    pub(super) fn add_service_of(
+        &mut self,
+        context: &egui::Context,
+        provider: crate::domain::settings::Provider,
+    ) {
+        self.open_service_settings();
+        let draft = &mut self.settings_draft;
+        // One of the provider's that still lacks its key is gone on with, and a service
+        // nothing was entered for yet becomes it.
+        let begun = draft
+            .services()
+            .find(|service| service.provider == provider && service.api_key.trim().is_empty())
+            .map(|service| service.id);
+        if let Some(id) = begun {
+            draft.switch_service(id);
+        } else if draft.connection.configured() {
+            draft.add_service();
+        }
+        let previous = std::mem::replace(&mut draft.provider, provider);
+        if previous != provider || draft.base_url.trim().is_empty() {
+            draft.connection.provider_changed(previous);
+        }
+        draft.name = provider.label().into();
+        draft.enabled = true;
+        self.settings_changed_at = Some(Instant::now());
+        crate::ui::pages::settings::focus_service_key(context);
+    }
+
     pub(super) fn close_preferences(&mut self) {
         if self.page == Page::Chat {
             return;
@@ -155,7 +184,7 @@ impl JanusApp {
         let settings = &self.state.settings;
         !settings
             .services()
-            .any(|service| settings.service_available(service))
+            .any(|service| settings.service_available(service) && !service.lacks_key())
     }
 
     /// Sets up the local model server the first start found, in the empty service if
