@@ -294,7 +294,7 @@ fn a_call_to_the_model_has_a_line_only_while_it_is_waited_for_or_when_it_failed(
     assert_eq!(shown("", vec![waiting.clone()]), 1);
     // Once it says or does something, that is what the reader sees.
     assert_eq!(shown("I will read", vec![waiting.clone()]), 0);
-    assert_eq!(shown("", vec![waiting.clone(), read.clone()]), 1);
+    assert_eq!(shown("", vec![waiting, read]), 1);
     assert_eq!(
         shown("", vec![model(StepStatus::Completed, "模型已完成回复")]),
         0
