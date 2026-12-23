@@ -42,6 +42,9 @@ pub(crate) struct ModelService {
     pub whole_arguments: bool,
     /// Set once the service refused the schema of a tool for what Moonshot's insists on.
     pub checks_schemas: bool,
+    /// The thinking level the service takes, once it refused the one chosen. What can be
+    /// chosen stays.
+    pub taken_level: Option<ReasoningEffort>,
     pub reasoning: BTreeMap<String, ReasoningEffort>,
     pub reasoning_profiles: BTreeMap<String, ReasoningProfile>,
 }
@@ -79,6 +82,7 @@ impl From<&crate::domain::settings::ModelService> for ModelService {
             wants_thinking: false,
             whole_arguments: false,
             checks_schemas: false,
+            taken_level: None,
             reasoning: source
                 .reasoning
                 .get_key_value(&source.model)

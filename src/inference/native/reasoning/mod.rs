@@ -33,17 +33,26 @@ pub(crate) fn profile(service: &ModelService) -> Option<ReasoningProfile> {
 }
 pub(crate) use catalog::{catalog, present};
 
+/// How the model thinks and the level a request asks for: the one chosen, or what the
+/// service takes in its place.
+pub(crate) fn chosen(service: &ModelService) -> Option<(ReasoningProfile, ReasoningEffort)> {
+    let profile = profile(service)?;
+    let level = service
+        .taken_level
+        .unwrap_or_else(|| profile.select(service.reasoning.get(&service.model).copied()));
+    Some((profile, level))
+}
+
 /// The output limit to ask for in Anthropic's format, which has to say one, where the user
 /// set none. A reply that reaches it is cut off, and thinking counts toward it: it is as
 /// long as the model is known to write, or else leaves room to think and then to answer,
 /// within a quarter of the window where its length is known.
 pub(crate) fn longest_reply(service: &ModelService) -> u32 {
-    let profile = profile(service);
-    let level = profile.as_ref().map(|profile| {
-        let level = service.reasoning.get(&service.model).copied();
-        (profile, profile.select(level))
-    });
-    longest_reply_at(service, level)
+    let chosen = chosen(service);
+    longest_reply_at(
+        service,
+        chosen.as_ref().map(|(profile, level)| (profile, *level)),
+    )
 }
 
 fn longest_reply_at(

@@ -368,7 +368,8 @@ async fn attempt_turn(
         progress(TurnProgress::Requesting);
         response = super::transport::send_wire(&http, settings, &codec, wire).await?;
         // A service may refuse one thing after another, such as streaming a model and
-        // then summarizing its thinking; each is left out once.
+        // then summarizing its thinking, or each level of thinking down to the one it
+        // takes; each is left out once.
         let mut resent = 1;
         while !response.status().is_success() {
             let second = response.status().as_u16();
@@ -384,7 +385,7 @@ async fn attempt_turn(
                 .numbered(first_id));
             }
             let refusal = super::errors::refusal(response, &Secrets::of(settings)).await;
-            if resent < 3
+            if resent < 6
                 && let Some(wire) = codec.retry(settings, &body, second, &refusal.message)?
             {
                 resent += 1;
