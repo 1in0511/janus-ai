@@ -1,7 +1,7 @@
 [
   {
     "name": "ask_user",
-    "description": "Ask 1-4 structured questions and wait for the user's explicit reply before continuing dependent work. Each question has a unique id and question text, optional options (up to 6), and multiple=true for multiple selections. Free text is always available. Never fabricate or auto-submit answers. skipped=true means the user declined to answer.",
+    "description": "Ask the user 1 to 4 questions and wait for the answers. Each has an id of its own and may offer up to 6 options, several of which can be chosen with multiple: true; the user can always write an answer instead. skipped: true means they did not want to answer: never make an answer up.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -66,7 +66,7 @@
   },
   {
     "name": "delete_file",
-    "description": "Delete one file or symbolic link in the workspace. Does not delete directories or follow a final symbolic link. Only delete files requested by the user or required by their task.",
+    "description": "Delete one file or symbolic link (the link, not what it leads to) in the workspace. Only delete what the user asked for or the task needs.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -99,7 +99,7 @@
   },
   {
     "name": "delete_directory",
-    "description": "Delete a workspace directory. Empty directories only unless recursive is explicitly true. Cannot delete the workspace root. Recursive deletion removes its contents; use only when requested or necessary.",
+    "description": "Delete a directory in the workspace: an empty one, or with recursive: true everything in it. Only delete what the user asked for or the task needs.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -135,7 +135,7 @@
   },
   {
     "name": "write_file",
-    "description": "Create or replace a UTF-8 file (at most 1 MiB). Read existing files first. Missing parent directories are created. A file with CRLF line endings keeps them unless line_endings is 'lf', and one with a UTF-8 byte order mark keeps it. PDF, Word, Excel, PowerPoint and binary files are not replaced with text. With append true, content is added to the end of the file instead (or starts it): write a long file in parts this way, a few hundred lines a call, so no reply runs past the model's output limit.",
+    "description": "Create or replace a UTF-8 text file (at most 1 MiB); missing folders are created. Read an existing file first, and use edit_file to change part of it. Write a long file in parts of a few hundred lines, so that no reply reaches the model's output limit: append: true adds content to the end. A file with CRLF line endings keeps them unless line_endings is 'lf'.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -308,7 +308,7 @@
   },
   {
     "name": "move_path",
-    "description": "Move or rename a file, link, or directory within the workspace. The destination must not exist. Moving a symbolic link moves the link itself.",
+    "description": "Move or rename a file, link or directory within the workspace. destination is the new path itself and must not exist; ending in /, it is the folder to move into.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -345,7 +345,7 @@
   },
   {
     "name": "copy_file",
-    "description": "Copy a regular file (up to 64 MiB) within the workspace, preserving permissions. Destination must not exist. Use run_command for copying directories.",
+    "description": "Copy a file (up to 64 MiB) within the workspace. destination is the new path itself and must not exist; ending in /, it is the folder to copy into. Copy directories with run_command.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -374,7 +374,7 @@
   },
   {
     "name": "run_command",
-    "description": "Run a non-interactive {shell} command in the workspace OS filesystem sandbox. Supports pipelines, builds, tests, git, and network clients. working_directory is relative to the workspace (default '.'). Commands find the user's installed tools on PATH and commit as the user, but get a private HOME, and personal files outside the workspace are denied. TMPDIR is emptied after every call and /tmp may not be writable: keep files a later call needs in the workspace. The repository's .git/config and .git/hooks are read-only, so set one-off git options with git -c name=value instead of git config. Streams stdout/stderr and captures at most 64 KiB per stream: when there is more, the first 16 KiB and the end are kept with a note of how much was left out between them. timeout_ms defaults to 120000 (2 minutes); raise it, up to 600000, for long installs, builds or test suites. Kills the process group on timeout or stop. No background sessions survive a call. Use start_process for development servers; never detach them with nohup, setsid, '&', or start_new_session. Never claim tests passed unless exit_code is zero.",
+    "description": "Run a non-interactive {shell} command in the workspace OS filesystem sandbox. Each call starts anew in the workspace, or in working_directory, a path within it. The user's tools are on PATH, git commits as the user and the network works unless the user turned it off, but HOME is private and personal files outside the workspace are denied. Keep files a later call needs in the workspace: TMPDIR is emptied after every call, and /tmp may not be writable. .git/config and .git/hooks are read-only: use git -c name=value. timeout_ms is 120000 by default; raise it, up to 600000, for long installs, builds or tests. Everything a command started ends with it: use start_process for servers, never nohup, setsid or '&'. Long output comes back as its start and end. Never say that tests passed unless exit_code is 0.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -446,7 +446,7 @@
   },
   {
     "name": "start_process",
-    "description": "Start a persistent foreground {shell} process in this conversation's workspace sandbox, with piped stdin/stdout/stderr (not a PTY). It survives model replies and tool calls, but stops when Janus exits or restarts. Use for dev servers or interactive line-based programs. Bind servers to 127.0.0.1; only loopback listeners are allowed. Do not daemonize, use nohup/setsid/start_new_session, or append '&'. Up to 8 active sessions per conversation.",
+    "description": "Start a {shell} command that goes on in the background of this conversation, such as a development server or a program that reads lines from stdin. It runs until it ends, stop_process stops it or Janus quits, up to 8 at a time; read_process_output reads what it prints. Bind servers to 127.0.0.1. It has pipes, not a terminal. Leave it in the foreground of its shell: no '&', nohup or setsid.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -516,7 +516,7 @@
   },
   {
     "name": "read_process_output",
-    "description": "Read a persistent process's output and status. Pass the previous cursor for only newer output; omit it for all retained output. wait_ms can wait up to 10000 ms for new output. At most 64 KiB is retained: past that, its first 8 KiB (where servers print their address) is kept with the newest output and a note of how much was left out between them, and truncated says output before the cursor's next read was lost.",
+    "description": "Read what a process started with start_process printed, and its status. Pass the last result's cursor for only what is newer, and wait_ms (up to 10000) to wait for it. Of long output the start and the newest part are kept.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -588,7 +588,7 @@
   },
   {
     "name": "send_process_input",
-    "description": "Send text to a running process's stdin. Include a newline for line-based input. Set close_stdin to send EOF. This is a pipe, not a terminal; use stop_process to terminate the process group.",
+    "description": "Send text to the stdin of a process started with start_process. End a line with a newline; close_stdin: true ends the input. It is a pipe, so control characters such as Ctrl-C do nothing: use stop_process.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -657,7 +657,7 @@
   },
   {
     "name": "stop_process",
-    "description": "Stop one persistent process and its process group. Does not stop other sessions in this conversation.",
+    "description": "Stop a process started with start_process, and everything it started.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -720,7 +720,7 @@
   },
   {
     "name": "list_processes",
-    "description": "List this conversation's persistent processes, including session IDs, commands, statuses, and current output cursors. Use read_process_output to retrieve logs. Sessions are not shared across conversations or workspaces.",
+    "description": "List this conversation's processes: session ids, commands, statuses and output cursors.",
     "parameters": {
       "additionalProperties": false,
       "required": [],
@@ -817,7 +817,7 @@
   },
   {
     "name": "read_file",
-    "description": "Read text with line numbers (UTF-8; GBK, Big5, Shift-JIS, EUC-KR and UTF-16 files are decoded and say so). Returns up to 2000 lines or 64 KiB from start_line on, fewer with line_count, and next_page_arguments when there is more. A line over 8 KiB is shown in part; line_offset goes on within start_line. Files may be up to 50 MiB (over 1 MiB they can be read but not edited). Jupyter notebooks (.ipynb) are shown as their JSON with picture data and very long outputs left out. line_endings: 'crlf' marks Windows line endings, which the lines are shown without. Documents (up to 50 MiB) are read as their text: PDFs with [Page n] lines between pages; Word, Excel and PowerPoint files (old .doc/.xls/.ppt too), OpenDocument, EPUB and RTF, with workbooks as comma-separated rows numbered as in Excel; e-mail (.eml, .msg) with the text of its attached files; ZIP, tar and gzip archives as the list of their files and the text of each, with no need to unpack them.",
+    "description": "Read a file's text with line numbers, from start_line on up to 2000 lines, or fewer with line_count; when there is more, next_page_arguments are those of the next call. PDF, Word, Excel, PowerPoint, OpenDocument, EPUB, RTF and e-mail files, Jupyter notebooks and ZIP, tar or gzip archives (up to 50 MiB) are read as text too, with nothing to convert or unpack, as is text in GBK, Big5, Shift-JIS, EUC-KR or UTF-16. A line over 8 KiB is shown in part; line_offset goes on within start_line.",
     "parameters": {
       "additionalProperties": false,
       "required": [
@@ -862,7 +862,7 @@
   },
   {
     "name": "view_image",
-    "description": "Look at an image file in the workspace: PNG, JPEG, WebP, BMP or TIFF, up to 20 MiB. The picture follows in the next message, scaled down to at most 1568 pixels on its longer side. Use it to check charts, screenshots and other images you or the user made.",
+    "description": "Look at a picture in the workspace (PNG, JPEG, WebP, BMP or TIFF, up to 20 MiB), such as a chart or screenshot you made. It follows in the next message, at most 1568 pixels on its longer side.",
     "parameters": {
       "additionalProperties": false,
       "required": [

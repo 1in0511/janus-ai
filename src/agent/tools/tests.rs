@@ -1079,6 +1079,24 @@ async fn a_servers_tool_gets_what_the_model_wrote_and_nothing_is_left_out() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// The list goes along with every model call. What only some results need to say is said
+/// in those results, and a limit or format a call can run into in its error.
+#[test]
+fn the_list_of_tools_stays_small() {
+    const MOST: usize = 13_000;
+    let definitions = catalog::definitions();
+    let whole = json!(definitions).to_string().len();
+    let mut sizes: Vec<_> = definitions
+        .iter()
+        .map(|tool| (tool.to_string().len(), tool["name"].to_string()))
+        .collect();
+    sizes.sort();
+    assert!(
+        whole <= MOST,
+        "{whole} bytes: shorten a description, or raise the limit for what is worth it. {sizes:?}"
+    );
+}
+
 #[test]
 fn arguments_are_fitted_to_any_tools_schema_by_the_types_it_names() {
     // As an MCP server may describe its tool.
