@@ -329,8 +329,8 @@ fn a_reply_adds_up_its_calls_and_prices_them_only_when_every_model_has_a_price()
         step.model = Some(model.into());
         step.usage = Some(Usage {
             input,
-            cached: 0,
             output: 1_000,
+            ..Default::default()
         });
         step.finish(StepStatus::Completed, "done");
         chat.update_step(1, step);
@@ -341,7 +341,7 @@ fn a_reply_adds_up_its_calls_and_prices_them_only_when_every_model_has_a_price()
     context.price = Some(Price {
         input: 2.,
         output: 10.,
-        cache_read: None,
+        ..Default::default()
     });
     settings
         .connection

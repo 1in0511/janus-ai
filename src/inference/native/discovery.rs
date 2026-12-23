@@ -32,6 +32,38 @@ pub(crate) fn path(service: &ModelService, api: Api, cursor: Option<&str>) -> St
     }
     wire::path(service, api, &suffix)
 }
+/// The prices OpenRouter and gateways like it list in dollars per token, as text, in the
+/// form of the models.dev catalog. A price for certain hours only is left out: what those
+/// calls cost is known once they are made.
+fn price(pricing: &Value) -> Value {
+    let rates = |pricing: &Value| {
+        let per_million = |key: &str| {
+            let rate = &pricing[key];
+            let text = rate.as_str().and_then(|text| text.parse::<f64>().ok());
+            text.or(rate.as_f64()).map(|rate| rate * 1e6)
+        };
+        json!({"input":per_million("prompt"),"output":per_million("completion"),"cache_read":per_million("input_cache_read"),"cache_write":per_million("input_cache_write")})
+    };
+    let entries = pricing["overrides"].as_array().into_iter().flatten();
+    let tiers = entries
+        .filter(|entry| {
+            ["utc_start", "utc_end", "utc_days"]
+                .iter()
+                .all(|key| entry[*key].is_null())
+        })
+        .filter_map(|entry| {
+            // What an entry does not name costs what it does otherwise.
+            let mut longer = pricing.as_object()?.clone();
+            longer.extend(entry.as_object()?.clone());
+            let mut tier = rates(&Value::Object(longer));
+            tier["tier"] = json!({"size":entry["min_prompt_tokens"].as_f64()? as u64});
+            Some(tier)
+        })
+        .collect::<Vec<_>>();
+    let mut price = rates(pricing);
+    price["tiers"] = json!(tiers);
+    price
+}
 pub(crate) fn response(service: &ModelService, api: Api, value: Value) -> Result<Value, String> {
     // Together lists its models as a bare array.
     let list = value
@@ -91,18 +123,7 @@ pub(crate) fn response(service: &ModelService, api: Api, value: Value) -> Result
         connection.reasoning_profiles.clear();
         let profile =
             reasoning::discovery::profile(item, api).or_else(|| reasoning::profile(&connection));
-        // OpenRouter and gateways like it list prices in dollars per token, as text.
-        let per_million = |key: &str| {
-            item.pointer(&format!("/pricing/{key}"))
-                .and_then(|value| {
-                    value
-                        .as_str()
-                        .and_then(|text| text.parse::<f64>().ok())
-                        .or(value.as_f64())
-                })
-                .map(|rate| rate * 1e6)
-        };
-        let price = json!({"input":per_million("prompt"),"output":per_million("completion"),"cache_read":per_million("input_cache_read")});
+        let price = price(&item["pricing"]);
         // OpenRouter and gateways like it list what a model takes in.
         let images = item
             .pointer("/architecture/input_modalities")

@@ -1,5 +1,5 @@
 use crate::inference::native::{
-    binding,
+    binding, cache,
     model::{Api, ModelService, Provider},
     reasoning, schema,
 };
@@ -140,14 +140,54 @@ fn parts(content: &Value, role: &Value, api: Api) -> Result<Vec<Value>, String> 
         _=>return Err("Unsupported canonical attachment".into()),
     })).collect()
 }
+/// Adds `message` to a chat, one of the user's to the message before it where that is the
+/// user's too. A stopped reply leaves two in a row, and the labels of folded steps stand
+/// behind the request they belong to: the chat templates of many local models refuse that.
+fn add(output: &mut Vec<Value>, mut message: Value) {
+    let before = output.last_mut();
+    let Some(before) = before.filter(|b| b["role"] == "user" && message["role"] == "user") else {
+        output.push(message);
+        return;
+    };
+    before["content"] = match (before["content"].take(), message["content"].take()) {
+        (Value::String(text), Value::String(more)) => {
+            let texts = [text, more].into_iter().filter(|t| !t.trim().is_empty());
+            json!(texts.collect::<Vec<_>>().join("\n\n"))
+        }
+        (mut content, mut more) => {
+            cache::split(&mut content);
+            cache::split(&mut more);
+            let parts = [content, more]
+                .into_iter()
+                .filter_map(|content| match content {
+                    Value::Array(parts) => Some(parts),
+                    _ => None,
+                });
+            Value::Array(parts.flatten().collect())
+        }
+    };
+    // Ollama takes pictures beside the text.
+    let images = message.as_object_mut().and_then(|m| m.remove("images"));
+    if let Some(Value::Array(mut more)) = images {
+        match before["images"].as_array_mut() {
+            Some(images) => images.append(&mut more),
+            None => before["images"] = Value::Array(more),
+        }
+    }
+}
 fn native(history: &Value, index: usize) -> Vec<Value> {
     let Some(output) = history.get(index).and_then(|h| h["output"].as_array()) else {
         return vec![];
     };
     let value = output.iter().find_map(|o| o.get("janus_provider_output"));
+    value.map(blocks).unwrap_or_default()
+}
+/// The items of a list a service sent whole, or that a stream filled in under each
+/// item's number.
+pub(crate) fn blocks(value: &Value) -> Vec<Value> {
     match value {
-        Some(Value::Array(items)) => items.clone(),
-        Some(Value::Object(items)) => {
+        Value::Array(items) => items.clone(),
+        Value::Object(items) => {
             let mut items = items
                 .iter()
                 .filter_map(|(i, v)| i.parse::<u64>().ok().map(|i| (i, v.clone())))
@@ -179,13 +219,16 @@ pub(crate) fn request(
     let mut output = Vec::new();
     let mut system = Vec::new();
     let mut turn = 0;
-    let binds = api == Api::Anthropic && binding::binds(service);
     let wants_thinking = api == Api::Chat && wants_thinking(service);
     let labels = api == Api::Responses && service.labels_answers();
+    let binds = binding::binds(service, api);
+    let marks = api == Api::Chat && cache::takes_marks(service);
+    let points = api == Api::Responses && cache::takes_points(service);
     let mut names = std::collections::BTreeMap::new();
     for message in messages {
         let role = &message["role"];
         let content = &message["content"];
+        let point = message[binding::CACHE_POINT] == true;
         if role == "system" && api != Api::Chat && api != Api::Ollama {
             if let Some(s) = content.as_str() {
                 system.push(s.to_owned());
@@ -193,11 +236,11 @@ pub(crate) fn request(
             continue;
         }
         let calls = message["tool_calls"].as_array();
-        let (mut opaque, prefix) = if calls.is_some() {
+        let (mut opaque, record) = if calls.is_some() {
             let o = native(&history, turn);
-            let prefix = binding::recorded(&history, turn).filter(|_| binds);
+            let record = binding::recorded(&history, turn).filter(|_| binds);
             turn += 1;
-            (o, prefix)
+            (o, record)
         } else {
             (vec![], None)
         };
@@ -233,6 +276,7 @@ pub(crate) fn request(
                         }
                     }
                 }
+                m.as_object_mut().unwrap().remove(binding::CACHE_POINT);
                 sign_chat_calls(service, &mut m, &extras);
                 for key in ["content", "reasoning_details"] {
                     if let Some(items) = m[key].as_object() {
@@ -280,7 +324,19 @@ pub(crate) fn request(
                 {
                     output.push(json!({"role":"assistant","content":"OK."}));
                 }
-                output.push(m);
+                if let Some(record) = record {
+                    m[binding::MARK] = record;
+                }
+                if marks {
+                    cache::split(&mut m["content"]);
+                    if point
+                        && role != "system"
+                        && let Some(parts) = m["content"].as_array_mut()
+                    {
+                        cache::mark(parts);
+                    }
+                }
+                add(&mut output, m);
             }
             Api::Responses => {
                 if role == "tool" {
@@ -302,8 +358,11 @@ pub(crate) fn request(
                     continue;
                 }
                 if !content.is_null() && content != "" {
-                    let mut item =
-                        json!({"type":"message","role":role,"content":parts(content,role,api)?});
+                    let mut parts = parts(content, role, api)?;
+                    if point && points {
+                        cache::mark_input(&mut parts);
+                    }
+                    let mut item = json!({"type":"message","role":role,"content":parts});
                     // What was said before a call is commentary, and what ended a turn
                     // its answer; the model's own items, above, have their labels.
                     if labels && role == "assistant" {
@@ -321,7 +380,7 @@ pub(crate) fn request(
                 }
             }
             Api::Anthropic => {
-                let (role, blocks) = if role == "tool" {
+                let (role, mut blocks) = if role == "tool" {
                     (
                         "user",
                         vec![
@@ -332,11 +391,15 @@ pub(crate) fn request(
                     let mut blocks = if opaque.is_empty() {
                         parts(content, role, api)?
                     } else {
-                        // Claude may answer with blank text before a call, and refuses
-                        // blank text sent back.
+                        // A reply may have blank text before a call, which is refused when
+                        // it is sent back. Without it, what was thought after it no longer
+                        // stands where it was written.
+                        let mut unchanged = true;
                         opaque.retain(|block| {
-                            block["type"] != "text"
-                                || block["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+                            let blank = block["type"] == "text"
+                                && block["text"].as_str().is_none_or(|t| t.trim().is_empty());
+                            unchanged &= !blank;
+                            !blank && (unchanged || !binds || !binding::thinking(block))
                         });
                         // The service's own calls, under the ids their results now use.
                         for block in &mut opaque {
@@ -376,13 +439,18 @@ pub(crate) fn request(
                 if blocks.is_empty() {
                     continue;
                 }
+                if point {
+                    cache::mark(&mut blocks);
+                }
                 if let Some(previous) = output.last_mut().filter(|m: &&mut Value| m["role"] == role)
                 {
+                    // A reply that joins another message was not written there.
+                    blocks.retain(|block| !binds || !binding::thinking(block));
                     previous["content"].as_array_mut().unwrap().extend(blocks);
                 } else {
                     let mut message = json!({"role":role,"content":blocks});
-                    if let Some(prefix) = prefix {
-                        message[binding::MARK] = json!(prefix);
+                    if let Some(record) = record {
+                        message[binding::MARK] = record;
                     }
                     output.push(message);
                 }
@@ -485,6 +553,7 @@ pub(crate) fn request(
                     }
                 }
                 m["content"] = json!(texts.join("\n\n"));
+                m.as_object_mut().unwrap().remove(binding::CACHE_POINT);
                 if !images.is_empty() {
                     m["images"] = json!(images);
                 }
@@ -509,13 +578,16 @@ pub(crate) fn request(
                         .cloned()
                         .unwrap_or_default();
                 }
-                output.push(m);
+                add(&mut output, m);
             }
         }
     }
     let stream = source["stream"] != false;
     let mut body = match api {
         Api::Chat => {
+            if marks {
+                cache::mark_chat(&mut output);
+            }
             let mut b = json!({"model":source["model"],"messages":output,"stream":stream});
             if stream
                 && !matches!(
@@ -560,13 +632,14 @@ pub(crate) fn request(
             b
         }
         Api::Anthropic => {
+            // One mark closes the stable tools + system prefix, so every request of the
+            // conversation reads it from the cache.
+            let marks = cache::MARKS - usize::from(!system.is_empty());
+            cache::mark_end(&mut output, marks);
             let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"max_tokens":service.max_output_tokens.or_else(|| default_output(service, Api::Anthropic)).unwrap_or(8192)});
             if !system.is_empty() {
-                // Claude caches only up to explicit breakpoints. One closes the stable
-                // tools + system prefix, so every request of the conversation reads it.
-                b["system"] = json!([{"type":"text","text":system.join("\n\n"),"cache_control":{"type":"ephemeral"}}]);
+                b["system"] = json!([{"type":"text","text":system.join("\n\n"),"cache_control":cache::ephemeral()}]);
             }
-            mark_cache_tail(&mut b["messages"]);
             b
         }
         Api::Gemini => {
@@ -602,12 +675,15 @@ pub(crate) fn request(
             b
         }
     };
-    // Only where the field is known to be accepted: an OpenAI-compatible Chat endpoint
-    // elsewhere may reject unknown fields.
-    if let Some(key) = source.get("_janus_cache_key").and_then(Value::as_str)
-        && (api == Api::Responses || api == Api::Chat && service.official_openai())
-    {
-        body["prompt_cache_key"] = json!(key);
+    if let Some(key) = source.get("_janus_cache_key").and_then(Value::as_str) {
+        if cache::takes_key(service, api) {
+            body["prompt_cache_key"] = json!(key);
+        }
+        // OpenRouter has several providers for most models, each with a cache of its own,
+        // and keeps the requests of one session at the same.
+        if cache::openrouter(service) {
+            body["session_id"] = json!(key);
+        }
     }
     if let Some(tools) = source["tools"].as_array().filter(|t| !t.is_empty()) {
         let defs = tools.iter().map(|t| t.get("function").unwrap_or(t));
@@ -699,27 +775,6 @@ fn stream_arguments(service: &ModelService, api: Api, body: &mut Value) {
             body["tool_stream"] = json!(true);
         }
         _ => {}
-    }
-}
-
-/// Put a moving Claude cache breakpoint on the last block of the conversation. The tool
-/// loop appends each round to an unchanged prefix, so the next round reads everything up
-/// to here from the cache and pays full price only for what it adds. Thinking blocks
-/// cannot carry a breakpoint, and an empty text block is rejected with one.
-fn mark_cache_tail(messages: &mut Value) {
-    let Some(blocks) = messages
-        .as_array_mut()
-        .and_then(|m| m.last_mut())
-        .and_then(|m| m["content"].as_array_mut())
-    else {
-        return;
-    };
-    if let Some(block) = blocks.iter_mut().rev().find(|b| match b["type"].as_str() {
-        Some("text") => b["text"].as_str().is_some_and(|t| !t.is_empty()),
-        Some("image" | "document" | "tool_result" | "tool_use") => true,
-        _ => false,
-    }) {
-        block["cache_control"] = json!({"type":"ephemeral"});
     }
 }
 

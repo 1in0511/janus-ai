@@ -58,6 +58,7 @@ fn prices_come_from_the_catalog_and_aliases_keep_only_one_they_agree_on() {
         input: 1_000_000,
         cached: 500_000,
         output: 100_000,
+        ..Default::default()
     };
     // 0.5M uncached at $3, 0.5M cached at $0.30 and 0.1M out at $15.
     assert!((price.cost(&usage) - (1.5 + 0.15 + 1.5)).abs() < 1e-9);
@@ -66,8 +67,7 @@ fn prices_come_from_the_catalog_and_aliases_keep_only_one_they_agree_on() {
     // Without a cache rate, cached input costs as much as the rest.
     let flat = crate::domain::model::Price {
         input: 2.,
-        output: 0.,
-        cache_read: None,
+        ..Default::default()
     };
     assert!((flat.cost(&usage) - 2.).abs() < 1e-9);
 }
@@ -155,4 +155,50 @@ fn image_support_comes_from_the_catalog_and_aliases_need_every_match_to_agree() 
     assert_eq!(catalog.lookup("seeing").unwrap().images, Some(true));
     assert_eq!(catalog.lookup("mixed").unwrap().images, Some(false));
     assert_eq!(catalog.lookup("unlisted").unwrap().images, None);
+}
+
+#[test]
+fn a_model_has_the_price_of_the_service_it_is_used_at() {
+    let listed = |input: f64| json!({"limit":{"context":200000},"cost":{"input":input,"output":15,"cache_read":0.3,"cache_write":3.75}});
+    let catalog = Catalog::parse(&json!({
+        "anthropic":{"models":{"claude-fixture":listed(3.)}},
+        "reseller":{"api":"https://reseller.example/v1/","models":{"claude-fixture":listed(4.)}},
+        "subscription":{"models":{"claude-fixture":{"limit":{"context":128000},"cost":{"input":0,"output":0}}}}
+    }))
+    .unwrap();
+    let catalog = Arc::new(catalog);
+    let names = ["claude-fixture".to_owned()];
+    let price = |provider: Provider, base_url: &str, native: bool| {
+        let settings = Settings {
+            connection: ModelService {
+                provider,
+                base_url: base_url.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // As Anthropic's own list gives it: a window, but no price.
+        let native = native.then(|| {
+            let context = ModelContext::new(1_000_000, None, ContextSource::Service);
+            (names[0].clone(), context.unwrap())
+        });
+        let native = native.into_iter().collect();
+        let (contexts, _) = run_request(async {
+            let catalog = Some(catalog.clone());
+            Ok(enrich_contexts(&settings, &names, &native, "unused", catalog).await)
+        })
+        .unwrap();
+        let price = contexts["claude-fixture"].price.clone();
+        price.map(|price| (price.input, price.cache_write))
+    };
+    for native in [true, false] {
+        let anthropic = Provider::Anthropic.base_url();
+        let own = price(Provider::Anthropic, anthropic, native);
+        assert_eq!(own, Some((3., Some(3.75))), "{native}");
+        let reseller = price(Provider::OpenAi, "https://reseller.example/v1", native);
+        assert_eq!(reseller, Some((4., Some(3.75))), "{native}");
+        // Of a service that is not listed nothing is known where the others disagree.
+        let unknown = price(Provider::OpenAi, "http://localhost:1234/v1", native);
+        assert_eq!(unknown, None, "{native}");
+    }
 }

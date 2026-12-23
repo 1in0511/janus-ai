@@ -72,11 +72,15 @@ fn usage(api: Api, value: &Value) -> Value {
             } else {
                 &value["usage"]
             };
-            json!({"prompt_tokens":u["input_tokens"].as_u64().map(|n|n.saturating_add(u["cache_creation_input_tokens"].as_u64().unwrap_or(0)).saturating_add(u["cache_read_input_tokens"].as_u64().unwrap_or(0))),"completion_tokens":u["output_tokens"],"prompt_tokens_details":{"cached_tokens":u["cache_read_input_tokens"]}})
+            let (read, written) = (
+                &u["cache_read_input_tokens"],
+                &u["cache_creation_input_tokens"],
+            );
+            json!({"prompt_tokens":u["input_tokens"].as_u64().map(|n|n.saturating_add(written.as_u64().unwrap_or(0)).saturating_add(read.as_u64().unwrap_or(0))),"completion_tokens":u["output_tokens"],"prompt_tokens_details":{"cached_tokens":read,"cache_write_tokens":written},"cost":u["cost"],"is_byok":u["is_byok"],"cost_details":u["cost_details"]})
         }
         Api::Responses => {
             let u = &value["usage"];
-            json!({"prompt_tokens":u["input_tokens"],"completion_tokens":u["output_tokens"],"total_tokens":u["total_tokens"],"prompt_tokens_details":u["input_tokens_details"],"completion_tokens_details":u["output_tokens_details"]})
+            json!({"prompt_tokens":u["input_tokens"],"completion_tokens":u["output_tokens"],"total_tokens":u["total_tokens"],"prompt_tokens_details":u["input_tokens_details"],"completion_tokens_details":u["output_tokens_details"],"cost":u["cost"],"is_byok":u["is_byok"],"cost_details":u["cost_details"]})
         }
         // Groq reports it in an extension of its own, and Kimi in the last choice.
         Api::Chat => value
@@ -255,7 +259,11 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
                 match b["type"].as_str() {
                     Some("text") => content.push_str(b["text"].as_str().unwrap_or_default()),
                     Some("thinking") => {
-                        thinking.push_str(b["thinking"].as_str().unwrap_or_default())
+                        let text = b["thinking"].as_str().unwrap_or_default();
+                        if !thinking.is_empty() && !text.is_empty() {
+                            thinking.push_str("\n\n");
+                        }
+                        thinking.push_str(text);
                     }
                     Some("tool_use") => calls.push(tool(
                         i as u64,
@@ -378,6 +386,22 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
     Ok(
         json!({"response":response,"done":!finish.is_empty() || api==Api::Responses && value["status"].is_null() && value["output"].is_array(),"opaque":opaque}),
     )
+}
+
+/// Thinking to show: a paragraph of its own where a block brings the first of its text
+/// after that of another.
+fn thought(state: &mut Value, text: &Value) -> Value {
+    let Some(shown) = text.as_str().filter(|text| !text.is_empty()) else {
+        return text.clone();
+    };
+    let apart = state["apart"] == true;
+    state["apart"] = json!(false);
+    state["thought"] = json!(true);
+    json!(if apart {
+        format!("\n\n{shown}")
+    } else {
+        shown.to_owned()
+    })
 }
 
 pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, String> {
@@ -513,7 +537,8 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                 patch(&mut patches, format!("/{index}"), b.clone(), false);
                 match b["type"].as_str() {
                     Some("thinking") => {
-                        delta["reasoning_content"] = b["thinking"].clone();
+                        state["apart"] = state["thought"].clone();
+                        delta["reasoning_content"] = thought(state, &b["thinking"]);
                     }
                     Some("text") => delta["content"] = b["text"].clone(),
                     Some("tool_use") => {
@@ -550,7 +575,7 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                         );
                     }
                     Some("thinking_delta") => {
-                        delta["reasoning_content"] = d["thinking"].clone();
+                        delta["reasoning_content"] = thought(state, &d["thinking"]);
                         patch(
                             &mut patches,
                             format!("/{index}/thinking"),

@@ -116,12 +116,20 @@ impl Decoder {
             self.inline_thinking = before.to_owned();
             text = after.to_owned();
         }
+        let thinking_note = self.codec.note();
+        let usage = match self.usage_before {
+            Some(before) => before.then(self.usage),
+            None => self.usage,
+        };
+        let usage = if self.codec.bills_in_dollars() {
+            usage
+        } else {
+            usage.without_cost()
+        };
         let mut output = Vec::new();
         if let Some(opaque) = self.codec.opaque {
             output.push(serde_json::json!({"janus_provider_output":opaque}));
-            if let Some(prefix) = self.codec.prefix {
-                output.push(serde_json::json!({ super::native::binding::PREFIX: prefix }));
-            }
+            output.extend(self.codec.binding);
         }
         let inline = self.inline_thinking.trim();
         if !inline.is_empty() {
@@ -142,10 +150,8 @@ impl Decoder {
             output,
             reasoning_content: self.reasoning.content,
             thinking,
-            usage: match self.usage_before {
-                Some(before) => before.then(self.usage),
-                None => self.usage,
-            },
+            thinking_note,
+            usage,
             finish_reason: self.finish_reason,
             unfinished: None,
         }

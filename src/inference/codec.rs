@@ -14,15 +14,16 @@ pub(super) struct Codec {
     state: Value,
     pub framing: Framing,
     pub opaque: Option<Value>,
-    /// The digest of the conversation the last request sent to Claude, which its reply's
-    /// thinking is bound to.
-    pub prefix: Option<String>,
+    /// What the reply to the last request is bound to, for a service that checks it.
+    pub binding: Option<Value>,
     connection: ModelService,
     api: Api,
     retried: bool,
     /// What the service refused to do for this model and account, and is no longer
     /// asked for.
     refused: Refused,
+    /// Whether no thinking is sent back in this request, as the service refused some.
+    unbound: bool,
     /// The optional fields the last request carried, which only a refusal naming one
     /// of them takes out.
     sent: Sent,
@@ -56,11 +57,12 @@ impl Codec {
             api,
             retried: false,
             refused,
+            unbound: refused.bound > 1,
             sent: Sent::default(),
             state: Value::Null,
             framing: Framing::Sse,
             opaque: None,
-            prefix: None,
+            binding: None,
             complete_done: None,
             opaque_bytes: 0,
             session_key,
@@ -70,6 +72,10 @@ impl Codec {
 
     pub(super) fn reads_pdf(&self) -> bool {
         native::wire::reads_pdf(&self.connection, self.api)
+    }
+    /// Whether what the service says a reply cost is known to be in US dollars.
+    pub(super) fn bills_in_dollars(&self) -> bool {
+        native::cache::openrouter(&self.connection)
     }
     pub(super) fn validate_attachments(&self, has_pdf: bool) -> Result<()> {
         native::wire::validate(&self.connection, self.api, has_pdf)
@@ -117,7 +123,7 @@ impl Codec {
         {
             body.remove("stream_options");
         }
-        if self.refused.bound {
+        if self.unbound {
             native::binding::unbind_all(&mut request.body);
         }
         if self.refused.display
@@ -128,9 +134,34 @@ impl Codec {
         {
             thinking.remove("display");
         }
-        self.prefix = (self.api == Api::Anthropic && native::binding::binds(&self.connection))
-            .then(|| native::binding::prefixes(&request.body).pop())
-            .flatten();
+        let own = settings.request_parameters().ok().flatten();
+        let own = own.unwrap_or_default();
+        if let Some(cache) = own.get("cache_control") {
+            native::cache::follow(&mut request.body, cache);
+        }
+        if self.refused.marks {
+            native::cache::unmark(&mut request.body);
+        }
+        if self.refused.key
+            && let Some(body) = request.body.as_object_mut()
+        {
+            CACHE_KEYS.iter().for_each(|field| {
+                body.remove(*field);
+            });
+        }
+        // What these models say between their calls comes as thinking, and among a summary
+        // of it nothing tells the two apart. A reader is shown the notes instead, unless
+        // the service's own parameters say how it thinks.
+        let updates = !self.refused.updates
+            && native::claude::writes_updates(&self.connection.model)
+            && request.body.get("tools").is_some()
+            && request.body.pointer("/thinking/display").is_some()
+            && !own.contains_key("thinking");
+        if updates {
+            request.body["thinking"]["display"] = json!("updates");
+        }
+        self.binding = native::binding::binds(&self.connection, self.api)
+            .then(|| native::binding::record(&request.body));
         let messages = request
             .body
             .get_mut("messages")
@@ -169,6 +200,11 @@ impl Codec {
             eager: ["/tools/0/eager_input_streaming", "/tool_stream"]
                 .iter()
                 .any(|path| request.body.pointer(path).is_some()),
+            updates,
+            marks: native::cache::has_marks(&mut request.body),
+            key: CACHE_KEYS
+                .iter()
+                .any(|field| request.body.get(field).is_some()),
         };
         self.state = json!({"api":self.api,"retried":self.retried});
         self.framing = request.framing;
@@ -275,6 +311,11 @@ impl Codec {
         // What is asked of Anthropic's newer models comes down to the limit all of them
         // take, and any other is left to the service's own default.
         let longest = self.api == Api::Anthropic && self.connection.most_output.is_some();
+        let bound = !self.unbound && detail.contains("bound to a different conversation");
+        // An address may refuse the beta, or lose it on the way and refuse what it allows.
+        // A summary, which needs none, is asked for next.
+        let updates =
+            self.sent.updates && ["display", "beta"].iter().any(|word| detail.contains(word));
         // OpenAI streams o3 and the GPT-5 models, and summarizes their thinking, only for
         // verified organizations, and refuses the request otherwise; the same request
         // without what was refused is answered.
@@ -292,9 +333,20 @@ impl Codec {
                 || self.sent.thinking
                     && (refuses_field(&detail, "reasoning_content")
                         || refuses(&detail, names_reasoning)),
-            bound: self.refused.bound || detail.contains("bound to a different conversation"),
+            bound: self.refused.bound + u8::from(bound),
             // A gateway that does not know the summary of Claude's thinking asked for.
-            display: self.refused.display || self.sent.display && refuses_field(&detail, "display"),
+            display: self.refused.display
+                || self.sent.display && !updates && refuses_field(&detail, "display"),
+            updates: self.refused.updates || updates,
+            // What only saves the reading of a request again is no reason to go without
+            // an answer.
+            marks: self.refused.marks
+                || self.sent.marks
+                    && ["cache_control", "prompt_cache_breakpoint"]
+                        .iter()
+                        .any(|field| refuses_field(&detail, field)),
+            key: self.refused.key
+                || self.sent.key && CACHE_KEYS.iter().any(|field| refuses_field(&detail, field)),
             // A service that will not have an answer back without the thinking behind it.
             bare: self.refused.bare || self.sent.bare && asks_for(&detail, "reasoning_content"),
             level: self.other_level(status, &detail).or(self.refused.level),
@@ -316,6 +368,7 @@ impl Codec {
         if matches!(status, 400 | 402 | 413 | 422) && refused != self.refused {
             self.refused = refused;
             refused.heed(&mut self.connection);
+            self.unbound |= bound;
             return self.request(settings, body).map(Some);
         }
         let unsupported = matches!(status, 404 | 405 | 501)
@@ -393,17 +446,39 @@ impl Codec {
             }
             cache.insert(self.session_key.clone(), self.api);
         }
-        if self.refused != Refused::default()
-            && let Ok(mut refusals) = refusals().lock()
-        {
-            if refusals.len() >= 256 {
-                refusals.clear();
+        let mut refused = self.refused;
+        let taken = self
+            .binding
+            .as_ref()
+            .is_some_and(native::binding::sent_thinking);
+        if taken {
+            refused.bound = 0;
+        }
+        if let Ok(mut refusals) = refusals().lock() {
+            if refused != Refused::default() {
+                if refusals.len() >= 256 {
+                    refusals.clear();
+                }
+                refusals.insert(self.session_key.clone(), refused);
+            } else if taken && let Some(refused) = refusals.get_mut(&self.session_key) {
+                refused.bound = 0;
             }
-            refusals.insert(self.session_key.clone(), self.refused);
         }
     }
     pub(super) fn auth(&self) -> super::wire_types::Auth {
-        native::wire::auth(&self.connection, self.api)
+        let mut auth = native::wire::auth(&self.connection, self.api);
+        if self.sent.updates {
+            auth.headers.insert(
+                transport::BETA.into(),
+                native::claude::UPDATES_BETA.to_owned(),
+            );
+        }
+        auth
+    }
+    /// What the reply says in its thinking beside its calls.
+    pub(super) fn note(&self) -> Option<String> {
+        let blocks = native::wire::blocks(self.opaque.as_ref()?);
+        native::notes::note(self.api, &self.connection.model, self.sent.updates, &blocks)
     }
 }
 fn apply_patch(root: &mut Value, patch: &crate::inference::wire_types::OpaquePatch) -> Result<()> {
@@ -446,19 +521,17 @@ fn apply_patch(root: &mut Value, patch: &crate::inference::wire_types::OpaquePat
             "协议历史增量必须是文本",
             "The protocol history delta must be text"
         ))?;
-        let value = object.entry(key).or_insert_with(|| json!(""));
-        let mut text = value
-            .as_str()
-            .ok_or(t!(
+        let Value::String(text) = object.entry(key).or_insert_with(|| json!("")) else {
+            return Err(t!(
                 "协议历史增量类型无效",
                 "The protocol history delta type is not valid"
-            ))?
-            .to_owned();
+            )
+            .into());
+        };
         if text.len() + suffix.len() > 4_194_304 {
             return Err(t!("协议历史超过限制", "The protocol history is over the limit").into());
         }
         text.push_str(suffix);
-        *value = json!(text);
     } else {
         object.insert(key.clone(), patch.value.clone());
     }
@@ -522,8 +595,11 @@ struct Refused {
     usage: bool,
     /// The thinking handed back with earlier replies.
     thinking: bool,
-    /// Claude's thinking sent back, refused as written in another conversation.
-    bound: bool,
+    /// How many requests in a row were refused for the thinking sent back in them, as
+    /// written in another conversation. One refusal is a change no record showed, and the
+    /// next request sends only what was written since. After a second the service, or a
+    /// gateway before it, changes every conversation, and gets no thinking back.
+    bound: u8,
     /// The summary of Claude's thinking asked for.
     display: bool,
     /// Earlier replies handed back without the thinking behind them.
@@ -536,6 +612,12 @@ struct Refused {
     schemas: bool,
     /// The labels that tell commentary from final answers.
     phase: bool,
+    /// The notes between tool calls asked for in place of that summary.
+    updates: bool,
+    /// The marks that say how far the request is to be cached.
+    marks: bool,
+    /// The key that leads the requests of a chat to its cache.
+    key: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -581,6 +663,9 @@ struct Sent {
     level: Option<ReasoningEffort>,
     eager: bool,
     phase: bool,
+    updates: bool,
+    marks: bool,
+    key: bool,
 }
 
 /// The thinking level a request asks for, wherever its format has it.
@@ -638,6 +723,9 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .filter(|word| !word.is_empty())
 }
+
+/// The fields that name the chat a request belongs to.
+const CACHE_KEYS: [&str; 2] = ["prompt_cache_key", "session_id"];
 
 /// Whether an error refuses `field` as one the service does not know, in the part of
 /// it that names the field: "extra inputs are not permitted", "unrecognized request
@@ -726,4 +814,35 @@ fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
             "The model protocol returned an invalid format: {e}"
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_delta_is_added_to_the_text_so_far_without_copying_it() {
+        // A model writes a file of a megabyte in tens of thousands of deltas.
+        let mut history = json!({});
+        let delta = crate::inference::wire_types::OpaquePatch {
+            path: "/1/_input_json".into(),
+            value: json!("twenty bytes of text"),
+            append: true,
+        };
+        let mut sizes = std::collections::BTreeSet::new();
+        for _ in 0..10_000 {
+            apply_patch(&mut history, &delta).unwrap();
+            let Value::String(text) = &history["1"]["_input_json"] else {
+                panic!("{history}");
+            };
+            sizes.insert(text.capacity());
+        }
+        let text = history["1"]["_input_json"].as_str().unwrap();
+        assert_eq!(text, "twenty bytes of text".repeat(10_000));
+        // Its room grows by doubling; a copy has only the room its text takes.
+        assert!(sizes.len() < 40, "copied {} times", sizes.len());
+        // What is not text takes no delta.
+        history["1"]["_input_json"] = json!({"path":"a.txt"});
+        assert!(apply_patch(&mut history, &delta).is_err());
+    }
 }

@@ -29,6 +29,7 @@ fn steps() -> Vec<Step> {
                 input,
                 cached,
                 output: 445,
+                ..Default::default()
             });
             step
         })
@@ -69,8 +70,10 @@ fn draw(
                                     input: 33_900,
                                     cached: 22_700,
                                     output: 1_335,
+                                    ..Default::default()
                                 },
                                 cost: Some(0.02),
+                                estimated: true,
                             }),
                             sent: true,
                         },

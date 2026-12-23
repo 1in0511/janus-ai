@@ -57,6 +57,9 @@ pub(crate) struct Turn {
     pub output: Vec<Value>,
     pub reasoning_content: Option<String>,
     pub thinking: String,
+    /// What the model says beside its calls in its thinking, whether or not it also wrote
+    /// text; `note` is the one to read.
+    pub thinking_note: Option<String>,
     pub usage: TokenUsage,
     pub finish_reason: Option<String>,
     /// The call the output limit cut off while it was written. It is not among `calls`,
@@ -135,6 +138,14 @@ impl Turn {
             }
         }
         self.unfinished = call.map(|call| Unfinished { call, output });
+    }
+
+    /// What the round leaves behind when the model wrote no visible text beside its calls:
+    /// the notes it wrote as thinking, or else the end of the summary of its thinking.
+    pub(crate) fn note(&self) -> Option<&str> {
+        self.thinking_note
+            .as_deref()
+            .filter(|_| self.text.trim().is_empty())
     }
 
     /// Thinking written inside the reply was taken out of it, so the text shown while

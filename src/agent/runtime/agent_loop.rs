@@ -266,9 +266,12 @@ impl<'a> Request<'a> {
         instruction: Option<&str>,
         scale: f64,
     ) -> Result<Packet, String> {
-        let (mut messages, _) = timeline.messages();
+        let (mut messages, marks) = timeline.messages();
         messages.extend(instruction.map(|text| Message::text(Role::User, text)));
         let mut body = inference::request_body(self.settings, &messages);
+        for mark in marks {
+            body["messages"][end_in_body(&messages, mark)][inference::CACHE_POINT] = json!(true);
+        }
         if self
             .offer
             .specs
@@ -483,11 +486,12 @@ pub(super) async fn run(
         }
         let said = RecordedTurn {
             origin: turn.origin.take(),
+            // Read before the text is taken, which it stands in for.
+            note: turn.note().map(str::to_owned),
             text: std::mem::take(&mut turn.text),
             calls: Vec::new(),
             output: std::mem::take(&mut turn.output),
             reasoning: turn.reasoning_content.take(),
-            note: None,
         };
         let (index, _) = timeline.next();
         timeline.push(Round::new(index, said, exchanges));
@@ -500,7 +504,6 @@ pub(super) async fn run(
 
 /// Where in a request body the message at `position` ends: a round is sent as its calls
 /// and a message for each result.
-#[cfg(test)]
 fn end_in_body(messages: &[Message], position: usize) -> usize {
     let sent = |message: &Message| 1 + message.replay.as_ref().map_or(0, |r| r.results.len());
     messages[..=position].iter().map(sent).sum::<usize>() - 1

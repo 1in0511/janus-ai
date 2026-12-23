@@ -1,3 +1,4 @@
+pub(crate) use crate::domain::execution::Spend;
 use crate::ui::{
     atoms::{self, Icon},
     content,
@@ -29,13 +30,6 @@ pub(crate) enum Action {
     Version(usize),
 }
 
-/// The tokens a reply used, and what they cost in US dollars when the price is known.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Spend {
-    pub usage: crate::domain::execution::Usage,
-    pub cost: Option<f64>,
-}
-
 impl Spend {
     fn label(&self) -> String {
         let tokens = crate::ui::components::composer::compact_tokens(self.usage.total());
@@ -48,7 +42,7 @@ impl Spend {
     /// What a whole chat has used so far, in one line.
     pub(crate) fn chat_total(&self) -> String {
         let tokens = self.usage.total();
-        match self.cost {
+        let mut total = match self.cost {
             Some(cost) => tf!(
                 "本对话累计 {} tokens，约 {}。",
                 "This chat so far: {} tokens, about {}.",
@@ -60,32 +54,48 @@ impl Spend {
                 "This chat so far: {} tokens.",
                 tokens
             ),
+        };
+        if let Some(percent) = self.usage.cached_percent() {
+            total += &tf!(
+                "输入的 {percent}% 来自缓存。",
+                " {percent}% of the input came from the cache."
+            );
         }
+        total
     }
 
     fn details(&self) -> String {
-        let Spend { usage, cost } = self;
-        let mut lines = vec![if usage.cached > 0 {
-            tf!(
-                "输入 {} tokens，其中 {} 来自缓存",
-                "Input {} tokens, {} of them from the cache",
-                usage.input,
-                usage.cached
-            )
-        } else {
-            tf!("输入 {} tokens", "Input {} tokens", usage.input)
-        }];
+        let usage = &self.usage;
+        let mut input = tf!("输入 {} tokens", "Input {} tokens", usage.input);
+        if let Some(percent) = usage.cached_percent() {
+            let cached = usage.cached;
+            input += &tf!(
+                "，其中 {cached}（{percent}%）来自缓存",
+                ", {cached} of them ({percent}%) from the cache"
+            );
+        }
+        if usage.cache_write > 0 {
+            let written = usage.cache_write;
+            input += &tf!("，{written} 写入缓存", ", {written} written to the cache");
+        }
+        let mut lines = vec![input];
         lines.push(tf!(
             "输出 {} tokens（含思考）",
             "Output {} tokens, thinking included",
             usage.output
         ));
-        if let Some(cost) = cost {
-            lines.push(tf!(
-                "约 {}，按 models.dev 公布的价格估算，以服务商账单为准",
-                "About {}, estimated from models.dev prices; your provider's bill shows the actual charges",
-                dollars(*cost)
-            ));
+        if let Some(cost) = self.cost.map(dollars) {
+            lines.push(if self.estimated {
+                tf!(
+                    "约 {cost}，按 models.dev 公布的价格估算，以服务商账单为准",
+                    "About {cost}, estimated from models.dev prices; your provider's bill shows the actual charges"
+                )
+            } else {
+                tf!(
+                    "{cost}，由服务商报告",
+                    "{cost}, as your provider reported it"
+                )
+            });
         }
         lines.join("\n")
     }

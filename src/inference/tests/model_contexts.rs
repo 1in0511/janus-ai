@@ -173,7 +173,7 @@ fn dated_aliases_fill_recent_cache_misses_while_native_limits_and_model_ids_stay
                 assert_eq!(contexts["gpt-5.4-high"].window, 64000);
                 assert_eq!(contexts["gpt-5.4-high"].source, ContextSource::Service);
                 // A gateway's own per-token prices become prices per million tokens.
-                let price = contexts["gpt-5.4-high"].price.unwrap();
+                let price = contexts["gpt-5.4-high"].price.as_ref().unwrap();
                 assert!((price.input - 1.25).abs() < 1e-9 && (price.output - 10.).abs() < 1e-9);
                 assert!((price.cache_read.unwrap() - 0.125).abs() < 1e-9);
                 assert_eq!(contexts["gpt-5.4-high"].images, Some(true));

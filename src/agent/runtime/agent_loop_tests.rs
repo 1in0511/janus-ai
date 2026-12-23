@@ -122,13 +122,18 @@ fn tool_results(body: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The lines of the folded calls of a request body, if any are folded.
+/// The lines of the folded calls of a request body, if any are folded. They are sent in
+/// one message with what else the user's side says before a round.
 fn labels(body: &Value) -> Option<String> {
     let folded: Vec<String> = messages_of(body)
         .iter()
         .filter_map(|m| m["content"].as_str())
-        .filter(|c| c.starts_with("[Janus] ") && c.contains("ool calls"))
-        .map(str::to_owned)
+        .flat_map(|text| {
+            let text = format!("\n\n{text}");
+            let blocks = text.split("\n\n[Janus] ").skip(1);
+            let calls = blocks.filter(|block| block.contains("ool calls"));
+            calls.map(str::to_owned).collect::<Vec<_>>()
+        })
         .collect();
     (!folded.is_empty()).then(|| folded.join("\n"))
 }
@@ -418,6 +423,40 @@ fn a_long_task_folds_old_rounds_in_batches_and_stays_bounded() {
     assert!(last.contains(" found nothing yet"), "{last}");
     assert!(last.contains("[tool:0]"), "{last}");
     assert!(sent[30].to_string().contains("recall"));
+}
+
+/// A frame says much on the user's side: the index of the earliest requests, the lines of
+/// folded calls, a request that got no reply and the one at hand.
+#[test]
+fn every_frame_of_a_long_chat_keeps_the_order_a_strict_chat_template_checks() {
+    use crate::inference::tests::support::alternates;
+    let line = "x".repeat(150);
+    let big: String = (0..100).map(|i| format!("{line}{i}\n")).collect();
+    let mut script: Vec<String> = (1..=12)
+        .map(|i| call("read_file", json!({"path":"big.txt","start_line":i})))
+        .collect();
+    script.push(answer("done"));
+    let asked = |text: &str| Message::text(Role::User, text);
+    let replied = |text: &str| Message::text(Role::Assistant, text);
+    let mut chat = Vec::new();
+    for i in 0..12 {
+        chat.push(asked(&format!("Question {i}.")));
+        chat.push(replied(&format!("Answer {i}: {}", "word ".repeat(600))));
+    }
+    chat.extend([
+        asked("Explain how it reads a line."),
+        asked("Go on."),
+        replied("It splits it at the commas."),
+        asked("Read big.txt twelve times."),
+    ]);
+    let (result, sent) = drive(script, chat, &[("big.txt", &big)]);
+    assert_eq!(result.unwrap(), "done");
+    let last = sent.last().unwrap();
+    assert!(labels(last).is_some(), "nothing folded: {last}");
+    assert!(last.to_string().contains("[request:0] Question 0."));
+    for body in &sent {
+        assert!(alternates(&body["messages"]), "{}", body["messages"]);
+    }
 }
 
 #[test]
@@ -1041,6 +1080,30 @@ fn calls_a_failed_model_call_announced_are_closed_as_not_run() {
     };
     assert_eq!(latest("tool:"), StepStatus::Failed);
     assert_eq!(latest("model:"), StepStatus::Failed);
+}
+
+#[test]
+fn a_note_written_as_thinking_is_recorded_for_the_chat_s_later_requests() {
+    let mut steps: Vec<crate::domain::execution::Step> = Vec::new();
+    let mut reporter = Reporter::new(|step| step.record(&mut steps));
+    reporter.model_started(1);
+    let mut turn = crate::inference::Turn {
+        thinking_note: Some("Checking session.py.".into()),
+        ..Default::default()
+    };
+    reporter.model_finished(Ok(&turn));
+    reporter.model_started(2);
+    turn.text = "Reading it.".into();
+    reporter.model_finished(Ok(&turn));
+    drop(reporter);
+    let said: Vec<&str> = ["model:1", "model:2"]
+        .iter()
+        .map(|id| {
+            let step = steps.iter().rfind(|step| step.id == *id).unwrap();
+            step.turn.as_ref().unwrap().said()
+        })
+        .collect();
+    assert_eq!(said, ["Checking session.py.", "Reading it."]);
 }
 
 #[test]

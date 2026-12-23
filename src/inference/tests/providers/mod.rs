@@ -1,7 +1,11 @@
+mod alternation;
 mod anthropic;
+mod binding;
+mod cache;
 mod compatibility;
 mod discovery;
 mod gemini;
+mod notes;
 mod ollama;
 mod presets;
 

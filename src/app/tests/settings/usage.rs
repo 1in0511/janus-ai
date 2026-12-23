@@ -12,8 +12,8 @@ fn usage_counts_each_call_once_across_branches_and_earlier_replies() {
     step.model = Some("m".into());
     step.usage = Some(Usage {
         input: 100,
-        cached: 0,
         output: 10,
+        ..Default::default()
     });
     let mut earlier = step.clone();
     earlier.started_at -= 1000;
