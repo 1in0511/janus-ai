@@ -673,6 +673,8 @@ pub(crate) fn may_hold_for_tests(glob: &str, folder: &str) -> bool {
         network: Default::default(),
         guest: None,
         snapshots: None,
+        outputs: None,
+        seen: Default::default(),
     };
     Globs::parse(&workspace, glob).unwrap().reach_into(folder)
 }

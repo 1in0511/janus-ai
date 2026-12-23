@@ -107,3 +107,38 @@ fn a_row_ends_with_what_came_of_its_step() {
     let note = point(&output, "退出码：1012 分 5 秒");
     assert!(note.x < 900. && note.x > 500., "{note:?}");
 }
+
+#[test]
+fn a_file_that_moved_counts_only_the_lines_that_changed_on_the_way() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let change = |path: &str, before: Option<&str>, after: &str| FileChange {
+        path: path.into(),
+        before: before.map(str::to_owned),
+        after: after.into(),
+    };
+    let text = "one\ntwo\nthree\n";
+    let mut moved = tool(
+        "move",
+        "移动路径 · a.txt",
+        serde_json::json!({"source":"a.txt","destination":"b.txt"}),
+        serde_json::json!({"moved":true}),
+    );
+    moved.display = Some(crate::domain::tool::ToolDisplay {
+        icon: Default::default(),
+        label: "移动路径".into(),
+        chip: "a.txt".into(),
+        mono: true,
+        note: "已移动".into(),
+    });
+    moved.change = Some(change("a.txt", Some(text), ""));
+    moved.changes = vec![change("b.txt", None, text)];
+    let output = settle(&context, &trace(vec![moved.clone()]), true);
+    assert!(contains(&output, "已移动") && !contains(&output, "+3−3"));
+    let changed = change("b.txt", Some(text), "one\n2\ntwo and a half\nthree\n");
+    moved.changes.push(changed);
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let output = settle(&context, &trace(vec![moved]), true);
+    point(&output, "+2−1");
+}

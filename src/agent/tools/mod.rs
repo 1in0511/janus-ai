@@ -1,5 +1,5 @@
+mod calls;
 pub(crate) mod catalog;
-mod patch_text;
 mod room;
 
 /// The key a call's arguments are kept under when they could not be read as JSON even
@@ -27,8 +27,7 @@ pub(crate) fn mended_arguments(name: &str, source: &str) -> Option<String> {
     match crate::workspace::tools::arguments(source) {
         Ok(args) => Some(args.to_string()),
         Err(_)
-            if catalog::key(catalog::bare(name)) == "applypatch"
-                && patch_text::looks_like(source) =>
+            if catalog::key(catalog::bare(name)) == "applypatch" && patch::looks_like(source) =>
         {
             Some(json!({ "patch": source }).to_string())
         }
@@ -43,7 +42,7 @@ use crate::{
         question::{QuestionPrompt, QuestionReply},
         settings::{Approval, mcp::McpServer},
     },
-    workspace::{Stop, TerminalManager, ToolResult, Workspace, git_guard},
+    workspace::{Stop, TerminalManager, ToolResult, Workspace, git_guard, tools::patch},
 };
 use janus::core::Lock;
 use serde_json::{Value, json};
@@ -104,6 +103,10 @@ struct Inner {
     commands: std::sync::atomic::AtomicUsize,
     /// What sweeps between tool calls disabled, told with the next command's result.
     swept_meanwhile: Mutex<Vec<String>>,
+    /// What was read differently in this round's calls when they were given their tools'
+    /// names, by the name and arguments each is recorded and run with: told with its
+    /// result.
+    read_as: Mutex<std::collections::HashMap<(String, String), Vec<String>>>,
     /// How the chat's last request showed it to the model, for the next one to go on from.
     frame: Mutex<Option<super::runtime::Frame>>,
     /// The messages of the last model call, for the user to look at.
@@ -123,9 +126,9 @@ const WATCH_EVERY: std::time::Duration =
     std::time::Duration::from_millis(if cfg!(test) { 200 } else { 5_000 });
 
 /// What `run_command` is described as where commands run in Windows PowerShell.
-const NATIVE_RUN_COMMAND: &str = "Run a non-interactive Windows PowerShell 5.1 script on the user's Windows computer, without a sandbox; the user approves each one first. working_directory is relative to the workspace (default '.'). Use PowerShell syntax: ';' or 'if ($?) { ... }' instead of '&&', $env:NAME for environment variables, and Windows paths; cmd.exe built-ins need 'cmd /c'. Supports pipelines, builds, tests, git, and network clients found on the user's PATH. Streams stdout/stderr and captures at most 64 KiB per stream: when there is more, the first 16 KiB and the end are kept with a note of how much was left out between them. The exit code is the last command's. Kills the process tree on timeout or stop. Use start_process for development servers; never detach them with Start-Process or Start-Job. Never claim tests passed unless exit_code is zero.";
+const NATIVE_RUN_COMMAND: &str = "Run a non-interactive Windows PowerShell 5.1 script on the user's Windows computer, without a sandbox; the user approves each one first. Each call starts anew in the workspace, or in working_directory, a path within it. Write PowerShell: ';' or 'if ($?) { ... }' instead of '&&', $env:NAME for environment variables, and Windows paths; cmd.exe built-ins need 'cmd /c'. timeout_ms is 120000 by default; raise it, up to 600000, for long installs, builds or tests. Everything a script started ends with it: use start_process for servers, never Start-Process or Start-Job. Long output comes back as its start and end. exit_code is that of the last command; never say that tests passed unless it is 0.";
 /// What `start_process` is described as where commands run in Windows PowerShell.
-const NATIVE_START_PROCESS: &str = "Start a persistent Windows PowerShell 5.1 script on the user's Windows computer, without a sandbox (the user approves it first), in this conversation's workspace, with piped stdin/stdout/stderr (not a console). It survives model replies and tool calls, but stops when Janus exits or restarts. Use for dev servers or interactive line-based programs; bind servers to 127.0.0.1. Read input with [Console]::In.ReadLine(), not Read-Host, which fails without a console. Do not detach with Start-Process or Start-Job. Up to 8 active sessions per conversation.";
+const NATIVE_START_PROCESS: &str = "Start a Windows PowerShell 5.1 script that goes on in the background of this conversation, without a sandbox, such as a development server or a program that reads lines from stdin; the user approves it first. It runs until it ends, stop_process stops it or Janus quits, up to 8 at a time; read_process_output reads what it prints. Bind servers to 127.0.0.1. It has pipes, not a console: read input with [Console]::In.ReadLine(), as Read-Host fails. Leave it in the foreground of its script: no Start-Process or Start-Job.";
 
 /// A foreground command counted while it runs, however its call ends.
 struct Running<'a>(&'a std::sync::atomic::AtomicUsize);
@@ -206,6 +209,7 @@ impl SessionTools {
             watching: Default::default(),
             commands: Default::default(),
             swept_meanwhile: Mutex::default(),
+            read_as: Mutex::default(),
             frame: Mutex::default(),
             sent: Mutex::default(),
             workspace,
@@ -374,6 +378,31 @@ impl SessionTools {
         let key = self.trust_key(name);
         self.0.trusted_tools.locked().contains(&key)
     }
+    /// The tools a call stands in for beside its own: a patch may delete and move files.
+    /// An error where the chat does not offer one of them.
+    fn stands_for(&self, name: &str, args: &Value) -> Result<Vec<&'static str>, String> {
+        let mut also = Vec::new();
+        if name != "apply_patch" {
+            return Ok(also);
+        }
+        let outline = patch::outline(args)?;
+        for (tool, file) in [
+            ("delete_file", outline.deleted.first()),
+            ("move_path", outline.moved.first()),
+        ] {
+            let Some(file) = file else {
+                continue;
+            };
+            if !self.offered(tool) {
+                return Err(tf!(
+                    "补丁要对 {file} 做的事等于 {tool}，而这个对话关闭了它，所以什么都没有改；请从补丁里去掉这一项",
+                    "What the patch does to {file} is what {tool} does, which is turned off in this chat, so nothing was changed; leave it out of the patch"
+                ));
+            }
+            also.push(tool);
+        }
+        Ok(also)
+    }
     /// What a tool allowed for the chat is kept under: its name, or for an MCP tool its
     /// server's name and its own, so another server's tool offered under the same name
     /// later is asked about.
@@ -395,32 +424,42 @@ impl SessionTools {
     /// page on this computer or the local network asks as a command does.
     pub(crate) fn asks(&self, name: &str, arguments: &str, request: Option<u64>) -> bool {
         let args = crate::workspace::tools::arguments(arguments).unwrap_or_default();
-        self.asks_for(name, local_page(name, &args), request)
+        let also = self.stands_for(name, &args).unwrap_or_default();
+        self.asks_for(name, &also, local_page(name, &args), request)
     }
-    /// `local`: whether the call reads a page on this computer or the local network.
-    fn asks_for(&self, name: &str, local: bool, request: Option<u64>) -> bool {
-        match local {
+    /// `also`: the tools it stands in for as well. `local`: whether the call reads a page
+    /// on this computer or the local network.
+    fn asks_for(&self, name: &str, also: &[&str], local: bool, request: Option<u64>) -> bool {
+        if local {
             // Each such page is its own: one allowed says nothing of the next.
-            true => *self.0.approval.locked() != Approval::Never && !self.trusted_request(request),
-            false => self.needs_approval(name, request),
+            return *self.0.approval.locked() != Approval::Never && !self.trusted_request(request);
         }
+        let allowed = |other: &str| {
+            let trusted = self.0.trusted_tools.locked();
+            trusted.contains(&trust_as(name, other))
+        };
+        self.needs_approval(name, request)
+            || also
+                .iter()
+                .any(|other| self.needs_approval(other, request) && !allowed(other))
     }
     /// Asks the user whether a call may run, with what it would do.
     async fn approve(
         &self,
         name: &str,
         args: &Value,
+        also: &[&str],
         local: bool,
         interaction: Option<&Interaction>,
     ) -> Result<(), String> {
         let request = interaction.map(|i| i.request);
-        if !self.asks_for(name, local, request) {
+        if !self.asks_for(name, also, local, request) {
             return Ok(());
         }
         // One question at a time: pages read side by side may each ask, and a chat shows
         // one question. One allowed for the request meanwhile lets the next go on.
         let _asking = self.0.asking.lock().await;
-        if !self.asks_for(name, local, request) {
+        if !self.asks_for(name, also, local, request) {
             return Ok(());
         }
         let i = interaction.ok_or(t!(
@@ -486,7 +525,9 @@ impl SessionTools {
             }
             Some(choice) if choice == for_chat && options.contains(&for_chat) => {
                 let key = self.trust_key(name);
-                self.0.trusted_tools.locked().insert(key);
+                let mut trusted = self.0.trusted_tools.locked();
+                trusted.insert(key);
+                trusted.extend(also.iter().map(|other| trust_as(name, other)));
                 Ok(())
             }
             _ => Err(t!("用户拒绝了这次调用", "The user declined this call").into()),
@@ -520,25 +561,45 @@ impl SessionTools {
         names.retain(|name| self.offered(name));
         names
     }
-    /// Gives each call the name of the offered tool its model meant, where a server
-    /// passed a namespace or a format's markers on with the name, or the model changed
-    /// its case: such a call runs as meant and is replayed under the right name.
+    /// Gives each call the offered tool its model meant, and the arguments as that tool
+    /// takes them, where a server passed a namespace or a format's markers on with the
+    /// name, or the model changed its case or called another agent's tool: such a call
+    /// runs as meant, and is shown and replayed as it ran.
     pub(crate) fn resolve_names(&self, calls: &mut [crate::inference::ToolCall]) {
         let mut names = None;
+        let mut read_as = std::collections::HashMap::new();
         for call in calls {
-            if self.offered(&call.name) {
-                continue;
+            let written = call.name.clone();
+            if !self.offered(&call.name) {
+                let names = names.get_or_insert_with(|| self.offered_names());
+                let wanted = catalog::key(catalog::bare(&call.name));
+                let mut meant = names.iter().filter(|name| catalog::key(name) == wanted);
+                if let (Some(meant), None) = (meant.next(), meant.next()) {
+                    call.name = meant.clone();
+                }
             }
-            let names = names.get_or_insert_with(|| self.offered_names());
-            let wanted = catalog::key(catalog::bare(&call.name));
-            let mut meant = names.iter().filter(|name| catalog::key(name) == wanted);
-            if let (Some(meant), None) = (meant.next(), meant.next()) {
+            let args = crate::workspace::tools::arguments(&call.arguments).unwrap_or_default();
+            if let Some(meant) = self.meant(&call.name, &args) {
+                call.name = meant.tool.to_owned();
+                call.arguments = meant.args.to_string();
+                if !meant.notes.is_empty() {
+                    read_as.insert((call.name.clone(), call.arguments.clone()), meant.notes);
+                }
+            }
+            if call.name != written {
                 crate::trace::event(
-                    || json!({"event":"tool_name_resolved","written":call.name,"meant":meant}),
+                    || json!({"event":"tool_name_resolved","written":written,"meant":call.name}),
                 );
-                call.name = meant.clone();
             }
         }
+        *self.0.read_as.locked() = read_as;
+    }
+    /// The call of an offered built-in tool that a call as written means, where it is
+    /// another.
+    fn meant(&self, name: &str, args: &Value) -> Option<calls::Meant> {
+        // Commands run in a POSIX shell everywhere but in PowerShell on Windows.
+        let posix = !(cfg!(windows) && self.native_commands());
+        calls::meant(name, args, posix).filter(|meant| self.offered(meant.tool))
     }
     /// What a call to a tool this session does not offer is told: the tool it may have
     /// meant, and the tools there are.
@@ -548,7 +609,7 @@ impl SessionTools {
             "这个对话没有名为 {name} 的工具。",
             "This chat has no tool named {name}."
         );
-        if let Some(meant) = catalog::counterpart(name).filter(|m| names.iter().any(|n| n == m)) {
+        if let Some(meant) = calls::counterpart(name).filter(|m| names.iter().any(|n| n == m)) {
             message += &tf!("请改用 {meant}。", " Use {meant} instead.");
         }
         const SHOWN: usize = 40;
@@ -722,6 +783,42 @@ impl SessionTools {
     ) -> ToolResult {
         // A stop that came while the last tool ran is heard before another starts.
         tokio::task::yield_now().await;
+        let mut notes = self
+            .0
+            .read_as
+            .locked()
+            .remove(&(name.to_owned(), source.to_owned()))
+            .unwrap_or_default();
+        // Another agent's tool, where `resolve_names` has not seen the call.
+        let meant = (!self.offered(name))
+            .then(|| crate::workspace::tools::arguments(source).unwrap_or_default())
+            .and_then(|args| self.meant(name, &args));
+        let (name, source) = match meant {
+            Some(meant) => {
+                notes.extend(meant.notes);
+                (meant.tool, std::borrow::Cow::Owned(meant.args.to_string()))
+            }
+            None => (name, source.into()),
+        };
+        let mut result = self
+            .run(name, &source, interaction, progress, &mut notes)
+            .await;
+        if !notes.is_empty() {
+            result.add_note(&notes.join(" "));
+        }
+        result
+    }
+
+    /// Runs a call by its tool's own name. What is changed about its arguments goes to
+    /// `notes`.
+    async fn run(
+        &self,
+        name: &str,
+        source: &str,
+        interaction: Option<&Interaction>,
+        progress: impl FnMut(&str),
+        notes: &mut Vec<String>,
+    ) -> ToolResult {
         let mut closed = self.0.closed.subscribe();
         if *closed.borrow() {
             return ToolResult::new(
@@ -795,30 +892,23 @@ impl SessionTools {
         let mut args = match crate::workspace::tools::arguments(source) {
             Ok(args) => args,
             // A patch given as the whole arguments, with no JSON around it.
-            Err(_) if name == "apply_patch" && patch_text::looks_like(source) => {
+            Err(_) if name == "apply_patch" && patch::looks_like(source) => {
                 json!({ "patch": source })
             }
             Err(error) => return ToolResult::new(Err(error), Vec::new()),
         };
-        let from_text = match name {
-            "apply_patch" => match patch_text::adopt(&mut args) {
-                Ok(adopted) => adopted,
-                Err(error) => return ToolResult::new(Err(error), Vec::new()),
-            },
-            _ => false,
-        };
-        // A command as a list of arguments, joined as a POSIX shell reads it: commands
-        // run in one everywhere but in PowerShell on Windows.
-        if matches!(name, "run_command" | "start_process")
-            && !(cfg!(windows) && self.native_commands())
-            && let Some(Value::Array(parts)) = args.get("command")
-            && let Some(line) = catalog::command_line(parts)
-        {
-            args["command"] = line.into();
+        // Read as meant and checked before it is shown for approval, so that what is
+        // approved is what runs, and nobody is asked about a call that cannot run.
+        let mut name = name;
+        if let Some(meant) = self.meant(name, &args) {
+            name = meant.tool;
+            args = meant.args;
+            notes.extend(meant.notes);
         }
-        // Fitted before it is shown for approval, so what is approved is what runs.
         if let Some(tool) = catalog::get(name) {
-            catalog::fit(&tool.parameters, &mut args);
+            if let Err(error) = calls::check(tool, &mut args, notes) {
+                return ToolResult::new(Err(error), Vec::new());
+            }
         } else if let Some(tool) = self.remote(name) {
             catalog::fit(&tool.definition["parameters"], &mut args);
         }
@@ -837,16 +927,16 @@ impl SessionTools {
                 Vec::new(),
             );
         }
+        let also = match self.stands_for(name, &args) {
+            Ok(also) => also,
+            Err(error) => return ToolResult::new(Err(error), Vec::new()),
+        };
         // The rules of a folder that the model had not read when it made this call: one
         // that only reads brings them along, and any other waits for them, before anyone
         // is asked.
         let mut rules = None;
-        if let Some(tool) = catalog::get(name) {
-            let checked = jsonschema::validator_for(&tool.parameters)
-                .map_err(|e| e.to_string())
-                .and_then(|schema| schema.validate(&args).map_err(|e| e.to_string()))
-                .and_then(|_| self.new_rules(name, &args));
-            match checked {
+        if catalog::get(name).is_some() {
+            match self.new_rules(name, &args) {
                 Ok(new) => rules = new,
                 Err(error) => return ToolResult::new(Err(error), Vec::new()),
             }
@@ -866,7 +956,14 @@ impl SessionTools {
             }
             rules => rules.unwrap_or_default(),
         };
-        if let Err(error) = self.approve(name, &args, local, interaction).await {
+        // Nor is anyone asked about a patch that does not fit the files as they are.
+        if name == "apply_patch"
+            && self.asks_for(name, &also, local, interaction.map(|i| i.request))
+            && let Err(error) = self.0.workspace.patched(&args)
+        {
+            return ToolResult::new(Err(error), Vec::new());
+        }
+        if let Err(error) = self.approve(name, &args, &also, local, interaction).await {
             return ToolResult::new(Err(error), Vec::new());
         }
         if name == "start_process" && self.native_commands() {
@@ -901,22 +998,8 @@ impl SessionTools {
             result.image = image;
             return result;
         }
-        if catalog::get(name).is_none() {
-            return ToolResult::new(
-                Err(tf!(
-                    "未知的工作区工具：{name}",
-                    "Unknown workspace tool: {name}"
-                )),
-                Vec::new(),
-            );
-        }
         if name == "fetch_url" {
             args[crate::workspace::tools::INSIDE] = local.into();
-        }
-        if from_text && let Some(edits) = args["edits"].as_array_mut() {
-            for edit in edits {
-                edit[crate::workspace::tools::WHOLE_LINES] = true.into();
-            }
         }
         let foreground = (name == "run_command").then(|| {
             self.0.commands.fetch_add(1, Ordering::AcqRel);
@@ -989,6 +1072,11 @@ impl SessionTools {
                 args["description"].as_str().unwrap_or(""),
             )?;
             scoped = json!({"path":format!(".janus/skills/{name}/SKILL.md")});
+            &scoped
+        } else if name == "apply_patch" {
+            let paths = patch::outline(args)?.paths.into_iter();
+            let named: Vec<Value> = paths.map(|path| json!({ "path": path })).collect();
+            scoped = json!({ "edits": named });
             &scoped
         } else {
             args
@@ -1069,9 +1157,8 @@ impl SessionTools {
                     .await
                     .map_err(|_| t!("用户提问已取消", "The question was cancelled"))?;
                 prompt.validate_reply(&answer)?;
-                Ok(
-                    json!({"questions":prompt.questions,"answers":answer.answers,"skipped":answer.skipped}),
-                )
+                // What was asked stands in the call.
+                Ok(json!({"answers":answer.answers,"skipped":answer.skipped}))
             }
             _ => {
                 let notify = if let Some(i) = interaction {
@@ -1089,9 +1176,12 @@ impl SessionTools {
 #[cfg(test)]
 mod tests;
 
-/// What an approval shows of a call: each argument, its text as it reads rather than
-/// escaped, so a command's lines show as lines. A very long call keeps its start and its
-/// end, where a harmful part could otherwise hide past a cut.
+/// What it is kept under that a tool was allowed for the chat to do what another does
+/// too: that says nothing of the other tool itself.
+fn trust_as(name: &str, other: &str) -> String {
+    format!("{name}\n{other}")
+}
+
 /// Whether a call fetches a page on this computer or the local network, such as a
 /// development server's or a router's: a plain GET there can change something, and what
 /// comes back can be sent on anywhere, so it is asked for, and turned off, as a command.
@@ -1104,6 +1194,9 @@ fn local_page(name: &str, args: &Value) -> bool {
             .is_some_and(|url| !crate::workspace::tools::public(&url))
 }
 
+/// What an approval shows of a call: each argument, its text as it reads rather than
+/// escaped, so a command's lines show as lines. A very long call keeps its start and its
+/// end, where a harmful part could otherwise hide past a cut.
 fn approval_detail(args: &Value) -> String {
     const SHOWN: usize = 24_000;
     let detail = match args.as_object() {
@@ -1143,6 +1236,7 @@ async fn probe_shell(workspace: &Workspace) -> Result<(), String> {
     // It changes no files, so it needs no snapshots around it.
     let mut workspace = workspace.clone();
     workspace.snapshots = None;
+    workspace.outputs = None;
     // Windows PowerShell has no printf. It, and WSL, whose virtual machine may have to
     // start first, can take a while the first time: a probe given up on too soon leaves
     // the chat without commands until the next is tried.

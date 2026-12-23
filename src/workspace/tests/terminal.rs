@@ -271,3 +271,94 @@ fn stopping_a_process_gives_what_was_not_read_and_lets_it_end_on_its_own() {
     drop(manager);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_session_or_a_cursor_that_is_not_there_is_answered_with_those_that_are() {
+    crate::i18n::english_on_this_thread(true);
+    let root = fixture();
+    let manager = TerminalManager::new(Workspace::open(&root).unwrap());
+    let refused = |name: &str, args: Value| {
+        run_request(manager.execute(name, &args, Arc::new(|| {}))).unwrap_err()
+    };
+    let read = |id: &str| refused("read_process_output", json!({"session_id":id}));
+    assert_eq!(
+        read("term-0"),
+        "This chat has no terminal session term-0, nor any other: none was started, or Janus was restarted since, which ends them. Start one with start_process"
+    );
+    let start = |script: &str| {
+        let started = call(&manager, "start_process", json!({"command":script}));
+        started["session_id"].as_str().unwrap().to_owned()
+    };
+    let ended = start("echo done");
+    finished(&manager, &ended);
+    assert_eq!(
+        read("term-0"),
+        format!(
+            "This chat has no terminal session term-0, and none is running. Ended, with output that can still be read: {ended}"
+        )
+    );
+    let (first, second) = (start("sleep 30"), start("sleep 30"));
+    let error = refused("stop_process", json!({"session_id":"1"}));
+    assert_eq!(
+        error,
+        format!("This chat has no terminal session 1. Running: {first}, {second}")
+    );
+    let output = call(&manager, "read_process_output", json!({"session_id":ended}));
+    let cursor = output["cursor"].as_u64().unwrap();
+    let error = refused(
+        "read_process_output",
+        json!({"session_id":ended,"cursor":cursor + 7}),
+    );
+    assert!(
+        error.starts_with(&format!(
+            "cursor {} is beyond the current output, which is at {cursor}:",
+            cursor + 7
+        )),
+        "{error}"
+    );
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_background_process_keeps_all_it_prints() {
+    let root = fixture();
+    let base = fixture();
+    let mut workspace = Workspace::open(&root).unwrap();
+    workspace.outputs = Some(base.join("1"));
+    let manager = TerminalManager::new(workspace.clone());
+    let script = "seq 20000; echo 'the marker'; echo warned >&2; seq 20001 40000; printf end";
+    let started = call(&manager, "start_process", json!({"command":script}));
+    let id = started["session_id"].as_str().unwrap();
+    let ended = finished(&manager, id);
+    assert_eq!(ended.status, TerminalStatus::Exited, "{ended:?}");
+    assert!(ended.truncated && !ended.stdout.contains("the marker"));
+    let note = " bytes left out; recall can read and search the whole output …]\n";
+    assert!(ended.stdout.contains(note));
+    let read = call(&manager, "read_process_output", json!({"session_id":id}));
+    let named = |field: &str| read[field].as_str().unwrap().to_owned();
+    let (out, err) = (named("stdout_file"), named("stderr_file"));
+    assert_eq!(Some(&out), ended.stdout_file.as_ref());
+    let open = |name: &str| {
+        crate::workspace::outputs::Output::open(workspace.outputs.as_deref(), name).unwrap()
+    };
+    // The two share the room of the log: what one printed pushes out the other's too.
+    assert_eq!(ended.stderr, "");
+    assert_eq!(open(&err).read(0, 100).unwrap().1, "warned\n");
+    let mut output = open(&out);
+    let mut expected: String = (1..=40_000).map(|n| format!("{n}\n")).collect();
+    let middle = expected.find("20001\n").unwrap();
+    expected.insert_str(middle, "the marker\n");
+    expected.push_str("end");
+    assert!(output.read(0, 1 << 20).unwrap().1 == expected);
+    let found = output.search(|line| line.find("marker"), 0, 5, 0).unwrap();
+    assert_eq!(found.lines[0].at, middle as u64);
+    // What is all in the log needs no file.
+    let started = call(&manager, "start_process", json!({"command":"echo short"}));
+    let short = finished(&manager, started["session_id"].as_str().unwrap());
+    assert_eq!(short.stdout, "short\n");
+    assert_eq!((short.stdout_file, short.stderr_file), (None, None));
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}

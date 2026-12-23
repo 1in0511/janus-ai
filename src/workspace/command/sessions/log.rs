@@ -1,6 +1,9 @@
-use crate::domain::{
-    execution::timestamp,
-    terminal::{TerminalSnapshot, TerminalStatus},
+use crate::{
+    domain::{
+        execution::timestamp,
+        terminal::{TerminalSnapshot, TerminalStatus},
+    },
+    workspace::command::outputs::Kept,
 };
 use std::collections::VecDeque;
 
@@ -34,6 +37,8 @@ pub(super) struct State {
     /// (stdout, stderr). Held back so no chunk begins or ends inside a character: a
     /// cursor or a dropped chunk then never splits one.
     partial: [Vec<u8>; 2],
+    /// All of each stream (stdout, stderr), once a chunk of it is dropped.
+    pub kept: [Kept; 2],
 }
 
 /// Where an unfinished UTF-8 sequence at the end of `bytes` begins, or `bytes.len()`.
@@ -67,6 +72,8 @@ impl State {
                 stderr: String::new(),
                 cursor: 0,
                 truncated: false,
+                stdout_file: None,
+                stderr_file: None,
                 exit_code: None,
                 error: None,
                 started_at: timestamp(),
@@ -81,6 +88,7 @@ impl State {
             stop_requested: false,
             read: 0,
             partial: Default::default(),
+            kept: Default::default(),
         }
     }
 
@@ -102,12 +110,18 @@ impl State {
         if self.head_open {
             self.head_chunks += 1;
         }
+        self.kept[usize::from(stderr)].push(&bytes);
         self.chunks.push_back(Chunk {
             sequence: self.view.cursor,
             stderr,
             bytes,
         });
         while self.bytes > MAX_BYTES && self.chunks.len() > self.head_chunks + 1 {
+            let stream = self.chunks[self.head_chunks].stderr;
+            self.kept[usize::from(stream)].begin(|| {
+                let held = self.chunks.iter().filter(|chunk| chunk.stderr == stream);
+                held.flat_map(|chunk| chunk.bytes.iter().copied()).collect()
+            });
             if let Some(chunk) = self.chunks.remove(self.head_chunks) {
                 self.bytes -= chunk.bytes.len();
                 self.left_out += chunk.bytes.len();
@@ -124,9 +138,9 @@ impl State {
         let head_seen = self.head_chunks > 0 && self.chunks[self.head_chunks - 1].sequence > after;
         for (index, chunk) in self.chunks.iter().enumerate() {
             if index == self.head_chunks && head_seen && self.left_out > 0 {
-                stdout.extend_from_slice(
-                    format!("\n[… {} bytes left out …]\n", self.left_out).as_bytes(),
-                );
+                let named = self.kept.iter().find(|kept| kept.name().is_some());
+                let omission = named.unwrap_or(&self.kept[0]).omission(self.left_out);
+                stdout.extend_from_slice(omission.as_bytes());
             }
             if chunk.sequence <= after {
                 continue;
@@ -140,6 +154,8 @@ impl State {
         view.stdout = super::super::terminal_text(&super::super::decode_output(&stdout));
         view.stderr = super::super::terminal_text(&super::super::decode_output(&stderr));
         view.truncated = self.dropped_before > after;
+        [view.stdout_file, view.stderr_file] =
+            [0, 1].map(|stream: usize| self.kept[stream].name().map(str::to_owned));
         view
     }
 
@@ -153,6 +169,7 @@ impl State {
         for stderr in [false, true] {
             let rest = std::mem::take(&mut self.partial[usize::from(stderr)]);
             self.push(rest, stderr);
+            self.kept[usize::from(stderr)].end();
         }
         self.view.status = status;
         self.view.exit_code = code;

@@ -76,6 +76,13 @@ impl JanusApp {
             return false;
         };
         self.next_chat += 1;
+        if let Some(store) = &self.store {
+            let (from, to) = (id, branch.id);
+            crate::workspace::outputs::share(
+                &store.output_directory(from),
+                &store.output_directory(to),
+            );
+        }
         let id = branch.id;
         self.state.chats.push(branch);
         self.select_chat(id);

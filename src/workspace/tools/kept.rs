@@ -32,6 +32,15 @@ const REBUILT: &[&str] = &[
     ".cache",
 ];
 
+/// What a result says of the files that it counts in `not_kept`.
+pub(super) fn without_a_copy() -> String {
+    format!(
+        "Neither undo nor a copy brings back the files counted in not_kept: each was over {} MiB, in a folder that is made again such as node_modules or target, past the {} GiB or {MAX_COPIES} files kept for one call, or could not be read.",
+        MAX_FILE >> 20,
+        MAX_CALL >> 30,
+    )
+}
+
 /// Where kept files are, a folder for each tool call that kept some.
 pub(crate) fn folder() -> PathBuf {
     #[cfg(test)]
@@ -269,7 +278,7 @@ fn new_place(root: &Path) -> io::Result<PathBuf> {
 }
 
 /// A folder only the user can open, with the folders above it when `parents` is true.
-fn private_folder(path: &Path, parents: bool) -> io::Result<()> {
+pub(in crate::workspace) fn private_folder(path: &Path, parents: bool) -> io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(parents);
     #[cfg(unix)]
@@ -278,7 +287,7 @@ fn private_folder(path: &Path, parents: bool) -> io::Result<()> {
 }
 
 /// A new file readable and writable by the user only.
-fn private_file(path: &Path) -> io::Result<std::fs::File> {
+pub(in crate::workspace) fn private_file(path: &Path) -> io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

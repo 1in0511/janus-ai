@@ -11,6 +11,8 @@ fn session() -> TerminalSnapshot {
         stderr: "server warning".into(),
         cursor: 1,
         truncated: false,
+        stdout_file: None,
+        stderr_file: None,
         exit_code: None,
         error: None,
         started_at: crate::domain::execution::timestamp(),

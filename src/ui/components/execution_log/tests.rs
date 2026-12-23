@@ -201,6 +201,54 @@ fn manual_collapse_survives_stream_updates_and_compact_typography_is_local() {
     assert!(context.style().override_font_id.is_none());
 }
 
+/// The questions are in the call, and in the results earlier versions saved as well.
+#[test]
+fn a_question_is_shown_once_with_the_answer_to_it() {
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let preferences = crate::domain::settings::Preferences {
+        tool_details_expanded: true,
+        ..Default::default()
+    };
+    crate::ui::theme::apply_preferences(&context, preferences);
+    let questions = r#""questions":[{"id":"db","question":"Which database?","options":["SQLite","Postgres"]},{"id":"why","question":"Why?"}]"#;
+    let answers = r#""answers":[{"id":"db","selected":["SQLite"],"text":""},{"id":"why","selected":[],"text":"No server"}],"skipped":false"#;
+    let texts = |output: &egui::FullOutput| -> Vec<String> {
+        let texts = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+            _ => None,
+        });
+        texts.collect()
+    };
+    for output in [
+        String::new(),
+        format!("{{{answers}}}"),
+        format!("{{{questions},{answers}}}"),
+    ] {
+        let mut step = Step::new("tool:1:0".into(), StepKind::Tool, "询问用户".into());
+        step.arguments = format!("{{{questions}}}");
+        step.output = output;
+        let answered = !step.output.is_empty();
+        if answered {
+            step.finish(StepStatus::Completed, "已收到回答");
+        }
+        let trace = Trace {
+            message: 1,
+            request: 1,
+            steps: vec![step],
+        };
+        let shown = texts(&advance(&context, &trace, 32));
+        let times = |text: &str| shown.iter().filter(|shown| *shown == text).count();
+        for question in ["Which database?", "Why?"] {
+            assert_eq!(times(question), 1, "{shown:?}");
+        }
+        for answer in ["SQLite", "No server"] {
+            assert_eq!(times(answer), usize::from(answered), "{shown:?}");
+        }
+        assert!(!shown.iter().any(|text| text.contains('{')), "{shown:?}");
+    }
+}
+
 #[test]
 fn the_group_summary_counts_in_words_and_skips_empty_counts() {
     let step = |kind| {

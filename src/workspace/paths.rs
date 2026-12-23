@@ -35,6 +35,11 @@ pub(crate) struct Workspace {
     /// Where snapshots taken around each command are kept, so its changes can be
     /// undone; without it they are not taken.
     pub snapshots: Option<PathBuf>,
+    /// The chat's folder for what long commands print beyond the room of their results,
+    /// to be read and searched later; without it only the start and the end are kept.
+    pub outputs: Option<PathBuf>,
+    /// What the model last saw of the files here.
+    pub seen: super::tools::seen::Seen,
 }
 
 impl Workspace {
@@ -101,6 +106,8 @@ impl Workspace {
             network: Default::default(),
             guest: None,
             snapshots: None,
+            outputs: None,
+            seen: Default::default(),
         })
     }
 
@@ -256,7 +263,7 @@ impl Workspace {
 
     /// What a model is told of a path that does not exist: where entries of its name are
     /// in the workspace, for one that guessed where a file is.
-    fn missing(&self, relative: &str) -> String {
+    pub(super) fn missing(&self, relative: &str) -> String {
         let found = self.namesakes(relative);
         if found.is_empty() {
             tf!(

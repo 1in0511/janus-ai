@@ -111,6 +111,39 @@ async fn retiring_a_session_cancels_pending_questions_and_cannot_be_reopened() {
     assert!(!fixture.session.workspace().root.join("late.txt").exists());
 }
 
+/// The call right before the result has them, with all their options.
+#[tokio::test]
+async fn answers_come_back_without_the_questions() {
+    use crate::domain::question::Answer;
+    let fixture = Fixture::new();
+    let interaction = Interaction {
+        chat: 1,
+        request: 1,
+        emit: Arc::new(|event| {
+            if let Event::Question { reply, .. } = event {
+                let answer = Answer {
+                    id: "db".into(),
+                    selected: vec!["SQLite".into()],
+                    text: "no server".into(),
+                };
+                let _ = reply.send(QuestionReply {
+                    answers: vec![answer],
+                    skipped: false,
+                });
+            }
+        }),
+    };
+    let asked = json!({"questions":[{"id":"db","question":"Which database?","options":["SQLite","Postgres"]}]});
+    let result = fixture
+        .session
+        .execute("ask_user", &asked.to_string(), Some(&interaction), |_| {})
+        .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.output).unwrap(),
+        json!({"answers":[{"id":"db","selected":["SQLite"],"text":"no server"}],"skipped":false})
+    );
+}
+
 #[tokio::test]
 async fn native_tools_keep_the_existing_one_mib_file_limit_with_json_escaping() {
     let fixture = Fixture::new();
@@ -779,6 +812,7 @@ async fn a_tool_name_is_taken_as_meant_only_where_one_offered_tool_fits_it() {
         "run_command",
         "Bash",
         "read",
+        "search",
         "functions.",
     ]
     .into_iter()
@@ -799,15 +833,16 @@ async fn a_tool_name_is_taken_as_meant_only_where_one_offered_tool_fits_it() {
             "read_file",
             "write_file",
             "run_command",
-            "Bash",
-            "read",
+            "run_command",
+            "read_file",
+            "search",
             "functions.",
         ]
     );
-    let told = fixture.call("Read", json!({"file_path":"a.txt"})).await;
+    let told = fixture.call("search", json!({"query":"a.txt"})).await;
     let told = told["error"].as_str().unwrap();
     assert!(
-        told.contains("请改用 read_file") && told.contains("glob_files"),
+        told.contains("请改用 search_files") && told.contains("glob_files"),
         "{told}"
     );
     let told = fixture.call("TodoWrite", json!({})).await;
@@ -878,11 +913,188 @@ async fn arguments_as_smaller_models_and_other_agents_write_them_run_as_meant() 
     for args in [
         json!({"file_path":"a.txt","filename":"b.txt"}),
         json!({"path":"a.txt","start_line":"two"}),
-        json!({"path":"a.txt","start_line":"-1"}),
     ] {
         let out = fixture.call("read_file", args.clone()).await;
         assert!(out["error"].is_string(), "{args}: {out}");
     }
+    // A number out of range is brought into it, and the result says so.
+    let out = fixture
+        .call("read_file", json!({"path":"a.txt","start_line":"-1"}))
+        .await;
+    assert!(
+        out["content"].as_str().unwrap().starts_with("1: one"),
+        "{out}"
+    );
+    assert_eq!(out["note"], "start_line is 1, the least it can be, not -1.");
+}
+
+#[tokio::test]
+async fn another_agents_tool_runs_under_the_name_it_has_here_and_the_result_says_so() {
+    let fixture = Fixture::new();
+    let root = fixture.session.workspace().root.clone();
+    fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+    let mut calls = [
+        ("Read", json!({"file_path":"a.txt"})),
+        ("mcp__none__read", json!({"file_path":"a.txt"})),
+    ]
+    .map(|(name, args)| crate::inference::ToolCall {
+        name: name.into(),
+        arguments: args.to_string(),
+        ..Default::default()
+    });
+    fixture.session.resolve_names(&mut calls);
+    // Shown and replayed as it ran.
+    assert_eq!(calls[0].name, "read_file");
+    assert_eq!(calls[0].arguments, r#"{"path":"a.txt"}"#);
+    assert_eq!(calls[1].name, "mcp__none__read");
+    assert_eq!(calls[1].arguments, r#"{"file_path":"a.txt"}"#);
+    let run = async |name: &str, arguments: &str| -> Value {
+        let result = fixture.session.execute(name, arguments, None, |_| {}).await;
+        serde_json::from_str(&result.output).unwrap()
+    };
+    let out = run(&calls[0].name, &calls[0].arguments).await;
+    assert_eq!(out["content"], "1: one\n2: two", "{out}");
+    assert_eq!(out["note"], "Read is read_file here.");
+    // Told once: the same call by its name here is one like any other.
+    let out = run(&calls[0].name, &calls[0].arguments).await;
+    assert!(out.get("note").is_none(), "{out}");
+    // Also where the call comes under its own name.
+    let out = run("Read", r#"{"file_path":"a.txt"}"#).await;
+    assert_eq!(out["note"], "Read is read_file here.", "{out}");
+    // A tool whose group is off stays off under any name.
+    fixture
+        .session
+        .set_disabled(&["workspace-browser".to_owned()].into());
+    let out = run("Read", r#"{"file_path":"a.txt"}"#).await;
+    assert!(out["error"].as_str().unwrap().contains("Read"), "{out}");
+}
+
+#[tokio::test]
+async fn nobody_is_asked_about_a_call_that_cannot_run_or_is_to_be_repeated() {
+    use crate::domain::{
+        question::{Answer, QuestionReply},
+        settings::Approval,
+    };
+    let fixture = Fixture::new();
+    let root = fixture.session.workspace().root.clone();
+    fs::create_dir(root.join("lib")).unwrap();
+    fs::write(root.join("lib/AGENTS.md"), "Use tabs.\n").unwrap();
+    fixture.session.set_approval(Approval::Changes);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let interaction = Interaction {
+        chat: 1,
+        request: 1,
+        emit: Arc::new({
+            let asked = asked.clone();
+            move |event| {
+                if let Event::Question { prompt, reply, .. } = event {
+                    let question = &prompt.questions[0];
+                    asked.locked().push(question.question.clone());
+                    let answer = Answer {
+                        id: question.id.clone(),
+                        selected: vec![question.options[0].clone()],
+                        text: String::new(),
+                    };
+                    let _ = reply.send(QuestionReply {
+                        skipped: false,
+                        answers: vec![answer],
+                    });
+                }
+            }
+        }),
+    };
+    let run = async |name: &str, args: Value| -> Value {
+        let result = fixture
+            .session
+            .execute(name, &args.to_string(), Some(&interaction), |_| {})
+            .await;
+        serde_json::from_str(&result.output).unwrap()
+    };
+    let out = run("write_file", json!({"path":"lib/a.c"})).await;
+    assert!(out["error"].as_str().unwrap().contains("content"), "{out}");
+    let args = json!({"path":"lib/a.c","content":"int a;\n","description":"a"});
+    let out = run("write_file", args.clone()).await;
+    assert_eq!(out["status"], "instructions_loaded", "{out}");
+    assert!(!root.join("lib/a.c").exists());
+    assert_eq!(*asked.locked(), Vec::<String>::new());
+    // Asked once it can run, and shown as it runs.
+    let out = run("write_file", args).await;
+    assert!(root.join("lib/a.c").exists(), "{out}");
+    let asked = std::mem::take(&mut *asked.locked());
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].contains("lib/a.c") && !asked[0].contains("description"),
+        "{asked:?}"
+    );
+}
+
+/// What an MCP server's tool takes is for the server to say.
+#[tokio::test]
+async fn a_servers_tool_gets_what_the_model_wrote_and_nothing_is_left_out() {
+    use crate::{agent::mcp::tests::fake, domain::settings::Approval};
+    let root = crate::workspace::fixture().canonicalize().unwrap();
+    let session = SessionTools::new(Workspace::open(&root).unwrap());
+    session.set_approval(Approval::Commands);
+    session.set_mcp(&[fake("args")]);
+    session.prepare().await.unwrap();
+    let args = json!({"text":"hi","description":null,"run_in_background":true,"timeout":5});
+    let mut calls = [crate::inference::ToolCall {
+        name: "mcp__args__echo".into(),
+        arguments: args.to_string(),
+        ..Default::default()
+    }];
+    session.resolve_names(&mut calls);
+    assert_eq!(calls[0].arguments, args.to_string());
+    // What is shown for approval is what the server is sent.
+    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+    let interaction = Interaction {
+        chat: 1,
+        request: 1,
+        emit: Arc::new(move |event| {
+            if let Event::Question { prompt, .. } = event {
+                send.send(prompt.questions[0].question.clone()).unwrap();
+            }
+        }),
+    };
+    let result = session
+        .execute(
+            &calls[0].name,
+            &calls[0].arguments,
+            Some(&interaction),
+            |_| {},
+        )
+        .await;
+    assert!(!result.output.contains("Ignored"), "{}", result.output);
+    let shown = receive.try_recv().unwrap();
+    for argument in [
+        "description: null",
+        "run_in_background: true",
+        "text: hi",
+        "timeout: 5",
+    ] {
+        assert!(shown.contains(argument), "{shown}");
+    }
+    session.shutdown();
+    crate::agent::mcp::stop_root(&root);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The list goes along with every model call. What only some results need to say is said
+/// in those results, and a limit or format a call can run into in its error.
+#[test]
+fn the_list_of_tools_stays_small() {
+    const MOST: usize = 13_000;
+    let definitions = catalog::definitions();
+    let whole = json!(definitions).to_string().len();
+    let mut sizes: Vec<_> = definitions
+        .iter()
+        .map(|tool| (tool.to_string().len(), tool["name"].to_string()))
+        .collect();
+    sizes.sort();
+    assert!(
+        whole <= MOST,
+        "{whole} bytes: shorten a description, or raise the limit for what is worth it. {sizes:?}"
+    );
 }
 
 #[test]
@@ -1056,7 +1268,7 @@ async fn a_command_given_as_a_list_of_arguments_runs_as_given() {
 }
 
 #[tokio::test]
-async fn a_patch_given_as_text_is_applied_as_its_edits() {
+async fn a_patch_given_as_text_is_applied() {
     let fixture = Fixture::new();
     let root = fixture.session.workspace().root.clone();
     let text = |name: &str| fs::read_to_string(root.join(name)).unwrap();
@@ -1085,25 +1297,17 @@ async fn a_patch_given_as_text_is_applied_as_its_edits() {
         .output;
     assert!(!out.contains("error"), "{out}");
     assert_eq!(text("notes.md"), "# Notes\n\nnewer line\n");
-    // What apply_patch cannot do is said, and nothing is written.
-    let new_file = "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hello\n";
+    // In a command, as another agent takes it, with a file added.
+    let add = "*** Begin Patch\n*** Update File: notes.md\n@@\n-newer line\n+x\n*** Add File: b.txt\n+b\n*** End Patch";
     let out = fixture
-        .call("apply_patch", json!({ "patch": new_file }))
+        .call(
+            "shell",
+            json!({"command":["bash", "-lc", format!("apply_patch <<'EOF'\n{add}\nEOF")]}),
+        )
         .await;
-    assert!(
-        out["error"].as_str().unwrap().contains("write_file"),
-        "{out}"
-    );
-    let codex_add = "*** Begin Patch\n*** Update File: notes.md\n-newer line\n+x\n*** Add File: b.txt\n+b\n*** End Patch";
-    let out = fixture
-        .call("apply_patch", json!({ "patch": codex_add }))
-        .await;
-    assert!(
-        out["error"].as_str().unwrap().contains("write_file"),
-        "{out}"
-    );
-    assert_eq!(text("notes.md"), "# Notes\n\nnewer line\n");
-    assert!(!root.join("b.txt").exists() && !root.join("new.txt").exists());
+    assert_eq!(out["patched_files"], 2, "{out}");
+    assert_eq!(text("notes.md"), "# Notes\n\nx\n");
+    assert_eq!(text("b.txt"), "b\n");
 }
 
 #[tokio::test]
@@ -1173,15 +1377,117 @@ async fn a_patch_given_as_text_replaces_whole_lines_only() {
     .await;
     assert!(out.get("error").is_none(), "{out}");
     assert_eq!(text("g.py"), "def g():\n    y = 2\n    return y\n");
-    // A rename is for move_path.
-    let out = patch(
-        "diff --git a/c.txt b/d.txt\nsimilarity index 100%\nrename from c.txt\nrename to d.txt\n",
-    )
-    .await;
+}
+
+/// A patch that deletes or moves files is asked about, and turned off, as the tool that
+/// does that.
+#[tokio::test]
+async fn a_patch_counts_as_the_tools_whose_work_it_does() {
+    use crate::domain::question::{Answer, QuestionReply};
+    use crate::domain::settings::Approval;
+    let fixture = Fixture::new();
+    let root = fixture.session.workspace().root.clone();
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        fs::write(root.join(name), "one\n").unwrap();
+    }
+    let edit =
+        json!({"patch":"*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** End Patch"});
+    let delete = |name: &str| json!({"patch":format!("*** Begin Patch\n*** Delete File: {name}\n*** End Patch")});
+    let rename =
+        json!({"patch":"diff --git a/c.txt b/e.txt\nrename from c.txt\nrename to e.txt\n"});
+    // Turned off, neither runs, and the other tools' work still does.
+    fixture
+        .session
+        .set_disabled(&["file-delete".to_owned(), "file-organizer".to_owned()].into());
+    let out = fixture.call("apply_patch", delete("b.txt")).await;
+    let error = out["error"].as_str().unwrap();
     assert!(
-        out["error"].as_str().unwrap().contains("move_path"),
+        error.contains("b.txt") && error.contains("delete_file"),
         "{out}"
     );
+    let out = fixture.call("apply_patch", rename.clone()).await;
+    let error = out["error"].as_str().unwrap();
+    assert!(
+        error.contains("c.txt") && error.contains("move_path"),
+        "{out}"
+    );
+    assert!(root.join("b.txt").exists() && root.join("c.txt").exists());
+    let out = fixture.call("apply_patch", edit).await;
+    assert_eq!(out["patched_files"], 1, "{out}");
+    fixture.session.set_disabled(&Default::default());
+
+    fixture.session.set_approval(Approval::Changes);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let interaction = Interaction {
+        chat: 1,
+        request: 1,
+        emit: Arc::new({
+            let asked = asked.clone();
+            move |event| {
+                if let Event::Question { prompt, reply, .. } = event {
+                    // For the rest of the chat.
+                    let question = &prompt.questions[0];
+                    asked.locked().push(question.question.clone());
+                    let _ = reply.send(QuestionReply {
+                        skipped: false,
+                        answers: vec![Answer {
+                            id: question.id.clone(),
+                            selected: vec![question.options[2].clone()],
+                            text: String::new(),
+                        }],
+                    });
+                }
+            }
+        }),
+    };
+    let run = async |args: &Value| {
+        let calls = fixture
+            .session
+            .execute("apply_patch", &args.to_string(), Some(&interaction), |_| {})
+            .await;
+        (calls.output, asked.locked().len())
+    };
+    let edit = |old: &str| json!({"patch":format!("*** Begin Patch\n*** Update File: a.txt\n@@\n-{old}\n+{old}{old}\n*** End Patch")});
+    // Nobody is asked about one that does not fit the files.
+    let (out, count) = run(&edit("three")).await;
+    assert!(out.contains("error") && count == 0, "{out}");
+    let (out, count) = run(&edit("two")).await;
+    assert!(!out.contains("error") && count == 1, "{out}");
+    let (out, count) = run(&edit("twotwo")).await;
+    assert!(!out.contains("error") && count == 1, "{out}");
+    // Allowed to change files, it is asked about again to delete one, and to move one.
+    let args = delete("b.txt");
+    assert!(
+        fixture
+            .session
+            .asks("apply_patch", &args.to_string(), Some(1))
+    );
+    let (out, count) = run(&args).await;
+    assert!(!out.contains("error") && count == 2, "{out}");
+    assert!(asked.locked()[1].contains("*** Delete File: b.txt"));
+    let (out, count) = run(&delete("d.txt")).await;
+    assert!(!out.contains("error") && count == 2, "{out}");
+    let (out, count) = run(&rename).await;
+    assert!(!out.contains("error") && count == 3, "{out}");
+    // That says nothing of the tools themselves.
+    assert!(fixture.session.needs_approval("delete_file", Some(1)));
+    assert!(fixture.session.needs_approval("move_path", Some(1)));
+}
+
+/// The rules of a folder come before a patch changes a file in it.
+#[tokio::test]
+async fn a_patch_first_reads_the_rules_of_the_folders_it_changes() {
+    let fixture = Fixture::new();
+    let root = fixture.session.workspace().root.clone();
+    fs::create_dir(root.join("lib")).unwrap();
+    fs::write(root.join("lib/AGENTS.md"), "Use tabs.\n").unwrap();
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    let args = json!({"patch":"*** Begin Patch\n*** Update File: a.txt\n*** Move to: lib/a.txt\n*** End Patch"});
+    let out = fixture.call("apply_patch", args.clone()).await;
+    assert_eq!(out["status"], "instructions_loaded", "{out}");
+    assert!(root.join("a.txt").exists());
+    let out = fixture.call("apply_patch", args).await;
+    assert!(root.join("lib/a.txt").exists(), "{out}");
 }
 
 #[test]

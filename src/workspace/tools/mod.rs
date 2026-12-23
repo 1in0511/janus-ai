@@ -1,13 +1,15 @@
 mod authoring;
 mod directories;
+mod edit;
 mod files;
 mod ignore;
 pub(crate) mod image;
 mod journal;
 pub(crate) mod kept;
 mod page;
-mod patch;
+pub(crate) mod patch;
 pub(super) mod search;
+pub(super) mod seen;
 mod transfer;
 mod undo;
 mod web;
@@ -97,6 +99,23 @@ impl ToolResult {
             self.output = Value::Object(fields).to_string();
         }
     }
+
+    /// Adds what the model is to know of the call to the result, after any note there.
+    pub(crate) fn add_note(&mut self, note: &str) {
+        if let Ok(mut output @ Value::Object(_)) = serde_json::from_str(&self.output) {
+            add_note(&mut output, note);
+            self.output = output.to_string();
+        }
+    }
+}
+
+/// Adds `note` to a result, a JSON object, after any note there.
+fn add_note(output: &mut Value, note: &str) {
+    let note = match output["note"].as_str() {
+        Some(there) => format!("{there} {note}"),
+        None => note.to_owned(),
+    };
+    output["note"] = note.into();
 }
 
 pub(crate) fn arguments(source: &str) -> Result<Value, String> {
@@ -213,10 +232,6 @@ pub(super) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, String>
         .ok_or_else(|| tf!("缺少字符串参数 {key}", "Missing string argument {key}"))
 }
 
-/// Marks an edit made from a patch given as text, after its arguments were checked: its
-/// text is whole lines, which match only where a line starts.
-pub(crate) const WHOLE_LINES: &str = "janus_whole_lines";
-
 /// Marks a page to fetch, after its call was allowed, with whether its name led to this
 /// computer or the local network when it was looked up for that.
 pub(crate) const INSIDE: &str = "janus_inside";
@@ -259,30 +274,36 @@ pub(crate) fn boolean(value: &Value) -> Option<bool> {
     }
 }
 
+/// How many of the files a command changed its result names, beside how many there were.
+const PATHS_TOLD: usize = 20;
+
 impl Workspace {
-    /// Tool arguments with their paths made relative where a model wrote one in full
-    /// inside the workspace, so changes are recorded as the path within it, and, outside
-    /// Windows, with `\\` separators as `/`.
+    /// A path as a model wrote it, made relative where it is one in full inside the
+    /// workspace, so changes are recorded as the path within it, and, outside Windows,
+    /// with `\\` separators as `/`.
+    fn local(&self, path: &str) -> String {
+        let path = self.inside(path).unwrap_or_else(|| path.to_owned());
+        match cfg!(windows) {
+            true => path,
+            false => path.replace('\\', "/"),
+        }
+    }
+
+    /// Tool arguments with their paths made local. Those in a patch given as text are when
+    /// it is read.
     fn local_paths(&self, mut args: Value) -> Value {
-        let local = |path: &mut String| {
-            if let Some(inside) = self.inside(path) {
-                *path = inside;
-            }
-            if cfg!(not(windows)) && path.contains('\\') {
-                *path = path.replace('\\', "/");
+        let local = |value: Option<&mut Value>| {
+            if let Some(Value::String(path)) = value {
+                *path = self.local(path);
             }
         };
         for key in ["path", "source", "destination"] {
-            if let Some(Value::String(path)) = args.get_mut(key) {
-                local(path);
-            }
+            local(args.get_mut(key));
         }
         // apply_patch names its files in its edits.
         if let Some(Value::Array(edits)) = args.get_mut("edits") {
             for edit in edits {
-                if let Some(Value::String(path)) = edit.get_mut("path") {
-                    local(path);
-                }
+                local(edit.get_mut("path"));
             }
         }
         args
@@ -397,19 +418,17 @@ impl Workspace {
                     }
                     // Large and ignored files it changed or removed are not in the
                     // snapshots, and undo cannot put them back either.
-                    changed.untracked += outside
-                        .changed(&root)
-                        .iter()
-                        .filter(|path| !changed.created.contains(path))
-                        .count();
+                    let mut outside = outside.changed(&root);
+                    outside.retain(|path| !changed.created.contains(path));
+                    changed.untracked.extend(outside);
                     // What undo cannot put back is copied from the snapshot before it.
                     let mut keeper = kept::Keeper::new(&root);
                     for (path, bytes) in std::mem::take(&mut changed.lost) {
                         keeper.keep_bytes(Path::new(&path), &bytes);
                     }
-                    let mut note = json!({});
-                    files::kept_note(&mut note, &keeper);
-                    Some((changed, note))
+                    let mut kept = json!({});
+                    files::kept_note(&mut kept, &keeper);
+                    Some((changed, kept))
                 })
                 .await
                 .ok()
@@ -421,7 +440,7 @@ impl Workspace {
             // other's: undoing them would revert that work.
             let seen = watch.seen();
             drop(watch);
-            let changed = changed.and_then(|(mut changed, note)| {
+            let changed = changed.and_then(|(mut changed, kept)| {
                 if seen.shared {
                     return None;
                 }
@@ -429,22 +448,34 @@ impl Workspace {
                     .changes
                     .retain(|change| !seen.written.contains(&change.path));
                 changed.created.retain(|path| !seen.written.contains(path));
-                Some((changed, note))
+                changed
+                    .untracked
+                    .retain(|path| !seen.written.contains(path));
+                Some((changed, kept))
             });
             match (changed, &mut result) {
-                (Some((changed, note)), Ok(output)) => {
-                    if let (Value::Object(output), Value::Object(note)) = (&mut *output, note) {
-                        output.extend(note);
+                (Some((changed, kept)), Ok(output)) => {
+                    for (name, value) in kept.as_object().into_iter().flatten() {
+                        match value.as_str().filter(|_| name == "note") {
+                            // The command's result may have a note of its own.
+                            Some(note) => add_note(output, note),
+                            None => output[name] = value.clone(),
+                        }
                     }
-                    let count = changed.changes.len() + changed.created.len() + changed.untracked;
+                    let known = changed.changes.iter().map(|change| &change.path);
+                    let paths: Vec<&String> = known.chain(&changed.untracked).collect();
+                    let count = paths.len() + changed.created.len();
                     if count > 0 {
                         output["files_changed"] = json!(count);
+                    }
+                    if !paths.is_empty() {
+                        output["changed_paths"] = json!(paths[..paths.len().min(PATHS_TOLD)]);
                     }
                     if !changed.created.is_empty() {
                         output["files_created"] = json!(changed.created);
                     }
                     // Undo leaves new files, and those it could not keep, as they are.
-                    let left = changed.created.len() + changed.untracked;
+                    let left = changed.created.len() + changed.untracked.len();
                     if left > 0 {
                         output["not_undoable"] = json!(left);
                     }

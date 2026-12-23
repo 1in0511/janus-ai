@@ -36,9 +36,14 @@ impl JanusApp {
         };
         if let Some(store) = &store {
             store.back_up();
-            // Snapshots of workspaces not used for a while take room for nothing.
+            // Snapshots of workspaces not used for a while take room for nothing, as do
+            // the outputs of chats deleted since.
             let folders = store.snapshot_folders();
+            let outputs = store.output_folders();
+            let chats: Vec<u64> = state.chats.iter().map(|chat| chat.id).collect();
             std::thread::spawn(move || {
+                // First: a chat begun from now on is not among `chats`.
+                crate::workspace::outputs::prune(&outputs, &chats);
                 crate::workspace::snapshots::prune(&folders);
                 crate::workspace::tools::kept::prune();
             });

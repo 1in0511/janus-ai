@@ -606,7 +606,7 @@ pub(super) fn changed(name: &str, args: &Value, result: &Value) -> Vec<String> {
     };
     if name == "run_command" {
         // A command that ended with an error may have changed files all the same.
-        for key in ["changed_paths", "files_changed"] {
+        for key in ["changed_paths", "files_created", "files_changed"] {
             result[key]
                 .as_array()
                 .into_iter()
@@ -627,11 +627,10 @@ pub(super) fn changed(name: &str, args: &Value, result: &Value) -> Vec<String> {
         "copy_file" => add(&args["destination"]),
         "apply_patch" => {
             for key in ["patched_files", "files"] {
-                result[key]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .for_each(&mut add);
+                for file in result[key].as_array().into_iter().flatten() {
+                    add(&file["moved_from"]);
+                    add(file);
+                }
             }
             args["edits"]
                 .as_array()

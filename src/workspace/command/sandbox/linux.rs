@@ -1,4 +1,4 @@
-use super::{BUBBLEWRAP_OPTIONS, DISABLE_USERNS, Environment};
+use super::{BUBBLEWRAP_OPTIONS, DISABLE_USERNS, Environment, Hidden, SYSTEM, shell};
 use crate::workspace::Workspace;
 use std::{
     ffi::OsString,
@@ -8,25 +8,6 @@ use std::{
     sync::OnceLock,
 };
 
-const SYSTEM: &[&str] = &[
-    "/usr",
-    "/bin",
-    "/sbin",
-    "/lib",
-    "/lib64",
-    "/etc/alternatives",
-    "/etc/ld.so.cache",
-    "/etc/resolv.conf",
-    "/etc/hosts",
-    "/etc/nsswitch.conf",
-    "/etc/ssl/certs",
-    "/etc/pki",
-    // Where Arch's and openSUSE's certificate links in /etc/ssl point.
-    "/etc/ca-certificates",
-    "/var/lib/ca-certificates",
-    "/etc/os-release",
-    "/etc/localtime",
-];
 const USER_TOOLS: &[&str] = &[
     ".rustup",
     ".cargo/bin",
@@ -165,7 +146,7 @@ impl Runtime {
         let accounts = [
             (
                 "passwd",
-                format!("{name}:x:{uid}:{gid}::/janus-tmp/home:/bin/sh\n"),
+                format!("{name}:x:{uid}:{gid}::/janus-tmp/home:{}\n", shell()),
             ),
             ("group", format!("{name}:x:{gid}:\n")),
         ];
@@ -328,8 +309,19 @@ impl Runtime {
         command
             .arg("--chdir")
             .arg(cwd)
-            .args(["--", "/bin/sh", "-c", source]);
+            .args(["--", shell(), "-c", source]);
         Ok(command)
+    }
+
+    /// How the sandbox keeps `path` from a command, if it does.
+    pub fn hides(&self, path: &str) -> Option<Hidden> {
+        let home = self.home.iter();
+        let tools = home.flat_map(|home| USER_TOOLS.iter().map(|tool| home.join(tool)));
+        let shown: Vec<PathBuf> = tools
+            .chain(self.tools.read.iter().cloned())
+            .chain([self.workspace.clone()])
+            .collect();
+        super::hides(path, shown.iter().map(PathBuf::as_path))
     }
 }
 

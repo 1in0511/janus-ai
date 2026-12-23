@@ -29,6 +29,107 @@ pub(in crate::workspace) use user::{MANAGERS, MIRROR_VARIABLES};
 
 pub(super) type Environment = BTreeMap<OsString, OsString>;
 
+/// The shell commands run in, as the sandbox shows it: bash, whose syntax models write,
+/// where it is installed.
+#[cfg(unix)]
+pub(super) fn shell() -> &'static str {
+    static SHELL: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    SHELL.get_or_init(|| {
+        ["/bin/bash", "/usr/bin/bash"]
+            .into_iter()
+            .find(|shell| Path::new(shell).is_file())
+            .unwrap_or("/bin/sh")
+    })
+}
+
+/// What the model is told of that shell. macOS has kept its bash at 3.2, which lacks
+/// much of what models know of later ones.
+#[cfg(unix)]
+pub(crate) fn shell_name() -> &'static str {
+    match shell() {
+        "/bin/sh" => "/bin/sh",
+        _ if cfg!(target_os = "macos") => "bash 3.2",
+        _ => "bash",
+    }
+}
+
+/// What the model is told of the shell in WSL, which `wsl.sh` chooses.
+#[cfg(windows)]
+pub(crate) fn shell_name() -> &'static str {
+    "bash (/bin/sh where the WSL distribution has none)"
+}
+
+/// How the sandbox keeps a path from a command, to which it reads as missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Hidden {
+    /// It is outside what commands are shown. On macOS it is refused instead.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Outside,
+    /// It is in the home commands have of their own.
+    Home,
+    /// It is in a temporary folder, which every command finds empty.
+    Temporary,
+}
+
+/// The same for a path as a script writes it, by a name for the command's own folders.
+fn hides_written(path: &str) -> Option<Hidden> {
+    match path.split('/').next()? {
+        "~" | "$HOME" | "${HOME}" => Some(Hidden::Home),
+        "$TMPDIR" | "${TMPDIR}" => Some(Hidden::Temporary),
+        _ => None,
+    }
+}
+
+/// The folders and files of the system that Bubblewrap shows commands, where they exist.
+/// `wsl.sh` has them too.
+#[cfg(not(target_os = "macos"))]
+const SYSTEM: &[&str] = &[
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/etc/alternatives",
+    "/etc/ld.so.cache",
+    "/etc/resolv.conf",
+    "/etc/hosts",
+    "/etc/nsswitch.conf",
+    "/etc/ssl/certs",
+    "/etc/pki",
+    // Where Arch's and openSUSE's certificate links in /etc/ssl point.
+    "/etc/ca-certificates",
+    "/var/lib/ca-certificates",
+    "/etc/os-release",
+    "/etc/localtime",
+];
+
+/// How a Bubblewrap sandbox keeps `path` from a command, which is shown `shown` beside
+/// the system's folders.
+#[cfg(not(target_os = "macos"))]
+fn hides<'a>(path: &str, shown: impl IntoIterator<Item = &'a Path>) -> Option<Hidden> {
+    if !path.starts_with('/') {
+        return hides_written(path);
+    }
+    let within = |folder: &str| Path::new(path).starts_with(folder);
+    let known = ["/proc", "/dev", "/etc/passwd", "/etc/group"];
+    if path.contains("/../")
+        || SYSTEM.iter().chain(&known).any(|folder| within(folder))
+        || shown
+            .into_iter()
+            .any(|folder| Path::new(path).starts_with(folder))
+    {
+        None
+    } else if within("/janus-tmp/home") {
+        Some(Hidden::Home)
+    } else if within("/janus-tmp/tmp") || within("/tmp") {
+        Some(Hidden::Temporary)
+    } else if within("/janus-tmp") {
+        None
+    } else {
+        Some(Hidden::Outside)
+    }
+}
+
 /// The home and cache directories `workspace` keeps from one command to the next, so
 /// that what a command installs or downloads there is still there for the next one, or
 /// `None` when every command starts with empty ones. They are created on first use.
@@ -176,4 +277,41 @@ pub(super) fn git_mounts(root: &Path) -> Vec<(&'static str, PathBuf)> {
             }
         })
         .collect()
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wsl_shows_commands_the_same_folders_of_the_system() {
+        let script = include_str!("sandbox/wsl.sh");
+        assert!(script.contains(&format!("for path in {}; do", SYSTEM.join(" "))));
+    }
+
+    #[test]
+    fn a_path_is_hidden_unless_it_is_shown() {
+        let shown = [Path::new("/tmp/project"), Path::new("/home/ada/.rustup")];
+        for (path, hidden) in [
+            ("/home/ada/notes.txt", Some(Hidden::Outside)),
+            ("/etc/nginx/nginx.conf", Some(Hidden::Outside)),
+            ("/usrlocal", Some(Hidden::Outside)),
+            ("~/.ssh/config", Some(Hidden::Home)),
+            ("$HOME/.ssh", Some(Hidden::Home)),
+            ("/janus-tmp/home/.ssh", Some(Hidden::Home)),
+            ("/tmp/a.txt", Some(Hidden::Temporary)),
+            ("${TMPDIR}/a.txt", Some(Hidden::Temporary)),
+            ("/janus-tmp/tmp/a.txt", Some(Hidden::Temporary)),
+            ("/tmp/project/a.txt", None),
+            ("/home/ada/.rustup/toolchains", None),
+            ("/usr/include/a.h", None),
+            ("/etc/passwd", None),
+            ("/proc/1", None),
+            ("$FILE", None),
+            ("a.txt", None),
+            ("/usr/../home/ada", None),
+        ] {
+            assert_eq!(hides(path, shown), hidden, "{path}");
+        }
+    }
 }

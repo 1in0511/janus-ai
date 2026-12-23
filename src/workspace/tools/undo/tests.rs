@@ -304,6 +304,38 @@ fn a_folder_deleted_whole_comes_back_with_its_text_files() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// What the fields on copies mean stands where they do, not in every request.
+#[test]
+fn a_result_explains_the_copies_it_names_and_the_files_that_have_none() {
+    let root = fixture();
+    fs::create_dir_all(root.join("app/node_modules/addon")).unwrap();
+    fs::write(root.join("app/node_modules/addon/a.node"), [0u8, 1]).unwrap();
+    fs::write(root.join("app/logo.png"), [0u8, 2]).unwrap();
+    fs::write(root.join("notes.txt"), "text\n").unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let deleted = |name: &str, args: serde_json::Value| -> serde_json::Value {
+        let result = workspace.execute(name, &args.to_string());
+        serde_json::from_str(&result.output).unwrap()
+    };
+    let output = deleted("delete_directory", json!({"path":"app","recursive":true}));
+    assert_eq!(output["kept_copies"], 1, "{output}");
+    assert_eq!(output["not_kept"], 1, "{output}");
+    let note = output["note"].as_str().unwrap();
+    for told in [
+        "kept_in holds copies",
+        "not_kept",
+        "256 MiB",
+        "node_modules",
+    ] {
+        assert!(note.contains(told), "{told}: {note}");
+    }
+    fs::remove_dir_all(output["kept_in"].as_str().unwrap()).unwrap();
+    // Undo restores this one, so there is nothing to explain.
+    let output = deleted("delete_file", json!({"path":"notes.txt"}));
+    assert!(output.get("note").is_none(), "{output}");
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 #[cfg(unix)]
 fn a_delete_that_stops_part_way_says_where_the_copies_are() {

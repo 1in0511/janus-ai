@@ -38,6 +38,9 @@ pub(crate) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             let mut english = tool["behavior"].clone();
             localize(&mut english, true);
             localize(&mut tool["behavior"], false);
+            if let Some(Value::String(description)) = tool.get_mut("description") {
+                *description = description.replace("{shell}", crate::workspace::shell_name());
+            }
             let mut tool: Tool =
                 serde_json::from_value(tool).expect("invalid built-in tool catalog");
             tool.behavior_en =
@@ -143,43 +146,8 @@ pub(crate) fn bare(name: &str) -> &str {
         }
     }
 }
-/// The built-in tool that does what a tool of another agent, called by its name, does:
-/// models trained on those agents call them here too.
-pub(crate) fn counterpart(name: &str) -> Option<&'static str> {
-    Some(match key(bare(name)).as_str() {
-        "read" | "view" | "cat" | "open" | "openfile" | "readtextfile" | "readfiles" => "read_file",
-        "bash" | "shell" | "sh" | "zsh" | "powershell" | "terminal" | "exec" | "execute"
-        | "executecommand" | "runshellcommand" | "runterminalcmd" | "runterminalcommand"
-        | "localshell" | "runcmd" | "cmd" | "command" | "runbash" => "run_command",
-        "edit"
-        | "multiedit"
-        | "strreplace"
-        | "strreplaceeditor"
-        | "strreplacebasededittool"
-        | "replace"
-        | "replaceinfile"
-        | "searchreplace"
-        | "editfiles" => "edit_file",
-        "write" | "create" | "createfile" | "writetofile" | "newfile" => "write_file",
-        "glob" | "find" | "findfiles" | "filesearch" | "findbyname" => "glob_files",
-        "grep" | "rg" | "ripgrep" | "search" | "grepsearch" | "codebasesearch" | "searchcode"
-        | "searchfile" => "search_files",
-        "ls" | "dir" | "listdir" | "listfiles" | "listfolder" => "list_directory",
-        "webfetch" | "fetch" | "browse" | "openurl" | "readurl" | "fetchwebpage" | "curl" => {
-            "fetch_url"
-        }
-        "searchweb" | "googlesearch" | "bingsearch" | "internetsearch" => "web_search",
-        "applydiff" | "patch" | "diff" => "apply_patch",
-        "mkdir" | "createfolder" => "create_directory",
-        "rm" | "delete" | "remove" | "deletepath" => "delete_file",
-        "mv" | "move" | "rename" | "renamefile" | "movefile" => "move_path",
-        "cp" | "copy" => "copy_file",
-        "askfollowupquestion" | "askquestion" | "question" | "ask" => "ask_user",
-        _ => return None,
-    })
-}
 /// Names other agents' tools give an argument, by the name a built-in tool gives it.
-const SYNONYMS: &[(&str, &[&str])] = &[
+pub(super) const SYNONYMS: &[(&str, &[&str])] = &[
     (
         "path",
         &[
@@ -288,10 +256,11 @@ const SYNONYMS: &[(&str, &[&str])] = &[
     ("include_hidden", &["hidden"]),
     ("context_lines", &["context"]),
 ];
-/// Arguments as smaller models write them, made into what the tool's schema asks for: a
-/// number or yes-or-no written as text (`"50"`, `"true"`), and an argument under the
+/// An MCP tool's arguments as smaller models write them, made into what its schema asks
+/// for: a number or yes-or-no written as text (`"50"`, `"true"`), and an argument under the
 /// name another agent's tool gives it (`file_path`, `old_string`) where the tool takes no
-/// such argument and only one such name was used. The schema turns away anything else.
+/// such argument and only one such name was used. The rest is left to its server. A
+/// built-in tool's go through `calls`.
 pub(crate) fn fit(parameters: &Value, args: &mut Value) {
     let (Some(properties), Some(args)) =
         (parameters["properties"].as_object(), args.as_object_mut())
@@ -312,38 +281,39 @@ pub(crate) fn fit(parameters: &Value, args: &mut Value) {
         }
     }
     for (key, value) in args.iter_mut() {
-        let Some(property) = properties.get(key) else {
-            continue;
-        };
-        // A type may be one name or several, as `["integer", "null"]`.
-        let types: Vec<&str> = match &property["type"] {
-            Value::String(name) => vec![name],
-            Value::Array(names) => names.iter().filter_map(Value::as_str).collect(),
-            _ => continue,
-        };
-        let text = value.as_str().map(str::trim);
-        let fitted = if types.contains(&"string") || types.contains(&value_type(value)) {
-            None
-        } else if types.contains(&"integer") {
-            match value {
-                Value::Number(n) => n
-                    .as_f64()
-                    .filter(|n| n.fract() == 0.0 && n.abs() < 9.0e15)
-                    .map(|n| Value::from(n as i64)),
-                _ => text.and_then(|t| t.parse::<i64>().ok()).map(Value::from),
-            }
-        } else if types.contains(&"number") {
-            text.and_then(|t| t.parse::<f64>().ok())
-                .filter(|n| n.is_finite())
-                .map(Value::from)
-        } else if types.contains(&"boolean") {
-            crate::workspace::tools::boolean(value).map(Value::from)
-        } else {
-            None
-        };
-        if let Some(fitted) = fitted {
+        if let Some(fitted) = properties.get(key).and_then(|schema| typed(schema, value)) {
             *value = fitted;
         }
+    }
+}
+/// A number or yes-or-no written as text, in the type its schema asks for; none where
+/// the value stands as it is.
+pub(super) fn typed(schema: &Value, value: &Value) -> Option<Value> {
+    // A type may be one name or several, as `["integer", "null"]`.
+    let types: Vec<&str> = match &schema["type"] {
+        Value::String(name) => vec![name],
+        Value::Array(names) => names.iter().filter_map(Value::as_str).collect(),
+        _ => return None,
+    };
+    let text = value.as_str().map(str::trim);
+    if types.contains(&"string") || types.contains(&value_type(value)) {
+        None
+    } else if types.contains(&"integer") {
+        match value {
+            Value::Number(n) => n
+                .as_f64()
+                .filter(|n| n.fract() == 0.0 && n.abs() < 9.0e15)
+                .map(|n| Value::from(n as i64)),
+            _ => text.and_then(|t| t.parse::<i64>().ok()).map(Value::from),
+        }
+    } else if types.contains(&"number") {
+        text.and_then(|t| t.parse::<f64>().ok())
+            .filter(|n| n.is_finite())
+            .map(Value::from)
+    } else if types.contains(&"boolean") {
+        crate::workspace::tools::boolean(value).map(Value::from)
+    } else {
+        None
     }
 }
 /// A command given as a list of arguments, as Codex's shell tool takes it

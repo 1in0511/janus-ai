@@ -31,26 +31,34 @@ fn action_positions_are_captured_once_and_preserved_during_later_updates() {
 #[test]
 fn answered_questions_remain_in_followup_context_and_are_removed_on_edit() {
     use crate::domain::execution::{Step, StepKind, StepStatus};
-    let mut chat = Chat::new(1);
-    chat.begin("Ask first".into());
-    chat.start_trace(1);
-    let mut step = Step::new("tool:1:0".into(), StepKind::Tool, "询问用户".into());
-    step.output=r#"{"questions":[{"id":"language","question":"Choose language"}],"answers":[{"id":"language","selected":["Rust"],"text":"with tests"}],"skipped":false}"#.into();
-    step.finish(StepStatus::Completed, "已收到回答");
-    chat.update_step(1, step);
-    chat.messages.last_mut().unwrap().content = "Done".into();
-    chat.finish(None);
-    let saved = serde_json::to_string(&chat).unwrap();
-    let mut restored: Chat = serde_json::from_str(&saved).unwrap();
-    let followup = restored.begin("Continue".into());
-    assert!(
-        followup
-            .iter()
-            .any(|m| m.role == Role::User && m.content.contains("with tests"))
-    );
-    restored.restart_from(0, "Start again").unwrap();
-    let edited = restored.context();
-    assert!(!edited.iter().any(|m| m.content.contains("with tests")));
+    let questions = r#""questions":[{"id":"language","question":"Choose language"}]"#;
+    let answers =
+        r#""answers":[{"id":"language","selected":["Rust"],"text":"with tests"}],"skipped":false"#;
+    // The questions are in the call; earlier versions wrote them in the result too.
+    for output in [
+        format!("{{{answers}}}"),
+        format!("{{{questions},{answers}}}"),
+    ] {
+        let mut chat = Chat::new(1);
+        chat.begin("Ask first".into());
+        chat.start_trace(1);
+        let mut step = Step::new("tool:1:0".into(), StepKind::Tool, "询问用户".into());
+        step.arguments = format!("{{{questions}}}");
+        step.output = output;
+        step.finish(StepStatus::Completed, "已收到回答");
+        chat.update_step(1, step);
+        chat.messages.last_mut().unwrap().content = "Done".into();
+        chat.finish(None);
+        let saved = serde_json::to_string(&chat).unwrap();
+        let mut restored: Chat = serde_json::from_str(&saved).unwrap();
+        let followup = restored.begin("Continue".into());
+        assert!(followup.iter().any(|m| m.role == Role::User
+            && m.content.contains("Choose language")
+            && m.content.contains("with tests")));
+        restored.restart_from(0, "Start again").unwrap();
+        let edited = restored.context();
+        assert!(!edited.iter().any(|m| m.content.contains("with tests")));
+    }
 }
 
 #[test]

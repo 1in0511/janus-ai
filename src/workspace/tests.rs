@@ -5,7 +5,10 @@ use std::{fs, path::PathBuf};
 
 #[cfg(unix)]
 mod command;
+mod editing;
 mod file_operations;
+mod patches;
+mod reading;
 #[cfg(unix)]
 mod reliability;
 mod search;

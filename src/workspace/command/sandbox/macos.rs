@@ -1,4 +1,4 @@
-use super::Environment;
+use super::{Environment, Hidden, shell};
 use crate::workspace::Workspace;
 use std::{
     ffi::OsString,
@@ -276,13 +276,27 @@ impl Runtime {
     ) -> Result<tokio::process::Command, String> {
         let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
         command
-            .args(["-p", &self.profile, "/bin/sh", "-c", source])
+            .args(["-p", &self.profile, shell(), "-c", source])
             .current_dir(cwd)
             .env_clear()
             .envs(self.environment())
             .envs(env);
         Ok(command)
     }
+
+    /// How the sandbox keeps `path` from a command, if it does. What is outside of what
+    /// commands may read is refused here, not missing.
+    pub fn hides(&self, path: &str) -> Option<Hidden> {
+        let within = |folder: &Path| Path::new(path).starts_with(folder);
+        if within(&self.home) {
+            Some(Hidden::Home)
+        } else if within(&self.directory.join("tmp")) {
+            Some(Hidden::Temporary)
+        } else {
+            super::hides_written(path)
+        }
+    }
+
     fn environment(&self) -> Vec<(OsString, OsString)> {
         let mut vars = vec![
             ("PATH".into(), self.path.clone()),

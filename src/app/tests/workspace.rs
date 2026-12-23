@@ -301,3 +301,64 @@ fn a_folder_asked_for_while_a_dialog_is_open_waits_for_it_to_close() {
     app.folders = None;
     std::fs::remove_dir_all(data).unwrap();
 }
+
+/// What a command printed beyond the room of its result, kept in the chat's own folder.
+#[cfg(unix)]
+#[test]
+fn a_long_output_stays_with_its_chat_and_goes_with_a_branch_of_it() {
+    use crate::{
+        domain::execution::StepKind,
+        inference::{
+            Api,
+            tests::support::{scripted_service, set_protocol},
+        },
+        workspace::outputs,
+    };
+    use serde_json::json;
+    let call = json!({"id":"call-1","type":"function","function":{
+        "name":"run_command","arguments":json!({"command":"seq 20000"}).to_string()}});
+    let reply = |message: serde_json::Value| {
+        json!({"choices":[{"message":message,"finish_reason":"stop"}]}).to_string()
+    };
+    let (called, answer) = (
+        reply(json!({"tool_calls":[call]})),
+        reply(json!({"content":"Counted."})),
+    );
+    let (endpoint, server) = scripted_service(vec![
+        ("200 OK", "application/json", &called),
+        ("200 OK", "application/json", &answer),
+    ]);
+    let mut app = app();
+    let directory = attach_store(&mut app);
+    app.state.settings.base_url = endpoint.base_url.clone();
+    set_protocol(&mut app.state.settings, Api::Chat);
+    let root = crate::workspace::fixture();
+    app.state.chats[0].workspace = Some(root.clone());
+    app.start("Count".into());
+    let until = Instant::now() + Duration::from_secs(20);
+    while !app.active.is_empty() && Instant::now() < until {
+        app.events();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    server.join().unwrap();
+    let steps = &app.state.chats[0].traces[0].steps;
+    let command = steps.iter().find(|step| step.kind == StepKind::Tool);
+    let named = outputs::named(&command.unwrap().output);
+    let [(stream, name)] = named.as_slice() else {
+        panic!("{steps:?}")
+    };
+    assert_eq!(*stream, "stdout");
+    let kept = |app: &JanusApp, chat: u64| {
+        let folder = app.store.as_ref().unwrap().output_directory(chat);
+        outputs::Output::open(Some(&folder), name).map(|output| output.bytes)
+    };
+    let printed = (1..=20_000).map(|n| format!("{n}\n").len() as u64).sum();
+    assert_eq!(kept(&app, 1), Ok(printed));
+    assert!(app.branch_chat(1, 1));
+    let branch = app.state.selected.unwrap();
+    assert_ne!(branch, 1);
+    assert_eq!(kept(&app, branch), Ok(printed));
+    app.tool_sessions[&1].shutdown();
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+}

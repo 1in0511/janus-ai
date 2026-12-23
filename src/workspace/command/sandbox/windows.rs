@@ -1,4 +1,4 @@
-use super::{BUBBLEWRAP_OPTIONS, DISABLE_USERNS, Environment};
+use super::{BUBBLEWRAP_OPTIONS, DISABLE_USERNS, Environment, Hidden};
 use crate::workspace::Workspace;
 use std::{
     fs,
@@ -42,6 +42,16 @@ impl Runtime {
         match self {
             Self::Wsl(wsl) => wsl.command(source, cwd, env),
             Self::Native(native) => native.command(source, cwd, env, interactive),
+        }
+    }
+
+    /// How the sandbox keeps `path` from a command, if it does.
+    pub(crate) fn hides(&self, path: &str) -> Option<Hidden> {
+        match self {
+            // The tools of the distribution's user are not known from here.
+            Self::Wsl(_) if path.contains("/.rustup/") || path.contains("/.cargo/bin") => None,
+            Self::Wsl(_) => super::hides(path, [Path::new("/workspace")]),
+            Self::Native(_) => None,
         }
     }
 }

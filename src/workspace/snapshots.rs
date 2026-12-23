@@ -104,7 +104,7 @@ pub(crate) struct Changed {
     /// so a file new to the snapshots may still have been there before.
     pub created: Vec<String>,
     /// Changed files that could not be kept: binary, too large or past the limits.
-    pub untracked: usize,
+    pub untracked: Vec<String>,
     /// What those of them that were read held before the command, when no file in the
     /// workspace holds it now, for a copy to be kept.
     pub lost: Vec<(String, Vec<u8>)>,
@@ -483,10 +483,12 @@ impl Snapshots {
                 }
                 // Grown too large, or made a link: what it held is in the snapshot.
                 Ok(path) if old_mode != "000000" && kept(old_mode) => {
-                    changed.untracked += 1;
+                    changed.untracked.push(path.to_owned());
                     beyond.push((path.to_owned(), old_id.to_owned()));
                 }
-                _ => changed.untracked += 1,
+                _ => changed
+                    .untracked
+                    .push(String::from_utf8_lossy(path).into_owned()),
             }
         }
         // Sizes first, so only contents that fit are read in.
@@ -510,7 +512,7 @@ impl Snapshots {
                     _ => false,
                 };
             if !fits {
-                changed.untracked += 1;
+                changed.untracked.push(path.clone());
                 beyond.push((path.clone(), old.clone()));
             }
             fits
@@ -542,7 +544,7 @@ impl Snapshots {
                     });
                 }
                 _ => {
-                    changed.untracked += 1;
+                    changed.untracked.push(path.clone());
                     if let Some(bytes) = contents.get(&old).filter(|_| !present.contains(&old)) {
                         changed.lost.push((path, bytes.clone()));
                     }

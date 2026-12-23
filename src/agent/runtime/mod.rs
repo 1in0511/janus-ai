@@ -209,7 +209,9 @@ fn without_tool_rounds(messages: Vec<Message>) -> Vec<Message> {
             .into_iter()
             .flat_map(|replay| replay.turn.calls.into_iter().zip(replay.results))
             .filter(|(call, _)| call.name == "ask_user")
-            .filter_map(|(_, result)| crate::domain::transcript::answers_note(&result))
+            .filter_map(|(call, result)| {
+                crate::domain::transcript::answers_note(&call.arguments, &result)
+            })
             .map(|content| Message::text(Role::User, content))
             .collect();
         // A reply whose rounds said nothing, and that stopped before it did, is no
