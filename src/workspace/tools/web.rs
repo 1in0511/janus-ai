@@ -215,7 +215,9 @@ async fn fetch_from(
         match response.chunk().await {
             Ok(Some(chunk)) => body.extend_from_slice(&chunk),
             Ok(None) => break,
-            Err(error) if status.is_success() && !body.is_empty() => {
+            // The status tells what is wrong, whether or not all of its page came.
+            Err(_) if !status.is_success() => break,
+            Err(error) if !body.is_empty() => {
                 cut_short = Some(error.is_timeout());
                 break;
             }

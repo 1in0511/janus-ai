@@ -367,6 +367,40 @@ fn an_error_page_is_told_by_what_it_says_and_what_to_try_instead() {
 }
 
 #[test]
+fn an_error_is_told_also_when_its_page_breaks_off() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for (status, start) in [
+            ("429 Too Many Requests\r\nRetry-After: 30", "Slow down"),
+            ("404 Not Found", ""),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: 100000\r\n\r\n{start}"
+            );
+        }
+    });
+    let run = |path: &str| {
+        let network = NetworkSettings::default();
+        let args = json!({"url": format!("http://{address}{path}")});
+        crate::agent::run_request(async move { fetch(&network, &args).await }).unwrap_err()
+    };
+    let error = run("/a");
+    for said in ["429 Too Many Requests", "Slow down", "Retry-After: 30"] {
+        assert!(error.contains(said), "{said}: {error}");
+    }
+    let error = run("/b");
+    assert!(
+        error.contains("404 Not Found") && error.contains("web_search"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_document_that_stops_arriving_is_not_read_in_part() {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
