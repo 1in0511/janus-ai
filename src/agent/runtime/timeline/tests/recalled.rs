@@ -82,6 +82,8 @@ fn a_result_reads_back_as_plain_text() {
     let matches = json!({"matches": [
         {"path": "a.rs", "line": 12, "text": "fn load() {", "before": ["", "/// Loads."], "after": ["    x"]},
         {"path": "b.rs", "line": 3, "text": "load()"},
+        // A match over several lines, of which only the start is shown.
+        {"path": "c.rs", "line": 2, "end_line": 5, "text": "struct A {…", "before": ["one"], "after": ["last", "end"]},
     ], "truncated": false})
     .to_string();
     let timeline = earlier(
@@ -102,7 +104,7 @@ fn a_result_reads_back_as_plain_text() {
     );
     assert_eq!(
         read_all(&timeline, "tool:1", 4096),
-        "matches:\na.rs-10- \na.rs-11- /// Loads.\na.rs:12: fn load() {\na.rs-13-     x\nb.rs:3: load()\ntruncated: false"
+        "matches:\na.rs-10- \na.rs-11- /// Loads.\na.rs:12: fn load() {\na.rs-13-     x\nb.rs:3: load()\nc.rs-1- one\nc.rs:2: struct A {…\nc.rs-6- last\nc.rs-7- end\ntruncated: false"
     );
     // The arguments of a call can be read back too: folded, they are not in view.
     assert_eq!(

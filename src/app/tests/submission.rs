@@ -548,22 +548,41 @@ fn a_link_in_a_chat_without_a_workspace_is_read_and_goes_with_the_message() {
 #[test]
 fn a_link_that_cannot_be_read_does_not_hold_the_message_back() {
     let reply = r#"{"choices":[{"message":{"content":"Answered"},"finish_reason":"stop"}]}"#;
-    let (settings, server) = crate::inference::tests::support::scripted_service(vec![
-        ("404 Not Found", "text/plain", "gone"),
-        ("200 OK", "application/json", reply),
-    ]);
-    let app = send_with_links(&settings, "What was at http://example.com/old ?");
-    let requests = server.join().unwrap();
-    assert!(!requests[1].contains("Source:"));
-    let chat = &app.state.chats[0];
-    assert!(chat.messages[0].attachments.is_empty());
-    assert_eq!(chat.messages[1].content, "Answered");
-    let toast = app.toast.as_ref().expect("the unread link is mentioned");
-    assert!(
-        !toast.error && toast.message.contains("example.com: HTTP 404"),
-        "{}",
-        toast.message
-    );
+    let titled = |title: &str| {
+        let text = "Enable JavaScript and cookies to continue. ".repeat(20);
+        format!("<html><head><title>{title}</title></head><body><p>{text}</p></body></html>")
+    };
+    let (short, long) = (titled("Just a moment..."), titled(&"访问被拦截".repeat(60)));
+    // The notice ends with what the site said: which tool to try instead is for a model.
+    for (status, kind, page, said) in [
+        ("404 Not Found", "text/plain", "gone", "HTTP 404 Not Found"),
+        (
+            "403 Forbidden",
+            "text/html",
+            &short,
+            "HTTP 403 Forbidden: Just a moment...",
+        ),
+        ("401 Unauthorized", "text/html; charset=utf-8", &long, "…"),
+    ] {
+        let (settings, server) = crate::inference::tests::support::scripted_service(vec![
+            (status, kind, page),
+            ("200 OK", "application/json", reply),
+        ]);
+        let app = send_with_links(&settings, "What was at http://example.com/old ?");
+        let requests = server.join().unwrap();
+        assert!(!requests[1].contains("Source:"));
+        let chat = &app.state.chats[0];
+        assert!(chat.messages[0].attachments.is_empty());
+        assert_eq!(chat.messages[1].content, "Answered");
+        let toast = app.toast.as_ref().expect("the unread link is mentioned");
+        let message = &toast.message;
+        assert!(
+            message.contains(&format!("example.com: HTTP {status}")),
+            "{message}"
+        );
+        assert!(!toast.error && message.ends_with(said), "{message}");
+        assert!(message.chars().count() < 200, "{message}");
+    }
 }
 
 #[test]

@@ -700,6 +700,7 @@ fn entry(value: &Value) -> String {
         .map_or(0, Vec::len) as u64;
     let mut lines = near("before", line.saturating_sub(before));
     lines.push(format!("{path}:{line}: {text}"));
-    lines.extend(near("after", line + 1));
+    let end = fields.get("end_line").and_then(Value::as_u64);
+    lines.extend(near("after", end.unwrap_or(line) + 1));
     lines.join("\n")
 }
