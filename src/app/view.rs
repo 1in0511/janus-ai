@@ -2,7 +2,8 @@ use super::JanusApp;
 use super::Page;
 use crate::ui::{
     components::{
-        composer, instructions_dialog, model_picker, question, rename_dialog,
+        composer, context_panel, instructions_dialog, model_picker, question, rename_dialog,
+        sent_dialog,
         toast::{self, Toast},
         workspace_picker,
     },
@@ -302,8 +303,7 @@ impl JanusApp {
         let usage = chat
             .context_usage
             .as_ref()
-            .filter(|usage| usage.matches(&settings))
-            .map(|usage| (usage.tokens, usage.source));
+            .filter(|usage| usage.matches(&settings));
         // Replies written again still cost what they did, as Settings → Data counts them.
         let earlier = chat
             .versions
@@ -318,6 +318,22 @@ impl JanusApp {
             |model| self.state.settings.model_price(model),
         )
         .map(|(usage, cost)| crate::ui::components::message::Spend { usage, cost });
+        let context = usage.map(|usage| {
+            let steps = chat.traces.last().map_or(&[][..], |trace| &trace.steps);
+            let last = steps.iter().rfind(|step| step.usage.is_some());
+            context_panel::Context {
+                usage,
+                window: settings.context_window(),
+                steps,
+                last_cost: last.and_then(|step| {
+                    let price = self.state.settings.model_price(step.model.as_deref()?)?;
+                    Some(price.cost(&step.usage?))
+                }),
+                spend,
+                sent: (self.tool_sessions.get(&id))
+                    .is_some_and(|tools| tools.last_sent().is_some()),
+            }
+        });
         let action = ui
             .add_enabled_ui(!question_open, |ui| {
                 composer::show(
@@ -362,8 +378,7 @@ impl JanusApp {
                         },
                         force_model_menu: std::mem::take(&mut self.model_menu_requested),
                         settings: &settings,
-                        usage,
-                        spend,
+                        context,
                     },
                 )
             })
@@ -420,6 +435,14 @@ impl JanusApp {
         if action.drop_command {
             self.state.chats[index].draft_command = None;
             self.focus_input = true;
+        }
+        if action.show_sent
+            && let Some(sent) = self
+                .tool_sessions
+                .get(&id)
+                .and_then(|tools| tools.last_sent())
+        {
+            self.sent_shown = Some(sent_dialog::Sent::new(&sent));
         }
         if action.instructions {
             let chat = &self.state.chats[index];
@@ -818,6 +841,15 @@ impl JanusApp {
             }
             instructions_dialog::Action::KeepOpen => self.chat_instructions = Some((id, text)),
             instructions_dialog::Action::Close => self.focus_current_input(),
+        }
+    }
+
+    pub(super) fn sent_window(&mut self, context: &egui::Context) {
+        if let Some(sent) = &self.sent_shown
+            && !sent_dialog::show(context, sent)
+        {
+            self.sent_shown = None;
+            self.focus_current_input();
         }
     }
 

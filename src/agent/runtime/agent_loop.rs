@@ -19,7 +19,7 @@ use crate::{
         tools::{Interaction, catalog},
     },
     domain::{
-        Message, Role, Settings, attachment::Attachment, execution::StepUpdate,
+        Message, Role, Settings, attachment::Attachment, context::Frame, execution::StepUpdate,
         transcript::RecordedTurn,
     },
     inference::{self, ToolCall},
@@ -207,7 +207,7 @@ impl Drop for Kept<'_> {
 /// What a model call sends.
 struct Packet {
     body: Value,
-    messages: usize,
+    messages: Vec<Message>,
     estimate: usize,
 }
 
@@ -283,9 +283,28 @@ impl<'a> Request<'a> {
         let estimate = validate_packet(&body, self.input, scale)?;
         Ok(Packet {
             body,
-            messages: messages.len(),
+            messages,
             estimate,
         })
+    }
+
+    /// Notes that `packet` goes out now: how much of what it holds, for the meter, and its
+    /// messages, for who wants to read them.
+    fn sending(
+        &self,
+        timeline: &mut Timeline,
+        round: usize,
+        packet: &mut Packet,
+        scale: f64,
+    ) -> Frame {
+        timeline.sending();
+        self.tools
+            .remember_sent(std::mem::take(&mut packet.messages));
+        let tools = self.offer.specs.as_array().map_or(0, Vec::len);
+        let frame = timeline.report(round, (tools, self.offer.tokens), scale);
+        let usage = expected_usage(self.settings, packet.estimate, scale);
+        publish(self.interaction, usage.with_frame(frame.clone()));
+        frame
     }
 
     /// The frame, made shorter until the model can take it.
@@ -361,16 +380,12 @@ pub(super) async fn run(
         let mut packet = request.fit(&mut timeline, instruction, scale)?;
         crate::trace::event(|| {
             let (items, folded) = timeline.shape();
-            json!({"event":"loop_frame","round":round,"messages":packet.messages,
+            json!({"event":"loop_frame","round":round,"messages":packet.messages.len(),
                    "items":items,"folded":folded,"budget":request.limits().tokens,"scale":scale,
                    "frame_bytes":packet.body.to_string().len()})
         });
-        if round == 1 {
-            let usage = expected_usage(settings, packet.estimate, scale);
-            publish(interaction, usage);
-        }
+        let mut frame = request.sending(&mut timeline, round, &mut packet, scale);
         reporter.model_started(round);
-        timeline.sending();
         let resolve = |calls: &mut [ToolCall]| resolve_names(tools, calls);
         let mut result =
             stream_round(settings, &packet.body, reporter, reply, true, &resolve).await;
@@ -402,10 +417,10 @@ pub(super) async fn run(
             if let Some(shorter) = request.refit(&mut timeline, instruction, scale, &packet) {
                 packet = shorter;
                 crate::trace::event(
-                    || json!({"event":"loop_refit","round":round,"messages":packet.messages,"scale":scale}),
+                    || json!({"event":"loop_refit","round":round,"messages":packet.messages.len(),"scale":scale}),
                 );
+                frame = request.sending(&mut timeline, round, &mut packet, scale);
                 reporter.model_started(round);
-                timeline.sending();
                 result =
                     stream_round(settings, &packet.body, reporter, reply, false, &resolve).await;
             }
@@ -439,7 +454,7 @@ pub(super) async fn run(
         // What this turn took and which service answered: the composer shows the meter for
         // that service, and the chat stays with it.
         let usage = turn_usage(settings, &turn, packet.estimate, false);
-        publish(interaction, usage);
+        publish(interaction, usage.with_frame(frame));
         if turn.calls.is_empty() {
             if let Err(error) = turn.validate_tool_text() {
                 // Tool markup printed as prose is not a reply; it leaves nothing behind.

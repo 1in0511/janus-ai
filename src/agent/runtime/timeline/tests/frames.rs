@@ -885,6 +885,22 @@ fn whatever_the_conversation_every_frame_holds_what_it_must() {
                 let tokens: usize = aside.map(|&i| timeline.items[i].inline_tokens()).sum();
                 assert_eq!(timeline.cut.aside, tokens);
                 assert!(timeline.aside.is_sorted() && timeline.aside.iter().all(|&i| i < cut));
+                // The report counts every call once, and about what the messages take.
+                let report = timeline.report(round + 1, (23, 4_000), 1.);
+                let (lines, full) = report.calls();
+                assert_eq!(
+                    lines + full,
+                    calls,
+                    "case {case}, round {round}: {report:?}"
+                );
+                if round % 5 == 0 {
+                    let body = inference::request_body(&Settings::default(), &messages);
+                    let sent = body_tokens(&body) as u64 + 4_000;
+                    assert!(
+                        report.tokens().abs_diff(sent) < sent / 8 + 200,
+                        "case {case}, round {round}: {sent} for {report:?}"
+                    );
+                }
                 let text = messages
                     .iter()
                     .map(|m| m.content.as_str())

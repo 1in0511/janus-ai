@@ -21,7 +21,7 @@ impl JanusApp {
             self.rename = None;
         } else if self.chat_instructions.take().is_some() {
             self.focus_input = true;
-        } else if self.attachment_preview.take().is_some() {
+        } else if self.attachment_preview.take().is_some() || self.sent_shown.take().is_some() {
             self.focus_current_input();
         } else if context.memory(|memory| memory.any_popup_open()) {
             context.memory_mut(|memory| memory.close_popup());
@@ -422,6 +422,7 @@ impl JanusApp {
         self.question_window(context);
         self.rename_window(context);
         self.chat_instructions_window(context);
+        self.sent_window(context);
         self.attachment_preview_window(context);
         self.confirm_window(context);
         self.sync_preview(context);

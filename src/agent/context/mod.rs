@@ -8,7 +8,7 @@ pub(super) use prepare::messages as prepare_messages;
 mod tests;
 
 mod usage;
-pub(super) use usage::{expected_usage, publish, turn_usage};
+pub(super) use usage::{expected_usage, plain_frame, publish, turn_usage};
 
 use super::tools::Interaction;
 use crate::{
@@ -207,7 +207,8 @@ impl<'a> Context<'a> {
         let estimate = size.tokens;
         let source = self.usage_source();
         let estimated_input = self.estimate(estimate);
-        self.publish_usage(settings, estimated_input, source);
+        let sent = self.frame(scale);
+        self.publish_usage(settings, estimated_input, source, &sent);
         let live = usage::StreamUsage::new(estimated_input);
 
         let events = std::cell::RefCell::new(&mut *emit);
@@ -228,7 +229,7 @@ impl<'a> Context<'a> {
                     || body.clone(),
                     |text| {
                         if let Some(tokens) = live.delta(&text) {
-                            self.publish_usage(settings, tokens, source);
+                            self.publish_usage(settings, tokens, source, &sent);
                         }
                         (events.borrow_mut())(janus::core::ModelEvent::Text(text));
                     },
@@ -253,7 +254,7 @@ impl<'a> Context<'a> {
         });
         match result {
             Ok(turn) => {
-                self.completed_usage(settings, &turn, estimated_input);
+                self.completed_usage(settings, &turn, estimated_input, sent);
                 if let Some(tokens) = turn.usage.input_tokens() {
                     self.observed = Some((estimate, tokens as usize));
                     budget::calibrate(settings, estimate, tokens as usize);
@@ -266,7 +267,7 @@ impl<'a> Context<'a> {
                 if error.contains(inference::CONTEXT_LIMIT_TAG) {
                     refused(settings, estimate, scale, &error);
                 }
-                self.publish_usage(settings, live.tokens(), source);
+                self.publish_usage(settings, live.tokens(), source, &sent);
                 Err(error)
             }
         }

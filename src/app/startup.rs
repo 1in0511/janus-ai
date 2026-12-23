@@ -122,6 +122,7 @@ impl JanusApp {
             editing: Default::default(),
             rename: None,
             chat_instructions: None,
+            sent_shown: None,
             attachment_preview: None,
             search: String::new(),
             search_cache: None,

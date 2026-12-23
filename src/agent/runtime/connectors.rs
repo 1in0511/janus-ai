@@ -59,6 +59,14 @@ pub(super) async fn run(
     }
     // This request's rounds start here.
     let mut first = messages.len();
+    let offered = (
+        specs.as_array().map_or(0, Vec::len),
+        context::estimate_tokens(&specs.to_string()),
+    );
+    // What a call sends, for the meter: the request it is about comes before its rounds.
+    let frame = |messages: &[Message], first: usize, round, scale| {
+        context::plain_frame(messages, first.saturating_sub(1), offered, round, scale)
+    };
     // Where the messages that carry the tools' pictures are, from `first`, oldest first.
     let mut pictures: Vec<usize> = Vec::new();
     for round in 1..=MAX_ROUNDS {
@@ -100,10 +108,9 @@ pub(super) async fn run(
                     }
                 }
             };
-            if round == 1 {
-                let usage = context::expected_usage(settings, estimate, scale);
-                context::publish(interaction, usage);
-            }
+            let frame = frame(&messages, first, round, scale);
+            let usage = context::expected_usage(settings, estimate, scale);
+            context::publish(interaction, usage.with_frame(frame));
             reporter.model_started(round);
             match stream_round(settings, &body, reporter, reply, !refitted, &|calls| {
                 tools.resolve_names(calls)
@@ -149,7 +156,8 @@ pub(super) async fn run(
             context::calibrate(settings, estimate, actual as usize);
         }
         let usage = context::turn_usage(settings, &turn, estimate, false);
-        context::publish(interaction, usage);
+        let frame = frame(&messages, first, round, context::calibration(settings));
+        context::publish(interaction, usage.with_frame(frame));
         if turn.calls.is_empty() {
             if let Err(error) = turn.validate_tool_text() {
                 // Tool markup printed as prose is not a reply; it leaves nothing behind.

@@ -15,6 +15,9 @@ pub(crate) struct ContextUsage {
     pub tokens: u64,
     pub source: UsageSource,
     origin: UsageOrigin,
+    /// What the call was sent, in sizes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<super::Frame>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -32,7 +35,13 @@ impl ContextUsage {
             tokens,
             source,
             origin: UsageOrigin::new(settings),
+            frame: None,
         }
+    }
+
+    pub(crate) fn with_frame(mut self, frame: super::Frame) -> Self {
+        self.frame = Some(frame);
+        self
     }
 
     pub(crate) fn matches(&self, settings: &Settings) -> bool {

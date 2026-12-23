@@ -33,6 +33,9 @@ fn frame_in(
     files: Option<&[String]>,
 ) -> (Action, f32, egui::FullOutput) {
     let mut result = (Action::default(), 0.);
+    let usage = usage.map(|(tokens, source)| {
+        crate::domain::context::ContextUsage::new(settings, tokens, source)
+    });
     let output = context.run(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -73,8 +76,16 @@ fn frame_in(
                         },
                         force_model_menu: false,
                         settings,
-                        usage,
-                        spend: None,
+                        context: usage.as_ref().map(|usage| {
+                            crate::ui::components::context_panel::Context {
+                                usage,
+                                window: settings.context_window(),
+                                steps: &[],
+                                last_cost: None,
+                                spend: None,
+                                sent: false,
+                            }
+                        }),
                     },
                 );
                 result.1 = ui.cursor().min.y - top;

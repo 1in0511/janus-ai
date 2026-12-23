@@ -106,6 +106,8 @@ struct Inner {
     swept_meanwhile: Mutex<Vec<String>>,
     /// How the chat's last request showed it to the model, for the next one to go on from.
     frame: Mutex<Option<super::runtime::Frame>>,
+    /// The messages of the last model call, for the user to look at.
+    sent: Mutex<Option<Arc<Vec<crate::domain::Message>>>>,
 }
 
 /// What the first command found: commands start, or why not and when that was seen.
@@ -205,6 +207,7 @@ impl SessionTools {
             commands: Default::default(),
             swept_meanwhile: Mutex::default(),
             frame: Mutex::default(),
+            sent: Mutex::default(),
             workspace,
         }))
     }
@@ -292,6 +295,13 @@ impl SessionTools {
     }
     pub(super) fn remember_frame(&self, frame: super::runtime::Frame) {
         *self.0.frame.locked() = Some(frame);
+    }
+    pub(super) fn remember_sent(&self, messages: Vec<crate::domain::Message>) {
+        *self.0.sent.locked() = Some(Arc::new(messages));
+    }
+    /// What the last model call of this chat was sent, since the chat was opened.
+    pub(crate) fn last_sent(&self) -> Option<Arc<Vec<crate::domain::Message>>> {
+        self.0.sent.locked().clone()
     }
     /// Whether commands run in Windows PowerShell, outside any sandbox.
     fn native_commands(&self) -> bool {
