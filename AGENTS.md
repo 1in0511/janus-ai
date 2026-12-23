@@ -18,6 +18,8 @@ cargo test --locked --workspace --all-targets
 
 ## Where things are
 
+[docs/architecture.md](docs/architecture.md) follows a message through all of these.
+
 | Path | What it holds |
 | --- | --- |
 | `src/app/` | `JanusApp`: the state of the window, and what each event from an agent does to it |

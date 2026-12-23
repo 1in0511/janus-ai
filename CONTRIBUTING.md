@@ -34,6 +34,9 @@ Add a test with each fix or feature. Interface code is tested too: the tests dri
 
 ## Where things are
 
+[docs/architecture.md](docs/architecture.md) follows a message through the program and says where a change of each kind goes;
+[docs/context.md](docs/context.md) explains what the model sees at each call. In short:
+
 | Path | What it holds |
 | --- | --- |
 | `src/agent/` | The agent loop, the per-call context frame (`context/`), the tool catalog and MCP clients |
