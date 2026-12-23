@@ -86,6 +86,16 @@ impl Store {
         self.cache_base().join("snapshots")
     }
 
+    /// Where what the long commands of `chat` printed is kept whole.
+    pub(crate) fn output_directory(&self, chat: u64) -> PathBuf {
+        self.output_folders().join(chat.to_string())
+    }
+
+    /// The folder holding every chat's outputs, beside the history they belong to.
+    pub(crate) fn output_folders(&self) -> PathBuf {
+        self.path.with_file_name("outputs")
+    }
+
     fn cache(&self, kind: &str, workspace: &Path) -> PathBuf {
         self.cache_base()
             .join(kind)

@@ -1,9 +1,9 @@
 mod log;
 mod worker;
 
-use super::process::prepare;
 #[cfg(unix)]
 use super::process::terminate;
+use super::{outputs::Kept, process::prepare};
 use crate::{
     domain::terminal::{TerminalSnapshot, TerminalStatus},
     workspace::{Workspace, tools::string},
@@ -314,11 +314,13 @@ impl TerminalManager {
         let prepared = prepare(&workspace, args, true)?;
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = format!("term-{}", NEXT.fetch_add(1, Ordering::Relaxed) + 1);
-        let state = Arc::new(Mutex::new(State::new(
+        let mut state = State::new(
             id.clone(),
             prepared.source.clone(),
             prepared.directory.clone(),
-        )));
+        );
+        state.kept = [Kept::new(&workspace), Kept::new(&workspace)];
+        let state = Arc::new(Mutex::new(state));
         let pid = Arc::new(AtomicU32::new(0));
         let (sender, control) = mpsc::unbounded_channel();
         let session = Arc::new(Session {

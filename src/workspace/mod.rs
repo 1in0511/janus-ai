@@ -8,7 +8,7 @@ pub(crate) mod tools;
 
 #[cfg(unix)]
 pub(crate) use command::run_process_guard;
-pub(crate) use command::{TerminalManager, shell_name, terminal_text};
+pub(crate) use command::{TerminalManager, outputs, shell_name, terminal_text};
 pub(crate) use paths::{Workspace, open_any_to_read, open_to_read};
 pub(crate) use tools::ToolResult;
 

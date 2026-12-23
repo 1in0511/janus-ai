@@ -213,6 +213,7 @@ impl JanusApp {
                 .store
                 .as_ref()
                 .map(|store| store.snapshot_directory(&workspace.root));
+            workspace.outputs = self.store.as_ref().map(|store| store.output_directory(id));
             workspace
         });
         self.next_request += 1;

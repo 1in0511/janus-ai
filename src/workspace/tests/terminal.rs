@@ -319,3 +319,46 @@ fn a_session_or_a_cursor_that_is_not_there_is_answered_with_those_that_are() {
     drop(manager);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_background_process_keeps_all_it_prints() {
+    let root = fixture();
+    let base = fixture();
+    let mut workspace = Workspace::open(&root).unwrap();
+    workspace.outputs = Some(base.join("1"));
+    let manager = TerminalManager::new(workspace.clone());
+    let script = "i=0; while [ $i -lt 20000 ]; do echo \"line $i\"; i=$((i+1)); if [ $i = 10000 ]; then echo 'the marker'; echo warned >&2; fi; done; printf end";
+    let started = call(&manager, "start_process", json!({"command":script}));
+    let id = started["session_id"].as_str().unwrap();
+    let ended = finished(&manager, id);
+    assert_eq!(ended.status, TerminalStatus::Exited, "{ended:?}");
+    assert!(ended.truncated && !ended.stdout.contains("the marker"));
+    let note = " bytes left out; recall can read and search the whole output …]\n";
+    assert!(ended.stdout.contains(note));
+    let read = call(&manager, "read_process_output", json!({"session_id":id}));
+    let named = |field: &str| read[field].as_str().unwrap().to_owned();
+    let (out, err) = (named("stdout_file"), named("stderr_file"));
+    assert_eq!(Some(&out), ended.stdout_file.as_ref());
+    let open = |name: &str| {
+        crate::workspace::outputs::Output::open(workspace.outputs.as_deref(), name).unwrap()
+    };
+    // The two share the room of the log: what one printed pushes out the other's too.
+    assert_eq!(ended.stderr, "");
+    assert_eq!(open(&err).read(0, 100).unwrap().1, "warned\n");
+    let mut output = open(&out);
+    let mut expected: String = (0..20_000).map(|n| format!("line {n}\n")).collect();
+    let middle = expected.find("line 10000\n").unwrap();
+    expected.insert_str(middle, "the marker\n");
+    expected.push_str("end");
+    assert!(output.read(0, 1 << 20).unwrap().1 == expected);
+    let found = output.search(|line| line.find("marker"), 0, 5, 0).unwrap();
+    assert_eq!(found.lines[0].at, middle as u64);
+    // What is all in the log needs no file.
+    let started = call(&manager, "start_process", json!({"command":"echo short"}));
+    let short = finished(&manager, started["session_id"].as_str().unwrap());
+    assert_eq!(short.stdout, "short\n");
+    assert_eq!((short.stdout_file, short.stderr_file), (None, None));
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}

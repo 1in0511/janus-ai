@@ -26,6 +26,11 @@ pub(crate) struct TerminalSnapshot {
     pub stderr: String,
     pub cursor: u64,
     pub truncated: bool,
+    /// What each stream is called where all of it is kept, once a part is not here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr_file: Option<String>,
     pub exit_code: Option<i32>,
     pub error: Option<String>,
     pub started_at: u64,

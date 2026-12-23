@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::run_request;
+use crate::workspace::outputs;
 use serde_json::Value;
 use std::{path::Path, time::Duration};
 
@@ -981,6 +982,141 @@ fn a_command_that_ran_too_long_is_told_how_to_go_on() {
     );
     assert_eq!(result["stdout"], "begun\n", "{result}");
     fs::remove_dir_all(root).unwrap();
+}
+
+/// A workspace that keeps long outputs, and the folder it keeps them in.
+fn keeping() -> (Workspace, PathBuf) {
+    let mut workspace = Workspace::open(&fixture()).unwrap();
+    let base = fixture();
+    workspace.outputs = Some(base.join("1"));
+    (workspace, base)
+}
+
+fn kept(workspace: &Workspace, result: &Value, field: &str) -> outputs::Output {
+    let name = result[field].as_str().unwrap_or_else(|| panic!("{result}"));
+    outputs::Output::open(workspace.outputs.as_deref(), name).unwrap()
+}
+
+#[test]
+fn a_long_output_can_be_read_and_searched_where_the_result_left_it_out() {
+    let (workspace, base) = keeping();
+    let result = command(
+        &workspace,
+        json!({"command":"i=0; while [ $i -lt 32000 ]; do echo \"step $i of a long build is done\"; i=$((i+1)); if [ $i = 15000 ]; then echo 'error: the marker'; echo warned >&2; fi; done"}),
+    );
+    assert_eq!(result["exit_code"], 0, "{}", result["error"]);
+    assert_eq!(result["truncated"], true);
+    assert_eq!(result["stderr"], "warned\n");
+    assert!(result.get("stderr_file").is_none());
+    let stdout = result["stdout"].as_str().unwrap();
+    assert!(!stdout.contains("the marker"));
+    assert!(stdout.contains(" bytes left out; recall can read and search the whole output …]\n"));
+    let mut output = kept(&workspace, &result, "stdout_file");
+    assert!(output.bytes > 1 << 20);
+    let find = |line: &str| line.find("the marker");
+    let found = output.search(find, 0, 5, 2).unwrap();
+    assert_eq!(found.total, 1);
+    let lines: Vec<&str> = found.lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(
+        lines,
+        [
+            "step 14998 of a long build is done",
+            "step 14999 of a long build is done",
+            "error: the marker",
+            "step 15000 of a long build is done",
+            "step 15001 of a long build is done",
+        ]
+    );
+    let (_, start) = output.read(0, 100).unwrap();
+    assert!(start.starts_with("step 0 of a long build is done\nstep 1 of"));
+    let (_, end) = output.read(output.bytes - 35, 100).unwrap();
+    assert_eq!(end, "step 31999 of a long build is done\n");
+    // Only the user can read it, and a command cannot.
+    let folder = workspace.outputs.clone().unwrap();
+    let file = folder.join(format!("{}.log", result["stdout_file"].as_str().unwrap()));
+    #[cfg(unix)]
+    for (path, mode) in [(&folder, 0o700), (&file, 0o600)] {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = fs::metadata(path).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, mode);
+    }
+    let read = command(
+        &workspace,
+        json!({"command":format!("cat '{}'", file.display())}),
+    );
+    assert_ne!(read["exit_code"], 0, "{read}");
+    assert_eq!(read["stdout"], "", "{read}");
+    fs::remove_dir_all(&workspace.root).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn a_short_output_leaves_nothing_on_the_disk() {
+    let (workspace, base) = keeping();
+    let result = command(
+        &workspace,
+        json!({"command":"head -c 65536 /dev/zero | tr '\\000' x"}),
+    );
+    assert_eq!(result["stdout"].as_str().unwrap().len(), 65_536);
+    assert!(result.get("stdout_file").is_none(), "{result}");
+    assert!(!base.join("1").exists());
+    fs::remove_dir_all(&workspace.root).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn outputs_are_not_kept_where_commands_could_read_them() {
+    let (mut workspace, base) = keeping();
+    fs::create_dir(workspace.root.join("data")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(workspace.root.join("data"), base.join("link")).unwrap();
+    for folder in [
+        workspace.root.join("data/1"),
+        #[cfg(unix)]
+        base.join("link/1"),
+    ] {
+        workspace.outputs = Some(folder);
+        let result = command(
+            &workspace,
+            json!({"command":"head -c 100000 /dev/zero | tr '\\000' x"}),
+        );
+        let stdout = result["stdout"].as_str().unwrap();
+        assert!(stdout.contains(" bytes left out …]\n"));
+        assert!(result.get("stdout_file").is_none());
+        let left = fs::read_dir(workspace.root.join("data")).unwrap().count();
+        assert_eq!(left, 0);
+    }
+    fs::remove_dir_all(&workspace.root).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn a_command_that_is_stopped_keeps_what_it_printed() {
+    let (workspace, base) = keeping();
+    let script = "i=0; while [ $i -lt 20000 ]; do echo \"line $i\"; i=$((i+1)); done; printf 'not a whole line'; sleep 30";
+    let expected: String = (0..20_000).map(|n| format!("line {n}\n")).collect();
+    let expected = expected + "not a whole line";
+    let all = |output: &mut outputs::Output| output.read(0, 1 << 20).unwrap().1;
+    // By its own time limit.
+    let result = command(&workspace, json!({"command":script,"timeout_ms":3000}));
+    assert_eq!(result["timed_out"], true, "{result}");
+    assert!(all(&mut kept(&workspace, &result, "stdout_file")) == expected);
+    // By the user, who stops the request: its last progress names the file.
+    let mut last = String::new();
+    let args = json!({"command":script}).to_string();
+    run_request(async {
+        let run = workspace.execute_async("run_command", &args, |progress| {
+            last = progress.to_owned();
+        });
+        Ok(tokio::time::timeout(Duration::from_secs(3), run)
+            .await
+            .is_err())
+    })
+    .unwrap();
+    let last: Value = serde_json::from_str(&last).unwrap();
+    assert!(all(&mut kept(&workspace, &last, "stdout_file")) == expected);
+    fs::remove_dir_all(&workspace.root).unwrap();
+    fs::remove_dir_all(base).unwrap();
 }
 
 /// Under Bubblewrap only Bubblewrap hears the request to end, and ends the rest.

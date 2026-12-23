@@ -3,6 +3,7 @@ mod guard;
 #[cfg(target_os = "macos")]
 mod marked;
 mod outcome;
+pub(crate) mod outputs;
 mod process;
 mod sandbox;
 pub(crate) use sandbox::shell_name;
@@ -16,6 +17,7 @@ pub(crate) use guard::run_mode as run_process_guard;
 pub(crate) use sessions::TerminalManager;
 
 use super::{Workspace, tools::MAX_OUTPUT_BYTES};
+use outputs::Kept;
 use process::prepare;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -34,109 +36,135 @@ fn decode_output(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
 /// would otherwise reach it as thousands of lines, and push out of a terminal's kept
 /// output what was printed before them.
 pub(crate) fn terminal_text(source: &str) -> String {
-    enum Escape {
-        None,
-        Start,
-        /// `ESC ( B` and the like: characters from space to `/`, then one more.
-        Intermediate,
-        Csi,
-        /// A string, as a link or a title is: up to BEL or `ESC \`.
-        Osc,
-        OscEnd,
-    }
+    let mut screen = Screen::default();
+    let mut text = screen.print(source);
+    text.push_str(&screen.line);
+    text
+}
+
+/// A terminal as far as `terminal_text` needs one, for output that comes in parts.
+#[derive(Default)]
+struct Screen {
+    escape: Escape,
+    /// The line being written, which may still be written over.
+    line: String,
+    replace_line: bool,
+}
+
+/// The escape sequence a terminal is in the middle of.
+#[derive(Default)]
+enum Escape {
+    #[default]
+    None,
+    Start,
+    /// `ESC ( B` and the like: characters from space to `/`, then one more.
+    Intermediate,
+    Csi,
+    /// A string, as a link or a title is: up to BEL or `ESC \`.
+    Osc,
+    OscEnd,
+}
+
+impl Escape {
     /// What an escape character followed by `ch` begins.
-    fn after_escape(ch: char) -> Escape {
+    fn begun_by(ch: char) -> Self {
         match ch {
-            '[' => Escape::Csi,
-            ']' | 'P' | 'X' | '^' | '_' => Escape::Osc,
-            ' '..='/' => Escape::Intermediate,
-            _ => Escape::None,
+            '[' => Self::Csi,
+            ']' | 'P' | 'X' | '^' | '_' => Self::Osc,
+            ' '..='/' => Self::Intermediate,
+            _ => Self::None,
         }
     }
-    let mut escape = Escape::None;
-    let mut result = String::new();
-    let mut line = String::new();
-    let mut replace_line = false;
-    for ch in source.chars() {
-        let taken = match escape {
+}
+
+impl Screen {
+    /// The lines that `source` ends.
+    fn print(&mut self, source: &str) -> String {
+        let mut ended = String::new();
+        for ch in source.chars() {
+            if self.takes(ch) {
+                continue;
+            }
+            match ch {
+                '\u{1b}' => self.escape = Escape::Start,
+                '\r' => self.replace_line = true,
+                '\n' => {
+                    ended.push_str(&self.line);
+                    ended.push('\n');
+                    self.line.clear();
+                    self.replace_line = false;
+                }
+                '\u{8}' => {
+                    self.line.pop();
+                }
+                _ if !ch.is_control() || ch == '\t' => {
+                    if self.replace_line {
+                        self.line.clear();
+                        self.replace_line = false;
+                    }
+                    self.line.push(ch);
+                }
+                _ => {}
+            }
+        }
+        ended
+    }
+
+    /// Whether `ch` belongs to an escape sequence.
+    fn takes(&mut self, ch: char) -> bool {
+        match self.escape {
             Escape::None => false,
             // One cut short, as where output was cut to its start and end, ends at the
             // next line or escape: what follows is still shown.
             Escape::Start | Escape::Intermediate | Escape::Csi | Escape::OscEnd
                 if ch == '\n' || ch == '\u{1b}' =>
             {
-                escape = Escape::None;
+                self.escape = Escape::None;
                 false
             }
             Escape::Osc if ch == '\n' => {
-                escape = Escape::None;
+                self.escape = Escape::None;
                 false
             }
             Escape::Start => {
-                escape = after_escape(ch);
+                self.escape = Escape::begun_by(ch);
                 true
             }
             Escape::Intermediate => {
                 if !(' '..='/').contains(&ch) {
-                    escape = Escape::None;
+                    self.escape = Escape::None;
                 }
                 true
             }
             Escape::Csi => match ch {
                 '\u{40}'..='\u{7e}' => {
-                    escape = Escape::None;
+                    self.escape = Escape::None;
                     true
                 }
                 ' '..='?' => true,
                 _ => {
-                    escape = Escape::None;
+                    self.escape = Escape::None;
                     false
                 }
             },
             Escape::Osc => {
                 match ch {
-                    '\u{7}' => escape = Escape::None,
-                    '\u{1b}' => escape = Escape::OscEnd,
+                    '\u{7}' => self.escape = Escape::None,
+                    '\u{1b}' => self.escape = Escape::OscEnd,
                     _ => {}
                 }
                 true
             }
             Escape::OscEnd => {
                 // An escape that is not the string's end begins the next sequence.
-                escape = match ch {
+                self.escape = match ch {
                     '\\' => Escape::None,
-                    _ => after_escape(ch),
+                    _ => Escape::begun_by(ch),
                 };
                 true
             }
-        };
-        if taken {
-            continue;
-        }
-        match ch {
-            '\u{1b}' => escape = Escape::Start,
-            '\r' => replace_line = true,
-            '\n' => {
-                result.push_str(&line);
-                result.push('\n');
-                line.clear();
-                replace_line = false;
-            }
-            '\u{8}' => {
-                line.pop();
-            }
-            _ if !ch.is_control() || ch == '\t' => {
-                if replace_line {
-                    line.clear();
-                    replace_line = false;
-                }
-                line.push(ch);
-            }
-            _ => {}
         }
     }
-    result.push_str(&line);
-    result
 }
 
 /// How output in UTF-16, as Windows programs may write it, is laid out: the length of
@@ -221,8 +249,8 @@ pub(super) async fn run(
         .stderr
         .take()
         .ok_or(t!("无法捕获标准错误", "Could not capture standard error"))?;
-    let mut out = Captured::default();
-    let mut err = Captured::default();
+    let mut out = Captured::new(workspace);
+    let mut err = Captured::new(workspace);
     let mut out_open = true;
     let mut err_open = true;
     let mut status = None;
@@ -264,7 +292,9 @@ pub(super) async fn run(
             result=stdout.read(&mut ob),if out_open=>{let n=result.map_err(|_|t!("读取命令输出失败", "Failed to read command output"))?;out_open=n>0;out.push(&ob[..n]);dirty|=n>0;}
             result=stderr.read(&mut eb),if err_open=>{let n=result.map_err(|_|t!("读取命令错误输出失败", "Failed to read command error output"))?;err_open=n>0;err.push(&eb[..n]);dirty|=n>0;}
             _=updates.tick(),if dirty=>{
-                progress(&json!({"stdout":out.text(),"stderr":err.text(),"running":true,"truncated":out.truncated()||err.truncated()}).to_string());
+                let mut shown = json!({"stdout":out.text(),"stderr":err.text(),"running":true,"truncated":out.truncated()||err.truncated()});
+                name_outputs(&mut shown, &out, &err);
+                progress(&shown.to_string());
                 dirty=false;
             }
         }
@@ -279,8 +309,11 @@ pub(super) async fn run(
         );
     }
     let status = status.unwrap();
+    out.kept.end();
+    err.kept.end();
     let (stdout, stderr) = (terminal_text(&out.text()), terminal_text(&err.text()));
     let mut result = json!({"stdout":stdout,"stderr":stderr,"exit_code":status.code(),"timed_out":timed_out,"truncated":out.truncated()||err.truncated(),"elapsed_ms":started.elapsed().as_millis() as u64});
+    name_outputs(&mut result, &out, &err);
     // A search that found nothing did not fail.
     let answered =
         status.code() == Some(1) && stderr.trim().is_empty() && outcome::answers(&prepared.source);
@@ -326,6 +359,15 @@ pub(super) async fn run(
     Ok(result)
 }
 
+/// Says in a result where the whole of an output too long for it is kept.
+fn name_outputs(result: &mut Value, out: &Captured, err: &Captured) {
+    for (field, stream) in [("stdout_file", out), ("stderr_file", err)] {
+        if let Some(name) = stream.kept.name() {
+            result[field] = json!(name);
+        }
+    }
+}
+
 /// Told when a command was refused something the way the sandbox refuses it, so the
 /// model does not spend rounds on `sudo`, `chmod` or the same command again.
 const SANDBOX_REFUSED: &str = "If a path was refused (\"Operation not permitted\" or \"Read-only file system\"), that is the sandbox: commands write only in the workspace, $HOME, $TMPDIR and $XDG_CACHE_HOME, read only system folders and the user's tools, and .git/config and .git/hooks stay read-only (use git -c name=value). sudo, chmod or trying again will not get past it; work inside the workspace, or tell the user what needs doing outside it.";
@@ -367,10 +409,24 @@ struct Captured {
     head: Vec<u8>,
     tail: Vec<u8>,
     left_out: usize,
+    /// All of it, once a part of it is left out here.
+    kept: Kept,
 }
 
 impl Captured {
+    fn new(workspace: &Workspace) -> Self {
+        Self {
+            kept: Kept::new(workspace),
+            ..Self::default()
+        }
+    }
+
     fn push(&mut self, mut bytes: &[u8]) {
+        if self.head.len() + self.tail.len() + bytes.len() > MAX_OUTPUT_BYTES {
+            let held = || [self.head.as_slice(), &self.tail].concat();
+            self.kept.begin(held);
+        }
+        self.kept.push(bytes);
         if self.tail.is_empty() {
             let taken = bytes.len().min(HEAD_BYTES - self.head.len());
             self.head.extend_from_slice(&bytes[..taken]);
@@ -433,11 +489,8 @@ impl Captured {
         let mark = order.map_or(0, |(mark, _)| mark);
         let left_out =
             self.left_out + (self.head.len() - mark - head.len()) + (self.tail.len() - tail.len());
-        format!(
-            "{}\n[… {left_out} bytes left out …]\n{}",
-            text(head),
-            text(tail)
-        )
+        let omission = self.kept.omission(left_out);
+        format!("{}{omission}{}", text(head), text(tail))
     }
 }
 

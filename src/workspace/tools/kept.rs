@@ -269,7 +269,7 @@ fn new_place(root: &Path) -> io::Result<PathBuf> {
 }
 
 /// A folder only the user can open, with the folders above it when `parents` is true.
-fn private_folder(path: &Path, parents: bool) -> io::Result<()> {
+pub(in crate::workspace) fn private_folder(path: &Path, parents: bool) -> io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(parents);
     #[cfg(unix)]
@@ -278,7 +278,7 @@ fn private_folder(path: &Path, parents: bool) -> io::Result<()> {
 }
 
 /// A new file readable and writable by the user only.
-fn private_file(path: &Path) -> io::Result<std::fs::File> {
+pub(in crate::workspace) fn private_file(path: &Path) -> io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
