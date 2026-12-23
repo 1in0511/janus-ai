@@ -723,7 +723,7 @@ fn a_page_of_results_is_shown_whole_however_long_its_entries() {
         fs::write(folder.join(format!("{file} {}", "名".repeat(60))), "找到").unwrap();
     }
     let inner = folder.strip_prefix(&root).unwrap().to_str().unwrap();
-    for (name, args, total) in [
+    for (name, mut args, total) in [
         ("search_files", json!({"pattern":"找到","limit":500}), 820),
         (
             "search_files",
@@ -734,7 +734,6 @@ fn a_page_of_results_is_shown_whole_however_long_its_entries() {
         ("list_directory", json!({"path":inner}), 220),
     ] {
         let mut seen = 0;
-        let mut args = args.clone();
         loop {
             let output = workspace.execute(name, &args.to_string()).output;
             // What one answer is shown whole up to.
