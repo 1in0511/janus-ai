@@ -182,7 +182,7 @@ fn a_fold_waits_until_the_stale_rounds_have_cost_as_much() {
     let mut cut = Cut::default();
     let mut folds = Vec::new();
     for n in 1..=rounds.len() {
-        let next = cut.plan(&rounds[..n], room(100_000, 100), PRICE, false);
+        let next = cut.plan(&rounds[..n], room(100_000, 100), PRICE);
         if next.at != cut.at {
             folds.push((n, next.at));
         }
@@ -203,7 +203,7 @@ fn laying_the_folded_part_out_anew_is_part_of_the_price() {
         let mut limits = room(100_000, 90);
         (limits.spare, limits.relaid) = (spare, 1000);
         (1..=rounds.len()).find(|&n| {
-            cut = cut.plan(&rounds[..n], limits, PRICE, false);
+            cut = cut.plan(&rounds[..n], limits, PRICE);
             cut.at > 0
         })
     };
@@ -215,16 +215,13 @@ fn laying_the_folded_part_out_anew_is_part_of_the_price() {
 #[test]
 fn a_fold_is_made_at_once_when_it_is_free_or_has_to_be() {
     let rounds: Vec<Cost> = (0..10).map(|_| Cost(100, 10)).collect();
-    // The service holds nothing any more: what is stale goes.
-    let cold = Cut::default().plan(&rounds, room(100_000, 270), PRICE, true);
-    assert_eq!(cold, Cut::new(6));
     // The frame would be too long: it folds, and further than usual if it has to.
-    let over = Cut::default().plan(&rounds, room(999, 270), PRICE, false);
+    let over = Cut::default().plan(&rounds, room(999, 270), PRICE);
     assert_eq!(over, Cut::new(6));
-    let tight = Cut::default().plan(&rounds, room(250, 270), PRICE, false);
+    let tight = Cut::default().plan(&rounds, room(250, 270), PRICE);
     assert_eq!(tight, Cut::new(9));
     // The newest stays even alone.
-    let none = Cut::default().plan(&rounds, room(0, 0), PRICE, false);
+    let none = Cut::default().plan(&rounds, room(0, 0), PRICE);
     assert_eq!(none, Cut::new(9));
     // Where cached input costs nothing, nothing is gained before the frame is full.
     let free = CachePrice {
@@ -233,7 +230,7 @@ fn a_fold_is_made_at_once_when_it_is_free_or_has_to_be() {
     };
     let mut cut = Cut::default();
     for _ in 0..1000 {
-        cut = cut.plan(&rounds, room(1000, 0), free, false);
+        cut = cut.plan(&rounds, room(1000, 0), free);
     }
     assert_eq!(cut.at, 0);
 }
@@ -241,19 +238,93 @@ fn a_fold_is_made_at_once_when_it_is_free_or_has_to_be() {
 #[test]
 fn rounds_of_an_earlier_request_stay_only_within_their_own_room() {
     let rounds: Vec<Cost> = (0..10).map(|_| Cost(100, 0)).collect();
-    let mut room = room(100_000, 500);
+    // Too long as it is, so that it folds at once.
+    let mut room = room(900, 500);
     room.own = 7;
     room.carry = 300;
     // Two rounds of this request before the newest, so one earlier one still fits.
-    let cut = Cut::default().plan(&rounds, room, PRICE, true);
+    let cut = Cut::default().plan(&rounds, room, PRICE);
     assert_eq!(cut.at, 6);
     // A request that has more of its own than that keeps none of the earlier ones.
     room.own = 5;
-    let cut = Cut::default().plan(&rounds, room, PRICE, true);
+    let cut = Cut::default().plan(&rounds, room, PRICE);
     assert_eq!(cut.at, 5);
     room.carry = 0;
-    let cut = Cut::default().plan(&rounds, room, PRICE, true);
+    let cut = Cut::default().plan(&rounds, room, PRICE);
     assert_eq!(cut.at, 5);
+}
+
+#[test]
+fn rounds_set_aside_go_once_newer_ones_need_their_room() {
+    let rounds: Vec<Cost> = (0..40).map(|_| Cost(100, 10)).collect();
+    let start = Cut::with_aside(0, 2000);
+    // They stay beside two rounds of 90. After that they cost their cached price each
+    // time, 200 a request, until sending the later rounds again is paid for: 300 with
+    // three of them, 400 with four.
+    let mut cut = start;
+    let gone = (1..=rounds.len()).find(|&n| {
+        cut = cut.plan(&rounds[..n], room(100_000, 2180), PRICE);
+        cut.aside == 0
+    });
+    assert_eq!(gone, Some(5));
+    // Nothing else had to go for that.
+    assert_eq!(cut, Cut::new(0));
+    // When the frame is too long they are the first to go, and enough if that does it.
+    let long = start.plan(&rounds[..5], room(2499, 3000), PRICE);
+    assert_eq!(long, Cut::new(0));
+    let longer = start.plan(&rounds[..5], room(400, 3000), PRICE);
+    assert_eq!(longer, Cut::new(2));
+    // So they are after a refusal.
+    assert_eq!(start.further(5), Some(Cut::new(0)));
+    assert_eq!(start.further(0), Some(Cut::new(0)));
+}
+
+#[test]
+fn the_nearest_the_smallest_and_the_likeliest_rounds_are_picked() {
+    let round = |tokens: usize, age: usize| Candidate {
+        tokens,
+        age,
+        handicap: 0,
+        earlier: false,
+    };
+    // All that fits, oldest first.
+    let same = [round(1000, 9000), round(1000, 6000), round(1000, 0)];
+    assert_eq!(pick(&same, 3000, 0), [0, 1, 2]);
+    // The nearest first.
+    assert_eq!(pick(&same, 2999, 0), [1, 2]);
+    assert_eq!(pick(&same, 999, 0), [0usize; 0]);
+    // One a quarter of the size may be somewhat more than twice as old, and what does not
+    // fit leaves its room to the next.
+    assert_eq!(pick(&[round(1000, 2700), round(4000, 1000)], 4000, 0), [0]);
+    assert_eq!(pick(&[round(1000, 3100), round(4000, 1000)], 4000, 0), [1]);
+    assert_eq!(pick(&[round(1000, 3100), round(4000, 1000)], 3999, 0), [0]);
+    // Of the latest rounds, and among very small ones, the age or the size says little.
+    assert_eq!(pick(&[round(900, 60), round(1000, 0)], 1000, 0), [1]);
+    assert_eq!(pick(&[round(700, 60), round(1000, 0)], 1000, 0), [0]);
+    assert_eq!(pick(&[round(1, 5), round(64, 0)], 64, 0), [1]);
+    // A kind that is seldom needed again counts as larger than it is.
+    let mut kinds = same;
+    kinds[2].handicap = 700;
+    assert_eq!(pick(&kinds, 1000, 0), [1]);
+    // Those of earlier requests have a room of their own within it.
+    let mut earlier = same;
+    (earlier[0].earlier, earlier[1].earlier) = (true, true);
+    assert_eq!(pick(&earlier, 3000, 1000), [1, 2]);
+    assert_eq!(pick(&earlier, 3000, 5000), [0, 1, 2]);
+    assert_eq!(pick(&earlier, 3000, 0), [2]);
+    // Sizes and ages at the ends of the machine range.
+    let huge = [
+        round(usize::MAX, usize::MAX),
+        Candidate {
+            handicap: i64::MIN,
+            ..round(usize::MAX, 0)
+        },
+        Candidate {
+            handicap: i64::MAX,
+            ..round(1, usize::MAX)
+        },
+    ];
+    assert_eq!(pick(&huge, usize::MAX, usize::MAX), [1]);
 }
 
 #[test]
@@ -291,8 +362,11 @@ fn a_long_request_leaves_room_for_the_work_on_it() {
     // What the model takes stays the limit.
     assert_eq!(frame.total(390_000), 360_000);
     // Earlier rounds take at most half of what is free, and no more than they need.
-    assert_eq!(frame.keep(0, 0), 32_000);
+    assert_eq!(frame.keep(0, 0), 24_000);
     assert_eq!(frame.keep(300_000, 40_000), 10_000);
     assert_eq!(frame.keep(400_000, 0), 0);
     assert_eq!(FrameBudget::new(20_000, 2_000).keep(4_000, 4_000), 4_100);
+    // Picked one by one, less of them does.
+    assert_eq!(frame.pick(0, 0), 16_000);
+    assert_eq!(frame.pick(300_000, 40_000), 10_000);
 }

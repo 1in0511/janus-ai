@@ -37,6 +37,9 @@ const LEDGER_RUNS: usize = 6;
 const CALLS: &str = "[Janus] Tool calls made here, one line each. Recall a reference for its \
 full text, or recall with a query to search all of them:";
 const MORE_CALLS: &str = "[Janus] More tool calls:";
+/// Comes before the older rounds that a frame shows in full after the folded part.
+pub(super) const ASIDE: &str = "[Janus] Of the calls listed above, those whose results are \
+likely to be needed again, in full:";
 
 #[derive(Default)]
 pub(super) struct Section {
@@ -139,11 +142,41 @@ impl Section {
         }
     }
 
-    /// Lays out everything before `at` within its share of the frame.
-    pub(super) fn lay_out(items: &[Item], at: usize, own: usize, limits: FrameBudget) -> Self {
-        let mut section = Self::with_allowance(items, at, own, limits, 0);
+    /// The first request to show as text when nothing of the last frame has to stay: the
+    /// last few, and as many before them as fit into half of the room for lines.
+    pub(super) fn texts_from(items: &[Item], own: usize, limits: FrameBudget) -> usize {
+        let current = match items.get(own) {
+            Some(Item::Request(request)) => request.index,
+            _ => return 0,
+        };
+        let mut first = current;
+        let mut tokens = 0;
+        for item in items[..own].iter().rev() {
+            if !matches!(item, Item::Round(_)) {
+                tokens += item.appended_tokens();
+            }
+            if let Item::Request(request) = item {
+                if tokens > limits.label_tokens / 2 && request.index + RECENT_REQUESTS < current {
+                    break;
+                }
+                first = request.index;
+            }
+        }
+        first
+    }
+
+    /// Lays out everything before `at` within its share of the frame, the requests before
+    /// `texts` as an index.
+    pub(super) fn lay_out(
+        items: &[Item],
+        at: usize,
+        own: usize,
+        limits: FrameBudget,
+        texts: usize,
+    ) -> Self {
+        let mut section = Self::with_allowance(items, at, own, limits, texts, 0);
         while section.halved < SMALLEST && section.tokens - section.pinned > limits.tokens / SHARE {
-            section = Self::with_allowance(items, at, own, limits, section.halved + 1);
+            section = Self::with_allowance(items, at, own, limits, texts, section.halved + 1);
         }
         section
     }
@@ -156,8 +189,13 @@ impl Section {
         own: usize,
         limits: FrameBudget,
     ) -> bool {
+        // With so little room only the last few requests stay as text.
+        let texts = match items.get(own) {
+            Some(Item::Request(request)) => request.index.saturating_sub(RECENT_REQUESTS),
+            _ => 0,
+        };
         for halved in self.halved + 1..=SMALLEST {
-            let smaller = Self::with_allowance(items, at, own, limits, halved);
+            let smaller = Self::with_allowance(items, at, own, limits, texts, halved);
             if smaller.tokens() < self.tokens() {
                 *self = smaller;
                 return true;
@@ -171,6 +209,7 @@ impl Section {
         at: usize,
         own: usize,
         limits: FrameBudget,
+        texts: usize,
         halved: u32,
     ) -> Self {
         let mut section = Self {
@@ -181,9 +220,9 @@ impl Section {
         let Some(Item::Request(current)) = items.get(own) else {
             return section;
         };
-        // The requests before the last few become an index, all but one that goes on after
-        // the cut: its rounds and its reply still follow.
-        let first = current.index.saturating_sub(RECENT_REQUESTS);
+        // The older requests become an index, all but one that goes on after the cut: its
+        // rounds and its reply still follow.
+        let first = texts.min(current.index);
         let folded = &items[..at];
         let open = match items.get(at) {
             Some(Item::Round(_) | Item::Reply(_)) => folded

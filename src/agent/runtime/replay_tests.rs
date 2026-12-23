@@ -6,7 +6,7 @@
 //! where they come from; `JANUS_TRAJECTORIES` names the file made from them.
 use super::*;
 use crate::{
-    agent::context::Cache,
+    agent::context::{Cache, body_tokens},
     domain::transcript::{RecordedCall, Replay},
 };
 use janus_context::CachePrice;
@@ -291,14 +291,24 @@ fn round(step: &Recorded) -> Message {
     }
 }
 
+/// What a summary takes, and what a token of it costs next to one of the input.
+const SUMMARY_TOKENS: usize = 2_500;
+const OUTPUT_PRICE: f64 = 5.;
+
 /// The whole conversation, never shortened: what the frames are compared with. With
 /// `pauses`, the service has forgotten a request by the time the next one comes.
+///
+/// With a `limit` it is the other usual way: a request that would take more is preceded by
+/// a call that sums up everything so far, and the conversation goes on from the user's
+/// messages and that summary. What a summary would say is not known, so it counts as
+/// holding nothing word for word.
 fn append_only(
     chat: &[Asked],
     base: &Message,
     settings: &Settings,
     tools: usize,
     pauses: bool,
+    limit: Option<usize>,
 ) -> Totals {
     let mut meter = Meter::default();
     let mut messages = vec![base.clone()];
@@ -308,7 +318,20 @@ fn append_only(
         }
         messages.push(Message::text(Role::User, asked.text.clone()));
         for step in asked.rounds.iter().map(Some).chain([None]) {
-            let body = inference::request_body(settings, &messages);
+            let mut body = inference::request_body(settings, &messages);
+            if limit.is_some_and(|limit| tools + body_tokens(&body) > limit) {
+                messages.push(Message::text(Role::User, "Sum up the work so far."));
+                body = inference::request_body(settings, &messages);
+                meter.call(tools, body["messages"].as_array().unwrap(), &[], &[]);
+                for cost in &mut meter.totals.cost {
+                    *cost += SUMMARY_TOKENS as f64 * OUTPUT_PRICE;
+                }
+                messages.pop();
+                let summary = "summary ".repeat(SUMMARY_TOKENS / 2);
+                messages.retain(|m| m.role != Role::Assistant && m.content != summary);
+                messages.push(Message::text(Role::User, summary));
+                body = inference::request_body(settings, &messages);
+            }
             let body = body["messages"].as_array().unwrap();
             meter.call(
                 tools,
@@ -492,6 +515,123 @@ fn in_parts(run: &Run, parts: usize) -> Option<Vec<Asked>> {
     )
 }
 
+/// A run made up to the measure of the recorded ones. In turn a round searches, reads a
+/// file it found, edits lines read one to five files ago, some of them twelve, and runs
+/// the tests.
+fn made_up(rounds: usize) -> Vec<Recorded> {
+    let path = |file: usize| format!("src/part_{}/module_{file}.rs", file % 7);
+    let name = |file: usize, line: usize| format!("value_{file}_{}", line * 7919 % 9973);
+    let code = |file: usize, line: usize| {
+        let (made, used) = (name(file, line), name(file, line / 2));
+        format!("    let {made} = checked({used}, {line})?; // {made} follows {used}")
+    };
+    let cited = |kind: &str, text: String| (kind.to_owned(), text);
+    (0..rounds)
+        .map(|i| {
+            let file = i / 4;
+            let (tool, arguments, output, evidence) = match i % 4 {
+                0 => {
+                    let found: Vec<String> = (0..30)
+                        .map(|n| format!("{}:{}:{}", path(file + n % 3), n * 9, code(file, n * 9)))
+                        .collect();
+                    let arguments = json!({"pattern": name(file, 3), "path": "src"});
+                    (
+                        "search_files",
+                        arguments,
+                        json!({"matches": found}),
+                        Vec::new(),
+                    )
+                }
+                1 => {
+                    let lines: Vec<String> = (1..=260)
+                        .map(|n| format!("{n}: {}", code(file, n)))
+                        .collect();
+                    let output = json!({
+                        "content": lines.join("\n"), "start_line": 1, "total_lines": 260,
+                    });
+                    let evidence = vec![cited("path", path(file))];
+                    ("read_file", json!({"path": path(file)}), output, evidence)
+                }
+                2 => {
+                    let ago = if file % 9 == 8 { 12 } else { file % 5 };
+                    let edited = file.saturating_sub(ago);
+                    let old: Vec<String> = (100..104).map(|n| code(edited, n)).collect();
+                    let evidence = std::iter::once(cited("path", path(edited)))
+                        .chain(old.iter().map(|line| cited("edit", line.trim().to_owned())))
+                        .collect();
+                    let arguments = json!({
+                        "path": path(edited),
+                        "old_text": old.join("\n"),
+                        "new_text": old.join("\n").replace("checked", "expected"),
+                    });
+                    let output = json!({"path": path(edited), "written_bytes": 280});
+                    ("edit_file", arguments, output, evidence)
+                }
+                _ => {
+                    let lines: Vec<String> = (0..60)
+                        .map(|n| format!("test part_{}::case_{n} ... ok", (file + n) % 7))
+                        .collect();
+                    let output = json!({"exit_code": 0, "stdout": lines.join("\n")});
+                    let command = json!({"command": format!("cargo test part_{}", file % 7)});
+                    ("run_command", command, output, Vec::new())
+                }
+            };
+            Recorded {
+                text: format!("Step {i} looks at {}.", name(file, 1)),
+                reasoning: String::new(),
+                calls: vec![Called {
+                    name: tool.into(),
+                    arguments: arguments.to_string(),
+                    output: output.to_string(),
+                }],
+                evidence,
+            }
+        })
+        .collect()
+}
+
+/// What every change to the frames is held to. The numbers leave a little room above and
+/// below what was measured when they were written.
+#[test]
+fn frames_cost_less_than_sending_everything_and_keep_what_is_quoted_in_view() {
+    let chat = [
+        asked(
+            "Go through the modules and correct them.".into(),
+            made_up(60),
+        ),
+        asked(
+            "Now do the same for the rest of them, please.".into(),
+            made_up(40),
+        ),
+    ];
+    let base = Message::text(Role::System, "SYSTEM ".repeat(200));
+    let (tools, mut settings) = (4000, Settings::default());
+    settings.connection.model = "fixture".into();
+    // The window, whether the service forgets the chat between the requests, the most the
+    // frames may cost at two of the prices, in percent, and the least share of rounds that
+    // find all they quote.
+    for (window, pauses, [marks, auto], least) in [
+        (100_000, false, [73., 56.], 98.),
+        (32_000, true, [48., 33.], 90.),
+    ] {
+        settings.connection.context_window_tokens = window;
+        let whole = append_only(&chat, &base, &settings, tools, pauses, None);
+        for (i, most) in [(0, marks), (3, auto)] {
+            let framed = frames(&chat, &base, &settings, tools, &RATES[i], pauses);
+            let cost = framed.cost[i] * 100. / whole.cost[i];
+            let seen = framed.whole as f64 * 100. / framed.acted as f64;
+            let case = format!("{window}, {}", RATES[i].name);
+            assert!(
+                framed.peak < window as usize,
+                "{case}: peak {}",
+                framed.peak
+            );
+            assert!(cost <= most, "{case}: cost {cost:.1}%");
+            assert!(seen >= least, "{case}: seen {seen:.1}%");
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs recorded runs; see script/context-bench/README.md"]
 fn recorded_runs_through_the_frames() {
@@ -545,9 +685,9 @@ fn recorded_runs_through_the_frames() {
             .or_default()
             .push(run);
     }
-    let fives: Vec<&[&Run]> = together
+    let fives: Vec<&[&Run; 5]> = together
         .values()
-        .flat_map(|runs| runs.chunks_exact(5))
+        .flat_map(|runs| runs.as_chunks().0)
         .collect();
     chats.push((
         "5 tasks in one request",
@@ -602,9 +742,22 @@ fn recorded_runs_through_the_frames() {
             );
             let (settings, base) = (&settings, &base);
             let whole = across(chats, |chat| {
-                append_only(chat, base, settings, tools, pauses)
+                append_only(chat, base, settings, tools, pauses, None)
             });
             println!("  {:14}  {}", "everything", whole.line());
+            let window = settings.connection.context_window_tokens as usize;
+            let summed = across(chats, |chat| {
+                append_only(chat, base, settings, tools, pauses, Some(window * 85 / 100))
+            });
+            let costs: Vec<String> = (summed.cost.iter().zip(whole.cost))
+                .map(|(summed, whole)| format!("{:.1}%", summed * 100. / whole))
+                .collect();
+            println!(
+                "  {:14}  {}  cost {}",
+                "with summaries",
+                summed.line(),
+                costs.join(" ")
+            );
             for (i, rate) in RATES.iter().enumerate() {
                 let framed = across(chats, |chat| {
                     frames(chat, base, settings, tools, rate, pauses)
