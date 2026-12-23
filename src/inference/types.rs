@@ -80,25 +80,34 @@ impl Turn {
         self.finish_reason.as_deref() == Some("length")
     }
 
-    /// The turn for a caller that does not go on after a reply that was cut off. A call cut
-    /// off in the middle is among the calls again, marked as such, so that the model
-    /// writes the content in parts; without one, the request ends with an error.
-    pub(crate) fn whole(mut self) -> Result<Self> {
+    /// The turn as a round of the tool loop: after a reply that was cut off, the calls it
+    /// had written run. One cut off in the middle is among them again, marked as such, so
+    /// that the model writes the content in parts. A turn still cut off after this holds
+    /// text at most, and can go on.
+    pub(crate) fn round(mut self) -> Result<Self> {
         if !self.cut_off() {
             return Ok(self);
         }
-        let Some(Unfinished { mut call, output }) = self
-            .unfinished
-            .take()
-            .filter(|unfinished| !unfinished.call.arguments.trim().is_empty())
-        else {
-            return Err(t!("模型输出达到长度限制（finish_reason=length），本轮未完成，未执行本轮工具；已保留收到的文本，可继续或调整模型输出限制。", "The model output hit the length limit (finish_reason=length), so this turn is incomplete and no tools were run; the received text is kept, and you can continue or raise the output limit.").into());
-        };
-        call.arguments = crate::agent::tools::unreadable(&call.arguments, true);
-        self.calls.push(call);
-        self.output = output;
+        let begun = |cut: &Unfinished| !cut.call.arguments.trim().is_empty();
+        if let Some(Unfinished { mut call, output }) = self.unfinished.take().filter(begun) {
+            call.arguments = crate::agent::tools::unreadable(&call.arguments, true);
+            self.calls.push(call);
+            self.output = output;
+        }
+        if self.calls.is_empty() {
+            return Ok(self);
+        }
         self.finish_reason = Some("tool_calls".into());
         self.validate()
+    }
+
+    /// The turn for a caller that does not go on after a reply that was cut off.
+    pub(crate) fn whole(self) -> Result<Self> {
+        let turn = self.round()?;
+        if turn.cut_off() {
+            return Err(t!("模型输出达到长度限制（finish_reason=length），本轮未完成，未执行本轮工具；已保留收到的文本，可继续或调整模型输出限制。", "The model output hit the length limit (finish_reason=length), so this turn is incomplete and no tools were run; the received text is kept, and you can continue or raise the output limit.").into());
+        }
+        Ok(turn)
     }
 
     /// Takes out of a reply that was cut off the call it was writing, and the thinking it

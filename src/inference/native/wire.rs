@@ -277,6 +277,10 @@ pub(crate) fn request(
                     }
                 }
                 m.as_object_mut().unwrap().remove(binding::CACHE_POINT);
+                // A reply that was cut off goes back like a round, with no calls.
+                if calls.is_some_and(Vec::is_empty) {
+                    m.as_object_mut().unwrap().remove("tool_calls");
+                }
                 sign_chat_calls(service, &mut m, &extras);
                 for key in ["content", "reasoning_details"] {
                     if let Some(items) = m[key].as_object() {
@@ -367,8 +371,8 @@ pub(crate) fn request(
                     // its answer; the model's own items, above, have their labels.
                     if labels && role == "assistant" {
                         item["phase"] = json!(match calls {
-                            Some(_) => "commentary",
-                            None => "final_answer",
+                            Some(calls) if !calls.is_empty() => "commentary",
+                            _ => "final_answer",
                         });
                     }
                     output.push(item);
@@ -570,6 +574,9 @@ pub(crate) fn request(
                         mapped.push(json!({"function":{"name":call["function"]["name"],"arguments":recorded_arguments(call)}}));
                     }
                     m["tool_calls"] = json!(mapped);
+                    if calls.is_empty() {
+                        m.as_object_mut().unwrap().remove("tool_calls");
+                    }
                 }
                 if role == "tool" {
                     m.as_object_mut().unwrap().remove("tool_call_id");

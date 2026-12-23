@@ -5,7 +5,6 @@ use crate::domain::execution::{StepKind, StepStatus};
 fn interrupted_chat_turns_keep_text_and_never_execute_even_complete_tool_arguments() {
     for streaming in [false, true] {
         for reason in [
-            "length",
             "content_filter",
             "sensitive",
             "insufficient_system_resource",
@@ -105,11 +104,67 @@ fn reasoning_that_uses_up_the_output_budget_reports_length_instead_of_empty_repl
         "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"正在分析\"},\"finish_reason\":\"length\"}]}\n\n",
         "data: [DONE]\n\n"
     );
-    let (mut settings, server) = scripted_service(vec![("200 OK", "text/event-stream", body)]);
+    // Asked twice more to think less before it gives up.
+    let script = vec![("200 OK", "text/event-stream", body); 3];
+    let (mut settings, server) = scripted_service(script);
     settings.model = "deepseek-reasoning-budget-fixture".into();
     let error = run_request(stream_chat(&settings, &[], |_| {}, |_| {})).unwrap_err();
     assert!(error.contains("finish_reason=length"), "{error}");
-    server.join().unwrap();
+    let sent = server.join().unwrap();
+    assert!(!sent[0].contains("still thinking") && sent[2].contains("still thinking"));
+}
+
+#[test]
+fn a_reply_longer_than_the_output_limit_arrives_as_one_text() {
+    let part = |pieces: &[&str], reason: &str| {
+        let mut body = String::new();
+        for piece in pieces {
+            let event = json!({"choices":[{"delta":{"content":piece}}]});
+            body.push_str(&format!("data: {event}\n\n"));
+        }
+        let end = json!({"choices":[{"delta":{},"finish_reason":reason}]});
+        format!("{body}data: {end}\n\ndata: [DONE]\n\n")
+    };
+    let parts = [
+        part(&["```rust\nfn one() {\n", "    let x ="], "length"),
+        part(
+            &["```rust\nfn ", "one() {\n    let x", " = 1;\n", "    le"],
+            "length",
+        ),
+        part(&["    le", "t y = 2;\n}\n```\n"], "stop"),
+    ];
+    let script = parts
+        .iter()
+        .map(|body| ("200 OK", "text/event-stream", body.as_str()))
+        .collect();
+    let (mut settings, server) = scripted_service(script);
+    settings.model = "chat-parts-fixture".into();
+    let question = [Message::text(Role::User, "write it")];
+    let mut answer = String::new();
+    let mut steps = Vec::new();
+    run_request(stream_chat(
+        &settings,
+        &question,
+        |text| answer.push_str(&text),
+        |step| step.record(&mut steps),
+    ))
+    .unwrap();
+    assert_eq!(
+        answer,
+        "```rust\nfn one() {\n    let x = 1;\n    let y = 2;\n}\n```\n"
+    );
+    let mut ids: Vec<&str> = steps.iter().map(|step| step.id.as_str()).collect();
+    ids.dedup();
+    assert_eq!(ids, ["model:1", "model:2", "model:3"]);
+    let sent = server.join().unwrap();
+    let body: Value = serde_json::from_str(sent[2].split_once("\r\n\r\n").unwrap().1).unwrap();
+    let roles: Vec<&str> = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "user", "assistant", "user"]);
 }
 
 #[test]

@@ -544,7 +544,7 @@ fn a_model_starts_at_the_level_its_vendor_recommends_for_agent_work() {
         let profile = ReasoningProfile::for_service(&settings).unwrap();
         assert_eq!(profile.selected(&settings), level, "{model}");
         // Also where the service or a catalog listed the levels, whatever it is.
-        let mut listed = profile.clone();
+        let mut listed = profile;
         listed.default = None;
         settings.reasoning_profiles.insert(model.into(), listed);
         let profile = ReasoningProfile::for_service(&settings).unwrap();

@@ -111,6 +111,32 @@ fn drive_responses(
 }
 
 #[test]
+fn a_reply_the_output_limit_cut_off_goes_on_between_calls() {
+    let cut = json!({"choices":[{"message":{"content":"It says the quick brow"},"finish_reason":"length"}]});
+    let script = [
+        call("mcp__cut__echo", json!({"text": "hi"})),
+        cut.to_string(),
+        call("mcp__cut__echo", json!({"text": "ho"})).replace("Let me check.", "n fox. Again:"),
+        answer("done"),
+    ];
+    let (bodies, out) = drive("cut", false, &script);
+    assert_eq!(
+        out,
+        "Let me check.\n\nIt says the quick brown fox. Again:\n\ndone"
+    );
+    let messages = bodies[2]["messages"].as_array().unwrap();
+    let [said, more] = messages.last_chunk::<2>().unwrap();
+    assert_eq!(said["content"], "It says the quick brow");
+    assert!(
+        more["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("the quick brow")
+    );
+    assert_eq!(tool_results(&bodies[3]).len(), 2);
+}
+
+#[test]
 fn a_chat_without_a_workspace_calls_its_mcp_servers_tools() {
     let script = [
         call("mcp__plain__echo", json!({"text": "hi"})),

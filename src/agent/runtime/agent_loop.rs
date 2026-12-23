@@ -5,7 +5,7 @@
 //! This is the only runtime for a request with a workspace.
 
 use super::{
-    Reply,
+    Reply, parts,
     timeline::{Exchange, Round, Timeline, recall_definition},
 };
 use crate::{
@@ -365,6 +365,10 @@ pub(super) async fn run(
     // tokenizers) the budget shrinks to match, so the frame still fits, and where it
     // counts fewer (Chinese for DeepSeek or Qwen) it grows.
     let mut scale = calibration(settings);
+    // How many times in a row the reply reached the model's output limit, and what its
+    // text ended with then.
+    let mut cut_off = 0;
+    let mut end: Option<String> = None;
     for round in 1..=MAX_ROUNDS {
         let last = round == MAX_ROUNDS;
         let instruction = match MAX_ROUNDS - round {
@@ -390,8 +394,10 @@ pub(super) async fn run(
         let mut frame = request.sending(&mut timeline, round, &mut packet, scale);
         reporter.model_started(round);
         let resolve = |calls: &mut [ToolCall]| resolve_names(tools, calls);
-        let mut result =
-            stream_round(settings, &packet.body, reporter, reply, true, &resolve).await;
+        let part = end.take();
+        let part = part.as_deref();
+        let body = &packet.body;
+        let mut result = stream_round(settings, body, reporter, reply, true, part, &resolve).await;
         // The service counted more than estimated, as a lockfile or minified code after
         // a frame of prose can make it: from now on a quarter more is counted, and the
         // round goes once more folded further, and the latest clipped, to fit.
@@ -424,8 +430,8 @@ pub(super) async fn run(
                 );
                 frame = request.sending(&mut timeline, round, &mut packet, scale);
                 reporter.model_started(round);
-                result =
-                    stream_round(settings, &packet.body, reporter, reply, false, &resolve).await;
+                let body = &packet.body;
+                result = stream_round(settings, body, reporter, reply, false, part, &resolve).await;
             }
         }
         let mut turn = result.map_err(|error| {
@@ -458,6 +464,19 @@ pub(super) async fn run(
         // that service, and the chat stays with it.
         let usage = turn_usage(settings, &turn, packet.estimate, false);
         publish(interaction, usage.with_frame(frame));
+        // Text the output limit cut off goes on in the next round, right where it stopped.
+        if turn.cut_off() {
+            cut_off += 1;
+            if last || !parts::goes_on(&turn, cut_off) {
+                return Err(parts::too_long());
+            }
+            let said = parts::last_words(&turn.text).or(part);
+            end = said.map(str::to_owned);
+            let (index, _) = timeline.next();
+            timeline.push(Round::new(index, recorded(&mut turn), Vec::new()));
+            continue;
+        }
+        cut_off = 0;
         if turn.calls.is_empty() {
             if let Err(error) = turn.validate_tool_text() {
                 // Tool markup printed as prose is not a reply; it leaves nothing behind.
@@ -484,22 +503,26 @@ pub(super) async fn run(
         if !turn.text.trim().is_empty() {
             reply(Reply::Text("\n\n".into()));
         }
-        let said = RecordedTurn {
-            origin: turn.origin.take(),
-            // Read before the text is taken, which it stands in for.
-            note: turn.note().map(str::to_owned),
-            text: std::mem::take(&mut turn.text),
-            calls: Vec::new(),
-            output: std::mem::take(&mut turn.output),
-            reasoning: turn.reasoning_content.take(),
-        };
         let (index, _) = timeline.next();
-        timeline.push(Round::new(index, said, exchanges));
+        timeline.push(Round::new(index, recorded(&mut turn), exchanges));
     }
     Err(tf!(
         "已达到单次请求的 {MAX_ROUNDS} 轮模型调用上限（max_rounds={MAX_ROUNDS}），任务未完成；点“继续”可以接着做",
         "Reached the limit of {MAX_ROUNDS} model rounds for one request (max_rounds={MAX_ROUNDS}); the task is not finished. Click Continue to pick up where it left off"
     ))
+}
+
+/// What the model said in `turn`, for the timeline, which keeps the calls apart.
+fn recorded(turn: &mut inference::Turn) -> RecordedTurn {
+    RecordedTurn {
+        origin: turn.origin.take(),
+        // Read before the text is taken, which it stands in for.
+        note: turn.note().map(str::to_owned),
+        text: std::mem::take(&mut turn.text),
+        calls: Vec::new(),
+        output: std::mem::take(&mut turn.output),
+        reasoning: turn.reasoning_content.take(),
+    }
 }
 
 /// Where in a request body the message at `position` ends: a round is sent as its calls
@@ -622,67 +645,41 @@ async fn execute(
 /// so nothing is shown twice, and what is shown ends up exactly the round's text.
 ///
 /// With `refit`, the caller sends the round again, folded, when the service finds it too
-/// long; what it began to say is then taken back, to be said again. The turn's calls get
-/// the names of the tools they meant, as `resolve` gives them, before it is recorded:
-/// later requests replay it as recorded.
+/// long; what it began to say is then taken back, to be said again. After a part of the
+/// reply that was cut off, `end` is what that part ended with, which this one repeats. The
+/// turn's calls get the names of the tools they meant, as `resolve` gives them, before it
+/// is recorded: later requests replay it as recorded.
 pub(super) async fn stream_round(
     settings: &Settings,
     body: &Value,
     reporter: &mut Reporter<impl FnMut(StepUpdate)>,
     reply: &mut impl FnMut(Reply),
     refit: bool,
+    end: Option<&str>,
     resolve: &dyn Fn(&mut [ToolCall]),
 ) -> Result<inference::Turn, String> {
-    let streamed = std::cell::RefCell::new(String::new());
-    let shown = std::cell::RefCell::new(&mut *reply);
+    let live = std::cell::RefCell::new(parts::Live::new(reply, end));
     let mut result = inference::request_round(
         settings,
         || body.clone(),
-        |text| {
-            streamed.borrow_mut().push_str(&text);
-            (shown.borrow_mut())(Reply::Text(text));
-        },
+        |text| live.borrow_mut().text(text),
         |progress| {
             if matches!(progress, inference::TurnProgress::Restarting { .. }) {
-                let abandoned = std::mem::take(&mut *streamed.borrow_mut());
-                if !abandoned.is_empty() {
-                    (shown.borrow_mut())(Reply::Retract(abandoned.len()));
-                }
+                live.borrow_mut().take_back();
             }
             reporter.progress(progress)
         },
     )
     .await
-    .and_then(inference::Turn::whole);
-    let streamed = streamed.into_inner();
-    if refit
-        && !streamed.is_empty()
-        && result
-            .as_ref()
-            .is_err_and(|error| error.contains(inference::CONTEXT_LIMIT_TAG))
-    {
-        reply(Reply::Retract(streamed.len()));
-    }
-    if let Ok(turn) = &mut result {
-        // Some providers report the text only at the end, or differently from what
-        // they streamed; what is shown becomes exactly the round's text.
-        if turn.text.is_empty() && !turn.thinking_taken_from_text() {
-            turn.text.clone_from(&streamed);
-        } else if let Some(rest) = turn.text.strip_prefix(streamed.as_str()) {
-            if !rest.is_empty() {
-                reply(Reply::Text(rest.to_owned()));
-            }
-        } else {
-            if !streamed.is_empty() {
-                reply(Reply::Retract(streamed.len()));
-            }
-            if !turn.text.is_empty() {
-                reply(Reply::Text(turn.text.clone()));
-            }
+    .and_then(inference::Turn::round);
+    let mut live = live.into_inner();
+    match &mut result {
+        Ok(turn) => {
+            live.settle(turn);
+            resolve(&mut turn.calls);
         }
-    }
-    if let Ok(turn) = &mut result {
-        resolve(&mut turn.calls);
+        Err(error) if refit && error.contains(inference::CONTEXT_LIMIT_TAG) => live.take_back(),
+        Err(_) => {}
     }
     reporter.model_finished(result.as_ref().map_err(String::as_str));
     result

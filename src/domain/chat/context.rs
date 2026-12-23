@@ -21,7 +21,8 @@ const LIMITED_REPLY: &str = "[This reply stopped at the model's output limit bef
 
 impl Chat {
     /// The reply at `position` as it came about: a message for each round of tool calls,
-    /// with their full results, then what it said after the last of them.
+    /// with their full results, then what it said after the last of them. A part of it
+    /// that the output limit cut off, and that work followed, is a round without calls.
     fn worked_reply(&self, position: usize) -> Vec<Message> {
         let content = self.messages[position].content.as_str();
         let traces = || self.traces.iter().filter(|trace| trace.message == position);
@@ -37,6 +38,9 @@ impl Chat {
                 }
                 _ => false,
             });
+        let ended = traces()
+            .flat_map(|trace| &trace.steps)
+            .rfind(|step| recorded(step));
         let mut rounds = Vec::new();
         let mut cursor = 0;
         for trace in traces() {
@@ -72,7 +76,8 @@ impl Chat {
                 let Some(turn) = step.turn.as_ref().filter(|_| recorded(step)) else {
                     continue;
                 };
-                if turn.calls.is_empty() {
+                let last = ended.is_some_and(|last| std::ptr::eq(last, step));
+                if turn.calls.is_empty() && (last || edited) {
                     continue;
                 }
                 rounds.extend(unrecorded_round(&std::mem::take(&mut loose)));

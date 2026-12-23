@@ -66,8 +66,40 @@ fn gemini_preserves_thought_signatures_and_structured_function_responses() {
 }
 
 #[test]
-fn gemini_filters_thought_text_and_rejects_blocked_or_truncated_tool_turns() {
-    for reason in ["MAX_TOKENS", "SAFETY", "MALFORMED_FUNCTION_CALL"] {
+fn a_call_gemini_wrote_whole_before_the_output_limit_runs() {
+    let cut = json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":"write_file","args":{"path":"native.txt","content":"whole"}}}]},"finishReason":"MAX_TOKENS"}]});
+    let done =
+        json!({"candidates":[{"content":{"parts":[{"text":"written"}]},"finishReason":"STOP"}]});
+    let replies = [sse(&[cut]), sse(&[done])];
+    let script = replies
+        .iter()
+        .map(|reply| ("200 OK", "text/event-stream", reply.as_str()))
+        .collect();
+    let (mut settings, server) = scripted_service(script);
+    settings.provider = Provider::Gemini;
+    settings.model = "gemini-cut-off-fixture".into();
+    let root = crate::workspace::fixture();
+    let mut answer = String::new();
+    run_request(crate::agent::run(
+        &settings,
+        &messages(),
+        &crate::workspace::Workspace::open(&root).unwrap(),
+        |delta| answer.push_str(&delta),
+        |_| {},
+    ))
+    .unwrap();
+    assert_eq!(answer, "written");
+    assert_eq!(
+        fs::read_to_string(root.join("native.txt")).unwrap(),
+        "whole"
+    );
+    assert_eq!(server.join().unwrap().len(), 2);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn gemini_filters_thought_text_and_rejects_blocked_tool_turns() {
+    for reason in ["SAFETY", "MALFORMED_FUNCTION_CALL"] {
         for streaming in [false, true] {
             let value = json!({"candidates":[{"content":{"parts":[{"thought":true,"text":"仅用于推理"},{"text":"部分回答"},{"functionCall":{"name":"write_file","args":{"path":"native.txt","content":"bad"}}}]},"finishReason":reason}]});
             let reply = if streaming {

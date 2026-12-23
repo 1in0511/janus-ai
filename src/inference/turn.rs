@@ -21,7 +21,8 @@ const MAX_STREAM_BYTES: usize = 64 << 20;
 const UNUSABLE_TRIES: usize = 2;
 
 /// One model turn whose text streams straight to the reader: once any of it has been
-/// shown, a failure is reported rather than tried again.
+/// shown, a failure is reported rather than tried again. A reply that reached the output
+/// limit comes back as far as it goes, with `Turn::cut_off`.
 pub(crate) async fn request_turn(
     settings: &Settings,
     make_body: impl Fn() -> Value,
@@ -35,8 +36,7 @@ pub(crate) async fn request_turn(
         progress,
         limits(settings, false),
     )
-    .await?
-    .whole()
+    .await
 }
 
 /// One round of the tool loop. Nothing runs until the turn is complete, so a connection

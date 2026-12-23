@@ -23,6 +23,7 @@ mod worth;
 
 pub(super) use recall::definition as recall_definition;
 
+use super::parts;
 use crate::{
     agent::context::{Cache, IMAGE_TOKENS, body_tokens, estimate_tokens},
     domain::{
@@ -168,7 +169,12 @@ impl Round {
             .iter()
             .map(|o| estimate_tokens(&o.to_string()))
             .sum::<usize>();
+        let more = match self.exchanges.is_empty() {
+            true => estimate_tokens(&parts::instruction(&self.turn.text)),
+            false => 0,
+        };
         plain.max(native)
+            + more
             + self
                 .exchanges
                 .iter()
@@ -199,8 +205,13 @@ impl Round {
         true
     }
 
-    fn message(&self) -> Message {
-        Message {
+    /// The message it goes out as: none for a reply that was cut off before it said
+    /// anything.
+    fn message(&self) -> Option<Message> {
+        if self.exchanges.is_empty() && self.turn.text.trim().is_empty() {
+            return None;
+        }
+        Some(Message {
             replay: Some(Replay {
                 turn: RecordedTurn {
                     calls: self
@@ -222,12 +233,17 @@ impl Round {
                     .collect(),
             }),
             ..Message::text(Role::Assistant, "")
-        }
+        })
     }
 
-    /// The pictures its calls brought in, as the message after it. Those no longer sent
-    /// are only named.
-    fn pictures(&self) -> Option<Message> {
+    /// The message after it: the pictures its calls brought in, of which those no longer
+    /// sent are only named. A reply that was cut off is a round without calls, and what
+    /// asks for the rest follows it.
+    fn after(&self) -> Option<Message> {
+        if self.exchanges.is_empty() {
+            let more = parts::instruction(&self.turn.text);
+            return Some(Message::text(Role::User, more));
+        }
         let names = |sent: bool| {
             self.exchanges
                 .iter()
@@ -866,8 +882,8 @@ impl Timeline {
             match item {
                 Item::Request(request) => messages.push(request.message.clone()),
                 Item::Round(round) => {
-                    messages.push(round.message());
-                    messages.extend(round.pictures());
+                    messages.extend(round.message());
+                    messages.extend(round.after());
                 }
                 Item::Reply(reply) => {
                     messages.push(Message::text(Role::Assistant, reply.text.clone()));
