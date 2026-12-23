@@ -5,6 +5,7 @@
 use super::{
     Reply,
     agent_loop::{SAVE_NOW, WRAP_UP, same_call, stream_round},
+    parts,
 };
 use crate::{
     agent::{SessionTools, context, reporter::Reporter, tools::Interaction},
@@ -69,6 +70,10 @@ pub(super) async fn run(
     };
     // Where the messages that carry the tools' pictures are, from `first`, oldest first.
     let mut pictures: Vec<usize> = Vec::new();
+    // How many times in a row the reply reached the model's output limit, and what its
+    // text ended with then.
+    let mut cut_off = 0;
+    let mut end: Option<String> = None;
     for round in 1..=MAX_ROUNDS {
         let last = round == MAX_ROUNDS;
         // The round before the last is told to save what it must, and the last to
@@ -81,6 +86,8 @@ pub(super) async fn run(
             None
         };
         let mut refitted = false;
+        let part = end.take();
+        let part = part.as_deref();
         let (turn, estimate) = loop {
             let scale = context::calibration(settings);
             let (body, estimate) = loop {
@@ -112,11 +119,8 @@ pub(super) async fn run(
             let usage = context::expected_usage(settings, estimate, scale);
             context::publish(interaction, usage.with_frame(frame));
             reporter.model_started(round);
-            match stream_round(settings, &body, reporter, reply, !refitted, &|calls| {
-                tools.resolve_names(calls)
-            })
-            .await
-            {
+            let resolve = |calls: &mut [inference::ToolCall]| tools.resolve_names(calls);
+            match stream_round(settings, &body, reporter, reply, !refitted, part, &resolve).await {
                 Ok(turn) => break (turn, estimate),
                 // A model that takes no tools says so at once; the request goes again without.
                 Err(error) if round == 1 && tools_refused(&error) => {
@@ -158,6 +162,17 @@ pub(super) async fn run(
         let usage = context::turn_usage(settings, &turn, estimate, false);
         let frame = frame(&messages, first, round, context::calibration(settings));
         context::publish(interaction, usage.with_frame(frame));
+        // Text the output limit cut off goes on in the next round, right where it stopped.
+        if turn.cut_off() {
+            cut_off += 1;
+            if last || !parts::goes_on(&turn, cut_off) {
+                return Err(parts::too_long());
+            }
+            end = parts::last_words(&turn.text).or(part).map(str::to_owned);
+            messages.extend(parts::ask_for_more(&turn));
+            continue;
+        }
+        cut_off = 0;
         if turn.calls.is_empty() {
             if let Err(error) = turn.validate_tool_text() {
                 // Tool markup printed as prose is not a reply; it leaves nothing behind.

@@ -5,7 +5,6 @@ use crate::domain::execution::{StepKind, StepStatus};
 fn interrupted_chat_turns_keep_text_and_never_execute_even_complete_tool_arguments() {
     for streaming in [false, true] {
         for reason in [
-            "length",
             "content_filter",
             "sensitive",
             "insufficient_system_resource",
@@ -105,11 +104,122 @@ fn reasoning_that_uses_up_the_output_budget_reports_length_instead_of_empty_repl
         "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"正在分析\"},\"finish_reason\":\"length\"}]}\n\n",
         "data: [DONE]\n\n"
     );
-    let (mut settings, server) = scripted_service(vec![("200 OK", "text/event-stream", body)]);
+    // Asked twice more to think less before it gives up.
+    let script = vec![("200 OK", "text/event-stream", body); 3];
+    let (mut settings, server) = scripted_service(script);
     settings.model = "deepseek-reasoning-budget-fixture".into();
     let error = run_request(stream_chat(&settings, &[], |_| {}, |_| {})).unwrap_err();
     assert!(error.contains("finish_reason=length"), "{error}");
-    server.join().unwrap();
+    let sent = server.join().unwrap();
+    assert!(!sent[0].contains("still thinking") && sent[2].contains("still thinking"));
+}
+
+#[test]
+fn a_reply_longer_than_the_output_limit_arrives_as_one_text() {
+    let part = |pieces: &[&str], reason: &str| {
+        let mut body = String::new();
+        for piece in pieces {
+            let event = json!({"choices":[{"delta":{"content":piece}}]});
+            body.push_str(&format!("data: {event}\n\n"));
+        }
+        let end = json!({"choices":[{"delta":{},"finish_reason":reason}]});
+        format!("{body}data: {end}\n\ndata: [DONE]\n\n")
+    };
+    let parts = [
+        part(&["```rust\nfn one() {\n", "    let x ="], "length"),
+        part(
+            &["```rust\nfn ", "one() {\n    let x", " = 1;\n", "    le"],
+            "length",
+        ),
+        part(&["    le", "t y = 2;\n}\n```\n"], "stop"),
+    ];
+    let script = parts
+        .iter()
+        .map(|body| ("200 OK", "text/event-stream", body.as_str()))
+        .collect();
+    let (mut settings, server) = scripted_service(script);
+    settings.model = "chat-parts-fixture".into();
+    let question = [Message::text(Role::User, "write it")];
+    let mut answer = String::new();
+    let mut steps = Vec::new();
+    run_request(stream_chat(
+        &settings,
+        &question,
+        |text| answer.push_str(&text),
+        |step| step.record(&mut steps),
+    ))
+    .unwrap();
+    assert_eq!(
+        answer,
+        "```rust\nfn one() {\n    let x = 1;\n    let y = 2;\n}\n```\n"
+    );
+    let mut ids: Vec<&str> = steps.iter().map(|step| step.id.as_str()).collect();
+    ids.dedup();
+    assert_eq!(ids, ["model:1", "model:2", "model:3"]);
+    let sent = server.join().unwrap();
+    let body: Value = serde_json::from_str(sent[2].split_once("\r\n\r\n").unwrap().1).unwrap();
+    let roles: Vec<&str> = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "user", "assistant", "user"]);
+}
+
+#[test]
+fn a_reply_cut_off_by_the_output_limit_comes_back_as_far_as_it_goes() {
+    let calls = json!([
+        {"index":0,"id":"c1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"b.txt\"}"}},
+        {"index":1,"id":"c2","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"big.py\",\"content\":\"def one("}}
+    ]);
+    let reply = |message: Value| {
+        let event = json!({"choices":[{"delta":message,"finish_reason":"length"}]});
+        format!("data: {event}\n\ndata: [DONE]\n\n")
+    };
+    let round = |body: String| {
+        let (mut settings, server) = scripted_service(vec![("200 OK", "text/event-stream", &body)]);
+        settings.model = "chat-cut-off-fixture".into();
+        let turn = run_request(crate::inference::request_round(
+            &settings,
+            || crate::inference::protocol::request_body(&settings, &[]),
+            |_| {},
+            |_| {},
+        ))
+        .unwrap();
+        // Asked for again, it would be cut off at the same place.
+        assert_eq!(server.join().unwrap().len(), 1);
+        assert!(turn.cut_off());
+        turn
+    };
+    let turn = round(reply(
+        json!({"content":"Reading, then writing.","tool_calls":calls}),
+    ));
+    assert_eq!(turn.text, "Reading, then writing.");
+    // The call written to its end can run; the one cut off is kept apart from it.
+    assert_eq!(turn.calls.len(), 1);
+    assert_eq!(turn.calls[0].name, "read_file");
+    let unfinished = turn.unfinished.as_ref().unwrap();
+    assert_eq!(unfinished.call.name, "write_file");
+    assert!(unfinished.call.arguments.ends_with("def one("));
+    // A caller that does not go on by itself gets it as a call that says it was cut off.
+    let turn = turn.whole().unwrap();
+    assert!(!turn.cut_off());
+    assert_eq!(turn.calls.len(), 2);
+    let arguments: Value = serde_json::from_str(&turn.calls[1].arguments).unwrap();
+    assert_eq!(arguments["cut_at_output_limit"], true, "{arguments}");
+    // The limit may leave nothing but thinking, or a call whose arguments never began.
+    let turn = round(reply(json!({"reasoning_content":"Let me see"})));
+    assert!(turn.text.is_empty() && turn.calls.is_empty() && turn.unfinished.is_none());
+    assert_eq!(turn.reasoning_content.as_deref(), Some("Let me see"));
+    let mut begun = calls[1].clone();
+    begun["function"]["arguments"] = json!("");
+    let turn = round(reply(json!({"content":"Writing.","tool_calls":[begun]})));
+    assert!(turn.calls.is_empty() && turn.unfinished.is_some());
+    assert!(
+        turn.whole()
+            .is_err_and(|error| error.contains("finish_reason=length"))
+    );
 }
 
 #[test]
@@ -422,4 +532,51 @@ fn a_service_without_a_model_list_lists_the_models_named_by_hand() {
     assert_eq!(models.models, ["my-deployment", "other-deployment"]);
     assert!(!models.verified);
     server.join().unwrap();
+}
+
+#[test]
+fn calls_of_a_reply_that_ended_for_an_unknown_reason_never_run() {
+    let reply = |reason: &str, message: Value| {
+        let value = json!({"choices":[{"delta":message,"finish_reason":reason}]});
+        format!("data: {value}\n\ndata: [DONE]\n\n")
+    };
+    let call = json!({
+        "index":0,"id":"write-1","type":"function",
+        "function":{"name":"write_file","arguments":json!({"path":"must-not-exist.txt","content":"unexpected"}).to_string()}
+    });
+    let odd = reply("schema_enforcement_failed", json!({"tool_calls":[call]}));
+    let root = crate::workspace::fixture();
+    let workspace = crate::workspace::Workspace::open(&root).unwrap();
+    let (mut settings, server) =
+        scripted_service(vec![("200 OK", "text/event-stream", odd.as_str()); 2]);
+    settings.model = "chat-interrupted-fixture".into();
+    let error = run_request(crate::agent::run(
+        &settings,
+        &[Message::text(Role::User, "写一个文件")],
+        &workspace,
+        |_| {},
+        |_| {},
+    ))
+    .unwrap_err();
+    assert!(error.contains("schema_enforcement_failed"), "{error}");
+    assert!(!root.join("must-not-exist.txt").exists());
+    // Asked for once more, as an answer that cannot be used.
+    assert_eq!(server.join().unwrap().len(), 2);
+    fs::remove_dir_all(root).unwrap();
+
+    // A reply that is only text stands, and one cut off is known by either name.
+    for (reason, cut_off) in [("something_new", false), ("max_tokens", true)] {
+        let text = reply(reason, json!({"content":"好的。"}));
+        let (mut settings, server) = scripted_service(vec![("200 OK", "text/event-stream", &text)]);
+        settings.model = "chat-interrupted-fixture".into();
+        let turn = run_request(crate::inference::request_round(
+            &settings,
+            || json!({"messages":[],"stream":true}),
+            |_| {},
+            |_| {},
+        ))
+        .unwrap();
+        assert_eq!((turn.text.as_str(), turn.cut_off()), ("好的。", cut_off));
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
 }

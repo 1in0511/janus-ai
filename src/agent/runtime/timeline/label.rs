@@ -190,13 +190,19 @@ fn outcome(name: &str, args: &Value, result: &Value, output: &str) -> String {
     let counted = |count: usize, one: &str, more: &str| {
         format!("{count} {}", if count == 1 { one } else { more })
     };
+    // Where nothing was found, a search is only cut by its time: what was asked for may
+    // well be there.
+    let nothing = |settled: &str| match result["truncated"] == true {
+        true => "none found before its time was up".to_owned(),
+        false => settled.to_owned(),
+    };
     match name {
         "read_file" | "delete_file" | "delete_directory" | "create_directory" | "move_path"
         | "copy_file" => String::new(),
         "search_files" => {
             let (count, places) = places(result);
             if count == 0 {
-                return "no matches".into();
+                return nothing("no matches");
             }
             // One that ran out of time knows of no more; one with further pages knows how
             // many there are.
@@ -218,7 +224,7 @@ fn outcome(name: &str, args: &Value, result: &Value, output: &str) -> String {
                 .collect();
             let names = shorten(&names.join(", "), FILES_CHARS);
             if total == 0 {
-                "nothing".into()
+                nothing("nothing")
             } else {
                 format!("{}: {names}", counted(total, "entry", "entries"))
             }

@@ -2,6 +2,7 @@ use super::*;
 use crate::inference::Api;
 
 use std::{
+    collections::BTreeMap,
     io::{Read, Write},
     net::TcpListener,
 };
@@ -29,43 +30,74 @@ pub(crate) fn scripted_service(
     let server = thread::spawn(move || {
         let mut received = Vec::new();
         for response in responses {
-            // Interpreted protocol frames and sandboxed tool batches can exceed 5s in debug builds.
-            let deadline = Instant::now() + Duration::from_secs(20);
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            && Instant::now() < deadline =>
-                    {
-                        thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(error) => {
-                        panic!("fixture server did not receive the expected request: {error}")
-                    }
-                }
-            };
-            stream.set_nonblocking(false).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
+            let mut stream = accept(&listener);
             received.push(read_request(&mut stream));
             stream.write_all(response.as_bytes()).unwrap();
         }
         received
     });
-    (
-        Settings {
-            connection: crate::domain::settings::ModelService {
-                base_url: format!("http://{address}/v1"),
-                api_key: "test-credential".into(),
+    (served_at(address), server)
+}
 
-                ..Default::default()
-            },
+/// How a streamed reply begins.
+pub(crate) const SSE_HEAD: &str =
+    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+
+/// A service that answers each connection in turn with one of `replies`: parts sent as
+/// they are, each once its pause, in milliseconds, is over.
+pub(crate) fn paced_service(
+    replies: Vec<Vec<(u64, String)>>,
+) -> (Settings, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let server = thread::spawn(move || {
+        for reply in replies {
+            let mut stream = accept(&listener);
+            read_request(&mut stream);
+            for (pause, part) in reply {
+                thread::sleep(Duration::from_millis(pause));
+                // The client may have given up on this reply.
+                if stream.write_all(part.as_bytes()).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    (served_at(address), server)
+}
+
+pub(crate) fn accept(listener: &TcpListener) -> std::net::TcpStream {
+    // Interpreted protocol frames and sandboxed tool batches can exceed 5s in debug builds.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(5))
+            }
+            Err(error) => panic!("fixture server did not receive the expected request: {error}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+}
+
+pub(crate) fn served_at(address: std::net::SocketAddr) -> Settings {
+    Settings {
+        connection: crate::domain::settings::ModelService {
+            base_url: format!("http://{address}/v1"),
+            api_key: "test-credential".into(),
+
             ..Default::default()
         },
-        server,
-    )
+        ..Default::default()
+    }
 }
 
 pub(crate) fn read_request(stream: &mut std::net::TcpStream) -> String {
@@ -139,6 +171,73 @@ fn wire_body(settings: &Settings, body: Value, api: Api) -> Value {
     let mut codec = crate::inference::codec::Codec::new(settings).unwrap();
     codec.use_test_api(api);
     codec.request(settings, &body).unwrap().body
+}
+
+/// Whether a strict template takes these messages, as those published with Mistral's
+/// models check them: behind the system prompt the user and the assistant take turns.
+/// Rounds of tool calls and their results do not count.
+pub(crate) fn alternates(messages: &Value) -> bool {
+    let messages = messages.as_array().unwrap().iter();
+    let counted =
+        messages
+            .skip_while(|m| m["role"] == "system")
+            .filter(|m| match m["role"].as_str() {
+                Some("assistant") => m["tool_calls"].as_array().is_none_or(Vec::is_empty),
+                role => role != Some("tool"),
+            });
+    counted
+        .enumerate()
+        .all(|(index, m)| (m["role"] == "user") == (index % 2 == 0))
+}
+
+/// The check Anthropic's newer models run on the thinking sent back to them, with what each
+/// block was written after, by its signature, or its data where the thinking is withheld:
+/// the conversation, and the thinking block before it.
+#[derive(Default)]
+pub(crate) struct ThinkingCheck {
+    pub written: BTreeMap<String, (Value, Option<String>)>,
+}
+
+impl ThinkingCheck {
+    /// The conversation in `body`, and the last thinking block in it; or the refusal of the
+    /// first block that no longer stands where it was written.
+    pub(crate) fn check(&self, body: &Value) -> Result<(Value, Option<String>), String> {
+        let bare = |block: &Value| {
+            let mut block = block.clone();
+            block.as_object_mut().unwrap().remove("cache_control");
+            block
+        };
+        let mut messages: Vec<Value> = Vec::new();
+        let mut last = None;
+        for (m, message) in body["messages"].as_array().unwrap().iter().enumerate() {
+            let mut blocks: Vec<Value> = Vec::new();
+            for (c, block) in message["content"].as_array().unwrap().iter().enumerate() {
+                let signature = match block["type"].as_str().unwrap() {
+                    "thinking" => &block["signature"],
+                    "redacted_thinking" => &block["data"],
+                    _ => {
+                        blocks.push(bare(block));
+                        continue;
+                    }
+                };
+                let signature = signature.as_str().unwrap().to_owned();
+                let (conversation, after) = &self.written[&signature];
+                let unchanged = *conversation
+                    == json!([body["system"][0]["text"], body["tools"], messages, blocks]);
+                if !unchanged || last.is_some() && last != *after {
+                    return Err(format!(
+                        "messages.{m}.content.{c}: Invalid `signature` in `thinking` block. The \
+                         block is bound to a different conversation. Remove the block, or set \
+                         `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\"."
+                    ));
+                }
+                last = Some(signature);
+            }
+            messages.push(json!({"role":message["role"],"content":blocks}));
+        }
+        let conversation = json!([body["system"][0]["text"], body["tools"], messages, []]);
+        Ok((conversation, last))
+    }
 }
 
 /// Exercise provider codecs with one archived tool exchange. The receipt is a

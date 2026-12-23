@@ -303,6 +303,127 @@ fn a_large_read_after_a_long_request_is_clipped_to_the_room_left_not_the_window(
     assert_eq!(page["next_page_arguments"]["start_line"], kept + 1);
 }
 
+/// Thirty reads by a model on Anthropic's protocol, the frames folded in between. Each of
+/// its replies begins with thinking, signed with its number, that says what comes next.
+fn thirty_reads_on_anthropics_protocol() -> Vec<Value> {
+    let line = "x".repeat(150);
+    let big: String = (0..100).map(|i| format!("{line}{i}\n")).collect();
+    let thinks = |n: usize, then: Value, reason: &str| {
+        let next = format!("Going on after line {n}.");
+        let thinking = json!({"type":"thinking","thinking":next,"signature":format!("signed-{n}")});
+        json!({"type":"message","role":"assistant","content":[thinking, then],"stop_reason":reason})
+            .to_string()
+    };
+    let mut script: Vec<String> = (0..30)
+        .map(|n| {
+            let input = json!({"path":"big.txt","start_line":n + 1});
+            let id = format!("toolu-{n}");
+            let read = json!({"type":"tool_use","id":id,"name":"read_file","input":input});
+            thinks(n, read, "tool_use")
+        })
+        .collect();
+    script.push(thinks(30, json!({"type":"text","text":"done"}), "end_turn"));
+    let (result, sent) = drive_files_with(
+        |settings| {
+            set_protocol(settings, inference::Api::Anthropic);
+            settings.model = "claude-opus-5-6".into();
+            settings.connection.context_window_tokens = 64_000;
+        },
+        script,
+        vec![Message::text(Role::User, "read big.txt thirty times")],
+        &[("big.txt", &big)],
+    );
+    assert_eq!(result.unwrap(), "done");
+    sent
+}
+
+/// Anthropic's newer models refuse a request that sends thinking back anywhere but where it
+/// was written. Folding moves everything behind it; what is written from then on stands.
+#[test]
+fn thinking_goes_back_from_the_first_round_after_each_fold() {
+    let mut service = crate::inference::tests::support::ThinkingCheck::default();
+    let (mut start, mut folds, mut expected) = (Value::Null, 0, 0);
+    for (n, body) in thirty_reads_on_anthropics_protocol().iter().enumerate() {
+        let written = service
+            .check(body)
+            .unwrap_or_else(|refusal| panic!("request {n}: {refusal}"));
+        // The request, with the lines of what is folded behind it.
+        let first = written.0[2][0].clone();
+        if first == start {
+            expected += 1;
+        } else {
+            folds += usize::from(n > 0);
+            (start, expected) = (first, 0);
+        }
+        let thinking = body.to_string().matches("signed-").count();
+        assert_eq!(thinking, expected, "request {n} after {folds} folds");
+        service.written.insert(format!("signed-{n}"), written);
+    }
+    assert!(folds > 1, "{folds}");
+}
+
+/// Some models write what they are doing as thinking, which goes when its round folds:
+/// their words stay with the lines of the calls.
+#[test]
+fn what_a_model_wrote_as_thinking_stays_with_the_lines_of_its_folded_calls() {
+    let sent = thirty_reads_on_anthropics_protocol();
+    let last = sent.last().unwrap();
+    assert!(!last.to_string().contains("signed-0"), "nothing folded");
+    let folded = messages_of(last)[0]["content"][1]["text"].clone();
+    let lines: Vec<&str> = folded.as_str().unwrap().lines().collect();
+    let note = lines
+        .iter()
+        .position(|l| *l == "[note:3] Going on after line 3.");
+    let call = lines
+        .iter()
+        .position(|l| l.starts_with("[tool:3] read_file big.txt:4-"));
+    assert!(
+        note.is_some() && note.map(|at| at + 1) == call,
+        "{lines:#?}"
+    );
+}
+
+/// A service that caches a request up to marks finds the next one there only as far as a
+/// mark was set in both: at the end of what is folded, which the next fold adds to, and at
+/// the end of what the last request already sent.
+#[test]
+fn the_marks_for_the_cache_stand_where_the_next_frames_go_on() {
+    let sent = thirty_reads_on_anthropics_protocol();
+    let marked = |body: &Value| -> Vec<(usize, String)> {
+        let messages = messages_of(body);
+        let blocks = messages.iter().enumerate().flat_map(|(at, message)| {
+            let blocks = message["content"].as_array().unwrap();
+            blocks.iter().map(move |block| (at, block))
+        });
+        blocks
+            .filter(|(_, block)| block.get("cache_control").is_some())
+            .map(|(at, block)| (at, block["text"].as_str().unwrap_or("").to_owned()))
+            .collect()
+    };
+    let mut folded = 0;
+    for (n, pair) in sent.windows(2).enumerate() {
+        let marks = marked(&pair[1]);
+        let end = |body: &Value| messages_of(body).len() - 1;
+        assert_eq!(marks.last().unwrap().0, end(&pair[1]), "{marks:?}");
+        // The system prompt has the fourth.
+        assert!(marks.len() <= 3, "{marks:?}");
+        let texts = pair[1]["messages"][0]["content"].as_array().unwrap();
+        if texts.len() > 1 {
+            folded += 1;
+            assert_eq!(marks[0].0, 0, "{marks:?}");
+            assert_eq!(marks[0].1, texts.last().unwrap()["text"].as_str().unwrap());
+        }
+        if pair[0]["messages"][0]["content"].as_array().unwrap().len() == texts.len() {
+            let last_sent = end(&pair[0]);
+            assert!(
+                marks.iter().any(|(at, _)| *at == last_sent),
+                "{n}: {marks:?}"
+            );
+        }
+    }
+    assert!(folded > 10, "{folded}");
+}
+
 #[test]
 fn a_round_the_service_finds_too_long_goes_once_more_folded_and_clipped() {
     let too_long = r#"400:{"type":"error","error":{"type":"invalid_request_error","message":"input length and `max_tokens` exceed context limit: 30000 + 8192 > 32768"}}"#;

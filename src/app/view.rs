@@ -316,8 +316,7 @@ impl JanusApp {
                 .flat_map(|trace| &trace.steps)
                 .chain(earlier),
             |model| self.state.settings.model_price(model),
-        )
-        .map(|(usage, cost)| crate::ui::components::message::Spend { usage, cost });
+        );
         let context = usage.map(|usage| {
             let steps = chat.traces.last().map_or(&[][..], |trace| &trace.steps);
             let last = steps.iter().rfind(|step| step.usage.is_some());
@@ -326,8 +325,8 @@ impl JanusApp {
                 window: settings.context_window(),
                 steps,
                 last_cost: last.and_then(|step| {
-                    let price = self.state.settings.model_price(step.model.as_deref()?)?;
-                    Some(price.cost(&step.usage?))
+                    let price = |model: &str| self.state.settings.model_price(model);
+                    crate::domain::execution::spend([step], price)?.cost
                 }),
                 spend,
                 sent: (self.tool_sessions.get(&id))

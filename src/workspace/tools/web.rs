@@ -135,12 +135,13 @@ pub(super) async fn fetch(network: &NetworkSettings, args: &Value) -> Result<Val
     fetch_from(network, args, false).await
 }
 
-/// Reads a page as `fetch_url` does; with `public_only`, or for a page on the internet,
-/// redirects to this computer or the local network are not followed.
+/// Reads a page as `fetch_url` does. For a page on the internet, or any one read
+/// `for_message`, redirects to this computer or the local network are not followed; and
+/// what is wrong with one read for a message is told in short, as the user reads it.
 async fn fetch_from(
     network: &NetworkSettings,
     args: &Value,
-    public_only: bool,
+    for_message: bool,
 ) -> Result<Value, String> {
     let address = super::string(args, "url")?;
     let url = Url::parse(address.trim())
@@ -163,7 +164,7 @@ async fn fetch_from(
     // network; one there already, such as a development server, may. Where the name was
     // looked up before the call was allowed, it is read only from where it led then.
     let inside = args[super::INSIDE].as_bool();
-    let client = if public_only || public(&url) && inside != Some(true) {
+    let client = if for_message || public(&url) && inside != Some(true) {
         let settled = Settled::looked_up(&url, inside);
         client_with(network, &url, public_redirects(), Some(settled))?
     } else {
@@ -215,7 +216,9 @@ async fn fetch_from(
         match response.chunk().await {
             Ok(Some(chunk)) => body.extend_from_slice(&chunk),
             Ok(None) => break,
-            Err(error) if status.is_success() && !body.is_empty() => {
+            // The status tells what is wrong, whether or not all of its page came.
+            Err(_) if !status.is_success() => break,
+            Err(error) if !body.is_empty() => {
                 cut_short = Some(error.is_timeout());
                 break;
             }
@@ -231,7 +234,15 @@ async fn fetch_from(
         let (title, text) = page_text(body, &kind, &final_url)
             .await?
             .unwrap_or_default();
-        return Err(refusal(status, &title, &text, &final_url, wait.as_deref()));
+        if for_message {
+            return Err(refusal(status, &title, "", 80));
+        }
+        let mut told = refusal(status, &title, &text, 300);
+        if let Some(next) = instead(status, &final_url, wait.as_deref()) {
+            told.push('\n');
+            told.push_str(&next);
+        }
+        return Err(told);
     }
     let pdf = body[..body.len().min(1024)]
         .windows(5)
@@ -343,18 +354,13 @@ fn text_of(body: &[u8], kind: &str) -> Option<(String, bool)> {
     textual.then_some((text, html))
 }
 
-/// What is told of an answer that is an error: what its page says, `title` first, and
-/// what may get at the content instead.
-fn refusal(
-    status: reqwest::StatusCode,
-    title: &str,
-    text: &str,
-    url: &Url,
-    wait: Option<&str>,
-) -> String {
+/// What is told of an answer that is an error: its status and what its page says, `title`
+/// first, at most `most` characters of each.
+fn refusal(status: reqwest::StatusCode, title: &str, text: &str, most: usize) -> String {
     let line = |text: &str| -> String {
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        line.chars().filter(|c| !c.is_control()).take(300).collect()
+        let line: String = line.chars().filter(|c| !c.is_control()).collect();
+        crate::workspace::knowledge::opening(&line, most)
     };
     let (title, text) = (line(title), line(text));
     let said = if text.contains(&title) {
@@ -369,7 +375,12 @@ fn refusal(
         told.push_str(": ");
         told.push_str(&said);
     }
-    let next = match status.as_u16() {
+    told
+}
+
+/// What the model may try to get at the content of a page that was refused.
+fn instead(status: reqwest::StatusCode, url: &Url, wait: Option<&str>) -> Option<String> {
+    Some(match status.as_u16() {
         401 => t!(
             "这个页面要登录才能看，而 fetch_url 没有账号：换一个公开的来源，或请用户提供内容",
             "The page needs a sign-in, and fetch_url has no account: read a public source, or ask the user for the content"
@@ -398,9 +409,8 @@ fn refusal(
             )
             .to_owned(),
         },
-        _ => return told,
-    };
-    format!("{told}\n{next}")
+        _ => return None,
+    })
 }
 
 /// Whether bytes of no named type read as UTF-8 text: no NUL byte and valid UTF-8 near

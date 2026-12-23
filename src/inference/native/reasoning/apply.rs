@@ -19,10 +19,22 @@ pub(crate) fn thinks_quietly(settings: &Settings, api: Api) -> bool {
         && profile.select(settings.reasoning.get(&settings.model).copied()) != ReasoningEffort::Off
 }
 
+/// Whether to ask for thinking between tool calls, which Anthropic's models that take a
+/// thinking budget do only then. Other services may refuse what they do not know.
+pub(crate) fn interleaves(settings: &Settings) -> bool {
+    reqwest::Url::parse(&settings.base_url)
+        .is_ok_and(|url| url.host_str() == Some("api.anthropic.com"))
+        && super::profile(settings).is_some_and(|profile| {
+            profile.kind == ReasoningKind::AnthropicBudget
+                && profile.select(settings.reasoning.get(&settings.model).copied())
+                    != ReasoningEffort::Off
+        })
+}
+
 /// Whether the round in progress began with an answer that calls a tool without
 /// beginning with Claude's thinking. The round starts after the last message from the
-/// user that is more than tool results, and is one turn to Claude: it thinks only at its
-/// start, so later answers of the round call tools without thinking first.
+/// user that is more than tool results, and is one turn to Claude, whose thinking has to be
+/// at its start: later answers of the round may call tools without thinking first.
 fn unsigned_tool_round(body: &Value) -> bool {
     let Some(messages) = body["messages"].as_array() else {
         return false;
@@ -54,36 +66,21 @@ fn unsigned_tool_round(body: &Value) -> bool {
         })
 }
 
-/// The output tokens a request asks for with no limit set: the model's own limit where
-/// the service may stop replies short, or more when thinking needs it, as Claude's
-/// thinking counts toward `max_tokens`, so `apply` raises it.
-/// The context check leaves this much of the window for the answer, as the service
-/// refuses input and `max_tokens` that together exceed it.
+/// The room of the window to keep free for the answer with no limit set in Settings: what a
+/// request asks for, as a service refuses input and an output limit that together exceed
+/// the window, but at most a quarter of it. Anthropic's newer models do not mind, and are
+/// asked for more than most replies need, so that not all of that is kept.
 pub(crate) fn requested_output(settings: &Settings) -> Option<u32> {
-    use ReasoningKind::*;
-    if settings.max_output_tokens.is_some() {
-        return None;
-    }
     let api = settings.api();
-    let usual = crate::inference::native::wire::default_output(settings, api);
-    if api != Api::Anthropic {
-        return usual;
-    }
-    let thinking = super::profile(settings).and_then(|profile| {
-        let effort = profile.select(settings.reasoning.get(&settings.model).copied());
-        if effort == ReasoningEffort::Off {
-            return None;
-        }
-        match profile.kind {
-            AnthropicAdaptive => Some(super::ANTHROPIC_MAX_TOKENS),
-            AnthropicBudget => Some(
-                (profile.budget_tokens(effort, settings) + super::ANTHROPIC_REPLY_TOKENS)
-                    .min(super::ANTHROPIC_MAX_TOKENS),
-            ),
-            _ => None,
-        }
-    });
-    thinking.or(usual)
+    let asked = settings
+        .given_output
+        .or_else(|| crate::inference::native::wire::default_output(settings, api))?
+        .min(settings.window / 4);
+    Some(if api == Api::Anthropic {
+        asked.min(super::ANTHROPIC_MAX_TOKENS)
+    } else {
+        asked
+    })
 }
 
 pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
@@ -133,21 +130,9 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
                 if effort != ReasoningEffort::On {
                     body["output_config"] = json!({"effort":effort.value()});
                 }
-                // Thinking counts toward max_tokens, and the model decides how much it
-                // thinks; without a limit set, it gets the room a budget would.
-                if settings.max_output_tokens.is_none() {
-                    body["max_tokens"] = json!(super::ANTHROPIC_MAX_TOKENS);
-                }
             } else {
                 let budget = profile.budget_tokens(effort, settings);
                 body["thinking"] = json!({"type":"enabled","budget_tokens":budget});
-                // Thinking is part of max_tokens; without a limit set, leave the reply its
-                // own room instead of what is left over from the budget.
-                if settings.max_output_tokens.is_none() {
-                    body["max_tokens"] = json!(
-                        (budget + super::ANTHROPIC_REPLY_TOKENS).min(super::ANTHROPIC_MAX_TOKENS)
-                    );
-                }
             }
         }
         GeminiLevel | GeminiBudget if api == Api::Gemini => {
@@ -169,14 +154,16 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
                 json!({"max_tokens":profile.budget_tokens(effort, settings)})
             }
         }
-        // `reasoning_effort` has no "on": a level stands for it, as LM Studio takes any.
-        EffortOnly => {
-            body["reasoning_effort"] = json!(if effort == ReasoningEffort::On {
-                ReasoningEffort::Medium.value()
-            } else {
-                effort.value()
-            })
+        // In Anthropic's format other vendors read the level where Anthropic does.
+        EffortOnly | ThinkingEffort if api == Api::Anthropic => {
+            if off || profile.kind == ThinkingEffort {
+                body["thinking"] = json!({"type":if off {"disabled"} else {"enabled"}});
+            }
+            if !off {
+                body["output_config"] = json!({"effort":graded(effort)});
+            }
         }
+        EffortOnly => body["reasoning_effort"] = json!(graded(effort)),
         ThinkingEffort | ThinkingToggle => {
             body["thinking"] = json!({"type":if off {"disabled"} else {"enabled"}});
             if profile.kind == ThinkingEffort && !off {
@@ -228,6 +215,27 @@ pub(crate) fn apply(settings: &Settings, api: Api, body: &mut Value) {
         // Do not send a native-only control through an unrelated protocol.
         _ => {}
     }
+    // Unless asked to keep it, these are not shown what they thought before the last
+    // message from the user, and what the service has cached of the prompt is lost.
+    if !off && api == Api::Chat {
+        if settings.moonshot() && settings.names(&["kimi-k2.6", "kimi-k2.7"]) {
+            if let Some(thinking) = body.get_mut("thinking") {
+                thinking["keep"] = json!("all");
+            }
+        } else if settings.dashscope() && settings.names(&["qwen3.6", "qwen3.7", "kimi-k2.6"]) {
+            body["preserve_thinking"] = json!(true);
+        }
+    }
+}
+
+/// The level as a word for a model that takes no "on": one stands for it, as LM Studio
+/// takes any.
+fn graded(effort: ReasoningEffort) -> &'static str {
+    if effort == ReasoningEffort::On {
+        ReasoningEffort::Medium.value()
+    } else {
+        effort.value()
+    }
 }
 
 /// Whether the request goes to a server of one's own in OpenAI's format, as vLLM, SGLang
@@ -242,9 +250,7 @@ pub(crate) fn validate(settings: &Settings) -> Result<(), String> {
         let effort = profile.select(settings.reasoning.get(&settings.model).copied());
         if profile.kind == ReasoningKind::AnthropicBudget
             && effort != ReasoningEffort::Off
-            && settings
-                .max_output_tokens
-                .is_some_and(|tokens| tokens < 2048)
+            && settings.limit().is_some_and(|tokens| tokens < 2048)
         {
             return Err(
                 t!("此模型开启思考需要至少 2048 个输出 token，请调高输出上限或关闭思考", "Turning on thinking for this model needs at least 2048 output tokens; raise the output limit or turn thinking off").into(),

@@ -90,6 +90,7 @@ fn a_title_turns_thinking_off_when_it_can_and_otherwise_thinks_least_without_a_s
         levels: levels.to_vec(),
         budget: None,
         controls: Default::default(),
+        default: None,
     };
     settings.reasoning_profiles.insert(
         "title-fixture".into(),

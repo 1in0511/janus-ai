@@ -1,6 +1,7 @@
 //! Request dispatch: a tool loop when a workspace is granted, a plain reply otherwise.
 mod agent_loop;
 mod connectors;
+mod parts;
 mod timeline;
 pub(super) use timeline::Memory as Frame;
 
@@ -88,8 +89,13 @@ impl Session<'_> {
             }
             let mut window = self.settings.context_window();
             let mut history = without_tool_rounds(messages);
+            // The parts of a reply the output limit cut off, each with what asks for the
+            // rest; what the last one ended with; and how many there were.
+            let mut said: Vec<Message> = Vec::new();
+            let mut end: Option<String> = None;
+            let mut cut_off = 0;
             let mut refitted: Option<(String, (usize, usize))> = None;
-            let (turn, streamed) = loop {
+            let turn = loop {
                 // The service has named a shorter one: attached files are quoted as far as
                 // the window allows.
                 if self.settings.context_window() < window {
@@ -101,7 +107,8 @@ impl Session<'_> {
                         tools,
                     )?);
                 }
-                let messages = super::context::fit(self.settings, history.clone(), None);
+                let messages = [history.as_slice(), said.as_slice()].concat();
+                let messages = super::context::fit(self.settings, messages, None);
                 let size = |messages: &[Message]| {
                     let bytes = messages.iter().map(|m| m.content.len()).sum::<usize>();
                     (messages.len(), bytes)
@@ -114,13 +121,10 @@ impl Session<'_> {
                 }
                 let fitted = size(&messages);
                 let mut context = super::context::Context::new(messages, self.interaction);
-                let mut streamed = String::new();
+                let mut live = parts::Live::new(&mut reply, end.as_deref());
                 let mut report = |event: super::context::ModelEvent<'_>| match event {
-                    ModelEvent::Text(text) => {
-                        streamed.push_str(&text);
-                        reply(Reply::Text(text))
-                    }
-                    event => reporter.model_event(1, event),
+                    ModelEvent::Text(text) => live.text(text),
+                    event => reporter.model_event(1 + cut_off, event),
                 };
                 match context.turn(self.settings, &mut report).await {
                     // Too long as the service counts it: the count is corrected, and the
@@ -129,30 +133,28 @@ impl Session<'_> {
                         if refitted.is_none()
                             && error.contains(crate::inference::CONTEXT_LIMIT_TAG) =>
                     {
-                        if !streamed.is_empty() {
-                            reply(Reply::Retract(streamed.len()));
-                        }
+                        live.take_back();
                         refitted = Some((error, fitted));
                     }
-                    result => break (result?, streamed),
-                }
-            };
-            // What is shown becomes exactly the reply's text, as for a tool round: thinking
-            // the model closed without opening is known only at the end.
-            let replaced = !turn.text.is_empty() || turn.thinking_taken_from_text();
-            if replaced && turn.text != streamed {
-                match turn.text.strip_prefix(streamed.as_str()) {
-                    Some(rest) => reply(Reply::Text(rest.to_owned())),
-                    None => {
-                        if !streamed.is_empty() {
-                            reply(Reply::Retract(streamed.len()));
+                    Err(error) => return Err(error),
+                    Ok(mut turn) => {
+                        live.settle(&mut turn);
+                        if !turn.cut_off() || !turn.calls.is_empty() {
+                            break turn;
                         }
-                        if !turn.text.is_empty() {
-                            reply(Reply::Text(turn.text.clone()));
+                        // It goes on in another call, right where it stopped.
+                        cut_off += 1;
+                        if !parts::goes_on(&turn, cut_off) {
+                            return Err(parts::too_long());
                         }
+                        if let Some(words) = parts::last_words(&turn.text) {
+                            end = Some(words.to_owned());
+                        }
+                        said.extend(parts::ask_for_more(&turn));
+                        refitted = None;
                     }
                 }
-            }
+            };
             if !turn.calls.is_empty() {
                 return Err(t!(
                     "未选择工作区，不能调用本地工具",

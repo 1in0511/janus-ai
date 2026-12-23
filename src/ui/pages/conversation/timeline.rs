@@ -204,7 +204,6 @@ fn spend(traces: &[&Trace], settings: &crate::domain::Settings) -> Option<messag
     crate::domain::execution::spend(traces.iter().flat_map(|trace| &trace.steps), |model| {
         settings.model_price(model)
     })
-    .map(|(usage, cost)| message::Spend { usage, cost })
 }
 
 /// When the reply was started, and the time its requests took: a reply continued later

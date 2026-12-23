@@ -1,4 +1,4 @@
-use crate::domain::model::{ContextSource, ModelContext, ModelContexts};
+use crate::domain::model::{ContextSource, ModelContext, ModelContexts, Price};
 
 pub(super) fn exact<'a>(contexts: &'a ModelContexts, name: &str) -> Option<&'a ModelContext> {
     contexts.get(name).or_else(|| {
@@ -16,14 +16,15 @@ pub(super) fn conservative<'a>(
     let mut window = None;
     let mut input = None;
     // A price is kept only when every match agrees on it.
-    let mut price = None;
+    let mut price: Option<Price> = None;
     // Images are taken only when every match takes them.
     let mut images = None;
     let mut output = None;
     for context in contexts {
-        price = match window {
-            None => context.price,
-            Some(_) => price.filter(|price| Some(*price) == context.price),
+        price = match (window, &price, &context.price) {
+            (None, _, price) => price.clone(),
+            (Some(_), Some(price), Some(other)) => price.agreed(other),
+            _ => None,
         };
         images = match (window, images, context.images) {
             (None, _, images) => images,

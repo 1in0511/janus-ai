@@ -960,7 +960,7 @@
   },
   {
     "name": "search_files",
-    "description": "Search file contents with a regular expression (Rust syntax: no look-around or backreferences). One that does not compile or finds nothing, such as foo( or a.b(c), is searched as plain text instead, and the result says so; regex: false asks for plain text. A match lies within a line unless multiline is set, which also lets . match line breaks. output: 'lines' (default; context_lines adds the lines `before` and `after`), 'files' (paths only) or 'count' (matching lines per file). For more results pass next_offset as offset. glob narrows the files, e.g. 'src/**/*.{js,jsx}' or a folder. Hidden files (unless glob names them), node_modules, target and what Git ignores are left out unless include_hidden is set.",
+    "description": "Search file contents with a regular expression (Rust syntax: no look-around or backreferences). One that does not compile or finds nothing, such as foo( or a.b(c), is searched as plain text instead, and the result says so; regex: false asks for plain text. A match lies within a line unless multiline is set, which also lets . match line breaks; one over several lines says its end_line. output: 'lines' (default; context_lines adds the lines `before` and `after`), 'files' (paths only) or 'count' (matching lines per file). For more results pass next_offset as offset. glob narrows the files, e.g. 'src/**/*.{js,jsx}' or a folder. Hidden files (unless glob names them), node_modules, target and what Git ignores are left out unless include_hidden is set.",
     "parameters": {
       "additionalProperties": false,
       "required": [

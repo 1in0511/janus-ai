@@ -1,9 +1,13 @@
-use crate::inference::{images, native::model::Api};
+use crate::inference::{endings, images, native::model::Api};
 use serde_json::{Value, json};
 /// A Responses reply stopped by its output limit, which goes on like any other reply cut
 /// off at that limit rather than failing.
 fn out_of_tokens(response: &Value) -> bool {
     response.pointer("/incomplete_details/reason") == Some(&json!("max_output_tokens"))
+}
+/// A Responses reply the service's content filter stopped.
+fn filtered(response: &Value) -> bool {
+    response.pointer("/incomplete_details/reason") == Some(&json!("content_filter"))
 }
 fn error(value: &Value) -> Option<Value> {
     if value["type"] == "response.incomplete" && out_of_tokens(&value["response"]) {
@@ -27,6 +31,9 @@ fn error(value: &Value) -> Option<Value> {
     }
     // The code and type come along, so a server error or rate limit is tried again.
     let failure = &value["response"]["error"];
+    if filtered(&value["response"]) {
+        return Some(json!({"message": endings::filtered("content_filter")}));
+    }
     let message = failure["message"]
         .as_str()
         .or_else(|| value["response"]["incomplete_details"]["reason"].as_str())
@@ -65,11 +72,15 @@ fn usage(api: Api, value: &Value) -> Value {
             } else {
                 &value["usage"]
             };
-            json!({"prompt_tokens":u["input_tokens"].as_u64().map(|n|n.saturating_add(u["cache_creation_input_tokens"].as_u64().unwrap_or(0)).saturating_add(u["cache_read_input_tokens"].as_u64().unwrap_or(0))),"completion_tokens":u["output_tokens"],"prompt_tokens_details":{"cached_tokens":u["cache_read_input_tokens"]}})
+            let (read, written) = (
+                &u["cache_read_input_tokens"],
+                &u["cache_creation_input_tokens"],
+            );
+            json!({"prompt_tokens":u["input_tokens"].as_u64().map(|n|n.saturating_add(written.as_u64().unwrap_or(0)).saturating_add(read.as_u64().unwrap_or(0))),"completion_tokens":u["output_tokens"],"prompt_tokens_details":{"cached_tokens":read,"cache_write_tokens":written},"cost":u["cost"],"is_byok":u["is_byok"],"cost_details":u["cost_details"]})
         }
         Api::Responses => {
             let u = &value["usage"];
-            json!({"prompt_tokens":u["input_tokens"],"completion_tokens":u["output_tokens"],"total_tokens":u["total_tokens"],"prompt_tokens_details":u["input_tokens_details"],"completion_tokens_details":u["output_tokens_details"]})
+            json!({"prompt_tokens":u["input_tokens"],"completion_tokens":u["output_tokens"],"total_tokens":u["total_tokens"],"prompt_tokens_details":u["input_tokens_details"],"completion_tokens_details":u["output_tokens_details"],"cost":u["cost"],"is_byok":u["is_byok"],"cost_details":u["cost_details"]})
         }
         // Groq reports it in an extension of its own, and Kimi in the last choice.
         Api::Chat => value
@@ -83,7 +94,8 @@ fn usage(api: Api, value: &Value) -> Value {
 }
 fn reason(api: Api, reason: &str) -> &str {
     match (api, reason) {
-        (Api::Anthropic, "max_tokens") | (Api::Gemini, "MAX_TOKENS") => "length",
+        // Google's service may write a long reply in parts, and says so where one ends.
+        (Api::Anthropic, "max_tokens") | (Api::Gemini, "MAX_TOKENS" | "CONTINUATION") => "length",
         (Api::Anthropic, "model_context_window_exceeded") => "context_window_exceeded",
         (Api::Anthropic, "tool_use") => "tool_calls",
         (Api::Anthropic, "refusal") => "content_filter",
@@ -235,6 +247,7 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
             let finish = match value["status"].as_str() {
                 Some("completed") => "completed",
                 Some("incomplete") if out_of_tokens(&value) => "length",
+                Some("incomplete") if filtered(&value) => "content_filter",
                 Some(s) => s,
                 None => "",
             };
@@ -246,7 +259,11 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
                 match b["type"].as_str() {
                     Some("text") => content.push_str(b["text"].as_str().unwrap_or_default()),
                     Some("thinking") => {
-                        thinking.push_str(b["thinking"].as_str().unwrap_or_default())
+                        let text = b["thinking"].as_str().unwrap_or_default();
+                        if !thinking.is_empty() && !text.is_empty() {
+                            thinking.push_str("\n\n");
+                        }
+                        thinking.push_str(text);
                     }
                     Some("tool_use") => calls.push(tool(
                         i as u64,
@@ -269,10 +286,7 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
                 .pointer("/promptFeedback/blockReason")
                 .and_then(Value::as_str)
             {
-                return Err(tf!(
-                    "Gemini 拒绝了请求：{r}",
-                    "Gemini rejected the request: {r}"
-                ));
+                return Err(endings::blocked_by_gemini(r));
             }
             let blocks = candidate["content"]["parts"]
                 .as_array()
@@ -361,20 +375,33 @@ pub(crate) fn complete(api: Api, value: Value) -> Result<Value, String> {
         message["tool_calls"] = json!(calls);
     }
     let mut response = json!({"choices":[{"message":message,"finish_reason":if finish.is_empty(){Value::Null}else{json!(finish)}}],"usage":usage(api,&value)});
-    match (
-        api,
-        value
-            .pointer("/candidates/0/finishReason")
-            .and_then(Value::as_str),
-    ) {
-        (Api::Gemini, Some(reason)) if !matches!(reason, "STOP" | "MAX_TOKENS") => {
-            response["error"] = json!({"message":tf!("Gemini 中断了输出（{reason}），未执行本轮工具", "Gemini cut off the output ({reason}), so no tools were run this turn"),"code":gemini_code(reason)});
-        }
-        _ => {}
+    let failure = match api {
+        Api::Anthropic => refusal(&value),
+        Api::Gemini => gemini_failure(&value["candidates"][0]["finishReason"]),
+        _ => None,
+    };
+    if let Some(failure) = failure {
+        response["error"] = failure;
     }
     Ok(
         json!({"response":response,"done":!finish.is_empty() || api==Api::Responses && value["status"].is_null() && value["output"].is_array(),"opaque":opaque}),
     )
+}
+
+/// Thinking to show: a paragraph of its own where a block brings the first of its text
+/// after that of another.
+fn thought(state: &mut Value, text: &Value) -> Value {
+    let Some(shown) = text.as_str().filter(|text| !text.is_empty()) else {
+        return text.clone();
+    };
+    let apart = state["apart"] == true;
+    state["apart"] = json!(false);
+    state["thought"] = json!(true);
+    json!(if apart {
+        format!("\n\n{shown}")
+    } else {
+        shown.to_owned()
+    })
 }
 
 pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, String> {
@@ -440,6 +467,13 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
             if let Some(s) = delta["encrypted_content"].as_str() {
                 patch(&mut patches, "/0/encrypted_content".into(), json!(s), true);
             }
+            // The name vLLM, Groq, Together and Cerebras give thinking, and take it back
+            // under.
+            if let Some(s) = delta["reasoning"].as_str().filter(|s| !s.is_empty())
+                && !delta["reasoning_content"].is_string()
+            {
+                patch(&mut patches, "/0/reasoning".into(), json!(s), true);
+            }
             if let Some(blocks) = delta["content"].as_array() {
                 let mut n = state["blocks"].as_u64().unwrap_or(0);
                 for block in blocks {
@@ -491,14 +525,20 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
         return Ok(json!({"events":[value],"opaque_patches":patches}));
     }
     let index = value["index"].as_u64().unwrap_or(0);
+    let was_thinking = state["thinking"] == true;
     match api {
         Api::Anthropic => match value["type"].as_str().unwrap_or_default() {
             "content_block_start" => {
                 let b = &value["content_block"];
+                state["thinking"] = json!(matches!(
+                    b["type"].as_str(),
+                    Some("thinking" | "redacted_thinking")
+                ));
                 patch(&mut patches, format!("/{index}"), b.clone(), false);
                 match b["type"].as_str() {
                     Some("thinking") => {
-                        delta["reasoning_content"] = b["thinking"].clone();
+                        state["apart"] = state["thought"].clone();
+                        delta["reasoning_content"] = thought(state, &b["thinking"]);
                     }
                     Some("text") => delta["content"] = b["text"].clone(),
                     Some("tool_use") => {
@@ -535,7 +575,7 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                         );
                     }
                     Some("thinking_delta") => {
-                        delta["reasoning_content"] = d["thinking"].clone();
+                        delta["reasoning_content"] = thought(state, &d["thinking"]);
                         patch(
                             &mut patches,
                             format!("/{index}/thinking"),
@@ -571,6 +611,7 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
             }
             "content_block_stop" => {
                 finished = true;
+                state["thinking"] = json!(false);
                 if state.pointer(&format!("/tools/{index}/has_args")) == Some(&json!(false)) {
                     delta["tool_calls"] =
                         json!([tool(index, Value::Null, Value::Null, json!("{}"), false)]);
@@ -580,6 +621,7 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                 if let Some(r) = value["delta"]["stop_reason"].as_str() {
                     finish = json!(reason(api, r));
                     state["finish"] = finish.clone();
+                    failure = refusal(&value["delta"]);
                 }
             }
             "message_stop" => {
@@ -593,10 +635,7 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                 .pointer("/promptFeedback/blockReason")
                 .and_then(Value::as_str)
             {
-                return Err(tf!(
-                    "Gemini 拒绝了请求：{r}",
-                    "Gemini rejected the request: {r}"
-                ));
+                return Err(endings::blocked_by_gemini(r));
             }
             let candidate = &value["candidates"][0];
             let mut texts = String::new();
@@ -648,15 +687,14 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                 delta["tool_calls"] = json!(calls);
                 finished = true;
             }
+            // Where to go on from, given as the reply is written.
+            if candidate["continuationToken"].is_string() {
+                state["continuation"] = candidate["continuationToken"].clone();
+            }
             if let Some(r) = candidate["finishReason"].as_str() {
-                if !matches!(r, "STOP" | "MAX_TOKENS") {
-                    failure = Some(json!({
-                        "message": tf!(
-                            "Gemini 中断了输出（{r}），未执行本轮工具",
-                            "Gemini cut off the output ({r}), so no tools were run this turn"
-                        ),
-                        "code": gemini_code(r),
-                    }));
+                failure = gemini_failure(&candidate["finishReason"]);
+                if r != "CONTINUATION" {
+                    state["continuation"] = Value::Null;
                 }
                 done = true;
                 finish = json!(reason(api, r));
@@ -694,6 +732,10 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
                 }
                 "response.output_item.added" | "response.output_item.done" => {
                     let item = &value["item"];
+                    state["thinking"] = json!(
+                        value["type"] == "response.output_item.added"
+                            && item["type"] == "reasoning"
+                    );
                     segments.extend(reasoning_parts(index, item));
                     patch(&mut patches, format!("/{index}"), item.clone(), false);
                     if item["type"] == "function_call" {
@@ -818,16 +860,36 @@ pub(crate) fn event(api: Api, value: Value, state: &mut Value) -> Result<Value, 
     if let Some(failure) = failure {
         events.push(json!({ "error": failure }));
     }
-    Ok(json!({"events":events,"done":done,"reasoning_finished":finished,"opaque_patches":patches}))
+    // Some models think for minutes before any of it can be shown, and the service keeps
+    // the stream open meanwhile with empty deltas and pings. Until the thinking closes,
+    // each says the model is still at work; a ping at any other time says only that the
+    // connection is up.
+    let alive = was_thinking || state["thinking"] == true;
+    Ok(
+        json!({"events":events,"done":done,"alive":alive,"reasoning_finished":finished,"opaque_patches":patches}),
+    )
 }
 
-/// The code an error Gemini's finish reason stands for gets: a malformed function call
-/// is an answer asking again may fix.
-fn gemini_code(reason: &str) -> Value {
-    match reason {
-        "MALFORMED_FUNCTION_CALL" => json!(crate::inference::errors::UNUSABLE),
-        _ => Value::Null,
-    }
+/// The error a reply Anthropic's service declined, or stopped partway, stands for.
+fn refusal(ended: &Value) -> Option<Value> {
+    (ended["stop_reason"] == "refusal")
+        .then(|| json!({"message": endings::refusal(&ended["stop_details"])}))
+}
+
+/// The error a finish reason of Google's stands for, unless the reply is whole or cut off
+/// at a limit. An answer the model got wrong is one that asking again may fix.
+fn gemini_failure(reason: &Value) -> Option<Value> {
+    let reason = reason.as_str()?;
+    let wrong = matches!(
+        reason,
+        "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL" | "MALFORMED_RESPONSE"
+    );
+    (!matches!(reason, "STOP" | "MAX_TOKENS" | "CONTINUATION")).then(|| {
+        json!({
+            "message": endings::stopped_by_gemini(reason),
+            "code": wrong.then_some(crate::inference::errors::UNUSABLE),
+        })
+    })
 }
 
 pub(crate) fn http_error(args: &Value) -> Value {
@@ -879,21 +941,40 @@ pub(crate) fn http_error(args: &Value) -> Value {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    // Kimi's for an account out of credit, Zhipu's 1113 for a balance used up and
-    // DashScope's for one in arrears; Claude's says so only in words.
-    let quota = [code, kind].iter().any(|word| {
+    // Anthropic tells the limit on a month's spend from a rate limit by a code of its own.
+    let own_code = body
+        .pointer("/error/details/error_code")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let words = detail.to_ascii_lowercase();
+    // A limit on use that lifts within a minute is one on the rate of requests.
+    let passing = args["wait"].as_f64().is_some_and(|seconds| seconds <= 60.);
+    // Moonshot's for an account out of credit, Zhipu's for a balance or plan used up, which
+    // say when access returns, and DashScope's for an account in arrears. Anthropic,
+    // Moonshot and MiniMax say only in words that the use an account or plan includes is
+    // over.
+    let quota = [code, kind, own_code].iter().any(|word| {
         matches!(
             *word,
             "insufficient_quota"
                 | "billing_hard_limit_reached"
                 | "billing_not_active"
                 | "exceeded_current_quota_error"
+                | "enforced_spend_limit_reached"
                 | "1113"
+                | "1308"
+                | "1309"
+                | "1310"
+                | "1316"
+                | "1317"
+                | "1318"
+                | "1319"
+                | "1320"
+                | "1321"
                 | "Arrearage"
         )
-    }) || detail
-        .to_ascii_lowercase()
-        .contains("credit balance is too low")
+    }) || words.contains("credit balance is too low")
+        || !passing && words.contains("usage limit")
         || details.iter().any(|detail| {
             detail["violations"].as_array().is_some_and(|violations| {
                 violations.iter().any(|violation| {

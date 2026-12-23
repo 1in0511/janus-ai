@@ -316,7 +316,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
             action.edited = true;
         }
         ui.label(
-            RichText::new(t!("0 表示按模型自身的输出上限（取自服务或 Models.dev，不超过窗口的四分之一和 64K，Claude 为 32K）；不知道时用服务默认值，Claude Messages 为 8192。超时不限制工具循环轮数。", "0 uses the model's own output limit (from the service or Models.dev), capped at a quarter of the context window and 64K (32K for Claude). If unknown, the service default applies (8192 for Claude Messages). Timeouts do not limit tool-loop rounds."))
+            RichText::new(t!("0 表示按模型自身的输出上限（取自服务或 Models.dev，不超过窗口的四分之一和 64K；Claude 4.5 起为 64K，思考强度最高的两档为 128K）；不知道时用服务默认值；Claude Messages 必须给出上限，为 8192，思考时最多 32,000。超时不限制工具循环轮数。", "0 uses the model's own output limit (from the service or Models.dev), capped at a quarter of the context window and 64K (for Claude 4.5 and later, 64K, or 128K at the two highest thinking levels). If unknown, the service default applies; Claude Messages needs a limit, which is 8192, or up to 32,000 with thinking. Timeouts do not limit tool-loop rounds."))
                 .weak(),
         );
         ui.add_space(4.);
@@ -403,7 +403,7 @@ fn fields(ui: &mut egui::Ui, draft: &mut Settings, status: &ConnectionStatus, ac
         );
         ui.label(
             RichText::new(
-                t!("正文、思考和工具参数都算生成进展；心跳不算。最长等待不限制工具循环轮数。", "Text, thinking and tool arguments count as progress; heartbeats do not. The max wait does not limit tool-loop rounds."),
+                t!("正文、思考和工具参数都算生成进展；心跳不算。最长等待只用于一直没有内容的请求和失败后的重试，不会中断正在生成的回复，也不限制工具循环轮数。", "Text, thinking and tool arguments count as progress; heartbeats do not. The max wait applies to a request that brings nothing and to retries after a failure; it does not cut off a reply being written or limit tool-loop rounds."),
             )
             .weak(),
         );

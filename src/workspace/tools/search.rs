@@ -642,6 +642,10 @@ impl Found {
                     hit.found.end - start,
                 );
                 let mut entry = json!({"path":path,"line":first+1,"text":text});
+                // A long match is cut, so its text does not tell where it ends.
+                if last > first {
+                    entry["end_line"] = json!(last + 1);
+                }
                 if context > 0 {
                     let before = near(first.saturating_sub(context).max(shown_until)..first);
                     let after = near(last + 1..to);

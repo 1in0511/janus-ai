@@ -250,6 +250,18 @@ fn a_folded_call_says_what_it_did_and_what_came_of_it() {
             "\"store\" (*.rs) -> no matches",
         ),
         (
+            "search_files",
+            json!({"pattern": "store"}),
+            json!({"matches": [], "total_matches": 0, "truncated": true}),
+            "\"store\" -> none found before its time was up",
+        ),
+        (
+            "glob_files",
+            json!({"pattern": "**/*.toml"}),
+            json!({"matches": [], "total": 0, "truncated": true}),
+            "**/*.toml -> none found before its time was up",
+        ),
+        (
             "glob_files",
             json!({"pattern": "**/*.toml"}),
             json!({"matches": ["Cargo.toml", "x/Cargo.toml"]}),

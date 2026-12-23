@@ -1,7 +1,7 @@
 use crate::inference::native::{
-    binding,
+    binding, cache,
     model::{Api, ModelService, Provider},
-    reasoning,
+    reasoning, schema,
 };
 use crate::inference::wire_types::{Auth, Framing, WireRequest};
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ pub(crate) fn auth(service: &ModelService, api: Api) -> Auth {
                     Some("api.minimax.io" | "api.minimax.chat" | "api.minimaxi.com")
                 )
             });
-    match api {
+    let mut auth = match api {
         Api::Anthropic => Auth {
             header: if minimax {
                 "authorization"
@@ -33,7 +33,14 @@ pub(crate) fn auth(service: &ModelService, api: Api) -> Auth {
             headers: Default::default(),
         },
         _ => Auth::default(),
+    };
+    if api == Api::Anthropic && reasoning::apply::interleaves(service) {
+        auth.headers.insert(
+            "anthropic-beta".into(),
+            "interleaved-thinking-2025-05-14".into(),
+        );
     }
+    auth
 }
 pub(crate) fn path(service: &ModelService, api: Api, suffix: &str) -> String {
     let url = reqwest::Url::parse(&service.base_url).ok();
@@ -133,14 +140,54 @@ fn parts(content: &Value, role: &Value, api: Api) -> Result<Vec<Value>, String> 
         _=>return Err("Unsupported canonical attachment".into()),
     })).collect()
 }
+/// Adds `message` to a chat, one of the user's to the message before it where that is the
+/// user's too. A stopped reply leaves two in a row, and the labels of folded steps stand
+/// behind the request they belong to: the chat templates of many local models refuse that.
+fn add(output: &mut Vec<Value>, mut message: Value) {
+    let before = output.last_mut();
+    let Some(before) = before.filter(|b| b["role"] == "user" && message["role"] == "user") else {
+        output.push(message);
+        return;
+    };
+    before["content"] = match (before["content"].take(), message["content"].take()) {
+        (Value::String(text), Value::String(more)) => {
+            let texts = [text, more].into_iter().filter(|t| !t.trim().is_empty());
+            json!(texts.collect::<Vec<_>>().join("\n\n"))
+        }
+        (mut content, mut more) => {
+            cache::split(&mut content);
+            cache::split(&mut more);
+            let parts = [content, more]
+                .into_iter()
+                .filter_map(|content| match content {
+                    Value::Array(parts) => Some(parts),
+                    _ => None,
+                });
+            Value::Array(parts.flatten().collect())
+        }
+    };
+    // Ollama takes pictures beside the text.
+    let images = message.as_object_mut().and_then(|m| m.remove("images"));
+    if let Some(Value::Array(mut more)) = images {
+        match before["images"].as_array_mut() {
+            Some(images) => images.append(&mut more),
+            None => before["images"] = Value::Array(more),
+        }
+    }
+}
 fn native(history: &Value, index: usize) -> Vec<Value> {
     let Some(output) = history.get(index).and_then(|h| h["output"].as_array()) else {
         return vec![];
     };
     let value = output.iter().find_map(|o| o.get("janus_provider_output"));
+    value.map(blocks).unwrap_or_default()
+}
+/// The items of a list a service sent whole, or that a stream filled in under each
+/// item's number.
+pub(crate) fn blocks(value: &Value) -> Vec<Value> {
     match value {
-        Some(Value::Array(items)) => items.clone(),
-        Some(Value::Object(items)) => {
+        Value::Array(items) => items.clone(),
+        Value::Object(items) => {
             let mut items = items
                 .iter()
                 .filter_map(|(i, v)| i.parse::<u64>().ok().map(|i| (i, v.clone())))
@@ -172,11 +219,16 @@ pub(crate) fn request(
     let mut output = Vec::new();
     let mut system = Vec::new();
     let mut turn = 0;
-    let binds = api == Api::Anthropic && binding::binds(service);
+    let wants_thinking = api == Api::Chat && wants_thinking(service);
+    let labels = api == Api::Responses && service.labels_answers();
+    let binds = binding::binds(service, api);
+    let marks = api == Api::Chat && cache::takes_marks(service);
+    let points = api == Api::Responses && cache::takes_points(service);
     let mut names = std::collections::BTreeMap::new();
     for message in messages {
         let role = &message["role"];
         let content = &message["content"];
+        let point = message[binding::CACHE_POINT] == true;
         if role == "system" && api != Api::Chat && api != Api::Ollama {
             if let Some(s) = content.as_str() {
                 system.push(s.to_owned());
@@ -184,14 +236,20 @@ pub(crate) fn request(
             continue;
         }
         let calls = message["tool_calls"].as_array();
-        let (mut opaque, prefix) = if calls.is_some() {
+        let (mut opaque, record) = if calls.is_some() {
             let o = native(&history, turn);
-            let prefix = binding::recorded(&history, turn).filter(|_| binds);
+            let record = binding::recorded(&history, turn).filter(|_| binds);
             turn += 1;
-            (o, prefix)
+            (o, record)
         } else {
             (vec![], None)
         };
+        // A service may have answered earlier rounds in the other of OpenAI's formats: only
+        // what was written in this one goes back. Responses items carry a type, and a Chat
+        // message does not.
+        if matches!(api, Api::Chat | Api::Responses) {
+            opaque.retain(|item| item["type"].is_string() == (api == Api::Responses));
+        }
         match api {
             Api::Chat => {
                 if content
@@ -218,6 +276,11 @@ pub(crate) fn request(
                         }
                     }
                 }
+                m.as_object_mut().unwrap().remove(binding::CACHE_POINT);
+                // A reply that was cut off goes back like a round, with no calls.
+                if calls.is_some_and(Vec::is_empty) {
+                    m.as_object_mut().unwrap().remove("tool_calls");
+                }
                 sign_chat_calls(service, &mut m, &extras);
                 for key in ["content", "reasoning_details"] {
                     if let Some(items) = m[key].as_object() {
@@ -229,10 +292,18 @@ pub(crate) fn request(
                         m[key] = json!(items.into_iter().map(|(_, v)| v).collect::<Vec<_>>());
                     }
                 }
+                // The same thinking twice, once in blocks a service may have signed.
+                if m["reasoning_details"]
+                    .as_array()
+                    .is_some_and(|details| !details.is_empty())
+                {
+                    m.as_object_mut().unwrap().remove("reasoning");
+                }
                 // Mistral and Groq refuse fields they do not know: they get back only
                 // the thinking they wrote themselves, never another service's.
                 let strict = matches!(service.provider, Provider::Mistral | Provider::Groq);
                 let preserve = !opaque.is_empty()
+                    || service.wants_thinking
                     || !strict
                         && (service.provider != Provider::OpenAi
                             || ["deepseek", "kimi", "glm", "qwen"]
@@ -240,6 +311,11 @@ pub(crate) fn request(
                                 .any(|s| service.model.to_ascii_lowercase().contains(s)));
                 if !preserve {
                     m.as_object_mut().unwrap().remove("reasoning_content");
+                }
+                // An answer another model wrote came without its thinking: that there was
+                // none is said, not left out.
+                if wants_thinking && role == "assistant" && !m["reasoning_content"].is_string() {
+                    m["reasoning_content"] = json!("");
                 }
                 // Mistral's models refuse a user message straight after tool results,
                 // as the pictures a tool returned are sent: a word from the assistant
@@ -252,7 +328,19 @@ pub(crate) fn request(
                 {
                     output.push(json!({"role":"assistant","content":"OK."}));
                 }
-                output.push(m);
+                if let Some(record) = record {
+                    m[binding::MARK] = record;
+                }
+                if marks {
+                    cache::split(&mut m["content"]);
+                    if point
+                        && role != "system"
+                        && let Some(parts) = m["content"].as_array_mut()
+                    {
+                        cache::mark(parts);
+                    }
+                }
+                add(&mut output, m);
             }
             Api::Responses => {
                 if role == "tool" {
@@ -274,9 +362,20 @@ pub(crate) fn request(
                     continue;
                 }
                 if !content.is_null() && content != "" {
-                    output.push(
-                        json!({"type":"message","role":role,"content":parts(content,role,api)?}),
-                    );
+                    let mut parts = parts(content, role, api)?;
+                    if point && points {
+                        cache::mark_input(&mut parts);
+                    }
+                    let mut item = json!({"type":"message","role":role,"content":parts});
+                    // What was said before a call is commentary, and what ended a turn
+                    // its answer; the model's own items, above, have their labels.
+                    if labels && role == "assistant" {
+                        item["phase"] = json!(match calls {
+                            Some(calls) if !calls.is_empty() => "commentary",
+                            _ => "final_answer",
+                        });
+                    }
+                    output.push(item);
                 }
                 if let Some(calls) = calls {
                     for call in calls {
@@ -285,7 +384,7 @@ pub(crate) fn request(
                 }
             }
             Api::Anthropic => {
-                let (role, blocks) = if role == "tool" {
+                let (role, mut blocks) = if role == "tool" {
                     (
                         "user",
                         vec![
@@ -296,11 +395,15 @@ pub(crate) fn request(
                     let mut blocks = if opaque.is_empty() {
                         parts(content, role, api)?
                     } else {
-                        // Claude may answer with blank text before a call, and refuses
-                        // blank text sent back.
+                        // A reply may have blank text before a call, which is refused when
+                        // it is sent back. Without it, what was thought after it no longer
+                        // stands where it was written.
+                        let mut unchanged = true;
                         opaque.retain(|block| {
-                            block["type"] != "text"
-                                || block["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+                            let blank = block["type"] == "text"
+                                && block["text"].as_str().is_none_or(|t| t.trim().is_empty());
+                            unchanged &= !blank;
+                            !blank && (unchanged || !binds || !binding::thinking(block))
                         });
                         // The service's own calls, under the ids their results now use.
                         for block in &mut opaque {
@@ -340,13 +443,18 @@ pub(crate) fn request(
                 if blocks.is_empty() {
                     continue;
                 }
+                if point {
+                    cache::mark(&mut blocks);
+                }
                 if let Some(previous) = output.last_mut().filter(|m: &&mut Value| m["role"] == role)
                 {
+                    // A reply that joins another message was not written there.
+                    blocks.retain(|block| !binds || !binding::thinking(block));
                     previous["content"].as_array_mut().unwrap().extend(blocks);
                 } else {
                     let mut message = json!({"role":role,"content":blocks});
-                    if let Some(prefix) = prefix {
-                        message[binding::MARK] = json!(prefix);
+                    if let Some(record) = record {
+                        message[binding::MARK] = record;
                     }
                     output.push(message);
                 }
@@ -449,6 +557,7 @@ pub(crate) fn request(
                     }
                 }
                 m["content"] = json!(texts.join("\n\n"));
+                m.as_object_mut().unwrap().remove(binding::CACHE_POINT);
                 if !images.is_empty() {
                     m["images"] = json!(images);
                 }
@@ -465,6 +574,9 @@ pub(crate) fn request(
                         mapped.push(json!({"function":{"name":call["function"]["name"],"arguments":recorded_arguments(call)}}));
                     }
                     m["tool_calls"] = json!(mapped);
+                    if calls.is_empty() {
+                        m.as_object_mut().unwrap().remove("tool_calls");
+                    }
                 }
                 if role == "tool" {
                     m.as_object_mut().unwrap().remove("tool_call_id");
@@ -473,13 +585,16 @@ pub(crate) fn request(
                         .cloned()
                         .unwrap_or_default();
                 }
-                output.push(m);
+                add(&mut output, m);
             }
         }
     }
     let stream = source["stream"] != false;
     let mut body = match api {
         Api::Chat => {
+            if marks {
+                cache::mark_chat(&mut output);
+            }
             let mut b = json!({"model":source["model"],"messages":output,"stream":stream});
             if stream
                 && !matches!(
@@ -524,13 +639,14 @@ pub(crate) fn request(
             b
         }
         Api::Anthropic => {
-            let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"max_tokens":service.max_output_tokens.or_else(|| default_output(service, Api::Anthropic)).unwrap_or(8192)});
+            // One mark closes the stable tools + system prefix, so every request of the
+            // conversation reads it from the cache.
+            let marks = cache::MARKS - usize::from(!system.is_empty());
+            cache::mark_end(&mut output, marks);
+            let mut b = json!({"model":source["model"],"messages":output,"stream":stream,"max_tokens":service.limit().unwrap_or_else(|| reasoning::longest_reply(service))});
             if !system.is_empty() {
-                // Claude caches only up to explicit breakpoints. One closes the stable
-                // tools + system prefix, so every request of the conversation reads it.
-                b["system"] = json!([{"type":"text","text":system.join("\n\n"),"cache_control":{"type":"ephemeral"}}]);
+                b["system"] = json!([{"type":"text","text":system.join("\n\n"),"cache_control":cache::ephemeral()}]);
             }
-            mark_cache_tail(&mut b["messages"]);
             b
         }
         Api::Gemini => {
@@ -566,12 +682,15 @@ pub(crate) fn request(
             b
         }
     };
-    // Only where the field is known to be accepted: an OpenAI-compatible Chat endpoint
-    // elsewhere may reject unknown fields.
-    if let Some(key) = source.get("_janus_cache_key").and_then(Value::as_str)
-        && (api == Api::Responses || api == Api::Chat && service.official_openai())
-    {
-        body["prompt_cache_key"] = json!(key);
+    if let Some(key) = source.get("_janus_cache_key").and_then(Value::as_str) {
+        if cache::takes_key(service, api) {
+            body["prompt_cache_key"] = json!(key);
+        }
+        // OpenRouter has several providers for most models, each with a cache of its own,
+        // and keeps the requests of one session at the same.
+        if cache::openrouter(service) {
+            body["session_id"] = json!(key);
+        }
     }
     if let Some(tools) = source["tools"].as_array().filter(|t| !t.is_empty()) {
         let defs = tools.iter().map(|t| t.get("function").unwrap_or(t));
@@ -581,6 +700,18 @@ pub(crate) fn request(
             Api::Anthropic=>json!(defs.map(|d|json!({"name":d["name"],"description":d["description"],"input_schema":d["parameters"]})).collect::<Vec<_>>()),
             Api::Gemini=>json!([{"functionDeclarations":defs.map(|d|json!({"name":d["name"],"description":d["description"],"parametersJsonSchema":d["parameters"]})).collect::<Vec<_>>()}]),
         };
+        if stream && !service.whole_arguments {
+            stream_arguments(service, api, &mut body);
+        }
+        if service.moonshot() || service.checks_schemas {
+            for tool in body["tools"].as_array_mut().into_iter().flatten() {
+                for path in ["/function/parameters", "/parameters", "/input_schema"] {
+                    if let Some(parameters) = tool.pointer_mut(path) {
+                        schema::complete(parameters);
+                    }
+                }
+            }
+        }
         // With store:false, reasoning goes back only as its encrypted content; xAI's
         // Grok reasoning models document the same.
         if api == Api::Responses && matches!(service.provider, Provider::OpenAi | Provider::Xai) {
@@ -634,25 +765,35 @@ pub(crate) fn request(
     })
 }
 
-/// Put a moving Claude cache breakpoint on the last block of the conversation. The tool
-/// loop appends each round to an unchanged prefix, so the next round reads everything up
-/// to here from the cache and pays full price only for what it adds. Thinking blocks
-/// cannot carry a breakpoint, and an empty text block is rejected with one.
-fn mark_cache_tail(messages: &mut Value) {
-    let Some(blocks) = messages
-        .as_array_mut()
-        .and_then(|m| m.last_mut())
-        .and_then(|m| m["content"].as_array_mut())
-    else {
-        return;
-    };
-    if let Some(block) = blocks.iter_mut().rev().find(|b| match b["type"].as_str() {
-        Some("text") => b["text"].as_str().is_some_and(|t| !t.is_empty()),
-        Some("image" | "document" | "tool_result" | "tool_use") => true,
-        _ => false,
-    }) {
-        block["cache_control"] = json!({"type":"ephemeral"});
+/// Asks for tool arguments as they are written, where a service otherwise sends each once
+/// it is complete: a long file would arrive at once, after a silence like a stall.
+fn stream_arguments(service: &ModelService, api: Api, body: &mut Value) {
+    match api {
+        // What serves these models elsewhere takes the field too, or refuses it by name.
+        Api::Anthropic if service.names(&["claude"]) => {
+            for tool in body["tools"].as_array_mut().into_iter().flatten() {
+                tool["eager_input_streaming"] = json!(true);
+            }
+        }
+        Api::Chat
+            if service.names(&["glm-5"]) && (service.zhipu() || service.dashscope())
+                || service.names(&["glm-4.6", "glm-4.7"]) && service.zhipu() =>
+        {
+            body["tool_stream"] = json!(true);
+        }
+        _ => {}
     }
+}
+
+/// Whether the service refuses, while the model thinks, a conversation in which an answer
+/// comes without the thinking behind it, as two of the vendors do.
+fn wants_thinking(service: &ModelService) -> bool {
+    service.wants_thinking
+        || matches!(service.provider, Provider::DeepSeek | Provider::Moonshot)
+            && reasoning::profile(service).is_some_and(|profile| {
+                let level = service.reasoning.get(&service.model).copied();
+                profile.select(level) != reasoning::ReasoningEffort::Off
+            })
 }
 
 /// Whether the service takes PDFs as they are; for the others Janus sends their text.
@@ -687,11 +828,9 @@ pub(crate) fn validate(service: &ModelService, api: Api, has_pdf: bool) -> Resul
 /// model's limit, with its thinking counted toward it.
 pub(crate) fn default_output(service: &ModelService, api: Api) -> Option<u32> {
     match api {
-        Api::Chat if !service.official_openai() => service.default_output,
-        // As much as Claude is given to think adaptively.
-        Api::Anthropic => service
-            .default_output
-            .map(|tokens| tokens.min(super::reasoning::ANTHROPIC_MAX_TOKENS)),
+        _ if service.limit().is_some() => None,
+        Api::Chat if !service.official_openai() && !service.short_output => service.default_output,
+        Api::Anthropic => Some(reasoning::longest_reply(service)),
         _ => None,
     }
 }

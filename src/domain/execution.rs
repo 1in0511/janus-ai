@@ -1,4 +1,4 @@
-use super::changes::FileChange;
+use super::{changes::FileChange, model::Price};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -102,19 +102,47 @@ impl StepUpdate {
 }
 
 /// Tokens a model call used. `input` includes the `cached` part read from the
-/// provider's prompt cache; `output` includes thinking.
+/// provider's prompt cache and the `cache_write` part written to it; `output` includes
+/// thinking.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub(crate) struct Usage {
     pub input: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cached: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write: u64,
     pub output: u64,
+    /// What the service said the call cost, in billionths of a US dollar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charged: Option<u64>,
 }
 
 impl Usage {
     /// Input and output together.
     pub(crate) fn total(&self) -> u64 {
         self.input.saturating_add(self.output)
+    }
+
+    /// How much of the input came from the cache, in whole percent; `None` when nothing
+    /// did.
+    pub(crate) fn cached_percent(&self) -> Option<u64> {
+        let share = self.cached.min(self.input) as f64 / self.input.max(1) as f64;
+        (share > 0.).then(|| (share * 100.).max(1.) as u64)
+    }
+
+    /// What the call cost in US dollars: what the service said, or else what the price of
+    /// its model gives, which `rates` keeps for the model's other calls.
+    fn cost<'a>(
+        &self,
+        model: &'a str,
+        rates: &mut std::collections::HashMap<&'a str, Option<Price>>,
+        price: impl Fn(&str) -> Option<Price>,
+    ) -> Option<f64> {
+        if let Some(billionths) = self.charged {
+            return Some(billionths as f64 / 1e9);
+        }
+        let rate = rates.entry(model).or_insert_with(|| price(model));
+        Some(rate.as_ref()?.cost(self))
     }
 }
 
@@ -123,29 +151,49 @@ impl std::ops::AddAssign for Usage {
     fn add_assign(&mut self, other: Self) {
         self.input = self.input.saturating_add(other.input);
         self.cached = self.cached.saturating_add(other.cached);
+        self.cache_write = self.cache_write.saturating_add(other.cache_write);
         self.output = self.output.saturating_add(other.output);
+        if let Some(charged) = other.charged {
+            self.charged = Some(self.charged.unwrap_or(0).saturating_add(charged));
+        }
     }
 }
 
-/// The tokens `steps` used, and what they cost when `price` knows the price of every
-/// model involved; `None` when no step reported any usage.
+/// The tokens model calls used, and what they cost in US dollars where that is known of
+/// every one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Spend {
+    pub usage: Usage,
+    pub cost: Option<f64>,
+    /// The cost, or part of it, is worked out from listed prices, as a service did not
+    /// say what it charged.
+    pub estimated: bool,
+}
+
+/// What `steps` used and cost, by what the services said and else by `price`; `None` when
+/// no step reported any usage.
 pub(crate) fn spend<'a>(
     steps: impl IntoIterator<Item = &'a Step>,
-    price: impl Fn(&str) -> Option<crate::domain::model::Price>,
-) -> Option<(Usage, Option<f64>)> {
-    let mut total = Usage::default();
-    let mut cost = Some(0.);
-    let mut any = false;
+    price: impl Fn(&str) -> Option<Price>,
+) -> Option<Spend> {
+    let mut rates = Default::default();
+    let mut spend = None;
     for step in steps {
         let Some(used) = step.usage else {
             continue;
         };
-        any = true;
-        total += used;
-        let rate = step.model.as_deref().and_then(&price);
-        cost = cost.zip(rate).map(|(cost, rate)| cost + rate.cost(&used));
+        let spend = spend.get_or_insert(Spend {
+            usage: Usage::default(),
+            cost: Some(0.),
+            estimated: false,
+        });
+        spend.usage += used;
+        spend.estimated |= used.charged.is_none();
+        let model = step.model.as_deref().unwrap_or_default();
+        let cost = used.cost(model, &mut rates, &price);
+        spend.cost = spend.cost.zip(cost).map(|(total, cost)| total + cost);
     }
-    any.then_some((total, cost))
+    spend
 }
 
 /// What model calls used in one month.
@@ -176,9 +224,9 @@ pub(crate) struct ModelSpend {
 /// once.
 pub(crate) fn monthly<'a>(
     steps: impl IntoIterator<Item = &'a Step>,
-    price: impl Fn(&str) -> Option<crate::domain::model::Price>,
+    price: impl Fn(&str) -> Option<Price>,
 ) -> Vec<MonthSpend> {
-    let mut rates = std::collections::HashMap::new();
+    let mut rates = Default::default();
     let mut seen = std::collections::HashSet::new();
     let mut months: std::collections::BTreeMap<(i64, i64), Vec<ModelSpend>> = Default::default();
     for step in steps {
@@ -189,7 +237,7 @@ pub(crate) fn monthly<'a>(
         if !seen.insert((step.started_at, step.id.as_str(), model, used)) {
             continue;
         }
-        let rate = *rates.entry(model).or_insert_with(|| price(model));
+        let cost = used.cost(model, &mut rates, &price);
         let (year, month, _) = super::date::civil((step.started_at / 1000 / 86_400) as i64);
         let models = months.entry((year, month)).or_default();
         let at = match models.iter().position(|entry| entry.model == model) {
@@ -199,7 +247,7 @@ pub(crate) fn monthly<'a>(
                     model: model.into(),
                     calls: 0,
                     usage: Usage::default(),
-                    cost: rate.map(|_| 0.),
+                    cost: Some(0.),
                 });
                 models.len() - 1
             }
@@ -207,9 +255,7 @@ pub(crate) fn monthly<'a>(
         let entry = &mut models[at];
         entry.calls += 1;
         entry.usage += used;
-        if let (Some(cost), Some(rate)) = (&mut entry.cost, rate) {
-            *cost += rate.cost(&used);
-        }
+        entry.cost = entry.cost.zip(cost).map(|(total, cost)| total + cost);
     }
     months
         .into_iter()
@@ -372,7 +418,76 @@ pub(crate) struct Trace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::model::Price;
+
+    #[test]
+    fn what_a_service_says_it_charged_counts_before_a_listed_price() {
+        let step = |model: &str, usage: Usage| {
+            let mut step = Step::new(model.into(), StepKind::Model, "Model".into());
+            step.model = Some(model.into());
+            step.usage = Some(usage);
+            step
+        };
+        let used = Usage {
+            input: 1_000_000,
+            cached: 800_000,
+            cache_write: 100_000,
+            output: 0,
+            charged: None,
+        };
+        let charged = Usage {
+            charged: Some(250_000_000),
+            ..used
+        };
+        let price = |model: &str| {
+            (model == "listed").then(|| Price {
+                input: 1.,
+                ..Default::default()
+            })
+        };
+        let steps = [step("listed", used), step("listed", charged)];
+        let total = spend(&steps, price).unwrap();
+        assert!(total.estimated);
+        assert!((total.cost.unwrap() - 1.25).abs() < 1e-9);
+        assert_eq!(
+            (total.usage.cached, total.usage.cache_write),
+            (1_600_000, 200_000)
+        );
+        assert_eq!(total.usage.cached_percent(), Some(80));
+        // Little from the cache is not none.
+        let little = Usage {
+            cached: 1_000,
+            ..used
+        };
+        assert_eq!(little.cached_percent(), Some(1));
+        assert!((monthly(&steps, price)[0].cost - 1.25).abs() < 1e-9);
+        // A model without a listed price has a cost where the service says it.
+        let steps = [step("unlisted", charged)];
+        let total = spend(&steps, price).unwrap();
+        assert_eq!((total.cost, total.estimated), (Some(0.25), false));
+        assert!(!monthly(&steps, price)[0].unpriced);
+        assert_eq!(spend(&[step("unlisted", used)], price).unwrap().cost, None);
+        // A reply that cost nothing is not taken for one of unknown cost.
+        let free = Usage {
+            charged: Some(0),
+            ..used
+        };
+        assert_eq!(
+            spend(&[step("unlisted", free)], price).unwrap().cost,
+            Some(0.)
+        );
+    }
+
+    #[test]
+    fn usage_saved_before_cache_writes_and_charges_were_kept_loads() {
+        for saved in [
+            r#"{"input":12,"output":5}"#,
+            r#"{"input":12,"cached":8,"output":5}"#,
+        ] {
+            let usage: Usage = serde_json::from_str(saved).unwrap();
+            assert_eq!((usage.cache_write, usage.charged), (0, None));
+            assert_eq!(serde_json::to_string(&usage).unwrap(), saved);
+        }
+    }
 
     #[test]
     fn usage_adds_up_by_month_and_model() {
@@ -383,6 +498,7 @@ mod tests {
                 input,
                 cached,
                 output,
+                ..Default::default()
             });
             // Milliseconds at noon UTC on a day given as YYYY-MM-DD.
             let days = (0..30_000)
@@ -406,12 +522,13 @@ mod tests {
             "cheap" => Some(Price {
                 input: 1.,
                 output: 2.,
-                cache_read: None,
+                ..Default::default()
             }),
             "dear" => Some(Price {
                 input: 10.,
                 output: 20.,
                 cache_read: Some(1.),
+                ..Default::default()
             }),
             _ => None,
         });

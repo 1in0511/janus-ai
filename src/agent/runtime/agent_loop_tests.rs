@@ -122,13 +122,18 @@ fn tool_results(body: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The lines of the folded calls of a request body, if any are folded.
+/// The lines of the folded calls of a request body, if any are folded. They are sent in
+/// one message with what else the user's side says before a round.
 fn labels(body: &Value) -> Option<String> {
     let folded: Vec<String> = messages_of(body)
         .iter()
         .filter_map(|m| m["content"].as_str())
-        .filter(|c| c.starts_with("[Janus] ") && c.contains("ool calls"))
-        .map(str::to_owned)
+        .flat_map(|text| {
+            let text = format!("\n\n{text}");
+            let blocks = text.split("\n\n[Janus] ").skip(1);
+            let calls = blocks.filter(|block| block.contains("ool calls"));
+            calls.map(str::to_owned).collect::<Vec<_>>()
+        })
         .collect();
     (!folded.is_empty()).then(|| folded.join("\n"))
 }
@@ -418,6 +423,40 @@ fn a_long_task_folds_old_rounds_in_batches_and_stays_bounded() {
     assert!(last.contains(" found nothing yet"), "{last}");
     assert!(last.contains("[tool:0]"), "{last}");
     assert!(sent[30].to_string().contains("recall"));
+}
+
+/// A frame says much on the user's side: the index of the earliest requests, the lines of
+/// folded calls, a request that got no reply and the one at hand.
+#[test]
+fn every_frame_of_a_long_chat_keeps_the_order_a_strict_chat_template_checks() {
+    use crate::inference::tests::support::alternates;
+    let line = "x".repeat(150);
+    let big: String = (0..100).map(|i| format!("{line}{i}\n")).collect();
+    let mut script: Vec<String> = (1..=12)
+        .map(|i| call("read_file", json!({"path":"big.txt","start_line":i})))
+        .collect();
+    script.push(answer("done"));
+    let asked = |text: &str| Message::text(Role::User, text);
+    let replied = |text: &str| Message::text(Role::Assistant, text);
+    let mut chat = Vec::new();
+    for i in 0..12 {
+        chat.push(asked(&format!("Question {i}.")));
+        chat.push(replied(&format!("Answer {i}: {}", "word ".repeat(600))));
+    }
+    chat.extend([
+        asked("Explain how it reads a line."),
+        asked("Go on."),
+        replied("It splits it at the commas."),
+        asked("Read big.txt twelve times."),
+    ]);
+    let (result, sent) = drive(script, chat, &[("big.txt", &big)]);
+    assert_eq!(result.unwrap(), "done");
+    let last = sent.last().unwrap();
+    assert!(labels(last).is_some(), "nothing folded: {last}");
+    assert!(last.to_string().contains("[request:0] Question 0."));
+    for body in &sent {
+        assert!(alternates(&body["messages"]), "{}", body["messages"]);
+    }
 }
 
 #[test]
@@ -1044,6 +1083,30 @@ fn calls_a_failed_model_call_announced_are_closed_as_not_run() {
 }
 
 #[test]
+fn a_note_written_as_thinking_is_recorded_for_the_chat_s_later_requests() {
+    let mut steps: Vec<crate::domain::execution::Step> = Vec::new();
+    let mut reporter = Reporter::new(|step| step.record(&mut steps));
+    reporter.model_started(1);
+    let mut turn = crate::inference::Turn {
+        thinking_note: Some("Checking session.py.".into()),
+        ..Default::default()
+    };
+    reporter.model_finished(Ok(&turn));
+    reporter.model_started(2);
+    turn.text = "Reading it.".into();
+    reporter.model_finished(Ok(&turn));
+    drop(reporter);
+    let said: Vec<&str> = ["model:1", "model:2"]
+        .iter()
+        .map(|id| {
+            let step = steps.iter().rfind(|step| step.id == *id).unwrap();
+            step.turn.as_ref().unwrap().said()
+        })
+        .collect();
+    assert_eq!(said, ["Checking session.py.", "Reading it."]);
+}
+
+#[test]
 fn calls_past_the_round_limit_are_recorded_as_not_run() {
     use crate::domain::execution::{Step, StepStatus};
     use crate::inference::TurnProgress;
@@ -1232,6 +1295,101 @@ fn a_call_cut_off_by_the_output_limit_is_told_to_write_in_parts_without_asking_a
             && (results[1].contains("输出上限") || results[1].contains("output limit")),
         "{results:?}"
     );
+}
+
+/// A reply, or a part of one, that stopped at the output limit.
+fn cut_off(message: Value) -> String {
+    json!({"choices":[{"message":message,"finish_reason":"length"}]}).to_string()
+}
+
+#[test]
+fn text_the_output_limit_cut_off_goes_on_right_where_it_stopped() {
+    let script = vec![
+        call("read_file", json!({"path":"a.txt"})),
+        cut_off(json!({"content":"First the quick brow","reasoning_content":"long"})),
+        // The next part begins with the last words, as it was asked to.
+        cut_off(json!({"content":"First the quick brown fox, then the la"})),
+        // This one does not.
+        answer("zy dog."),
+    ];
+    let (result, sent, steps) = drive_recorded(
+        "fixture",
+        script,
+        vec![Message::text(Role::User, "tell it")],
+        &[("a.txt", "x\n")],
+    );
+    assert_eq!(
+        result.unwrap(),
+        "First the quick brown fox, then the lazy dog."
+    );
+    // The model sees what it said, and is asked for the rest after it.
+    let messages = messages_of(&sent[2]);
+    let [said, more] = messages.last_chunk::<2>().unwrap();
+    assert_eq!(said["content"], "First the quick brow");
+    assert!(said.get("tool_calls").is_none(), "{said}");
+    assert_eq!(more["role"], "user");
+    let more = more["content"].as_str().unwrap();
+    assert!(more.starts_with("[Janus] That reply") && more.ends_with(":\n\nFirst the quick brow"));
+    // Every later call adds to that, as for any round.
+    let later = messages_of(&sent[3]);
+    assert_eq!(later[..messages.len()], messages);
+    assert!(tool_results(&sent[3])[0].contains("1: x"));
+    // What is recorded is what is shown, part by part.
+    let texts: Vec<String> = steps
+        .iter()
+        .filter_map(|step| step.turn.as_ref().map(|turn| turn.text.clone()))
+        .collect();
+    assert_eq!(
+        texts,
+        ["", "First the quick brow", "n fox, then the la", "zy dog."]
+    );
+}
+
+#[test]
+fn a_reply_that_got_no_further_than_thinking_is_asked_for_in_small_steps() {
+    let thought = || cut_off(json!({"content":"","reasoning_content":"Let me see"}));
+    let (result, sent) = drive(
+        vec![thought(), thought(), answer("done")],
+        vec![Message::text(Role::User, "think")],
+        &[],
+    );
+    assert_eq!(result.unwrap(), "done");
+    // Nothing was said, so nothing of the model's goes back.
+    let messages = messages_of(&sent[2]);
+    let asked: Vec<&Value> = messages.iter().filter(|m| m["role"] == "user").collect();
+    assert!(messages.iter().all(|m| m["role"] != "assistant"));
+    let text = asked.last().unwrap()["content"].as_str().unwrap();
+    assert_eq!(text.matches("still thinking").count(), 2, "{text}");
+    // It ends when that does not help.
+    let (result, sent) = drive(
+        vec![thought(), thought(), thought()],
+        vec![Message::text(Role::User, "think")],
+        &[],
+    );
+    assert!(result.unwrap_err().contains("finish_reason=length"));
+    assert_eq!(sent.len(), 3);
+}
+
+#[test]
+fn calls_written_before_the_output_limit_run() {
+    // The limit came right after a call, or before the arguments of the next one began.
+    let read = json!({"id":"c1","type":"function","function":{"name":"read_file","arguments":json!({"path":"b.txt"}).to_string()}});
+    let begun =
+        json!({"id":"c2","type":"function","function":{"name":"write_file","arguments":""}});
+    for calls in [json!([read]), json!([read, begun])] {
+        let (result, sent) = drive(
+            vec![
+                cut_off(json!({"content":"Reading.","tool_calls":calls})),
+                answer("done"),
+            ],
+            vec![Message::text(Role::User, "read b.txt")],
+            &[("b.txt", "kept\n")],
+        );
+        assert_eq!(result.unwrap(), "done");
+        let results = tool_results(&sent[1]);
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert!(results[0].contains("kept"), "{results:?}");
+    }
 }
 
 #[test]

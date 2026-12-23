@@ -147,8 +147,8 @@ fn usage(ui: &mut egui::Ui, months: &[MonthSpend]) {
         ui,
         t!("用量", "Usage"),
         t!(
-            "所有对话的模型调用按月（UTC）统计。费用按 models.dev 的价格估算，以服务商账单为准。",
-            "Model calls in all chats, by month (UTC). Costs are estimated from models.dev prices; your provider's bill shows the actual charges."
+            "所有对话的模型调用按月（UTC）统计。费用取服务商报告的数字，没有报告的按 models.dev 的价格估算，以服务商账单为准。",
+            "Model calls in all chats, by month (UTC). Costs are what your provider reported, or else estimated from models.dev prices; its bill shows the actual charges."
         ),
     );
     if months.is_empty() {
@@ -213,15 +213,14 @@ fn model_line(model: &ModelSpend) -> String {
         &model.model
     };
     let usage = &model.usage;
-    let input = if usage.cached > 0 {
-        tf!(
-            "输入 {}（缓存 {}）",
-            "input {} ({} cached)",
+    let input = match usage.cached_percent() {
+        Some(percent) => tf!(
+            "输入 {}（缓存 {}，{percent}%）",
+            "input {} ({} cached, {percent}%)",
             compact_tokens(usage.input),
             compact_tokens(usage.cached)
-        )
-    } else {
-        tf!("输入 {}", "input {}", compact_tokens(usage.input))
+        ),
+        None => tf!("输入 {}", "input {}", compact_tokens(usage.input)),
     };
     let cost = match model.cost {
         Some(cost) => dollars(cost),
@@ -233,4 +232,31 @@ fn model_line(model: &ModelSpend) -> String {
         "{name} · {count} 次 · {input} · 输出 {output} · {cost}",
         "{name} · {calls} · {input} · output {output} · {cost}"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_s_line_says_how_much_of_its_input_the_cache_held() {
+        let usage = crate::domain::execution::Usage {
+            input: 1_200_000,
+            cached: 800_000,
+            output: 35_000,
+            ..Default::default()
+        };
+        let mut model = ModelSpend {
+            model: "fixture".into(),
+            calls: 2,
+            usage,
+            cost: Some(1.5),
+        };
+        assert_eq!(
+            model_line(&model),
+            "fixture · 2 次 · 输入 1.2M（缓存 800K，66%） · 输出 35K · $1.50"
+        );
+        model.usage.cached = 0;
+        assert!(!model_line(&model).contains("缓存"));
+    }
 }

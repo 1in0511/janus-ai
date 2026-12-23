@@ -21,7 +21,8 @@ const MAX_STREAM_BYTES: usize = 64 << 20;
 const UNUSABLE_TRIES: usize = 2;
 
 /// One model turn whose text streams straight to the reader: once any of it has been
-/// shown, a failure is reported rather than tried again.
+/// shown, a failure is reported rather than tried again. A reply that reached the output
+/// limit comes back as far as it goes, with `Turn::cut_off`.
 pub(crate) async fn request_turn(
     settings: &Settings,
     make_body: impl Fn() -> Value,
@@ -40,7 +41,8 @@ pub(crate) async fn request_turn(
 
 /// One round of the tool loop. Nothing runs until the turn is complete, so a connection
 /// lost mid-response is requested again; the caller drops the partial output when it
-/// sees `TurnProgress::Restarting`.
+/// sees `TurnProgress::Restarting`. A reply that reached the output limit comes back as
+/// far as it goes, with `Turn::cut_off`.
 pub(crate) async fn request_round(
     settings: &Settings,
     make_body: impl Fn() -> Value,
@@ -68,8 +70,8 @@ pub(crate) async fn request_once(
             "The model request hit the total time limit"
         )
         .into()
-    })?
-    .map_err(|error| error.message)
+    })??
+    .whole()
 }
 
 fn limits(settings: &Settings, restart: bool) -> Limits {
@@ -110,10 +112,24 @@ async fn recover(
     // over, should every other one fail.
     let mut routes: Vec<(Settings, Option<tokio::time::Instant>)> =
         routes.into_iter().map(|route| (route, None)).collect();
-    let started = tokio::time::Instant::now();
+    // Recovery ends once the tries that brought nothing and the waits between tries have
+    // cost as much as one reply may keep the reader waiting. A reply that came along
+    // before its connection was lost costs nothing, and each try has a clock of its own.
+    let mut lost = Duration::ZERO;
+    let spent = |last: String| {
+        tf!(
+            "{last}（自动恢复已达到 {} 秒的总时限）",
+            "{last} (automatic recovery hit its limit of {} seconds)",
+            limits.total.as_secs()
+        )
+    };
     let visible = std::sync::atomic::AtomicBool::new(false);
+    let coming = std::sync::atomic::AtomicBool::new(false);
     let mut last = String::new();
     let mut first = String::new();
+    // What the first failure said, and whether the last says the same.
+    let mut cause = String::new();
+    let mut same = true;
     let mut retries = 0;
     // A turn whose garbled tool arguments are marked, used should no later try go
     // through.
@@ -125,9 +141,10 @@ async fn recover(
         route_index += 1;
         if let Some(back_at) = back_at {
             let wait = back_at.saturating_duration_since(tokio::time::Instant::now());
-            if wait >= limits.total.saturating_sub(started.elapsed()) {
+            if wait >= limits.total.saturating_sub(lost) {
                 break;
             }
+            lost += wait;
             retries += 1;
             progress(TurnProgress::Retrying {
                 attempt: retries,
@@ -144,48 +161,35 @@ async fn recover(
         // for again whatever failed before it.
         let mut unusable = 0;
         for attempt in 0..tries {
-            let remaining = limits.total.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                return given_up(
-                    kept,
-                    t!(
-                        "模型请求恢复已达到总时限",
-                        "Model request recovery hit the total time limit"
-                    )
-                    .into(),
-                );
-            }
-            let result = tokio::time::timeout(
-                remaining,
-                attempt_turn(
-                    route,
-                    &make_body,
-                    &mut |text| {
+            let tried = Instant::now();
+            let result = attempt_turn(
+                route,
+                &make_body,
+                &mut |text| {
+                    visible.store(true, std::sync::atomic::Ordering::Relaxed);
+                    coming.store(true, std::sync::atomic::Ordering::Relaxed);
+                    delta(text);
+                },
+                &mut |update| {
+                    if matches!(
+                        &update,
+                        TurnProgress::Reasoning(_) | TurnProgress::ToolPreparing(_)
+                    ) {
                         visible.store(true, std::sync::atomic::Ordering::Relaxed);
-                        delta(text);
-                    },
-                    &mut |update| {
-                        if matches!(
-                            &update,
-                            TurnProgress::Reasoning(_) | TurnProgress::ToolPreparing(_)
-                        ) {
-                            visible.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        progress(update);
-                    },
-                    Limits {
-                        total: remaining,
-                        ..limits
-                    },
-                ),
+                    }
+                    if !matches!(
+                        &update,
+                        TurnProgress::Requesting
+                            | TurnProgress::Connected
+                            | TurnProgress::Heartbeat
+                    ) {
+                        coming.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    progress(update);
+                },
+                limits,
             )
             .await;
-            let result = result.unwrap_or_else(|_| {
-                Err(super::recovery::Failure::transient(t!(
-                    "模型请求已达到总时限",
-                    "The model request hit the total time limit"
-                )))
-            });
             match result {
                 Ok(mut turn) => {
                     super::recovery::success(route);
@@ -194,11 +198,16 @@ async fn recover(
                     return Ok(turn);
                 }
                 Err(error) => {
-                    last = error.message.clone();
+                    last = error.told();
                     if first.is_empty() {
                         first.clone_from(&last);
+                        cause = error.gist();
                     }
+                    same = cause == error.gist();
                     let shown = visible.swap(false, std::sync::atomic::Ordering::Relaxed);
+                    if !coming.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                        lost += tried.elapsed();
+                    }
                     if error.unusable {
                         unusable += 1;
                     }
@@ -244,15 +253,19 @@ async fn recover(
                     } else {
                         Duration::ZERO
                     };
-                    let left = limits.total.saturating_sub(started.elapsed());
+                    let left = limits.total.saturating_sub(lost);
                     // A service that asks for a long wait, as a used-up rate limit does,
                     // or for more than the time left, gives way to the next one.
                     let long_wait = error
                         .delay
                         .is_some_and(|wait| wait > super::recovery::QUICK_WAIT);
                     let switch = !final_route && again_here && (long_wait || delay >= left);
-                    if !switch && delay >= left {
-                        return given_up(kept, last);
+                    if final_route && delay >= left {
+                        let error = match error.delay {
+                            Some(wait) => super::recovery::asks_to_wait(&last, wait),
+                            None => spent(last),
+                        };
+                        return given_up(kept, error);
                     }
                     if switch && long_wait && back_at.is_none() && delay < left {
                         routes.push((route.clone(), Some(tokio::time::Instant::now() + delay)));
@@ -273,12 +286,13 @@ async fn recover(
                     if switch {
                         break;
                     }
+                    lost += delay;
                     tokio::time::sleep(delay).await;
                 }
             }
         }
     }
-    if first == last {
+    if same {
         given_up(kept, last)
     } else {
         given_up(
@@ -324,17 +338,17 @@ async fn attempt_turn(
     let (mut response, mut codec) = send_chat_request(&http, settings, &body).await?;
     if !response.status().is_success() {
         let status = response.status();
-        let retry_after = super::recovery::retry_after(response.headers());
         let refusal = super::errors::refusal(response, &Secrets::of(settings)).await;
-        let (error, quota) = (refusal.message, refusal.quota);
-        let retry_after = retry_after.or(refusal.delay);
+        let (error, quota, advice) = (refusal.message, refusal.quota, refusal.advice);
+        let first_id = refusal.request;
         // Decided by the first refusal: another protocol tried after it may fail for
         // reasons of its own.
         let first_hint = super::errors::picture_hint(settings, &body, status.as_u16(), &error);
         let explained = |status: u16, mut error: String| {
             let hint = first_hint
                 .clone()
-                .or_else(|| super::errors::picture_hint(settings, &body, status, &error));
+                .or_else(|| super::errors::picture_hint(settings, &body, status, &error))
+                .or_else(|| super::errors::protocol_hint(settings, status, &error));
             if let Some(hint) = hint {
                 error.push('\n');
                 error.push_str(&hint);
@@ -346,9 +360,10 @@ async fn attempt_turn(
             return Err(super::recovery::Failure::http(
                 status.as_u16(),
                 explained(status.as_u16(), error),
-                retry_after,
+                advice,
             )
-            .out_of_quota(quota));
+            .out_of_quota(quota)
+            .numbered(first_id));
         };
         progress(TurnProgress::Requesting);
         response = super::transport::send_wire(&http, settings, &codec, wire).await?;
@@ -363,11 +378,11 @@ async fn attempt_turn(
                 return Err(super::recovery::Failure::http(
                     status.as_u16(),
                     explained(status.as_u16(), error),
-                    retry_after,
+                    advice,
                 )
-                .out_of_quota(quota));
+                .out_of_quota(quota)
+                .numbered(first_id));
             }
-            let retry_after = super::recovery::retry_after(response.headers());
             let refusal = super::errors::refusal(response, &Secrets::of(settings)).await;
             if resent < 3
                 && let Some(wire) = codec.retry(settings, &body, second, &refusal.message)?
@@ -380,9 +395,10 @@ async fn attempt_turn(
             return Err(super::recovery::Failure::http(
                 second,
                 explained(second, refusal.message),
-                retry_after.or(refusal.delay),
+                refusal.advice,
             )
-            .out_of_quota(refusal.quota));
+            .out_of_quota(refusal.quota)
+            .numbered(refusal.request));
         }
     }
     progress(TurnProgress::Connected);
@@ -392,6 +408,7 @@ async fn attempt_turn(
     if super::errors::is_web_page(response.headers()) {
         return Err(super::errors::web_page_error(response).await.into());
     }
+    let mut id = super::errors::request_id(response.headers(), &Value::Null);
     let is_json = codec.framing == crate::inference::wire_types::Framing::Json
         || response
             .headers()
@@ -435,7 +452,7 @@ async fn attempt_turn(
                 message.push_str(super::errors::CONTEXT_LIMIT_TAG);
             }
             if super::errors::unusable(&value) {
-                return Err(super::recovery::Failure::unusable(message));
+                return Err(super::recovery::Failure::unusable(message).numbered(id));
             }
             return Err(super::recovery::Failure {
                 message,
@@ -443,11 +460,12 @@ async fn attempt_turn(
                 delay: None,
                 unusable: false,
                 elsewhere: false,
+                request: id,
                 fallback: None,
             });
         }
         if let Some(error) = decoder.error.take() {
-            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)));
+            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)).numbered(id));
         }
         if !decoder.done {
             return Err(t!(
@@ -456,7 +474,7 @@ async fn attempt_turn(
             )
             .into());
         }
-        let turn = checked(decoder.into_turn(text))?;
+        let turn = checked(decoder.into_turn(text), false)?;
         if !turn.thinking.is_empty() {
             progress(TurnProgress::Reasoning(
                 crate::domain::execution::TextUpdate {
@@ -469,7 +487,7 @@ async fn attempt_turn(
         for call in &turn.calls {
             progress(TurnProgress::ToolPreparing(call.clone()));
         }
-        if !has_text && turn.calls.is_empty() {
+        if !has_text && turn.calls.is_empty() && !turn.cut_off() {
             return Err(super::recovery::Failure::unusable(t!(
                 "模型未返回文本回复",
                 "The model returned no text reply"
@@ -478,6 +496,7 @@ async fn attempt_turn(
         return Ok(turn);
     }
     let quiet = codec.thinks_quietly();
+    let unchecked = codec.unchecked_arguments();
     let mut decoder = Decoder::with_codec(codec);
     let mut received = false;
     let mut answer = String::new();
@@ -515,7 +534,7 @@ async fn attempt_turn(
             answer.push_str(&text);
             delta(text);
         }
-        watch.observe(decoder.generated_bytes);
+        watch.observe(decoder.generated_bytes, decoder.alive_events);
         if decoder.generated_bytes > MAX_REPLY_BYTES {
             return Err(t!(
                 "本轮回复超过 4 MiB，请缩小任务后重试。",
@@ -533,10 +552,12 @@ async fn attempt_turn(
         {
             let update = if decoder.generated_bytes > previous_generation {
                 Some(TurnProgress::Receiving)
-            } else if activity_at.elapsed() >= Duration::from_secs(1) {
-                Some(TurnProgress::Heartbeat)
-            } else {
+            } else if activity_at.elapsed() < Duration::from_secs(1) {
                 None
+            } else if decoder.thinking_open {
+                Some(TurnProgress::Thinking)
+            } else {
+                Some(TurnProgress::Heartbeat)
             };
             if let Some(update) = update {
                 progress(update);
@@ -568,10 +589,21 @@ async fn attempt_turn(
             activity_at = Instant::now();
         }
         if let Some(error) = decoder.error.take() {
-            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)));
+            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)).numbered(id));
         }
         if decoder.done {
-            break;
+            let Some(wire) = decoder.rest(settings, &body)? else {
+                break;
+            };
+            let next = super::transport::send_wire(&http, settings, decoder.codec(), wire).await?;
+            // Without the rest, the reply is one cut off at the output limit.
+            if !next.status().is_success() {
+                break;
+            }
+            response = next;
+            id = super::errors::request_id(response.headers(), &Value::Null);
+            decoder.read_on();
+            watch = StreamWatch::new(limits).quiet_start(quiet);
         }
     }
     if !decoder.done {
@@ -595,7 +627,7 @@ async fn attempt_turn(
             progress(TurnProgress::ReasoningFinished);
         }
         if let Some(error) = decoder.error.take() {
-            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)));
+            return Err(stream_failure(&decoder, &error, &Secrets::of(settings)).numbered(id));
         }
     }
     if !decoder.done {
@@ -608,12 +640,13 @@ async fn attempt_turn(
     if !decoder.done {
         return Err(ended_early());
     }
-    let turn = checked(decoder.into_turn(answer))?;
+    super::connections::finish(response);
+    let turn = checked(decoder.into_turn(answer), unchecked)?;
     // Thinking that streamed as text and was then taken out of it, or only blank lines,
     // is no reply either, where the turn may go once more: shown, it is replaced. A
     // turn that cannot keeps it, and shows nothing as the reply.
     let blank = limits.restart && turn.text.trim().is_empty();
-    if (!received || blank) && turn.calls.is_empty() {
+    if (!received || blank) && turn.calls.is_empty() && !turn.cut_off() {
         // As Gemini sometimes answers tool results: asking again usually gets a reply.
         return Err(super::recovery::Failure::unusable(t!(
             "模型未返回文本回复",
@@ -629,53 +662,53 @@ async fn attempt_turn(
 /// A finished turn as it can be used. DeepSeek's "server busy" finish, and the finishes
 /// that say the service failed partway, are tried again, as the next try usually goes
 /// through, and tool calls whose arguments are not JSON are asked for once more, as a
-/// model that garbled them once seldom does so twice.
-fn checked(mut turn: Turn) -> super::recovery::Result<Turn> {
+/// model that garbled them once seldom does so twice. A reply cut off by the output limit
+/// is not asked for again, as it would be cut off at the same place. Arguments that came
+/// `unchecked`, as Anthropic's models write them, are marked at once, as it documents.
+fn checked(mut turn: Turn, unchecked: bool) -> super::recovery::Result<Turn> {
     let busy = matches!(
         turn.finish_reason.as_deref(),
         Some("insufficient_system_resource" | "network_error" | "abort" | "error")
     );
+    let unknown = turn
+        .finish_reason
+        .as_deref()
+        .is_some_and(super::types::unknown_ending);
+    let cut_off = turn.cut_off();
+    if cut_off {
+        turn.drop_unfinished();
+    }
     turn.mend_arguments();
     let unreadable = |arguments: &str| {
         !arguments.trim().is_empty()
             && serde_json::from_str::<serde_json::Value>(arguments).is_err()
     };
     let garbled = turn.calls.iter().any(|call| unreadable(&call.arguments));
-    // Arguments the output limit cut off, as a long file being written: asked for again,
-    // they would be cut at the same place, so the model is told at once.
-    let cut = turn.finish_reason.as_deref() == Some("length");
     // Asked for once more; if they come back garbled again, the calls run with their
     // arguments marked, so each says what went wrong and the rest of the round runs.
     if garbled && !busy {
         for call in &mut turn.calls {
             if unreadable(&call.arguments) {
-                call.arguments = crate::agent::tools::unreadable(&call.arguments, cut);
+                call.arguments = crate::agent::tools::unreadable(&call.arguments, false);
             }
         }
-        if cut {
-            turn.finish_reason = Some("tool_calls".into());
+        if !cut_off && !unchecked {
+            return Err(match turn.validate() {
+                Ok(marked) => super::recovery::Failure {
+                    fallback: Some(super::recovery::Fallback(Box::new(marked))),
+                    ..super::recovery::Failure::unusable(t!(
+                        "模型返回的工具调用不完整或超过限制，未执行本轮工具",
+                        "The model's tool calls were incomplete or over the limit, so no tools were run this turn"
+                    ))
+                },
+                Err(error) => super::recovery::Failure::unusable(error),
+            });
         }
-        let message = t!(
-            "模型返回的工具调用不完整或超过限制，未执行本轮工具",
-            "The model's tool calls were incomplete or over the limit, so no tools were run this turn"
-        );
-        let failure = if cut {
-            super::recovery::Failure::from(message)
-        } else {
-            super::recovery::Failure::unusable(message)
-        };
-        return Err(match turn.validate() {
-            Ok(marked) => super::recovery::Failure {
-                fallback: Some(super::recovery::Fallback(Box::new(marked))),
-                ..failure
-            },
-            Err(error) => super::recovery::Failure::unusable(error),
-        });
     }
     turn.validate().map_err(|error| {
         if busy {
             super::recovery::Failure::transient(error)
-        } else if garbled {
+        } else if garbled || unknown {
             super::recovery::Failure::unusable(error)
         } else {
             error.into()
@@ -700,6 +733,7 @@ fn stream_failure(decoder: &Decoder, error: &str, secrets: &Secrets) -> super::r
         delay: None,
         unusable: false,
         elsewhere: false,
+        request: None,
         fallback: None,
     }
 }

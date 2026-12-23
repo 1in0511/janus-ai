@@ -123,6 +123,29 @@ pub(super) fn unusable(value: &Value) -> bool {
 /// The code Janus gives an answer the model got wrong in a way asking again may fix.
 pub(crate) const UNUSABLE: &str = "malformed_function_call";
 
+/// The number a service gave a request, by which its support finds it: from a header, or
+/// from beside the error in the body.
+pub(crate) fn request_id(headers: &reqwest::header::HeaderMap, body: &Value) -> Option<String> {
+    ["request-id", "x-request-id"]
+        .into_iter()
+        .find_map(|name| headers.get(name)?.to_str().ok())
+        .or_else(|| body["request_id"].as_str())
+        .map(str::trim)
+        .filter(|id| {
+            (1..=128).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_graphic())
+        })
+        .map(str::to_owned)
+}
+
+/// An error with the number of the request it is about, unless the service names it in its
+/// own words.
+pub(super) fn numbered(mut message: String, id: Option<&str>) -> String {
+    if let Some(id) = id.filter(|id| !message.contains(*id)) {
+        message.push_str(&tf!("（请求编号 {id}）", " (request ID {id})"));
+    }
+    message
+}
+
 /// What must not appear in an error shown to the user: the API key, and the values of
 /// the service's own request headers, which may carry keys of their own.
 #[derive(Default)]
@@ -265,6 +288,36 @@ pub(super) fn picture_hint(
     })
 }
 
+/// Whether a refusal says the request belongs to the other of OpenAI's formats, as for a
+/// model that takes tools while it thinks only there.
+pub(super) fn names_responses(status: u16, error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    matches!(status, 400 | 404 | 405 | 422 | 501)
+        && ["v1/responses", "responses api"]
+            .iter()
+            .any(|name| error.contains(name))
+}
+
+/// A note for a request that belongs to OpenAI's Responses API and did not get there: the
+/// protocol set for the service keeps Janus from it, or the service does not have it.
+pub(super) fn protocol_hint(
+    settings: &crate::domain::Settings,
+    status: u16,
+    error: &str,
+) -> Option<String> {
+    use crate::domain::settings::ApiProtocol;
+    names_responses(status, error).then(|| match settings.protocol {
+        ApiProtocol::Auto => t!(
+            "这个模型需要 Responses 接口，而此服务没有提供：请关闭思考，或换一个模型或服务后重试。",
+            "This model needs the Responses API, which this service does not have: turn thinking off, or pick another model or service, then retry."
+        ),
+        _ => t!(
+            "这个模型需要 Responses 接口：请在“设置 → 模型服务”中把“API 协议”改为“自动”或“Responses”后重试。",
+            "This model needs the Responses API: set API protocol to Auto or Responses under Settings → Model services, then retry."
+        ),
+    }.into())
+}
+
 /// A hint for a 404 from an address with no version in its path, as when `/v1` was left
 /// off an OpenAI-compatible base URL.
 fn missing_version(url: &reqwest::Url) -> Option<&'static str> {
@@ -307,16 +360,19 @@ pub(super) fn other_region_hint(url: &reqwest::Url) -> Option<String> {
 }
 
 pub(super) async fn http_error(response: reqwest::Response, secrets: &Secrets) -> String {
-    refusal(response, secrets).await.message
+    let refusal = refusal(response, secrets).await;
+    numbered(refusal.message, refusal.request.as_deref())
 }
 
 /// What a service said when it refused a request.
 pub(super) struct Refusal {
     pub message: String,
-    /// It is out of credit or a day's quota: trying again soon will not help.
+    /// The account is out of credit, or reached a limit on what it may spend or use:
+    /// trying again soon will not help.
     pub quota: bool,
-    /// How long it said to wait before trying again, in its body.
-    pub delay: Option<std::time::Duration>,
+    pub advice: super::recovery::Advice,
+    /// The number it has the request under.
+    pub request: Option<String>,
 }
 
 pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> Refusal {
@@ -327,7 +383,34 @@ pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> R
     let region = matches!(status.as_u16(), 401 | 403)
         .then(|| other_region_hint(response.url()))
         .flatten();
+    let mut advice = super::recovery::Advice::of(response.headers());
+    let headers = response.headers().clone();
+    let bytes = head(response).await;
+    let body = String::from_utf8_lossy(&bytes);
+    let raw = serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| {
+        if body.trim_start().starts_with('<') {
+            Value::Null
+        } else {
+            Value::String(body.into_owned())
+        }
+    });
+    let sanitized = redact(&raw, secrets);
+    let value = super::native::decode::http_error(&serde_json::json!({
+        "status":status.as_u16(),
+        "body":sanitized,
+        "wait":advice.wait.map(|wait| wait.as_secs_f64()),
+    }));
+    advice.wait = advice.wait.or_else(|| {
+        let seconds = value["retry_seconds"].as_f64()?;
+        std::time::Duration::try_from_secs_f64(seconds).ok()
+    });
+    let quota = value["quota"] == true;
     let hint = match status.as_u16() {
+        _ if quota => t!(
+            "额度或消费限额已用完",
+            "The quota or spend limit is used up"
+        ),
+        402 => t!("余额不足", "The balance does not cover the request"),
         401 | 403 => t!(
             "认证失败或没有访问权限",
             "Authentication failed or access is denied"
@@ -357,19 +440,6 @@ pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> R
         message.push_str(&note);
         message.push_str(t!("）", ")"));
     }
-    let bytes = head(response).await;
-    let body = String::from_utf8_lossy(&bytes);
-    let raw = serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| {
-        if body.trim_start().starts_with('<') {
-            Value::Null
-        } else {
-            Value::String(body.into_owned())
-        }
-    });
-    let sanitized = redact(&raw, secrets);
-    let value = super::native::decode::http_error(
-        &serde_json::json!({"status":status.as_u16(),"body":sanitized}),
-    );
     if value["context_limit"] == true {
         message.push(' ');
         message.push_str(CONTEXT_LIMIT_TAG);
@@ -388,12 +458,25 @@ pub(super) async fn refusal(response: reqwest::Response, secrets: &Secrets) -> R
             "If the service takes less than the window Janus detected, choose Set manually under Settings → Model services → Advanced connection → Context window and enter it; LM Studio and llama.cpp need the model loaded with a longer context length."
         ));
     }
+    if quota || status.as_u16() == 402 {
+        message.push('\n');
+        if let Some(wait) = advice.wait {
+            let wait = super::recovery::spoken(wait);
+            message.push_str(&tf!(
+                "服务要求等待 {wait} 后再试。",
+                "The service asks to wait {wait} before trying again. "
+            ));
+        }
+        message.push_str(t!(
+            "请在服务商的控制台充值或调高限额，等额度恢复，或换一个模型服务，然后重试。",
+            "Top up or raise the limit in the provider's console, wait until it renews, or pick another model service, then retry."
+        ));
+    }
     Refusal {
         message,
-        quota: value["quota"] == true,
-        delay: value["retry_seconds"]
-            .as_f64()
-            .and_then(|seconds| std::time::Duration::try_from_secs_f64(seconds).ok()),
+        quota,
+        advice,
+        request: request_id(&headers, &raw),
     }
 }
 

@@ -43,6 +43,78 @@ fn a_pdf_is_estimated_by_its_pages_not_its_size() {
 }
 
 #[test]
+fn a_message_marked_for_the_cache_is_no_larger() {
+    let mut body = json!({"messages":[{"role":"user","content":"Add tests."}]});
+    let plain = budget::request_size(&body);
+    body["messages"][0][crate::inference::CACHE_POINT] = json!(true);
+    let marked = budget::request_size(&body);
+    assert_eq!((marked.tokens, marked.bytes), (plain.tokens, plain.bytes));
+}
+
+#[test]
+fn folding_is_planned_with_what_the_service_charges_for_its_cache() {
+    use crate::domain::{
+        model::{ContextSource, ModelContext, Price},
+        settings::Provider,
+    };
+    let planned = |provider: Provider, base_url: &str, model: &str, price: Option<Price>| {
+        let mut settings = Settings::default();
+        settings.connection.provider = provider;
+        settings.connection.base_url = base_url.into();
+        settings.connection.model = model.into();
+        let mut context = ModelContext::new(200_000, None, ContextSource::Service).unwrap();
+        context.price = price;
+        settings.model_contexts.insert(model.into(), context);
+        let price = cache(&settings).price;
+        (price.read, price.write)
+    };
+    let listed = |cache_read, cache_write| {
+        Some(Price {
+            input: 4.,
+            output: 20.,
+            cache_read,
+            cache_write,
+            ..Default::default()
+        })
+    };
+    let other = "https://fixture.example/v1";
+    assert_eq!(
+        planned(
+            Provider::OpenAi,
+            other,
+            "fixture",
+            listed(Some(0.2), Some(6.))
+        ),
+        (50, 1500)
+    );
+    // Where no list says it, what is known of the service.
+    let claude = "claude-opus-5-6";
+    let anthropic = Provider::Anthropic.base_url();
+    for (price, expected) in [
+        (None, (100, 1250)),
+        (listed(None, None), (100, 1250)),
+        (listed(Some(0.2), None), (50, 1250)),
+    ] {
+        assert_eq!(
+            planned(Provider::Anthropic, anthropic, claude, price),
+            expected
+        );
+    }
+    let openai = "openai/gpt-5.6-sol";
+    assert_eq!(planned(Provider::OpenAi, other, openai, None), (100, 1250));
+    // Another vendor that speaks Anthropic's protocol caches as it does on its own.
+    let gateway = "https://fixture.example/anthropic";
+    assert_eq!(
+        planned(Provider::OpenAi, gateway, "glm-5.3", None),
+        (100, 1000)
+    );
+    assert_eq!(
+        planned(Provider::OpenAi, other, "fixture", None),
+        (100, 1000)
+    );
+}
+
+#[test]
 fn the_workspace_frame_carries_no_redundant_framing_and_no_empty_headings() {
     use crate::domain::{Message, Role, Settings};
     let root = tempfile::tempdir().unwrap();

@@ -11,6 +11,9 @@ pub(super) use text::response_text;
 /// The key in a turn's provider output for thinking the model wrote inside its reply.
 pub(crate) const INLINE_THINKING: &str = "janus_inline_thinking";
 
+/// The most requests made for the rest of one reply.
+const MAX_PARTS: usize = 8;
+
 use super::{
     Result,
     reasoning::Reasoning,
@@ -40,7 +43,15 @@ pub(super) struct Decoder {
     /// The thinking taken out of the reply, which goes back to the same model with it.
     inline_thinking: String,
     usage: TokenUsage,
+    /// The usage of the requests before this one that the reply was written in.
+    usage_before: Option<TokenUsage>,
+    /// How many requests for the rest of the reply were made.
+    parts: usize,
     pub(super) generated_bytes: usize,
+    /// Events that arrived while the model was thinking, most of them showing nothing.
+    pub(super) alive_events: u64,
+    /// Whether the latest event was one of them.
+    pub(super) thinking_open: bool,
     pub(super) reasoning_bytes: usize,
     pub(super) reasoning_finished: bool,
 }
@@ -71,7 +82,11 @@ impl Decoder {
             inline: Default::default(),
             inline_thinking: String::new(),
             usage: Default::default(),
+            usage_before: None,
+            parts: 0,
             generated_bytes: 0,
+            alive_events: 0,
+            thinking_open: false,
             reasoning_bytes: 0,
             reasoning_finished: false,
         }
@@ -101,12 +116,20 @@ impl Decoder {
             self.inline_thinking = before.to_owned();
             text = after.to_owned();
         }
+        let thinking_note = self.codec.note();
+        let usage = match self.usage_before {
+            Some(before) => before.then(self.usage),
+            None => self.usage,
+        };
+        let usage = if self.codec.bills_in_dollars() {
+            usage
+        } else {
+            usage.without_cost()
+        };
         let mut output = Vec::new();
         if let Some(opaque) = self.codec.opaque {
             output.push(serde_json::json!({"janus_provider_output":opaque}));
-            if let Some(prefix) = self.codec.prefix {
-                output.push(serde_json::json!({ super::native::binding::PREFIX: prefix }));
-            }
+            output.extend(self.codec.binding);
         }
         let inline = self.inline_thinking.trim();
         if !inline.is_empty() {
@@ -127,8 +150,10 @@ impl Decoder {
             output,
             reasoning_content: self.reasoning.content,
             thinking,
-            usage: self.usage,
+            thinking_note,
+            usage,
             finish_reason: self.finish_reason,
+            unfinished: None,
         }
     }
 
@@ -138,6 +163,36 @@ impl Decoder {
             .codec
             .complete_done
             .unwrap_or(self.finish_reason.is_some());
+    }
+
+    /// The request for the rest of a reply that the service wrote only a part of, if it is
+    /// one and has not gone on for too long; see `Codec::rest`.
+    pub(super) fn rest(
+        &mut self,
+        settings: &crate::domain::Settings,
+        body: &Value,
+    ) -> Result<Option<crate::inference::wire_types::WireRequest>> {
+        if self.parts >= MAX_PARTS {
+            return Ok(None);
+        }
+        self.codec.rest(settings, body)
+    }
+
+    pub(super) fn codec(&self) -> &super::codec::Codec {
+        &self.codec
+    }
+
+    /// Reads on with the answer to that request.
+    pub(super) fn read_on(&mut self) {
+        self.parts += 1;
+        self.done = false;
+        self.finish_reason = None;
+        self.framer = Default::default();
+        let part = std::mem::take(&mut self.usage);
+        self.usage_before = Some(match self.usage_before {
+            Some(before) => before.then(part),
+            None => part,
+        });
     }
 
     pub(super) fn feed(&mut self, bytes: &[u8]) -> Result<Vec<String>> {
@@ -156,6 +211,8 @@ impl Decoder {
                 output.extend(self.canonical_event(&value)?);
             }
             self.done = event.done;
+            self.thinking_open = event.alive;
+            self.alive_events += u64::from(event.alive);
             self.reasoning_finished |= event.reasoning_finished;
             if self.done || self.error.is_some() {
                 break;

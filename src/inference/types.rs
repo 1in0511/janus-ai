@@ -42,6 +42,8 @@ pub(crate) enum TurnProgress {
     Receiving,
     Reasoning(crate::domain::execution::TextUpdate),
     ReasoningFinished,
+    /// The model is thinking, and the service shows none of it for now.
+    Thinking,
     Heartbeat,
     ToolPreparing(ToolCall),
 }
@@ -55,11 +57,106 @@ pub(crate) struct Turn {
     pub output: Vec<Value>,
     pub reasoning_content: Option<String>,
     pub thinking: String,
+    /// What the model says beside its calls in its thinking, whether or not it also wrote
+    /// text; `note` is the one to read.
+    pub thinking_note: Option<String>,
     pub usage: TokenUsage,
     pub finish_reason: Option<String>,
+    /// The call the output limit cut off while it was written. It is not among `calls`,
+    /// and `output` is without it.
+    pub unfinished: Option<Unfinished>,
+}
+
+/// A call cut off in the middle, with the turn's `output` as it was with it.
+pub(crate) struct Unfinished {
+    pub call: ToolCall,
+    output: Vec<Value>,
 }
 
 impl Turn {
+    /// Whether the reply stopped at the output limit. What it holds can be used and sent
+    /// back: `calls` are the ones written to their end.
+    pub(crate) fn cut_off(&self) -> bool {
+        self.finish_reason.as_deref() == Some("length")
+    }
+
+    /// The turn as a round of the tool loop: after a reply that was cut off, the calls it
+    /// had written run. One cut off in the middle is among them again, marked as such, so
+    /// that the model writes the content in parts. A turn still cut off after this holds
+    /// text at most, and can go on.
+    pub(crate) fn round(mut self) -> Result<Self> {
+        if !self.cut_off() {
+            return Ok(self);
+        }
+        let begun = |cut: &Unfinished| !cut.call.arguments.trim().is_empty();
+        if let Some(Unfinished { mut call, output }) = self.unfinished.take().filter(begun) {
+            call.arguments = crate::agent::tools::unreadable(&call.arguments, true);
+            self.calls.push(call);
+            self.output = output;
+        }
+        if self.calls.is_empty() {
+            return Ok(self);
+        }
+        self.finish_reason = Some("tool_calls".into());
+        self.validate()
+    }
+
+    /// The turn for a caller that does not go on after a reply that was cut off.
+    pub(crate) fn whole(self) -> Result<Self> {
+        let turn = self.round()?;
+        if turn.cut_off() {
+            return Err(t!("模型输出达到长度限制（finish_reason=length），本轮未完成，未执行本轮工具；已保留收到的文本，可继续或调整模型输出限制。", "The model output hit the length limit (finish_reason=length), so this turn is incomplete and no tools were run; the received text is kept, and you can continue or raise the output limit.").into());
+        }
+        Ok(turn)
+    }
+
+    /// Takes out of a reply that was cut off the call it was writing, and the thinking it
+    /// ends with: sent back, a call without a result is refused, and so is thinking that
+    /// nothing followed.
+    pub(super) fn drop_unfinished(&mut self) {
+        let call = self
+            .calls
+            .pop_if(|call| serde_json::from_str::<Value>(&call.arguments).is_err());
+        let unfinished = |block: &Value| match block["type"].as_str() {
+            Some("tool_use") => call.as_ref().is_some_and(|call| block["id"] == call.id),
+            Some("function_call") => call
+                .as_ref()
+                .is_some_and(|call| block["call_id"] == call.id),
+            Some("thinking" | "redacted_thinking" | "reasoning") => true,
+            _ => false,
+        };
+        let output = self.output.clone();
+        for output in &mut self.output {
+            match output.get_mut("janus_provider_output") {
+                Some(Value::Array(blocks)) => {
+                    while blocks.pop_if(|block| unfinished(block)).is_some() {}
+                }
+                // Read as they arrived, by their place in the reply.
+                Some(Value::Object(blocks)) => {
+                    while let Some(last) = blocks
+                        .keys()
+                        .filter_map(|place| place.parse::<u64>().ok())
+                        .max()
+                        .map(|place| place.to_string())
+                        .filter(|place| blocks.get(place).is_some_and(unfinished))
+                    {
+                        blocks.remove(&last);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.unfinished = call.map(|call| Unfinished { call, output });
+    }
+
+    /// What the round leaves behind when the model wrote no visible text beside its calls:
+    /// the notes it wrote as thinking, or else the end of the summary of its thinking.
+    pub(crate) fn note(&self) -> Option<&str> {
+        self.thinking_note
+            .as_deref()
+            .filter(|_| self.text.trim().is_empty())
+    }
+
     /// Thinking written inside the reply was taken out of it, so the text shown while
     /// it streamed is not the reply, even when nothing is left.
     pub(crate) fn thinking_taken_from_text(&self) -> bool {
@@ -119,25 +216,22 @@ impl Turn {
 
     pub(super) fn validate(mut self) -> Result<Self> {
         match self.finish_reason.as_deref() {
-            // Zhipu names it `model_context_window_exceeded`.
-            Some("context_window_exceeded" | "model_context_window_exceeded") => {
+            // Zhipu names it `model_context_window_exceeded`, and Mistral `model_length`.
+            Some("context_window_exceeded" | "model_context_window_exceeded" | "model_length") => {
                 return Err(tf!(
                     "模型上下文窗口超限（context_window_exceeded），未执行本轮工具。 {}",
                     "The model's context window was exceeded (context_window_exceeded), so no tools were run this turn. {}",
                     super::errors::CONTEXT_LIMIT_TAG
                 ));
             }
-
-            Some("length") => {
-                return Err(t!("模型输出达到长度限制（finish_reason=length），本轮未完成，未执行本轮工具；已保留收到的文本，可继续或调整模型输出限制。", "The model output hit the length limit (finish_reason=length), so this turn is incomplete and no tools were run; the received text is kept, and you can continue or raise the output limit.").into());
-            }
             // Zhipu ends with `sensitive` where others say `content_filter`, and with
             // `network_error` for its own failures; vLLM and SGLang with `abort`, and
             // OpenRouter with `error`, where the request failed partway.
+            Some(reason @ ("content_filter" | "sensitive")) => {
+                return Err(super::endings::filtered(reason));
+            }
             Some(
-                reason @ ("content_filter"
-                | "sensitive"
-                | "insufficient_system_resource"
+                reason @ ("insufficient_system_resource"
                 | "network_error"
                 | "abort"
                 | "error"
@@ -159,6 +253,12 @@ impl Turn {
             }
             Some("function_call") => {
                 return Err(t!("模型返回了旧版 function_call，当前需要 tool_calls 格式，未执行本轮工具；请检查模型服务的工具调用兼容性。", "The model returned a legacy function_call but the tool_calls format is required, so no tools were run this turn; check the service's tool call compatibility.").into());
+            }
+            Some(reason)
+                if reason == "schema_enforcement_failed"
+                    || !self.calls.is_empty() && unknown_ending(reason) =>
+            {
+                return Err(super::endings::unknown(reason));
             }
             _ => {}
         }
@@ -190,6 +290,44 @@ impl Turn {
         }
         Ok(self)
     }
+}
+
+/// Whether a finish reason is neither one of a whole reply, under the names services give
+/// it, nor one `validate` explains. Such a reason may say that the calls must not run, as
+/// Anthropic's `schema_enforcement_failed` does.
+pub(super) fn unknown_ending(reason: &str) -> bool {
+    !matches!(
+        reason.to_ascii_lowercase().as_str(),
+        "" | "stop"
+            | "tool_calls"
+            | "tool_call"
+            | "tool_use"
+            | "end_turn"
+            | "stop_sequence"
+            | "completed"
+            | "complete"
+            | "eos"
+            | "eos_token"
+            | "end"
+            | "done"
+            | "length"
+            | "context_window_exceeded"
+            | "model_context_window_exceeded"
+            | "model_length"
+            | "content_filter"
+            | "sensitive"
+            | "insufficient_system_resource"
+            | "network_error"
+            | "abort"
+            | "error"
+            | "pause_turn"
+            | "incomplete"
+            | "failed"
+            | "cancelled"
+            | "queued"
+            | "in_progress"
+            | "function_call"
+    )
 }
 
 /// The tool-call markup a model printed as prose, by the name of its format. Models

@@ -108,6 +108,7 @@ fn pooled_models_reasoning_and_selection_survive_service_editing_and_configurati
         levels,
         budget: None,
         controls: Default::default(),
+        default: None,
     };
     app.state.settings.reasoning_profiles.insert(
         "shared-model".into(),
@@ -232,8 +233,8 @@ fn a_chat_sends_its_own_instructions_after_the_default_ones() {
         used,
         [crate::domain::execution::Usage {
             input: 120,
-            cached: 0,
-            output: 2
+            output: 2,
+            ..Default::default()
         }]
     );
     // The meter still reads this chat's last call with its instructions in place.

@@ -32,8 +32,11 @@ impl Settings {
 
     /// What `model` costs, from the first service that knows its price.
     pub(crate) fn model_price(&self, model: &str) -> Option<crate::domain::model::Price> {
-        self.services()
-            .find_map(|service| service.model_contexts.get(model)?.price)
+        self.services().find_map(|service| {
+            let price = service.model_contexts.get(model)?.price.clone()?;
+            let (read, write) = crate::inference::cache_rates(service, model);
+            Some(price.with_cache_rates(read, write))
+        })
     }
 
     /// Whether `model` is known to take images.

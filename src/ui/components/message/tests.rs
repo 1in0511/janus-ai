@@ -460,22 +460,50 @@ fn a_reply_shows_its_tokens_and_cost_with_the_details_on_hover() {
         usage: Usage {
             input: 12_000,
             cached: 8_000,
+            cache_write: 3_000,
             output: 340,
+            charged: None,
         },
         cost: Some(0.0123),
+        estimated: true,
     };
     assert_eq!(spend.label(), "12.3K tokens · $0.012");
     let details = spend.details();
-    assert!(details.contains("12000") && details.contains("8000") && details.contains("340"));
+    assert!(details.contains("12000") && details.contains("340"));
+    assert!(details.contains("8000（66%）来自缓存，3000 写入缓存"));
     assert!(details.contains("models.dev"));
     let unpriced = Spend {
         cost: None,
         ..spend
     };
     assert_eq!(unpriced.label(), "12.3K tokens");
-    assert_eq!(unpriced.chat_total(), "本对话累计 12340 tokens。");
-    assert_eq!(spend.chat_total(), "本对话累计 12340 tokens，约 $0.012。");
+    assert_eq!(
+        unpriced.chat_total(),
+        "本对话累计 12340 tokens。输入的 66% 来自缓存。"
+    );
+    assert_eq!(
+        spend.chat_total(),
+        "本对话累计 12340 tokens，约 $0.012。输入的 66% 来自缓存。"
+    );
     assert!(!unpriced.details().contains("models.dev"));
+    // What the service said it charged is no estimate.
+    let charged = Spend {
+        estimated: false,
+        ..spend
+    };
+    assert!(!charged.details().contains("models.dev"));
+    assert!(charged.details().contains("$0.012，由服务商报告"));
+    // Without a cache nothing is said of one.
+    let plain = Spend {
+        usage: Usage {
+            input: 12_000,
+            output: 340,
+            ..Default::default()
+        },
+        ..spend
+    };
+    assert_eq!(plain.chat_total(), "本对话累计 12340 tokens，约 $0.012。");
+    assert!(!plain.details().contains("缓存"));
     for (cost, shown) in [
         (0., "$0"),
         (0.00004, "<$0.0001"),

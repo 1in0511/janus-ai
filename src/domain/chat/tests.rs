@@ -261,6 +261,51 @@ fn a_workspace_chat_carries_every_round_of_an_earlier_reply_as_it_was() {
 }
 
 #[test]
+fn a_part_the_output_limit_cut_off_is_a_round_of_its_own_when_work_followed_it() {
+    use crate::domain::execution::{Step, StepKind, StepStatus};
+    // The first of two rounds without its call: text that went on in the next one.
+    let mut chat = chat_with_rounds();
+    let steps = &mut chat.traces[0].steps;
+    steps[0].turn.as_mut().unwrap().calls.clear();
+    steps.retain(|step| !step.id.starts_with("tool:1"));
+    chat.begin("current request".into());
+    let context = chat.context();
+    let first = context[2].replay.as_ref().unwrap();
+    assert_eq!(first.turn.text, "Looking it up.");
+    assert!(first.turn.calls.is_empty() && first.results.is_empty());
+    assert_eq!(context[3].replay.as_ref().unwrap().turn.calls.len(), 2);
+    assert_eq!(context[4].content, "Severity: S2");
+    // Edited by hand, only the rounds that ran something are left.
+    chat.messages[1].content = "Severity: S1".into();
+    let context = chat.context();
+    assert_eq!(context[2].replay.as_ref().unwrap().turn.calls.len(), 2);
+    assert_eq!(context[3].content, "Severity: S1");
+    // The last part is the reply itself, however many came before it.
+    let mut chat = chat_with_rounds();
+    let mut part = chat.traces[0].steps[0].clone();
+    (part.id, part.text_offset) = ("model:3".into(), None);
+    let turn = part.turn.as_mut().unwrap();
+    turn.calls.clear();
+    turn.text = "Severity: S2".into();
+    chat.messages[1].content = "Looking it up.".into();
+    chat.update_step(1, part);
+    chat.append_answer("Severity: S2");
+    let mut failed = Step::new("model:4".into(), StepKind::Model, "Model".into());
+    failed.finish(StepStatus::Failed, "finish_reason=length");
+    chat.update_step(1, failed);
+    chat.begin("current request".into());
+    let context = chat.context();
+    assert_eq!(context.len(), 6);
+    assert!(
+        context[4]
+            .content
+            .starts_with("Severity: S2\n\n[This reply stopped at the model's output limit"),
+        "{}",
+        context[4].content
+    );
+}
+
+#[test]
 fn a_reply_edited_by_hand_goes_out_as_the_user_left_it() {
     let mut chat = chat_with_rounds();
     chat.messages[1].content = "Severity: S1, as I corrected it".into();

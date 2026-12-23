@@ -98,6 +98,7 @@ pub(super) fn request_size(body: &Value) -> RequestSize {
         }
         None => body.to_string(),
     };
+    let json = json.replace(&format!("\"{}\":true,", crate::inference::CACHE_POINT), "");
     let (binary_characters, binary_tokens) = binary_size(body, None);
     RequestSize {
         tokens: text_tokens(&json).saturating_sub(binary_characters / 4) + binary_tokens,
