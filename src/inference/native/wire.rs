@@ -212,7 +212,7 @@ pub(crate) fn request(
     let mut output = Vec::new();
     let mut system = Vec::new();
     let mut turn = 0;
-    let binds = api == Api::Anthropic && binding::binds(service);
+    let binds = binding::binds(service, api);
     let marks = api == Api::Chat && cache::takes_marks(service);
     let points = api == Api::Responses && cache::takes_points(service);
     let mut names = std::collections::BTreeMap::new();
@@ -295,6 +295,9 @@ pub(crate) fn request(
                         .is_some_and(|last: &Value| last["role"] == "tool")
                 {
                     output.push(json!({"role":"assistant","content":"OK."}));
+                }
+                if let Some(record) = record {
+                    m[binding::MARK] = record;
                 }
                 if marks {
                     cache::split(&mut m["content"]);

@@ -161,7 +161,7 @@ impl Codec {
         if updates {
             request.body["thinking"]["display"] = json!("updates");
         }
-        self.binding = (self.api == Api::Anthropic && native::binding::binds(&self.connection))
+        self.binding = native::binding::binds(&self.connection, self.api)
             .then(|| native::binding::record(&request.body));
         let messages = request
             .body

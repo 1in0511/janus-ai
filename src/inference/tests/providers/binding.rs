@@ -57,6 +57,38 @@ fn streamed(blocks: &[Value]) -> String {
     sse(&events)
 }
 
+/// A request in OpenAI's Chat format as OpenRouter passes it on to Anthropic.
+fn passed_on(body: &Value) -> Value {
+    let listed = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let messages = listed(&body["messages"]).into_iter().map(|message| {
+        let mut content = listed(&message["reasoning_details"]);
+        for detail in &mut content {
+            assert_eq!(detail["type"], "reasoning.text", "{detail}");
+            *detail = json!({"type":"thinking","signature":detail["signature"]});
+        }
+        content.extend(listed(&message["content"]));
+        content.extend(listed(&message["tool_calls"]));
+        json!({"role":message["role"],"content":content})
+    });
+    let mut messages: Vec<Value> = messages.collect();
+    let system = messages.remove(0)["content"].take();
+    json!({"system":system,"tools":body["tools"],"messages":messages})
+}
+
+/// A reply of `blocks` as OpenRouter passes it back.
+fn passed_back(blocks: &[Value]) -> String {
+    let (call, thinking) = blocks.split_last().unwrap();
+    let details = thinking.iter().enumerate().map(|(index, block)| {
+        json!({"type":"reasoning.text","text":block["thinking"],"signature":block["signature"],"format":"anthropic-claude-v1","index":index})
+    });
+    let details: Vec<Value> = details.collect();
+    let call = json!({"index":0,"id":call["id"],"type":"function","function":{"name":call["name"],"arguments":"{}"}});
+    sse(&[
+        json!({"choices":[{"delta":{"reasoning_details":details}}]}),
+        json!({"choices":[{"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}]}),
+    ]) + "data: [DONE]\n\n"
+}
+
 /// What a service does with the thinking in its replies.
 #[derive(Clone, Copy, PartialEq)]
 enum Habit {
@@ -110,6 +142,15 @@ impl Loop {
         }
     }
 
+    /// The same through OpenRouter, which speaks OpenAI's Chat format.
+    fn through_openrouter(name: &str, model: &str) -> Self {
+        let mut work = Self::new(name, model);
+        set_protocol(&mut work.settings, Api::Chat);
+        work.settings.connection.provider = Provider::OpenRouter;
+        work.settings.connection.base_url = Provider::OpenRouter.base_url().into();
+        work
+    }
+
     fn body(&self) -> Value {
         let mut messages = vec![
             json!({"role":"system","content":self.instructions}),
@@ -142,8 +183,19 @@ impl Loop {
         let mut codec = Codec::new(&self.settings).unwrap();
         let mut request = codec.request(&self.settings, &canonical).unwrap().body;
         assert!(!request.to_string().contains("_janus"), "{request}");
+        let direct = self.settings.connection.provider == Provider::Anthropic;
+        let arrived = |request: &Value| {
+            if direct {
+                request.clone()
+            } else {
+                passed_on(request)
+            }
+        };
         let blocks = loop {
-            match self.service.answer(&request, self.sent, self.habit) {
+            match self
+                .service
+                .answer(&arrived(&request), self.sent, self.habit)
+            {
                 Ok(blocks) => break blocks,
                 Err(refusal) => {
                     self.refusals += 1;
@@ -156,15 +208,20 @@ impl Loop {
             }
         };
         codec.remember();
+        let reply = if direct {
+            streamed(&blocks)
+        } else {
+            passed_back(&blocks)
+        };
         let mut decoder = Decoder::with_codec(codec);
-        let text = decoder.feed(streamed(&blocks).as_bytes()).unwrap().concat();
+        let text = decoder.feed(reply.as_bytes()).unwrap().concat();
         self.rounds.push(Round {
             n: self.sent,
             output: decoder.into_turn(text).output,
             result: format!("file {}", self.sent),
         });
         self.sent += 1;
-        request["messages"]
+        arrived(&request)["messages"]
             .as_array()
             .unwrap()
             .iter()
@@ -367,6 +424,55 @@ fn thinking_written_after_blank_text_is_left_out_with_it() {
     assert_eq!(work.round(), [false]);
     assert_eq!(work.round(), [false, true]);
     assert_eq!(work.refusals, 0);
+}
+
+#[test]
+fn thinking_sent_back_through_openrouter_is_held_to_the_same_rules() {
+    let mut work = Loop::through_openrouter("openrouter", "anthropic/claude-opus-5.6");
+    for n in 0..4 {
+        work.points = vec![1, 2 * n + 1];
+        assert_eq!(work.round(), vec![true; n]);
+    }
+    work.points = vec![1];
+    work.fold(2);
+    assert_eq!(work.round(), [false, false]);
+    assert_eq!(work.round(), [false, false, true]);
+    assert_eq!(work.refusals, 0);
+    // OpenRouter passes a refusal on as well: the request goes again without thinking.
+    work.service.written.get_mut("signature-4a").unwrap().0 = Value::Null;
+    assert_eq!(work.round(), [false, false, false, false]);
+    assert_eq!(work.refusals, 1);
+    assert_eq!(work.round(), [false, false, false, false, true]);
+    assert_eq!(work.refusals, 1);
+}
+
+#[test]
+fn refused_thinking_is_left_out_of_openai_s_responses_format_too() {
+    let mut settings = crate::inference::tests::support::codec_settings(Api::Responses);
+    settings.connection.provider = Provider::OpenRouter;
+    settings.connection.base_url = Provider::OpenRouter.base_url().into();
+    settings.connection.model = "anthropic/claude-opus-5.6".into();
+    settings.connection.api_key = "responses".into();
+    let output = [
+        json!({"type":"reasoning","summary":[],"encrypted_content":"signature-0"}),
+        json!({"type":"function_call","call_id":"toolu-0","name":"read","arguments":"{}"}),
+    ];
+    let body = json!({
+        "model":settings.model, "stream":true,
+        "messages":[
+            {"role":"user","content":"Read the file."},
+            {"role":"assistant","content":"","tool_calls":[{"id":"toolu-0","type":"function","function":{"name":"read","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"toolu-0","content":"file 0"},
+        ],
+        "_janus_history":[{"output":[{"janus_provider_output":output}]}],
+    });
+    let mut codec = Codec::new(&settings).unwrap();
+    let mut expected = codec.request(&settings, &body).unwrap().body;
+    let left_out = expected["input"].as_array_mut().unwrap().remove(1);
+    assert_eq!(left_out["encrypted_content"], "signature-0");
+    let refusal = "input.1: The block is bound to a different conversation";
+    let again = codec.retry(&settings, &body, 400, refusal).unwrap();
+    assert_eq!(again.expect("another request").body, expected);
 }
 
 #[test]

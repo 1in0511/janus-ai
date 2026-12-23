@@ -6,7 +6,9 @@
 //! records what it was written after, taken from the request as it was sent. A later
 //! request sends the newest thinking that still stands where it was written, and before it
 //! the run it followed, as far back as that stands too: thinking may be left out from
-//! either end of a run, not from between.
+//! either end of a run, not from between. OpenRouter passes the signed blocks and the
+//! refusal on in OpenAI's Chat format, so requests in that one are held to the same.
+use super::model::Api;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -23,11 +25,16 @@ pub(super) const MARK: &str = "_janus_prefix";
 /// the mark: those that cache a request only up to marks of their own get one there.
 pub(crate) const CACHE_POINT: &str = "_janus_cache_point";
 
+/// Where a message in OpenAI's Chat format carries thinking: in signed blocks, and the same
+/// as plain text.
+const DETAILS: &str = "reasoning_details";
+const THINKING: [&str; 3] = [DETAILS, "reasoning", "reasoning_content"];
+
 /// Whether the replies of `service` are checked this way. The other models take all their
 /// thinking back wherever it stands, and those that think within a budget refuse a tool
 /// round without its own.
-pub(crate) fn binds(service: &super::model::ModelService) -> bool {
-    super::claude::checks_thinking(&service.model)
+pub(crate) fn binds(service: &super::model::ModelService, api: Api) -> bool {
+    matches!(api, Api::Anthropic | Api::Chat) && super::claude::checks_thinking(&service.model)
 }
 
 pub(super) fn thinking(block: &Value) -> bool {
@@ -67,9 +74,7 @@ fn prefixes(body: &Value) -> Vec<String> {
     for message in body["messages"].as_array().into_iter().flatten() {
         digests.push(finish(hasher.clone()));
         let mut message = uncached(message);
-        if let Some(blocks) = message["content"].as_array_mut() {
-            blocks.retain(|block| !thinking(block));
-        }
+        leave_out(&mut message);
         hasher.update([0]);
         hasher.update(message.to_string());
     }
@@ -80,10 +85,9 @@ fn prefixes(body: &Value) -> Vec<String> {
 /// The digest of the last thinking block in `message`, by its signature or, where the
 /// thinking is withheld, its data.
 fn last_thinking(message: &Value) -> Option<String> {
-    let block = message["content"]
-        .as_array()?
-        .iter()
-        .rfind(|b| thinking(b))?;
+    let listed = |field: &str| message[field].as_array().into_iter().flatten();
+    let blocks = listed("content").filter(|block| thinking(block));
+    let block = blocks.chain(listed(DETAILS)).next_back()?;
     let signature = block["signature"].as_str().or(block["data"].as_str());
     Some(finish(Sha256::new_with_prefix(signature.unwrap_or(""))))
 }
@@ -147,28 +151,28 @@ pub(super) fn unbind(body: &mut Value) {
         });
     }
     // From the newest back, each kept one names the one that must stand before it.
-    let mut kept = Vec::new();
     let mut wanted: Option<String> = None;
+    let mut ended = false;
     for reply in replies.into_iter().rev() {
-        if wanted.as_ref().is_some_and(|wanted| *wanted != reply.last) {
+        let next = wanted.as_ref().is_none_or(|wanted| *wanted == reply.last);
+        if next && reply.unchanged && !ended {
+            wanted = Some(reply.after);
             continue;
         }
-        if reply.unchanged {
-            kept.push(reply.message);
-            wanted = Some(reply.after);
-        } else if wanted.is_some() {
-            break;
-        }
-    }
-    for (index, message) in messages.iter_mut().enumerate() {
-        if !kept.contains(&index) {
-            leave_out(message);
-        }
+        ended |= next && wanted.is_some();
+        leave_out(&mut messages[reply.message]);
     }
 }
 
+/// Takes the thinking out of `message`.
 fn leave_out(message: &mut Value) {
-    if let Some(blocks) = message["content"].as_array_mut() {
+    let Some(fields) = message.as_object_mut() else {
+        return;
+    };
+    THINKING.iter().for_each(|field| {
+        fields.remove(*field);
+    });
+    if let Some(blocks) = fields.get_mut("content").and_then(Value::as_array_mut) {
         blocks.retain(|block| !thinking(block));
     }
 }
@@ -176,8 +180,13 @@ fn leave_out(message: &mut Value) {
 /// Leaves out all thinking sent back, for a service that refused a block as bound to
 /// another conversation where no record showed the change.
 pub(crate) fn unbind_all(body: &mut Value) {
-    for message in body["messages"].as_array_mut().into_iter().flatten() {
-        leave_out(message);
+    for field in ["messages", "input"] {
+        // OpenAI's Responses format has thinking as items of its own.
+        let Some(items) = body.get_mut(field).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        items.retain(|item| item["type"] != "reasoning");
+        items.iter_mut().for_each(leave_out);
     }
 }
 
