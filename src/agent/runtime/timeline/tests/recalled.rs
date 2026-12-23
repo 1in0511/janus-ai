@@ -492,3 +492,12 @@ fn the_files_a_command_changed_or_created_count_as_changed_by_it() {
     let changed = super::super::label::changed("run_command", &json!({"command": "make"}), &result);
     assert_eq!(changed, ["a.rs", "b.rs", "c.rs"]);
 }
+
+#[test]
+fn a_file_a_patch_moved_counts_as_changed_under_both_its_names() {
+    let result = json!({"patched_files": 2, "files": [
+        {"path": "a.rs", "done": "updated"},
+        {"path": "new/b.rs", "done": "moved", "moved_from": "b.rs"}]});
+    let changed = super::super::label::changed("apply_patch", &json!({"patch": "…"}), &result);
+    assert_eq!(changed, ["a.rs", "b.rs", "new/b.rs"]);
+}

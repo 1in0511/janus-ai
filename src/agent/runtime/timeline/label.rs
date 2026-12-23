@@ -606,11 +606,10 @@ pub(super) fn changed(name: &str, args: &Value, result: &Value) -> Vec<String> {
         "copy_file" => add(&args["destination"]),
         "apply_patch" => {
             for key in ["patched_files", "files"] {
-                result[key]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .for_each(&mut add);
+                for file in result[key].as_array().into_iter().flatten() {
+                    add(&file["moved_from"]);
+                    add(file);
+                }
             }
             args["edits"]
                 .as_array()
