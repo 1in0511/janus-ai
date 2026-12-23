@@ -351,11 +351,15 @@ pub(crate) fn request(
                     let mut blocks = if opaque.is_empty() {
                         parts(content, role, api)?
                     } else {
-                        // Claude may answer with blank text before a call, and refuses
-                        // blank text sent back.
+                        // A reply may have blank text before a call, which is refused when
+                        // it is sent back. Without it, what was thought after it no longer
+                        // stands where it was written.
+                        let mut unchanged = true;
                         opaque.retain(|block| {
-                            block["type"] != "text"
-                                || block["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+                            let blank = block["type"] == "text"
+                                && block["text"].as_str().is_none_or(|t| t.trim().is_empty());
+                            unchanged &= !blank;
+                            !blank && (unchanged || !binds || !binding::thinking(block))
                         });
                         // The service's own calls, under the ids their results now use.
                         for block in &mut opaque {

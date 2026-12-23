@@ -5,35 +5,66 @@ use super::*;
 use crate::inference::{codec::Codec, decoder::Decoder, tests::support::ThinkingCheck};
 
 impl ThinkingCheck {
-    /// Answers `body` with two thinking blocks and a tool call, numbered `n`, or keeps
-    /// from the reader what is in the blocks where it is `withheld`.
-    fn answer(&mut self, body: &Value, n: usize, withheld: bool) -> Result<String, String> {
-        let (conversation, last) = self.check(body)?;
+    /// Answers `body` with two thinking blocks and a tool call, numbered `n`.
+    fn answer(&mut self, body: &Value, n: usize, habit: Habit) -> Result<Vec<Value>, String> {
+        let (mut conversation, last) = self.check(body)?;
         let [first, second] = ["a", "b"].map(|part| format!("signature-{n}{part}"));
+        let mut blocks: Vec<Value> = [&first, &second]
+            .map(|signature| match habit {
+                Habit::Withholds => json!({"type":"redacted_thinking","data":signature}),
+                _ => json!({"type":"thinking","thinking":"","signature":signature}),
+            })
+            .into();
         self.written
             .insert(first.clone(), (conversation.clone(), last));
-        self.written
-            .insert(second.clone(), (conversation, Some(first.clone())));
-        let mut events = vec![
-            json!({"type":"message_start","message":{"usage":{"input_tokens":23,"output_tokens":0}}}),
-        ];
-        for (index, signature) in [first, second].into_iter().enumerate() {
-            if withheld {
-                events.push(json!({"type":"content_block_start","index":index,"content_block":{"type":"redacted_thinking","data":signature}}));
-            } else {
-                events.push(json!({"type":"content_block_start","index":index,"content_block":{"type":"thinking","thinking":"","signature":""}}));
-                events.push(json!({"type":"content_block_delta","index":index,"delta":{"type":"signature_delta","signature":signature}}));
-            }
-            events.push(json!({"type":"content_block_stop","index":index}));
+        if habit == Habit::BlankText {
+            let blank = json!({"type":"text","text":"\n\n"});
+            conversation[3] = json!([blank]);
+            blocks.insert(1, blank);
         }
-        events.extend([
-            json!({"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":format!("toolu-{n}"),"name":"read","input":{}}}),
-            json!({"type":"content_block_stop","index":2}),
-            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":31}}),
-            json!({"type":"message_stop"}),
-        ]);
-        Ok(sse(&events))
+        self.written.insert(second, (conversation, Some(first)));
+        blocks.push(json!({"type":"tool_use","id":format!("toolu-{n}"),"name":"read","input":{}}));
+        Ok(blocks)
     }
+}
+
+/// A reply of `blocks` as Anthropic streams it.
+fn streamed(blocks: &[Value]) -> String {
+    let mut events = vec![
+        json!({"type":"message_start","message":{"usage":{"input_tokens":23,"output_tokens":0}}}),
+    ];
+    for (index, block) in blocks.iter().enumerate() {
+        // Signatures and texts follow the start of their block.
+        let mut block = block.clone();
+        let late = match block["type"].as_str().unwrap() {
+            "thinking" => Some(("signature", "signature_delta")),
+            "text" => Some(("text", "text_delta")),
+            _ => None,
+        };
+        let delta = late.map(|(field, kind)| {
+            let delta = json!({"type":kind,field:block[field]});
+            block[field] = json!("");
+            json!({"type":"content_block_delta","index":index,"delta":delta})
+        });
+        events.push(json!({"type":"content_block_start","index":index,"content_block":block}));
+        events.extend(delta);
+        events.push(json!({"type":"content_block_stop","index":index}));
+    }
+    events.extend([
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":31}}),
+        json!({"type":"message_stop"}),
+    ]);
+    sse(&events)
+}
+
+/// What a service does with the thinking in its replies.
+#[derive(Clone, Copy, PartialEq)]
+enum Habit {
+    Shows,
+    /// Keeps from the reader what the model thinks.
+    Withholds,
+    /// Writes blank text between the two blocks.
+    BlankText,
 }
 
 struct Round {
@@ -53,8 +84,7 @@ struct Loop {
     rounds: Vec<Round>,
     /// The messages that end a cached part, by their place.
     points: Vec<usize>,
-    /// The service keeps from the reader what the model thinks.
-    withheld: bool,
+    habit: Habit,
     sent: usize,
     refusals: usize,
 }
@@ -74,7 +104,7 @@ impl Loop {
             request: "Read the files.".into(),
             rounds: Vec::new(),
             points: Vec::new(),
-            withheld: false,
+            habit: Habit::Shows,
             sent: 0,
             refusals: 0,
         }
@@ -112,9 +142,9 @@ impl Loop {
         let mut codec = Codec::new(&self.settings).unwrap();
         let mut request = codec.request(&self.settings, &canonical).unwrap().body;
         assert!(!request.to_string().contains("_janus"), "{request}");
-        let reply = loop {
-            match self.service.answer(&request, self.sent, self.withheld) {
-                Ok(reply) => break reply,
+        let blocks = loop {
+            match self.service.answer(&request, self.sent, self.habit) {
+                Ok(blocks) => break blocks,
                 Err(refusal) => {
                     self.refusals += 1;
                     request = codec
@@ -127,7 +157,7 @@ impl Loop {
         };
         codec.remember();
         let mut decoder = Decoder::with_codec(codec);
-        let text = decoder.feed(reply.as_bytes()).unwrap().concat();
+        let text = decoder.feed(streamed(&blocks).as_bytes()).unwrap().concat();
         self.rounds.push(Round {
             n: self.sent,
             output: decoder.into_turn(text).output,
@@ -147,9 +177,10 @@ impl Loop {
                         Some("thinking" | "redacted_thinking")
                     )
                 };
-                match blocks.iter().filter(thinking).count() {
-                    0 => false,
-                    2 => true,
+                match (blocks.iter().filter(thinking).count(), self.habit) {
+                    (0, _) => false,
+                    // The service refuses the blank text, and with it gone the second.
+                    (1, Habit::BlankText) | (2, Habit::Shows | Habit::Withholds) => true,
                     _ => panic!("half of a reply's thinking was sent: {message}"),
                 }
             })
@@ -226,17 +257,17 @@ fn cache_points_that_move_with_every_request_cost_no_thinking() {
 
 #[test]
 fn a_picture_left_out_costs_only_the_thinking_written_right_after_it() {
-    for withheld in [false, true] {
+    for habit in [Habit::Shows, Habit::Withholds] {
         let mut work = Loop::new("picture", "claude-sonnet-5-6");
-        work.withheld = withheld;
+        work.habit = habit;
         for _ in 0..4 {
             work.round();
         }
         // Out of the second round's result: the thinking of the third and fourth goes, and
         // what is written from here on follows the second's.
         work.rounds[1].result = "[picture left out]".into();
-        assert_eq!(work.round(), [true, true, false, false], "{withheld}");
-        assert_eq!(work.round(), [true, true, false, false, true], "{withheld}");
+        assert_eq!(work.round(), [true, true, false, false]);
+        assert_eq!(work.round(), [true, true, false, false, true]);
         assert_eq!(work.round(), [true, true, false, false, true, true]);
         // Another one, after the first: the thinking kept past it goes as well.
         work.rounds[4].result = "[picture left out]".into();
@@ -322,6 +353,19 @@ fn thinking_an_older_version_got_after_a_fold_is_not_taken_to_follow_on_itself()
     work.record_as_older_versions();
     assert_eq!(work.round(), [false, false, false]);
     assert_eq!(work.round(), [false, false, false, true]);
+    assert_eq!(work.refusals, 0);
+}
+
+#[test]
+fn thinking_written_after_blank_text_is_left_out_with_it() {
+    let mut work = Loop::new("blank text", "claude-opus-5-5");
+    work.habit = Habit::BlankText;
+    for n in 0..4 {
+        assert_eq!(work.round(), vec![true; n]);
+    }
+    work.fold(1);
+    assert_eq!(work.round(), [false]);
+    assert_eq!(work.round(), [false, true]);
     assert_eq!(work.refusals, 0);
 }
 
